@@ -175,6 +175,25 @@ describe.each(harnesses)('puerto de sesión por QR: %s', (_name, make) => {
     await expect(h.provider.listRecentMessages(h.creds, 'no-existe-0000', { sinceMs: 0, maxRecords: 1 })).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('un archivo sin extensión en el nombre se envía igual (Evolution calcula el tipo a partir del nombre)', async () => {
+    const h = make();
+    const i = await fresh(h);
+    h.openSession(i);
+    const before = sentBodies.length;
+    const send = (kind: 'image' | 'video' | 'document', mimeType: string, filename: string | null) => h.provider.sendMedia(h.creds, i, { to: '593990000002', kind, bytes: Buffer.from('x'), mimeType, filename, caption: null });
+    await send('image', 'image/jpeg', 'UÑAS');
+    await send('image', 'image/png', 'favicon.png');
+    await send('video', 'video/mp4', 'Demostración');
+    await send('document', 'application/pdf', 'Lista de precios');
+    if (_name.startsWith('fake')) return;
+    expect(sentBodies.slice(before).map((s) => [s.body['fileName'], s.body['mimetype']])).toEqual([
+      ['UÑAS.jpg', 'image/jpeg'],
+      ['favicon.jpg', 'image/jpeg'],
+      ['Demostración.mp4', 'video/mp4'],
+      ['Lista de precios.pdf', 'application/pdf'],
+    ]);
+  });
+
   it('un sticker no se puede enviar por QR', async () => {
     const h = make();
     const i = await fresh(h);
