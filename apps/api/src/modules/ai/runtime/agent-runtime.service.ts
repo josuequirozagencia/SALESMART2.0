@@ -72,6 +72,7 @@ export type AgentOutcome = 'replied' | 'handed_off' | 'paused' | 'skipped' | 're
  *    la PAUSA y solo una persona la reanuda).
  *  - **Pasa a una persona** —con un aviso al cliente cuando fue él quien lo pidió, y siempre con una nota interna— si el cliente lo pide (reglas fijas, no del modelo), llega al máximo de respuestas
  *    seguidas, se queda dos veces seguidas sin respaldo en los documentos, envía algo que no es texto o la IA falla 5 veces. Sin créditos se PAUSA.
+ *  - Con «retraso de respuesta», espera ese tiempo desde que LLEGÓ el último mensaje del cliente: si sigue escribiendo, vuelve a empezar y contesta todo junto; si en la espera escribe una persona, no contesta.
  *  - Sin clave de IA en la plataforma espera sin gastar intentos. Con «a toda hora» apagado, solo contesta con la cola abierta.
  * Las respuestas salen como mensajes `ai` en cola (los envía el despachador de siempre) y NO cuentan como respuesta humana. Todo cambio de estado deja una nota interna y queda auditado.
  */
@@ -153,6 +154,7 @@ export class AgentRuntimeService {
            AND ((s.resumed_at IS NULL AND c.status IN ('unassigned', 'pending')) OR s.resumed_at IS NOT NULL)
            AND NOT EXISTS (SELECT 1 FROM messages h WHERE h.conversation_id = c.id AND h.direction = 'out' AND h.sender_type = 'human' AND h.status <> 'internal' AND h.sent_at > GREATEST(COALESCE(s.resumed_at, '-infinity'::timestamptz), COALESCE(c.assigned_at, '-infinity'::timestamptz), ac.created_at))
            AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.direction = 'in' AND m.sent_at > GREATEST(COALESCE(s.handled_until, '-infinity'::timestamptz), ac.created_at, ${fresh}))
+           AND (a.reply_delay_seconds = 0 OR NOT EXISTS (SELECT 1 FROM messages w WHERE w.conversation_id = c.id AND w.direction = 'in' AND w.created_at > ${now}::timestamptz - make_interval(secs => a.reply_delay_seconds)))
          ORDER BY c.last_inbound_at NULLS LAST
          LIMIT 1
          FOR UPDATE OF c SKIP LOCKED`);

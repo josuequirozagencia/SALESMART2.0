@@ -33,6 +33,7 @@ export interface Agent extends AgentCard {
   transfer_enabled: boolean;
   transfer_queue_id: string | null;
   always_on: boolean;
+  reply_delay_seconds?: number;
   /** Variables de campos del contacto que el agente puede rellenar (M8.5b). */
   capture_fields: string[];
   tasks_enabled: boolean;
@@ -103,6 +104,7 @@ export type AgentPatch = Partial<{
   transfer_enabled: boolean;
   transfer_queue_id: string | null;
   always_on: boolean;
+  reply_delay_seconds?: number;
   capture_fields: string[];
   tasks_enabled: boolean;
   suggestions_enabled: boolean;

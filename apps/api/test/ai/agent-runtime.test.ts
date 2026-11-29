@@ -192,6 +192,40 @@ describe('atender conversaciones nuevas', () => {
     expect(await state(c.id)).toMatchObject({ turns: 2 });
   });
 
+  it('con retraso de respuesta espera desde el último mensaje, vuelve a empezar si el cliente sigue escribiendo y contesta todo junto', async () => {
+    const agent = await liveAgent({ patch: { reply_delay_seconds: 60 } });
+    expect(await json<{ reply_delay_seconds: number }>(await call('GET', `/agents/${agent}`, T.alice))).toMatchObject({ reply_delay_seconds: 60 });
+    const c = await mkConv();
+    await inbound(c.id, 'Hola');
+    await admin.query(`UPDATE messages SET created_at = now() - interval '50 seconds' WHERE conversation_id = $1`, [c.id]);
+    expect(await tick()).toBe(0); // aún no pasa el minuto
+    expect(chats()).toHaveLength(0);
+    await inbound(c.id, '¿Cuál es el horario?');
+    expect(await tick(new Date(Date.now() + 30_000))).toBe(0); // el mensaje nuevo reinicia la espera
+    expect(await tick(new Date(Date.now() + 65_000))).toBe(1);
+    expect(await aiMessages(c.id)).toHaveLength(1);
+    expect(JSON.stringify(chats()[0])).toContain('¿Cuál es el horario?');
+    expect(JSON.stringify(chats()[0])).toContain('Hola');
+  });
+
+  it('si una persona escribe durante la espera, el agente no contesta', async () => {
+    await liveAgent({ patch: { reply_delay_seconds: 120 } });
+    const c = await mkConv();
+    await inbound(c.id, 'Hola');
+    expect(await tick()).toBe(0);
+    await humanReply(c.id);
+    expect(await tick(new Date(Date.now() + 130_000))).toBe(0);
+    expect(await aiMessages(c.id)).toHaveLength(0);
+  });
+
+  it('el retraso solo admite enteros de 0 a 600 y es propio de cada empresa', async () => {
+    const agent = await liveAgent();
+    for (const bad of [-1, 601, 1.5, '5']) expect((await call('PATCH', `/agents/${agent}`, T.alice, { reply_delay_seconds: bad })).status, String(bad)).toBe(400);
+    expect((await call('PATCH', `/agents/${agent}`, T.bob, { reply_delay_seconds: 30 })).status).toBe(404);
+    expect((await call('PATCH', `/agents/${agent}`, T.carol, { reply_delay_seconds: 30 })).status).toBe(403);
+    expect((await call('PATCH', `/agents/${agent}`, T.alice, { reply_delay_seconds: 600 })).status).toBe(200);
+  });
+
   it('el historial que ve el modelo incluye lo anterior; las notas internas no llegan al modelo', async () => {
     await liveAgent({ docs: true });
     const c = await mkConv();

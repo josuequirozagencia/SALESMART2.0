@@ -31,6 +31,8 @@ export const updateAgentSchema = z
     transfer_enabled: z.boolean(),
     transfer_queue_id: z.uuid().nullable(),
     always_on: z.boolean(),
+    /** Segundos de espera desde el último mensaje del cliente antes de contestar (hasta 10 minutos). */
+    reply_delay_seconds: z.number().int().min(0).max(600),
     /** Variables de campos personalizados del contacto que el agente puede rellenar (M8.5b); [] = ninguno. */
     capture_fields: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/)).max(10),
     tasks_enabled: z.boolean(),

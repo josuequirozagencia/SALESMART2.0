@@ -44,6 +44,8 @@ export const agents = tenantTable(
     transferQueueId: uuid('transfer_queue_id'),
     /** Responde a toda hora (sin respetar el horario de la cola). */
     alwaysOn: boolean('always_on').notNull().default(true),
+    /** Segundos que el agente espera desde el último mensaje del cliente antes de contestar (0 = en cuanto puede). Si el cliente sigue escribiendo, la espera vuelve a empezar. */
+    replyDelaySeconds: integer('reply_delay_seconds').notNull().default(0),
     /** Variables de los campos personalizados del CONTACTO que el agente puede rellenar con la herramienta de captura (M8.5b); vacío = ninguna. */
     captureFields: text('capture_fields').array().notNull().default(sql`'{}'::text[]`),
     /** El agente puede crear tareas de seguimiento para el responsable de la conversación (M8.5b). */
@@ -67,6 +69,7 @@ export const agents = tenantTable(
   },
   (t) => [
     foreignKey({ name: 'agents_transfer_queue_fk', columns: [t['organizationId']!, t['transferQueueId']!], foreignColumns: [queues.organizationId, queues.id] }),
+    check('agents_reply_delay_valid', sql`${t['replyDelaySeconds']!} BETWEEN 0 AND 600`),
     check('agents_audio_fallback_len', sql`${t['audioFallbackText']!} IS NULL OR length(btrim(${t['audioFallbackText']!})) BETWEEN 1 AND 300`),
     check('agents_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 60`),
     check('agents_role_len', sql`${t['role']!} IS NULL OR length(${t['role']!}) <= 120`),
