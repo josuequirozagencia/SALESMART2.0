@@ -31,10 +31,12 @@ export class ConversationAttachmentsService {
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
   ) {}
 
-  async upload(access: InboxAccess, conversationId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }): Promise<AttachmentInfo> {
+  /** `asFile`: una foto o un video que se enviará como archivo original (documento), sin convertirse; solo por WhatsApp por QR (409 `AS_FILE_UNSUPPORTED`). */
+  async upload(access: InboxAccess, conversationId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }, asFile = false): Promise<AttachmentInfo> {
     const scope = scopeOf(access);
-    await this.assertWritable(scope, conversationId);
-    return this.store(scope.userId, conversationId, file);
+    const provider = await this.assertWritable(scope, conversationId);
+    if (asFile && provider !== 'evolution') throw new ConflictError('AS_FILE_UNSUPPORTED', 'Enviar fotos o videos como archivo original solo está disponible por WhatsApp por QR');
+    return this.store(scope.userId, conversationId, file, asFile);
   }
 
   /**
@@ -48,18 +50,20 @@ export class ConversationAttachmentsService {
     return this.store(scope.userId, conversationId, await load());
   }
 
-  private async assertWritable(scope: ReturnType<typeof scopeOf>, conversationId: string): Promise<void> {
+  /** 404, 403 o 409 si esta persona no puede escribir aquí; devuelve el proveedor de la conexión. */
+  private async assertWritable(scope: ReturnType<typeof scopeOf>, conversationId: string): Promise<string> {
     if (!scope.canReply) throw new ForbiddenError();
     // Primero se comprueba que la persona puede escribir en la conversación: no se gasta almacenamiento ni antivirus en algo que no podrá enviar
-    await this.db.withTenant(async (tx) => {
+    return this.db.withTenant(async (tx) => {
       const { c, channel, collab } = await loadConversation(tx, scope, conversationId);
       assertCanReply(scope, c, channel.state, collab, channel.provider);
       if (channel.provider === 'ghl') throw new ConflictError('GHL_TEXT_ONLY', 'Por ahora, por GoHighLevel solo se pueden enviar mensajes de texto');
+      return channel.provider;
     });
   }
 
-  private async store(userId: string | null, conversationId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }): Promise<AttachmentInfo> {
-    const prepared = await this.files.prepareUpload(file.bytes, file.contentType, file.filename);
+  private async store(userId: string | null, conversationId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }, asFile = false): Promise<AttachmentInfo> {
+    const prepared = await this.files.prepareUpload(file.bytes, file.contentType, file.filename, asFile);
     const id = uuidv7();
     const organizationId = TenantContext.current().organizationId;
     const stored = await this.files.scanAndStore(organizationId, id, prepared);

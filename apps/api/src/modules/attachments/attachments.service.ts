@@ -43,10 +43,10 @@ export class AttachmentsService {
   }
 
   /** Valida lo que una persona sube y, si es una grabación que WhatsApp no admite (WebM de los navegadores), la convierte a OGG/Opus. */
-  async prepareUpload(bytes: Buffer, declaredContentType: string | undefined, filename: string | null): Promise<PreparedFile> {
+  async prepareUpload(bytes: Buffer, declaredContentType: string | undefined, filename: string | null, asFile = false): Promise<PreparedFile> {
     let mime = baseMime(declaredContentType);
     let body = bytes;
-    let check = checkUpload(mime, body);
+    let check = checkUpload(mime, body, asFile);
     if (check.ok && check.kind === 'audio' && !SENDABLE_AUDIO.has(mime)) {
       try {
         body = await this.transcoder.toOggOpus(body);

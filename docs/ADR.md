@@ -1772,6 +1772,14 @@ Tablas `forms`, `form_fields`, `form_submissions` (M9.1), `form_routes` (identid
 - **Sin decidir (deja abierto para una vuelta futura si el responsable lo pide):** que el tope «waiver» en sí también crezca más allá de 800, o una curva distinta por tramo; hoy el techo de 800/día es fijo a partir del día 21.
 - **Sin validar:** el efecto real sobre el bloqueo de un chip con historial (no hay forma de medirlo sin usuarios reales); los valores 200/350/500/800 son un punto de partida, no una calibración.
 
+### Imágenes y archivos por WhatsApp QR: extensión, transparencia y «Como archivo» (2026-11-29; **APROBADA por el responsable el 2026-11-29**; sin migraciones)
+
+- **Hallazgo (código de Evolution 2.3.7):** con `mediatype: image` convierte siempre a JPEG, y calcula el `mimetype` a partir de la extensión del nombre. Sin extensión el archivo no se entrega (corregido en el PR 145); y la transparencia de un PNG sale negra.
+- **Decisión:** un PNG con transparencia se pone sobre **blanco** antes de entregarlo a Evolution (solo en la salida; el archivo guardado no cambia). Para conservar la transparencia, la opción de documentos del chat ofrece, como WhatsApp, **«Seleccionar desde Archivos»** o **«Seleccionar foto o video»** (sin escanear) y envía el **archivo original** (`?as=file`: fotos y videos se guardan como `document` y Evolution no los convierte). En escritorio, donde es el único botón de adjuntar, ofrece además «Enviar foto o video». Solo por QR.
+- **Alternativas:** una casilla aparte «Enviar como archivo» (descartada por el responsable: se usa la opción de documentos que ya existe); preguntar «como archivo o como foto» al elegir un PNG (descartada al ver la referencia del responsable); mandar siempre los PNG como documento (descartada: el cliente dejaría de ver la foto en el chat).
+- **Alcance:** la Biblioteca, las respuestas rápidas, la cámara y la galería envían como foto. WhatsApp oficial no cambia (no comprobado cómo muestra la transparencia).
+- **Sin validar:** el envío como archivo en un teléfono real.
+
 ## ADR-55 — Historial de toques y «Anuncio ganador» (fase A); conexión con Facebook, Messenger/Instagram y TikTok (fases B–D)
 **Estado: fase A APROBADA de palabra el 2026-10-26 por el responsable de producto (sus cuatro decisiones, abajo) y CONSTRUIDA el 2026-11-01 como M6.6; las precisiones de implementación de la fase A las **APROBÓ el responsable el 2026-11-02** («Apruebo todo y lo pendiente»). Las fases B, C y D siguen PROPUESTAS y no se han empezado.** El texto original de la propuesta (con el detalle de las fases B–D) está en la rama `docs/propuesta-adr55` (`docs/PROPUESTA_ADR55_INTEGRACIONES_META.md`).
 

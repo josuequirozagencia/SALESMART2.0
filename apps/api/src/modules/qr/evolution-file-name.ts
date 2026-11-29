@@ -7,6 +7,9 @@
 
 /** Las extensiones válidas de cada tipo que se puede enviar; la primera es la que se añade cuando falta. */
 const EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
+  // Una foto enviada como archivo (documento) conserva su formato
+  'image/jpeg': ['jpg', 'jpeg'],
+  'image/png': ['png'],
   'video/mp4': ['mp4'],
   'video/3gpp': ['3gp', '3gpp'],
   'application/pdf': ['pdf'],

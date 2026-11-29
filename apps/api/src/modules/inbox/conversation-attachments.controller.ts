@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Inject, Param, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, HttpCode, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { readUploadBody as readBody, uploadFilenameOf as filenameOf, ZodValidationPipe } from '../../http';
@@ -14,6 +14,9 @@ import { QuickReplySendService } from './quick-reply-send.service';
 import { OutboundService } from './outbound.service';
 
 const idParam = new ZodValidationPipe(z.uuid());
+/** `?as=file`: enviar una foto o un video como archivo original (documento). */
+const uploadQuerySchema = z.object({ as: z.literal('file').optional() }).strict();
+type UploadQuery = z.infer<typeof uploadQuerySchema>;
 
 const accessOf = (req: AuthedRequest): InboxAccess => ({
   viewAll: req.principal?.permissions?.has('inbox.view_all') === true,
@@ -26,6 +29,7 @@ const accessOf = (req: AuthedRequest): InboxAccess => ({
  * Subir un archivo para enviarlo en una conversación (M5.6d, ADR-50). El cuerpo es el archivo tal cual, con su `Content-Type` y, si lo tiene, `X-Filename`. Responde 201 con el
  * adjunto (`ready`), que luego se envía con `POST /conversations/:id/messages { attachment_id }`. 413 si pesa de más, 415 si el tipo no se admite, 422 si el contenido no
  * corresponde al tipo o el antivirus lo bloquea, 503 si no hay almacenamiento o antivirus disponible. `no-store`.
+ * Con `?as=file`, una foto o un video queda como documento (archivo original); solo por WhatsApp por QR (409 `AS_FILE_UNSUPPORTED`).
  */
 @Controller('conversations')
 export class ConversationAttachmentsController {
@@ -73,9 +77,9 @@ export class ConversationAttachmentsController {
   @Post(':id/attachments')
   @HttpCode(201)
   @Header('Cache-Control', 'no-store')
-  async upload(@Req() req: AuthedRequest, @Param('id', idParam) id: string) {
+  async upload(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Query(new ZodValidationPipe(uploadQuerySchema)) q: UploadQuery) {
     const bytes = await readBody(req, MAX_UPLOAD_BYTES);
-    return this.attachments.upload(accessOf(req), id, { bytes, contentType: req.headers['content-type'], filename: filenameOf(req) });
+    return this.attachments.upload(accessOf(req), id, { bytes, contentType: req.headers['content-type'], filename: filenameOf(req) }, q.as === 'file');
   }
 }
 

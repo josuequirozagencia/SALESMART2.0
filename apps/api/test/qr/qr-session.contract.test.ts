@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { EvolutionProvider } from '../../src/modules/qr/evolution.provider';
 import { FAKE_QR_KEY, FakeQrSession } from '../../src/modules/qr/qr-session.fake';
@@ -192,6 +193,21 @@ describe.each(harnesses)('puerto de sesión por QR: %s', (_name, make) => {
       ['Demostración.mp4', 'video/mp4'],
       ['Lista de precios.pdf', 'application/pdf'],
     ]);
+  });
+
+  it('un PNG con transparencia sale sobre blanco como imagen e intacto como documento', async () => {
+    const h = make();
+    const i = await fresh(h);
+    h.openSession(i);
+    const transparent = await sharp({ create: { width: 4, height: 4, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+    const before = sentBodies.length;
+    await h.provider.sendMedia(h.creds, i, { to: '593990000002', kind: 'image', bytes: transparent, mimeType: 'image/png', filename: 'logo.png', caption: null });
+    await h.provider.sendMedia(h.creds, i, { to: '593990000002', kind: 'document', bytes: transparent, mimeType: 'image/png', filename: 'logo', caption: null });
+    if (_name.startsWith('fake')) return;
+    const [photo, file] = sentBodies.slice(before).map((s) => s.body);
+    expect(photo).toMatchObject({ mediatype: 'image', fileName: 'logo.jpg', mimetype: 'image/jpeg' });
+    expect([...(await sharp(Buffer.from(String(photo!['media']), 'base64')).raw().toBuffer()).subarray(0, 3)]).toEqual([255, 255, 255]);
+    expect(file).toMatchObject({ mediatype: 'document', fileName: 'logo.png', mimetype: 'image/png', media: transparent.toString('base64') });
   });
 
   it('un sticker no se puede enviar por QR', async () => {

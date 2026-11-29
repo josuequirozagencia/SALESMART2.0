@@ -335,7 +335,7 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
       {scheduling ? <ScheduleDialog c={c} text={trimmed} onClose={() => setScheduling(false)} onDone={() => { setText(''); setCaret(0); }} /> : null}
       <input ref={cameraRef} type="file" accept="image/*,video/*" capture="environment" hidden aria-label="Tomar foto o video con la cámara" onChange={onMedia} />
       <input ref={galleryRef} type="file" accept="image/jpeg,image/png,video/mp4,video/3gpp" hidden aria-label="Elegir una foto o un video" onChange={onMedia} />
-      {attaching ? <AttachmentPicker conversationId={c.id} onClose={() => setAttaching(false)} onPicked={(a) => { setPendingAttachment({ id: a.id, filename: a.filename ?? 'archivo', kind: a.kind }); setAttaching(false); }} /> : null}
+      {attaching ? <AttachmentPicker conversationId={c.id} originals={c.channel.kind === 'qr'} onClose={() => setAttaching(false)} onPicked={(a) => { setPendingAttachment({ id: a.id, filename: a.filename ?? 'archivo', kind: a.kind }); setAttaching(false); }} /> : null}
       {pendingAttachment ? (
         <div className="flex items-center gap-2 rounded-lg border border-line bg-surface2 px-2.5 py-1.5 text-[12.5px]">
           <span className="truncate">📎 {kindLabel(pendingAttachment.kind)}</span>

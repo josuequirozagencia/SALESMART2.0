@@ -82,9 +82,16 @@ export function sniff(b: Buffer): Signature | null {
 
 export type UploadCheck = { ok: true; mime: string; kind: AttachmentKind } | { ok: false; code: 'unsupported_type' | 'too_large' | 'empty' | 'type_mismatch'; message: string };
 
-/** ¿Se acepta este archivo? Mira el tipo declarado, el tamaño y que el contenido real corresponda al tipo (un .png que en realidad es otra cosa no pasa). */
-export function checkUpload(declaredMime: string, bytes: Buffer): UploadCheck {
-  const rule = OUTBOUND[declaredMime];
+/** Las fotos y videos que se pueden enviar como archivo original (documento), sin que se conviertan ni se recompriman. */
+export const AS_FILE_MIMES: ReadonlySet<string> = new Set(['image/jpeg', 'image/png', 'video/mp4', 'video/3gpp']);
+
+/**
+ * ¿Se acepta este archivo? Mira el tipo declarado, el tamaño y que el contenido real corresponda al tipo (un .png que en realidad es otra cosa no pasa).
+ * Con `asFile`, una foto o un video cuenta como documento (con el tope de los documentos); a los demás tipos no les cambia nada.
+ */
+export function checkUpload(declaredMime: string, bytes: Buffer, asFile = false): UploadCheck {
+  const declared = OUTBOUND[declaredMime];
+  const rule = declared && asFile && AS_FILE_MIMES.has(declaredMime) ? { ...declared, kind: 'document' as const } : declared;
   if (!rule) return { ok: false, code: 'unsupported_type', message: 'Ese tipo de archivo no se puede enviar por WhatsApp. Usa imágenes JPEG o PNG, video MP4, audio, PDF, Word, Excel, PowerPoint o texto' };
   if (bytes.length === 0) return { ok: false, code: 'empty', message: 'El archivo está vacío' };
   if (bytes.length > MAX_BYTES[rule.kind]) return { ok: false, code: 'too_large', message: `El archivo pesa demasiado: el máximo para este tipo es ${Math.floor(MAX_BYTES[rule.kind] / MB)} MB` };

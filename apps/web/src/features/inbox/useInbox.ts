@@ -336,9 +336,11 @@ export function useReact(conversationId: string) {
 
 export function useUploadAttachment(conversationId: string) {
   return useMutation({
-    mutationFn: async (original: File): Promise<UploadedAttachment> => {
-      const file = await prepareImage(original); // V23-C: las fotos pesadas se reducen antes de subir
-      const res = await fetch(`/v1/conversations/${conversationId}/attachments`, {
+    mutationFn: async (input: File | { asFile: File }): Promise<UploadedAttachment> => {
+      // El archivo original (opción de documentos por QR) se sube tal cual; las fotos pesadas se reducen antes de subir (V23-C)
+      const asFile = 'asFile' in input;
+      const file = 'asFile' in input ? input.asFile : await prepareImage(input);
+      const res = await fetch(`/v1/conversations/${conversationId}/attachments${asFile ? '?as=file' : ''}`, {
         method: 'POST',
         headers: { 'content-type': file.type || 'application/octet-stream', 'x-filename': encodeURIComponent(file.name), 'x-requested-by': 'sales-smart-web', ...(tokens.get() ? { authorization: `Bearer ${tokens.get()}` } : {}) },
         body: await file.arrayBuffer(),
