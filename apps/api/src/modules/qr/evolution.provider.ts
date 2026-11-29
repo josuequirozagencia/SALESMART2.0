@@ -1,6 +1,7 @@
 import type { EvolutionConnectionState } from '../channels';
 import type { SentMessage } from '../channels';
 import { evolutionFile } from './evolution-file-name';
+import { onWhiteBackground } from './evolution-image';
 import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider } from './qr-session.port';
 
 const TIMEOUT_MS = 20_000;
@@ -159,7 +160,8 @@ export class EvolutionProvider implements QrSessionProvider {
 
   async sendMedia(c: QrCredentials, instance: string, input: QrSendMedia): Promise<SentMessage> {
     if (input.kind === 'sticker') throw new QrSessionError('unsupported', 'Por WhatsApp por QR no se pueden enviar stickers');
-    const b64 = input.bytes.toString('base64');
+    // Una imagen con transparencia sale sobre blanco (Evolution la convierte a JPEG); como documento sale intacta
+    const b64 = (input.kind === 'image' ? await onWhiteBackground(input.bytes) : input.bytes).toString('base64');
     if (input.kind === 'audio') return this.idOf(await this.call(c, 'POST', `/message/sendWhatsAppAudio/${encodeURIComponent(instance)}`, { number: input.to, audio: b64 }));
     // El nombre sale con la extensión del contenido real: Evolution calcula el tipo a partir de él (ver `evolution-file-name`)
     const file = evolutionFile(input.kind, input.mimeType, input.filename);

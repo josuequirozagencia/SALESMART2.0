@@ -18,6 +18,13 @@ describe('nombre de archivo para Evolution', () => {
     expect(evolutionFile('video', 'video/3gpp', null).fileName).toBe('video.3gp');
   });
 
+  it('una foto como archivo conserva su formato y recibe su extensión si le falta', () => {
+    expect(evolutionFile('document', 'image/jpeg', 'UÑAS')).toEqual({ fileName: 'UÑAS.jpg', mimeType: 'image/jpeg' });
+    expect(evolutionFile('document', 'image/jpeg', 'a.jpeg').fileName).toBe('a.jpeg');
+    expect(evolutionFile('document', 'image/png', 'logo.png')).toEqual({ fileName: 'logo.png', mimeType: 'image/png' });
+    expect(evolutionFile('document', 'image/png', 'LOGO')).toEqual({ fileName: 'LOGO.png', mimeType: 'image/png' });
+  });
+
   it('un tipo desconocido se deja como está', () => {
     expect(evolutionFile('document', 'application/x-raro', 'a.raro')).toEqual({ fileName: 'a.raro', mimeType: 'application/x-raro' });
   });

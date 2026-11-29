@@ -399,6 +399,23 @@ describe('envío por la sesión', () => {
     expect(fake().sent[0]!.media).toBeTruthy();
   });
 
+  it('un PNG «como archivo» (?as=file) se guarda como documento y sale por la sesión como documento; otra empresa recibe 404', async () => {
+    const { v, conv } = await ready();
+    await admin.query(`UPDATE conversations SET status = 'working', owner_id = $2, assigned_at = now() WHERE id = $1`, [conv, IDS.alice]);
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082', 'hex');
+    const upload = (token: string, query: string) => fetch(`${base}/conversations/${conv}/attachments${query}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'image/png', 'x-filename': 'logo.png' }, body: new Uint8Array(png) });
+    expect((await upload(T.bob, '?as=file')).status).toBe(404);
+    expect((await upload(T.alice, '?as=otra')).status).toBe(400);
+    const up = await upload(T.alice, '?as=file');
+    expect(up.status, JSON.stringify(await up.clone().json().catch(() => null))).toBe(201);
+    const att = await json<{ id: string; kind: string; mime_type: string }>(up);
+    expect(att).toMatchObject({ kind: 'document', mime_type: 'image/png' });
+    const sent = await call('POST', `/conversations/${conv}/media`, T.alice, { attachment_id: att.id });
+    expect(sent.status).toBe(201);
+    expect(await msg((await json<{ id: string }>(sent)).id)).toMatchObject({ status: 'sent', kind: 'document' });
+    expect(fake().sent[0]).toMatchObject({ instance: await instanceOf(v.id), media: { kind: 'document', mimeType: 'image/png', filename: 'logo.png', bytes: png.length } });
+  });
+
   it('con la sesión caída el mensaje ESPERA (no falla ni gasta intentos) y sale cuando se vuelve a vincular; pasadas 24 h se da por fallido', async () => {
     const { v, conv } = await ready();
     const inst = await instanceOf(v.id);

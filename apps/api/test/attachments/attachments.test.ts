@@ -155,6 +155,15 @@ describe('permisos y aislamiento', () => {
     expect(up2.status).toBe(404);
   });
 
+  it('«como archivo» solo existe por WhatsApp por QR: por el oficial da 409 y no guarda nada', async () => {
+    const conv = await mkConv();
+    const png = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082', 'hex');
+    const r = await fetch(`${base}/conversations/${conv}/attachments?as=file`, { method: 'POST', headers: { authorization: `Bearer ${T.carol}`, 'content-type': 'image/png' }, body: new Uint8Array(png) });
+    expect(r.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(r)).error.code).toBe('AS_FILE_UNSUPPORTED');
+    expect((await admin.query(`SELECT count(*)::int AS n FROM message_attachments`)).rows[0].n).toBe(0);
+  });
+
   it('quien no ve la conversación recibe 404 al subir y al pedir url', async () => {
     const conv = await mkConv(); // de carol
     const r = await uploadRaw(T.eve, conv, jpegBytes(), 'image/jpeg', 'foto.jpg');
