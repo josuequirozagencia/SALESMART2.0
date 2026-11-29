@@ -1,5 +1,6 @@
 import type { EvolutionConnectionState } from '../channels';
 import type { SentMessage } from '../channels';
+import { evolutionFile } from './evolution-file-name';
 import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider } from './qr-session.port';
 
 const TIMEOUT_MS = 20_000;
@@ -160,13 +161,15 @@ export class EvolutionProvider implements QrSessionProvider {
     if (input.kind === 'sticker') throw new QrSessionError('unsupported', 'Por WhatsApp por QR no se pueden enviar stickers');
     const b64 = input.bytes.toString('base64');
     if (input.kind === 'audio') return this.idOf(await this.call(c, 'POST', `/message/sendWhatsAppAudio/${encodeURIComponent(instance)}`, { number: input.to, audio: b64 }));
+    // El nombre sale con la extensión del contenido real: Evolution calcula el tipo a partir de él (ver `evolution-file-name`)
+    const file = evolutionFile(input.kind, input.mimeType, input.filename);
     return this.idOf(
       await this.call(c, 'POST', `/message/sendMedia/${encodeURIComponent(instance)}`, {
         number: input.to,
         mediatype: input.kind,
-        mimetype: input.mimeType,
+        mimetype: file.mimeType,
         media: b64,
-        fileName: input.filename ?? undefined,
+        fileName: file.fileName,
         caption: input.caption ?? undefined,
       }),
     );
