@@ -500,6 +500,30 @@ describe('envío por la sesión', () => {
     expect(await dispatch(id)).toEqual({ outcome: 'sent' });
   });
 
+  it('la pausa mínima se mide desde el ENVÍO real: varios mensajes escritos a la vez no salen seguidos (V26 · 26.0)', async () => {
+    const { v, conv } = await ready();
+    const old = Date.now() - 60_000; // escritos los tres hace un minuto (como un texto y sus fotos creados en el mismo instante)
+    const a = await queueOut(conv, v.id, 'texto', { sentAt: new Date(old) });
+    const b = await queueOut(conv, v.id, 'foto 1', { sentAt: new Date(old + 1) });
+    expect(await dispatch(a)).toEqual({ outcome: 'sent' });
+    expect((await msg(a))['dispatched_at']).toBeInstanceOf(Date);
+    expect(await dispatch(b)).toEqual({ outcome: 'retry', code: 'rate_limited' });
+    expect(fake().sent).toHaveLength(1);
+    expect(await dispatch(b, new Date(Date.now() + 5_000))).toEqual({ outcome: 'sent' });
+  });
+
+  it('si el mensaje del que depende falló, el que lo sigue no sale: nunca fotos sin su texto (V26 · 26.0)', async () => {
+    const { v, conv } = await ready();
+    const text = await queueOut(conv, v.id, 'texto', { sentAt: new Date(Date.now() - 2000) });
+    const photo = await queueOut(conv, v.id, 'foto', { sentAt: new Date(Date.now() - 1000) });
+    await admin.query(`UPDATE messages SET meta = jsonb_build_object('after_message_ids', jsonb_build_array($2::text)) WHERE id = $1`, [photo, text]);
+    fake().failNext('recipient_invalid');
+    expect(await dispatch(text)).toEqual({ outcome: 'failed', code: 'recipient_invalid' });
+    expect(await dispatch(photo, new Date(Date.now() + 10_000))).toEqual({ outcome: 'failed', code: 'previous_failed' });
+    expect(fake().sent).toHaveLength(0);
+    expect(String((await msg(photo))['error'])).toMatch(/mensaje anterior/);
+  });
+
   it('no se pueden enviar plantillas ni stickers por QR (falla con su motivo); un error del servidor se reintenta y un número inválido falla', async () => {
     const { v, conv } = await ready();
     const tpl = await queueOut(conv, v.id, 'plantilla', { kind: 'template' });

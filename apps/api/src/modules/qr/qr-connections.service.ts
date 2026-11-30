@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { uuidv7 } from '@sales-smart/shared';
-import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { AppConfig } from '../../config';
 import { channelAccounts, Database, messages, qrAccounts, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ServiceUnavailableError } from '../../errors';
@@ -311,7 +311,7 @@ export class QrConnectionsService {
     const rows = await tx
       .select({ channel: messages.channelAccountId, n: sql<number>`count(*)::int` })
       .from(messages)
-      .where(and(inArray(messages.channelAccountId, channelIds), eq(messages.direction, 'out'), inArray(messages.status, ['sent', 'delivered', 'read']), gt(messages.sentAt, since), sql`coalesce(${messages.meta}->>'origin', '') <> 'device'`))
+      .where(and(inArray(messages.channelAccountId, channelIds), eq(messages.direction, 'out'), inArray(messages.status, ['sent', 'delivered', 'read']), sql`coalesce(${messages.dispatchedAt}, ${messages.sentAt}) > ${since.toISOString()}::timestamptz`, sql`coalesce(${messages.meta}->>'origin', '') <> 'device'`))
       .groupBy(messages.channelAccountId);
     for (const r of rows) out.set(r.channel, r.n);
     return out;

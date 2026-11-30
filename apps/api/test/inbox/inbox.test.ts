@@ -692,6 +692,18 @@ describe('envío: fallos y reintentos', () => {
     expect(thread.items[0]!.extra).toBeNull(); // el código interno del error no se muestra
   });
 
+  it('un mensaje que depende de otro no sale si aquel falló, y sí cuando aquel se reintenta y sale (V26 · 26.0)', async () => {
+    const c = await mkConv({ owner: IDS.carol });
+    const first = await mkMsg(c.id, { dir: 'out', text: 'texto', status: 'failed', at: new Date(Date.now() - 2000) });
+    const second = await mkMsg(c.id, { dir: 'out', text: 'el que depende', status: 'queued', at: new Date(Date.now() - 1000), nextAttemptAt: new Date(Date.now() - 1000), meta: { after_message_ids: [first] } });
+    expect(await dispatch(second)).toEqual({ outcome: 'failed', code: 'previous_failed' });
+    expect(await msgRow(second)).toMatchObject({ status: 'failed', next_attempt_at: null, meta: { error_code: 'previous_failed' } });
+    expect(fake().outbox).toEqual([]);
+    await admin.query(`UPDATE messages SET status = 'sent' WHERE id = $1`, [first]);
+    expect((await ok<Msg>(await call('POST', `/messages/${second}/retry`, T.carol))).status).toBe('sent');
+    expect((await admin.query('SELECT dispatched_at FROM messages WHERE id = $1', [second])).rows[0].dispatched_at).toBeInstanceOf(Date);
+  });
+
   it('un fallo definitivo (fuera de ventana, número inválido, rechazo) deja el mensaje fallido al instante, sin reintentos', async () => {
     const c = await mkConv({ owner: IDS.carol });
     const cases: Array<[string, string, RegExp]> = [['[fallar:ventana] a', 'window_closed', /24 horas/], ['[fallar:numero] b', 'recipient_invalid', /no pudo entregar/], ['[fallar:rechazo] c', 'rejected', /rechazó el mensaje/], ['[fallar:limite] d', 'rate_limited', /limitó/]];
