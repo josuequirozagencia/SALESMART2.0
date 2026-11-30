@@ -1,4 +1,4 @@
-export { AiModule } from './ai.module';
+export { AiModule, buildAiProvider } from './ai.module';
 export { AiCreditsService, AI_HOLD_TTL_MS, MAX_GRANT_CREDITS, type CreditsView, type LedgerItemView, type LedgerKind, type WalletSummary } from './ai-credits.service';
 export { creditsFor } from './credits';
 export { AiGateway, AiUnavailableError, EMBEDDING_MODEL, EMBEDDING_DIMENSIONS, type EmbeddingOutcome } from './ai-gateway.service';

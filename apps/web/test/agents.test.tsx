@@ -501,6 +501,57 @@ describe('Agentes IA · fotos de productos (V26)', () => {
   });
 });
 
+describe('Agentes IA · simulador con fotos (V26)', () => {
+  const options = { ...OPTIONS, queues: [{ id: 'q1', name: 'Ventas' }, { id: 'q2', name: 'Soporte' }], channels: [{ id: 'c1', name: 'WhatsApp Norte', provider: 'meta_cloud', status: 'active', queue_id: 'q2', agent: { id: 'a1', name: 'Sofía' } }] };
+  const turn = (over: Partial<TestTurn> = {}): TestTurn => ({ replies: ['Claro, te envío las fotos.'], trace: { search: { query: 'x', grounded: false, results: [] }, missing_variables: [], model: { name: 'gpt-4o-mini', tokens_in: 10, tokens_out: 5 }, split: false, trimmed: false, tool_calls: [{ tool: 'share_product_photos', outcome: 'simulated', detail: 'se enviarán 1 foto de «Corte» después de tu respuesta' }], catalog_products: 1 }, credits_used: 1, remaining_today: 9, contact: null, photos: [{ asset_id: 'f1', product: 'Corte', caption: 'Corte' }], photos_blocked: null, ...over });
+  const send = async (d: Awaited<ReturnType<typeof open>>) => {
+    await userEvent.type(d.getByLabelText('Mensaje de prueba'), '¿Tienen foto?');
+    await userEvent.click(d.getByRole('button', { name: 'Enviar' }));
+  };
+
+  it('elige por omisión el departamento de la conexión del agente, lo manda y muestra las fotos que enviaría sin enviarlas', async () => {
+    const w = world({ agents: [agent({ share_products_enabled: true })], options, turn: () => ({ body: turn() }) });
+    mockApi({ ...server(w), 'GET /library/assets/f1/url': () => ({ body: { url: 'https://files.test/f1', expires_at: AT, kind: 'image', mime_type: 'image/jpeg', name: 'f1.jpg' } }) });
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Probar');
+    const select = await d.findByLabelText('Probar como cliente del departamento');
+    expect(select).toHaveValue('q2');
+    await send(d);
+    const list = within(await d.findByRole('list', { name: 'Fotos que enviaría' }));
+    await waitFor(() => expect(list.getByRole('img', { name: 'Foto de «Corte»' })).toHaveAttribute('src', 'https://files.test/f1'));
+    expect(d.getByText('Fotos que enviaría (no se envía nada)')).toBeInTheDocument();
+    expect(w.calls['test']![0]!.body).toMatchObject({ queue_id: 'q2' });
+    await userEvent.click(d.getByRole('button', { name: 'Ver qué hizo el agente' }));
+    expect(d.getByText('Catálogo ofrecido: 1 producto con fotos.')).toBeInTheDocument();
+    expect(d.getByText(/solo podía usar los datos del catálogo/)).toBeInTheDocument();
+    expect(d.getByText('Enviar fotos de productos')).toBeInTheDocument();
+  });
+
+  it('sin departamento no manda nada de eso; si las fotos no saldrían, dice por qué', async () => {
+    const w = world({ agents: [agent({ share_products_enabled: true })], options, turn: () => ({ body: turn({ photos: [], photos_blocked: 'la conversación pasaría a una persona' }) }) });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Probar');
+    await userEvent.selectOptions(await d.findByLabelText('Probar como cliente del departamento'), '');
+    await send(d);
+    expect(await d.findByText('No enviaría las fotos: la conversación pasaría a una persona.')).toBeInTheDocument();
+    expect(d.queryByRole('list', { name: 'Fotos que enviaría' })).toBeNull();
+    expect(w.calls['test']![0]!.body).not.toHaveProperty('queue_id');
+  });
+
+  it('un agente que no envía fotos no ve el selector', async () => {
+    const w = world({ options, turn: () => ({ body: turn({ photos: [] }) }) });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Probar');
+    expect(await d.findByLabelText('Mensaje de prueba')).toBeInTheDocument();
+    expect(d.queryByLabelText('Probar como cliente del departamento')).toBeNull();
+  });
+});
+
 describe('Agentes IA · borrar', () => {
   it('pide confirmación; «No» la cancela y «Sí, borrar» lo borra y cierra', async () => {
     const w = world();

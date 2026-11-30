@@ -7,6 +7,7 @@ import { Tabs } from '../crm/Tabs';
 import { FollowUpTab } from './FollowUpTab';
 import { Avatar, COVER_CLASS, COVER_LABEL } from './agentUi';
 import { useAgent, useAgentMutations, useAgentOptions, useContactSearch, type Agent, type AgentOptions, type AgentPatch, type Cover, type TestTurn } from './useAgents';
+import { useAssetThumb } from '../library/useLibrary';
 
 const FALLBACK_DEFAULT = 'Por ahora no puedo escuchar audios, ¿me lo escribes?';
 
@@ -390,7 +391,8 @@ const TOOL_LABELS: Record<string, string> = { update_contact_fields: 'Guardar da
 function Trace({ t }: { t: TestTurn }) {
   return (
     <ul aria-label="Qué hizo el agente" className="grid gap-1 rounded-xl bg-surface2 p-2 text-[11.5px] text-muted">
-      <li>{t.trace.search.grounded ? <>Consultó: {t.trace.search.results.map((r) => `${r.document} (${Math.round(r.score * 100)} %)`).join(', ')}</> : <b className="text-warn">No encontró respaldo en los documentos: no debería dar datos del negocio.</b>}</li>
+      <li>{t.trace.search.grounded ? <>Consultó: {t.trace.search.results.map((r) => `${r.document} (${Math.round(r.score * 100)} %)`).join(', ')}</> : <b className="text-warn">{(t.trace.catalog_products ?? 0) > 0 ? 'No encontró respaldo en los documentos: solo podía usar los datos del catálogo.' : 'No encontró respaldo en los documentos: no debería dar datos del negocio.'}</b>}</li>
+      {(t.trace.catalog_products ?? 0) > 0 ? <li>Catálogo ofrecido: {t.trace.catalog_products} {t.trace.catalog_products === 1 ? 'producto con fotos' : 'productos con fotos'}.</li> : null}
       {t.trace.missing_variables.length > 0 ? <li>Sin datos del contacto para: {t.trace.missing_variables.map((v) => `{{${v}}}`).join(', ')}</li> : null}
       {t.trace.split ? <li>Respuesta dividida en {t.replies.length} mensajes.</li> : null}
       {t.trace.trimmed ? <li>Respuesta recortada al largo máximo del agente.</li> : null}
@@ -400,9 +402,23 @@ function Trace({ t }: { t: TestTurn }) {
   );
 }
 
+/** Una foto que el agente habría enviado (V26): miniatura de la biblioteca y su pie. */
+function SimulatedPhoto({ photo }: { photo: NonNullable<TestTurn['photos']>[number] }) {
+  const thumb = useAssetThumb({ id: photo.asset_id, kind: 'image' });
+  return (
+    <li className="grid w-28 gap-1">
+      {thumb.data ? <img src={thumb.data.url} alt={`Foto de «${photo.product}»`} className="h-24 w-28 rounded-xl border border-line object-cover" /> : <span role="img" aria-label={`Foto de «${photo.product}»`} className="grid h-24 w-28 place-items-center rounded-xl border border-line bg-surface2 text-[11px] text-muted">Foto</span>}
+      <span className="whitespace-pre-line break-words text-[11.5px] text-muted">{photo.caption}</span>
+    </li>
+  );
+}
+
 /** Simulador (M8.4): conversa con el agente tal como está guardado, sin enviar mensajes a nadie ni crear contactos. Cada mensaje usa créditos de prueba. */
-function TestTab({ a }: { a: Agent }) {
+function TestTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const m = useAgentMutations();
+  // V26 · 26.4: «como cliente del departamento…»; por omisión, el de la primera conexión del agente que admite fotos
+  const [queueId, setQueueId] = useState(() => o.channels.find((c) => c.agent?.id === a.id && c.queue_id && c.provider !== 'ghl')?.queue_id ?? '');
+  const sharing = a.share_products_enabled === true;
   const [log, setLog] = useState<Bubble[]>([]);
   const [text, setText] = useState('');
   const [error, setError] = useState<string>();
@@ -420,7 +436,7 @@ function TestTab({ a }: { a: Agent }) {
     const history = log.slice(-20).map((b) => ({ role: b.from === 'user' ? ('user' as const) : ('assistant' as const), text: b.texts.join('\n\n') }));
     setLog((l) => [...l, { from: 'user', texts: [msg] }]);
     setText('');
-    m.test.mutate({ id: a.id, message: msg, history, contactId: contact?.id ?? null }, {
+    m.test.mutate({ id: a.id, message: msg, history, contactId: contact?.id ?? null, queueId: sharing ? queueId || null : null }, {
       onSuccess: (t) => { setLog((l) => [...l, { from: 'agent', texts: t.replies.length > 0 ? t.replies : ['(sin respuesta)'], turn: t }]); setSpent((s) => s + t.credits_used); setRemaining(t.remaining_today); },
       onError: (e) => setError(friendlyError(e, 'No pudimos probar al agente.')),
     });
@@ -430,6 +446,11 @@ function TestTab({ a }: { a: Agent }) {
     <div className="grid gap-3">
       <p className="text-[13px] text-muted">Conversa con «{a.name}» como lo haría un cliente. Usa las instrucciones y los documentos <b>guardados</b>; no envía mensajes a nadie ni crea contactos. Cada mensaje usa créditos de prueba.</p>
       {!a.readiness.documents ? <Alert kind="info">Este agente no tiene documentos asignados: no tendrá respaldo para dar datos del negocio y te lo dirá.</Alert> : null}
+      {sharing ? (
+        <Field label="Probar como cliente del departamento" hint="De ahí salen los productos con fotos. Por GoHighLevel no se envían fotos.">
+          {(f) => <select {...f} className={selectCls} value={queueId} onChange={(e) => setQueueId(e.target.value)}><option value="">Sin departamento (sin fotos)</option>{o.queues.map((q) => <option key={q.id} value={q.id}>{q.name}</option>)}</select>}
+        </Field>
+      ) : null}
       <section aria-label="Probar como" className="grid gap-1.5 text-[13px]">
         {contact ? <p className="flex flex-wrap items-center gap-2">Probando como <b>{contact.name}</b><Button className="!px-3 !py-1.5 !text-[12.5px]" onClick={() => setContact(null)}>Volver al ejemplo</Button></p> : (
           <>
@@ -444,6 +465,13 @@ function TestTab({ a }: { a: Agent }) {
           {log.map((b, i) => (
             <div key={i} className={`grid gap-1 ${b.from === 'user' ? 'justify-items-end' : 'justify-items-start'}`}>
               {b.texts.map((x, j) => <p key={j} className={`max-w-[85%] whitespace-pre-line rounded-2xl px-3 py-2 text-[13.5px] ${b.from === 'user' ? 'bg-accent text-accent-ink' : 'bg-surface2'}`}>{x}</p>)}
+              {(b.turn?.photos?.length ?? 0) > 0 ? (
+                <div className="grid gap-1">
+                  <p className="text-[11.5px] font-semibold text-muted">Fotos que enviaría (no se envía nada)</p>
+                  <ul aria-label="Fotos que enviaría" className="flex flex-wrap gap-2">{b.turn!.photos!.map((p) => <SimulatedPhoto key={p.asset_id} photo={p} />)}</ul>
+                </div>
+              ) : null}
+              {b.turn?.photos_blocked ? <p className="text-[11.5px] text-muted">No enviaría las fotos: {b.turn.photos_blocked}.</p> : null}
               {b.turn ? (
                 <>
                   <button type="button" className="text-[11.5px] font-semibold text-accent hover:underline" aria-expanded={open === i} onClick={() => setOpen(open === i ? null : i)}>{open === i ? 'Ocultar qué hizo' : 'Ver qué hizo el agente'}</button>
@@ -492,7 +520,7 @@ export function AgentDialog({ id, justCreated, onClose }: { id: string; justCrea
             {tab === 'knowledge' ? <KnowledgeTab a={a} o={o} /> : null}
             {tab === 'behavior' ? <BehaviorTab a={a} o={o} /> : null}
             {tab === 'followup' ? <FollowUpTab agentId={a.id} /> : null}
-            {tab === 'test' ? <TestTab a={a} /> : null}
+            {tab === 'test' ? <TestTab a={a} o={o} /> : null}
           </div>
           {error ? <Alert>{error}</Alert> : null}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
