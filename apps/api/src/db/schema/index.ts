@@ -16,7 +16,7 @@ export { scheduledMessages } from './scheduled-messages';
 export { messageMentions, notifications } from './notifications';
 export { pushSubscriptions } from './push';
 export { messageAttachments } from './attachments';
-export { queues, queueMembers, queueDistributionState, queueProducts } from './queues';
+export { queues, queueMembers, queueDistributionState, queueProducts, productAssets } from './queues';
 export { sales, salePayments, saleStatusHistory, saleChangeRequests } from './sales';
 export { appointments, appointmentReminders } from './appointments';
 export { metaSettings } from './meta';

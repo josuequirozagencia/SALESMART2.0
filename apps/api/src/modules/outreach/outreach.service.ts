@@ -154,7 +154,7 @@ export class OutreachService {
   async sendAttachment(
     tx: TenantTx,
     target: { conversationId: string; channelId: string },
-    i: { attachmentId: string; file: { bytes: Buffer; contentType: string; filename: string }; caption: string; now?: Date },
+    i: { attachmentId: string; file: { bytes: Buffer; contentType: string; filename: string }; sourceAssetId?: string; caption: string; now?: Date },
   ): Promise<{ messages: 1 | 2 }> {
     const now = i.now ?? new Date();
     const prepared = await this.files.prepareUpload(i.file.bytes, i.file.contentType, i.file.filename);
@@ -178,6 +178,7 @@ export class OutreachService {
         checksum: prepared.checksum,
         state: 'ready',
         scanStatus: stored.scanStatus,
+        sourceAssetId: i.sourceAssetId ?? null,
         createdBy: null,
       });
       let n: 1 | 2 = 1;

@@ -4,6 +4,7 @@ import { uuidv7 } from '@sales-smart/shared';
 import { conversations, messages } from './conversations';
 import { tenantTable } from './helpers';
 import { users } from './identity';
+import { mediaAssets } from './library';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
@@ -40,6 +41,8 @@ export const messageAttachments = tenantTable(
     error: text('error'),
     attempts: integer('attempts').notNull().default(0),
     nextAttemptAt: ts('next_attempt_at'),
+    /** V26 (ADR-78): de qué archivo de la biblioteca se copió (nulo si no salió de ella). Sirve para no repetir una foto y saber dónde se usó. */
+    sourceAssetId: uuid('source_asset_id'),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
@@ -47,6 +50,7 @@ export const messageAttachments = tenantTable(
   (t) => [
     foreignKey({ name: 'message_attachments_conversation_fk', columns: [t['organizationId']!, t['conversationId']!], foreignColumns: [conversations.organizationId, conversations.id] }),
     foreignKey({ name: 'message_attachments_message_fk', columns: [t['organizationId']!, t['messageId']!], foreignColumns: [messages.organizationId, messages.id] }),
+    foreignKey({ name: 'message_attachments_source_asset_fk', columns: [t['organizationId']!, t['sourceAssetId']!], foreignColumns: [mediaAssets.organizationId, mediaAssets.id] }),
     check('message_attachments_direction_valid', sql`${t['direction']!} IN ('in', 'out')`),
     check('message_attachments_kind_valid', sql`${t['kind']!} IN ('image', 'video', 'audio', 'document', 'sticker')`),
     check('message_attachments_state_valid', sql`${t['state']!} IN ('pending', 'ready', 'infected', 'failed', 'expired')`),

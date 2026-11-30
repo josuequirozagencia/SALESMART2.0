@@ -2,7 +2,7 @@ import { uuidv7 } from '@sales-smart/shared';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, ilike, isNull, lt, or, sql, type SQL, inArray } from 'drizzle-orm';
 import type { AppConfig } from '../../config';
-import { automations, Database, mediaAssets, mediaFolders, type TenantTx, quickReplies, quickReplyAssets } from '../../db';
+import { automations, Database, mediaAssets, mediaFolders, productAssets, queueProducts, queues, type TenantTx, quickReplies, quickReplyAssets } from '../../db';
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { APP_CONFIG } from '../../tokens';
@@ -123,14 +123,14 @@ export class LibraryService {
    * El contenido de un archivo para ENVIARLO por una conversación (el chat copia el objeto a un adjunto propio: ADR-75 #3). Mismas reglas de visibilidad que ver: el asesor solo de lo marcado para
    * asesores; 404 si no existe, está archivado o es de otra empresa. Deja el envío en la auditoría (sin el contenido ni la clave).
    */
-  async readForSend(access: LibraryAccess, id: string, conversationId: string): Promise<{ bytes: Buffer; contentType: string; filename: string }> {
+  async readForSend(access: LibraryAccess, id: string, conversationId: string): Promise<{ bytes: Buffer; contentType: string; filename: string; sourceAssetId: string }> {
     const row = await this.db.withTenant(async (tx) => {
       const [r] = await tx.select().from(mediaAssets).where(and(eq(mediaAssets.id, id), eq(mediaAssets.state, 'ready'), ...(access.manage ? [] : [eq(mediaAssets.usableByAdvisors, true)]))).limit(1);
       if (!r) throw new NotFoundError();
       await writeAudit(tx, { entityType: 'media_asset', entityId: id, field: 'sent', oldValue: null, newValue: { conversation_id: conversationId, kind: r.kind }, source: 'manual' });
       return r;
     });
-    return { bytes: await this.files.read(row.storageKey), contentType: row.mimeType, filename: row.name };
+    return { bytes: await this.files.read(row.storageKey), contentType: row.mimeType, filename: row.name, sourceAssetId: row.id };
   }
 
   /**
@@ -170,6 +170,19 @@ export class LibraryService {
         .orderBy(asc(quickReplies.shortcut));
       return { shared: rows.filter((r) => r.shared).map((r) => ({ id: r.id, shortcut: r.shortcut })), personal: rows.filter((r) => !r.shared).length };
     });
+  }
+
+  /** Qué productos del catálogo usan este archivo como foto (V26). */
+  async usedByProducts(id: string): Promise<Array<{ id: string; name: string; queue_id: string; queue_name: string }>> {
+    return this.db.withTenant(async (tx) =>
+      tx
+        .select({ id: queueProducts.id, name: queueProducts.name, queue_id: queues.id, queue_name: queues.name })
+        .from(productAssets)
+        .innerJoin(queueProducts, and(eq(queueProducts.organizationId, productAssets.organizationId), eq(queueProducts.id, productAssets.productId)))
+        .innerJoin(queues, and(eq(queues.organizationId, queueProducts.organizationId), eq(queues.id, queueProducts.queueId)))
+        .where(and(eq(productAssets.assetId, id), isNull(queues.deletedAt)))
+        .orderBy(asc(queueProducts.name), asc(queues.name)),
+    );
   }
 
   /** El contenido del objeto de un archivo de la biblioteca (para copiarlo a un adjunto propio). */

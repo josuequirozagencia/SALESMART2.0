@@ -51,13 +51,13 @@ export class LibraryController {
     return this.library.update(id, b);
   }
 
-  /** Qué automatizaciones y respuestas rápidas usan este archivo (para avisar antes de archivarlo). De las respuestas personales, solo el conteo. */
+  /** Qué automatizaciones, respuestas rápidas y productos usan este archivo (para avisar antes de archivarlo). De las respuestas personales, solo el conteo. */
   @RequirePermission('library.manage')
   @Get('assets/:id/usage')
   @Header('Cache-Control', 'no-store')
   async assetUsage(@Param('id', idParam) id: string) {
-    const [automations, replies] = await Promise.all([this.library.usedByAutomations(id), this.library.usedByQuickReplies(id)]);
-    return { automations, quick_replies: replies.shared, personal_quick_replies: replies.personal };
+    const [automations, replies, products] = await Promise.all([this.library.usedByAutomations(id), this.library.usedByQuickReplies(id), this.library.usedByProducts(id)]);
+    return { automations, quick_replies: replies.shared, personal_quick_replies: replies.personal, products };
   }
 
   @RequirePermission('library.manage')

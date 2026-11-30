@@ -131,6 +131,7 @@ describe('enviar desde la biblioteca', () => {
     const libraryKey = `org/${ORG_A}/library/${a.id}`;
     expect(String(copy!['storage_key'])).toMatch(new RegExp(`^org/${ORG_A}/attachments/`));
     expect(copy!['storage_key']).not.toBe(libraryKey);
+    expect((await admin.query(`SELECT source_asset_id FROM message_attachments`)).rows).toEqual([{ source_asset_id: a.id }]); // V26: de dónde salió
     expect((await admin.query(`SELECT state FROM media_assets WHERE id = $1`, [a.id])).rows[0].state).toBe('ready');
     // archivar el original no rompe lo ya enviado
     expect((await call('POST', `/library/assets/${a.id}/archive`, T.alice)).status).toBe(200);

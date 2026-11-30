@@ -44,10 +44,11 @@ export class ConversationAttachmentsService {
    * quitar el original no rompe lo ya enviado y el vencimiento de los adjuntos nunca alcanza a la biblioteca. Primero se comprueba que la persona puede escribir aquí; solo entonces se lee el original.
    * Queda `ready` sin mensaje: se envía con `POST …/messages { attachment_id }` (o lo hace `POST …/library/:assetId/send`).
    */
-  async fromLibrary(access: InboxAccess, conversationId: string, load: () => Promise<{ bytes: Buffer; contentType: string; filename: string }>): Promise<AttachmentInfo> {
+  async fromLibrary(access: InboxAccess, conversationId: string, load: () => Promise<{ bytes: Buffer; contentType: string; filename: string; sourceAssetId: string }>): Promise<AttachmentInfo> {
     const scope = scopeOf(access);
     await this.assertWritable(scope, conversationId);
-    return this.store(scope.userId, conversationId, await load());
+    const file = await load();
+    return this.store(scope.userId, conversationId, file, false, file.sourceAssetId);
   }
 
   /** 404, 403 o 409 si esta persona no puede escribir aquí; devuelve el proveedor de la conexión. */
@@ -62,7 +63,7 @@ export class ConversationAttachmentsService {
     });
   }
 
-  private async store(userId: string | null, conversationId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }, asFile = false): Promise<AttachmentInfo> {
+  private async store(userId: string | null, conversationId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }, asFile = false, sourceAssetId: string | null = null): Promise<AttachmentInfo> {
     const prepared = await this.files.prepareUpload(file.bytes, file.contentType, file.filename, asFile);
     const id = uuidv7();
     const organizationId = TenantContext.current().organizationId;
@@ -83,6 +84,7 @@ export class ConversationAttachmentsService {
             checksum: prepared.checksum,
             state: 'ready',
             scanStatus: stored.scanStatus,
+            sourceAssetId,
             createdBy: userId,
           })
           .returning(),

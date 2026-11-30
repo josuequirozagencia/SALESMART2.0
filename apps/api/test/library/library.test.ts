@@ -378,3 +378,16 @@ describe('URL firmada', () => {
     expect((await call('GET', '/library/assets/no-es-uuid/url', T.alice)).status).toBe(400);
   });
 });
+
+describe('usos de un archivo: productos del catálogo (V26)', () => {
+  it('nombra los productos que lo usan, con su departamento; ni los de otra empresa ni los de un departamento eliminado', async () => {
+    const a = await upOk(T.alice, JPEG(), 'image/jpeg', 'foto.jpg');
+    const queue = async (name: string, deleted: boolean) => (await admin.query(`INSERT INTO queues(organization_id, id, name, deleted_at) VALUES ($1, gen_random_uuid(), $2, CASE WHEN $3 THEN now() END) RETURNING id`, [ORG_A, name, deleted])).rows[0].id as string;
+    const [ventas, vieja] = [await queue('Ventas', false), await queue('Vieja', true)];
+    const product = async (q: string, name: string) => (await admin.query(`INSERT INTO queue_products(organization_id, id, queue_id, name, price) VALUES ($1, gen_random_uuid(), $2, $3, 1) RETURNING id`, [ORG_A, q, name])).rows[0].id as string;
+    const [p, oculto] = [await product(ventas, 'Corte'), await product(vieja, 'Oculto')];
+    for (const id of [p, oculto]) await admin.query(`INSERT INTO product_assets(organization_id, product_id, asset_id, position) VALUES ($1, $2, $3, 1)`, [ORG_A, id, a.id]);
+    expect((await json<{ products: unknown }>(await call('GET', `/library/assets/${a.id}/usage`, T.alice))).products).toEqual([{ id: p, name: 'Corte', queue_id: ventas, queue_name: 'Ventas' }]);
+    expect((await call('GET', `/library/assets/${a.id}/usage`, T.bob)).status).toBe(404);
+  });
+});
