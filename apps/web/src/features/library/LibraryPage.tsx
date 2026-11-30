@@ -116,7 +116,7 @@ function EditDialog({ asset, folders, onClose }: { asset: LibraryAsset; folders:
       {/* Autorizar pide confirmación aparte; quitar el permiso basta con desmarcar y guardar. */}
       <label className={`flex items-center gap-2 text-[13.5px] ${isImage || ai ? '' : 'opacity-60'}`}>
         <input type="checkbox" aria-label="Disponible para la IA" checked={ai} disabled={!isImage && !ai} onChange={(e) => { if (e.target.checked) setAskingAi(true); else { setAi(false); setAskingAi(false); } }} />
-        <span><b>Disponible para la IA</b><span className="block text-[12px] text-muted">{isImage ? 'Autoriza que el agente de IA pueda enviar esta imagen a tus clientes. El envío por el agente llega en una próxima versión.' : 'Por ahora la IA solo podrá enviar imágenes.'}</span></span>
+        <span><b>Disponible para la IA</b><span className="block text-[12px] text-muted">{isImage ? 'Autoriza que el agente de IA pueda enviar esta imagen a tus clientes. El envío se activa en cada agente (Agentes IA › Comportamiento).' : 'Por ahora la IA solo podrá enviar imágenes.'}</span></span>
       </label>
       {askingAi ? (
         <Alert kind="info">

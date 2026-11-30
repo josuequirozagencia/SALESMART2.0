@@ -45,6 +45,8 @@ export interface Agent extends AgentCard {
   transcribe_audio: boolean;
   /** V23-D: texto que el agente envía cuando no puede escuchar un audio (null = ninguno). */
   audio_fallback_text?: string | null;
+  share_products_enabled?: boolean;
+  share_prices?: boolean;
   document_ids: string[];
   channel_ids: string[];
   readiness: { instructions: boolean; documents: boolean; channel: boolean };
@@ -64,6 +66,8 @@ export interface AgentOptions {
   queues: Array<{ id: string; name: string }>;
   /** Campos personalizados del contacto que se pueden permitir al agente. */
   capture_options: Array<{ key: string; name: string; type: string }>;
+  /** Productos activos con al menos una foto que el agente podría enviar (V26). */
+  shareable_products?: number;
   documents: Array<{ id: string; name: string; status: string; chunk_count: number; active: boolean }>;
 }
 
@@ -112,6 +116,8 @@ export type AgentPatch = Partial<{
   transcribe_audio: boolean;
   /** V23-D: texto que el agente envía cuando no puede escuchar un audio (null = ninguno). */
   audio_fallback_text?: string | null;
+  share_products_enabled?: boolean;
+  share_prices?: boolean;
 }>;
 
 export function useAgents() {

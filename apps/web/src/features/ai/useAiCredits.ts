@@ -79,7 +79,7 @@ export function useAiPlatformMutations() {
 }
 
 /** Topes diarios de la IA por empresa (cada uno cuenta las últimas 24 horas). SOLO plataforma. */
-export interface AiLimits { tests_per_day: number; suggestions_per_day: number; follow_ups_per_day: number; transcriptions_per_day: number; images_per_day: number; audio_max_seconds: number; updated_at: string }
+export interface AiLimits { tests_per_day: number; suggestions_per_day: number; follow_ups_per_day: number; transcriptions_per_day: number; images_per_day: number; audio_max_seconds: number; shares_per_day: number; updated_at: string }
 
 export function useAiLimits() {
   return useQuery({ queryKey: ['platform', 'ai', 'limits'], retry: false, queryFn: () => api<AiLimits>('/platform/ai/limits') });
@@ -88,7 +88,7 @@ export function useAiLimits() {
 export function useSetAiLimits() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (b: Pick<AiLimits, 'tests_per_day' | 'suggestions_per_day' | 'follow_ups_per_day'> & Partial<Pick<AiLimits, 'transcriptions_per_day' | 'images_per_day' | 'audio_max_seconds'>>) => api<AiLimits>('/platform/ai/limits', { method: 'PUT', body: b }),
+    mutationFn: (b: Pick<AiLimits, 'tests_per_day' | 'suggestions_per_day' | 'follow_ups_per_day'> & Partial<Pick<AiLimits, 'transcriptions_per_day' | 'images_per_day' | 'audio_max_seconds' | 'shares_per_day'>>) => api<AiLimits>('/platform/ai/limits', { method: 'PUT', body: b }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['platform', 'ai', 'limits'] }),
   });
 }

@@ -58,6 +58,10 @@ export const agents = tenantTable(
     transcribeAudio: boolean('transcribe_audio').notNull().default(false),
     /** V23-D: texto fijo que el agente envía (una vez por conversación) cuando no puede escuchar un audio; null = no envía nada. */
     audioFallbackText: text('audio_fallback_text'),
+    /** V26 · 26.3 (ADR-78): el agente puede enviar las fotos de los productos del departamento de la conversación. */
+    shareProductsEnabled: boolean('share_products_enabled').notNull().default(false),
+    /** El pie de la foto (y el catálogo que ve el modelo) incluye el precio referencial. */
+    sharePrices: boolean('share_prices').notNull().default(false),
     /** Dato de ejemplo (M10.6, ADR-56 B5): lo crea el sistema al abrir la empresa; se puede editar y borrar como cualquier otro. */
     isSample: boolean('is_sample').notNull().default(false),
     /** Clave estable del ejemplo (única por empresa): hace idempotente su creación. */

@@ -51,7 +51,7 @@ const saved = { ...process.env };
 async function seed(): Promise<void> {
   await admin.query('TRUNCATE ai_holds, ai_ledger, ai_wallets, ai_org_pricing, platform_audit, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
   await admin.query(`UPDATE ai_pricing SET usd_per_credit = 0.01, global_margin_pct = 100`);
-  await admin.query('UPDATE ai_limits SET tests_per_day = 100, suggestions_per_day = 50, follow_ups_per_day = 200');
+  await admin.query('UPDATE ai_limits SET tests_per_day = 100, suggestions_per_day = 50, follow_ups_per_day = 200, shares_per_day = 300');
   await admin.query(`UPDATE trial_config SET welcome_credits = ${WELCOME}`);
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna'], [AG1, 'agency', 'Agencia Uno']] as const) {
     await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'UTC')`, [id, kind, name]);
@@ -360,13 +360,16 @@ describe('Súper Admin: precio, margen, regalos y saldos', () => {
     expect(audit).toHaveLength(1);
     expect(audit[0].details).toMatchObject({ before: { tests_per_day: 100, suggestions_per_day: 50, follow_ups_per_day: 200 }, after: { tests_per_day: 30, suggestions_per_day: 80, follow_ups_per_day: 500 } });
     // los topes que ven los servicios cambian al instante en esta instancia
-    expect(await app.get(AiLimitsService).resolve()).toEqual({ testsPerDay: 30, suggestionsPerDay: 80, followUpsPerDay: 500, transcriptionsPerDay: 200, imagesPerDay: 300, audioMaxSeconds: 120 });
+    expect(await app.get(AiLimitsService).resolve()).toEqual({ testsPerDay: 30, suggestionsPerDay: 80, followUpsPerDay: 500, transcriptionsPerDay: 200, imagesPerDay: 300, audioMaxSeconds: 120, sharesPerDay: 300 });
     // v13 S5 (ADR-70): imágenes, transcripciones y duración del audio; si no vienen se conserva lo actual, y el audio va de 15 a 300 s
     expect(await call('GET', '/platform/ai/limits', T.root).then((r) => json(r))).toMatchObject({ transcriptions_per_day: 200, images_per_day: 300, audio_max_seconds: 120 });
     const media = await call('PUT', '/platform/ai/limits', T.root, { tests_per_day: 30, suggestions_per_day: 80, follow_ups_per_day: 500, images_per_day: 40, audio_max_seconds: 60 });
     expect(media.status).toBe(200);
     expect(await json(media)).toMatchObject({ transcriptions_per_day: 200, images_per_day: 40, audio_max_seconds: 60 });
-    for (const bad of [{ audio_max_seconds: 14 }, { audio_max_seconds: 301 }, { images_per_day: 0 }, { transcriptions_per_day: 10001 }]) {
+    // V26: fotos de productos que envían los agentes
+    const shares = await call('PUT', '/platform/ai/limits', T.root, { tests_per_day: 30, suggestions_per_day: 80, follow_ups_per_day: 500, shares_per_day: 25 });
+    expect(await json(shares)).toMatchObject({ shares_per_day: 25, images_per_day: 40 });
+    for (const bad of [{ shares_per_day: 0 }, { shares_per_day: 10001 }, { audio_max_seconds: 14 }, { audio_max_seconds: 301 }, { images_per_day: 0 }, { transcriptions_per_day: 10001 }]) {
       expect((await call('PUT', '/platform/ai/limits', T.root, { tests_per_day: 30, suggestions_per_day: 80, follow_ups_per_day: 500, ...bad })).status, JSON.stringify(bad)).toBe(400);
     }
     expect(await app.get(AiLimitsService).resolve()).toMatchObject({ imagesPerDay: 40, audioMaxSeconds: 60, transcriptionsPerDay: 200 });
@@ -538,7 +541,7 @@ describe('aislamiento A↔B y permisos de la base de datos', () => {
     await expect(admin.query(`INSERT INTO ai_wallets(id, organization_id) VALUES (gen_random_uuid(), '${ORG_A}')`)).rejects.toThrow(/ai_wallets_org_uq/); // un monedero por empresa
     await expect(admin.query(`INSERT INTO ai_holds(id, organization_id, credits, kind) VALUES (gen_random_uuid(), '${ORG_A}', 0, 'use')`)).rejects.toThrow(/ai_holds_credits_valid/);
     await expect(admin.query(`INSERT INTO ai_holds(id, organization_id, credits, kind) VALUES (gen_random_uuid(), '${ORG_A}', 5, 'grant')`)).rejects.toThrow(/ai_holds_kind_valid/);
-    for (const [col, name] of [['tests_per_day', 'ai_limits_tests_valid'], ['suggestions_per_day', 'ai_limits_suggestions_valid'], ['follow_ups_per_day', 'ai_limits_follow_ups_valid']] as const) {
+    for (const [col, name] of [['tests_per_day', 'ai_limits_tests_valid'], ['suggestions_per_day', 'ai_limits_suggestions_valid'], ['follow_ups_per_day', 'ai_limits_follow_ups_valid'], ['shares_per_day', 'ai_limits_shares_valid']] as const) {
       await expect(admin.query(`UPDATE ai_limits SET ${col} = 0`), col).rejects.toThrow(name);
       await expect(admin.query(`UPDATE ai_limits SET ${col} = 10001`), col).rejects.toThrow(name);
     }

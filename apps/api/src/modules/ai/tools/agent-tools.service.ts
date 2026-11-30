@@ -8,7 +8,8 @@ import { CustomValuesService } from '../../custom-fields';
 import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
-import { MAX_AI_TASKS_PER_DAY, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, type ToolConfig, type ToolName } from './tool-defs';
+import { ProductShareService, type PhotoTurn } from './product-share.service';
+import { MAX_AI_TASKS_PER_DAY, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
   readonly agentId: string;
@@ -19,6 +20,8 @@ export interface ToolContext {
   /** Valida y dice qué haría, pero NO escribe ni registra nada (el simulador de prueba). */
   readonly dryRun: boolean;
   readonly now: Date;
+  /** V26 · 26.3: las fotos que este turno puede enviar; sin esto, la herramienta de fotos se rechaza. */
+  readonly photos?: PhotoTurn | null;
 }
 
 export type ToolOutcome = 'done' | 'unchanged' | 'rejected' | 'error' | 'simulated';
@@ -66,6 +69,7 @@ export class AgentToolsService {
     @Inject(AgentsService) private readonly agents: AgentsService,
     @Inject(TaskNoticesService) private readonly taskNotices: TaskNoticesService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
+    @Inject(ProductShareService) private readonly share: ProductShareService,
   ) {}
 
   /** Qué puede hacer el agente: sus campos permitidos que siguen existiendo y activos, y sus interruptores. */
@@ -88,6 +92,8 @@ export class AgentToolsService {
           return await this.createTask(cfg, ctx, args);
         case TOOL_TRANSFER:
           return await this.transfer(cfg, ctx, args);
+        case TOOL_SHARE_PHOTOS:
+          return await this.sharePhotos(cfg, ctx, args);
       }
     } catch (e) {
       this.log.error({ err: e, tool, conversation_id: ctx.conversationId }, 'falló una herramienta del agente de IA'); // sin el contenido de la conversación
@@ -190,6 +196,15 @@ export class AgentToolsService {
     const reason = clean(args['reason'], 200);
     const r = ctx.dryRun || ctx.conversationId === null ? result(TOOL_TRANSFER, 'simulated', 'pasaría la conversación a una persona', { args: { reason }, transfer: true }) : result(TOOL_TRANSFER, 'done', 'la conversación pasará a una persona del equipo', { args: { reason }, transfer: true });
     return this.finish(ctx, TOOL_TRANSFER, r);
+  }
+
+  // ------------------------------------------------------------------ fotos de productos
+
+  /** Lo aceptado se registra al cerrar el turno (cuando se sabe si salió); un rechazo, ahora mismo. */
+  private async sharePhotos(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    if (!cfg.photos || !ctx.photos || ctx.dryRun) return this.finish(ctx, TOOL_SHARE_PHOTOS, result(TOOL_SHARE_PHOTOS, 'rejected', 'en esta conversación no se pueden enviar fotos'));
+    const r = await this.share.request(ctx.photos, args, ctx.now);
+    return r.outcome === 'done' ? r : this.finish(ctx, TOOL_SHARE_PHOTOS, r);
   }
 
   // ------------------------------------------------------------------ registro

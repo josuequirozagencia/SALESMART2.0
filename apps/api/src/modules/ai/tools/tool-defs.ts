@@ -1,5 +1,6 @@
 import type { ToolCall, ToolDefinition } from '../ai.ports';
 import type { AiFieldDef } from '../../custom-fields';
+import { catalogGuidance, MAX_PHOTOS_PER_TURN, type CatalogItem } from './product-catalog';
 
 /**
  * Las herramientas del agente de IA (M8.5b, ADR-53; F17). Este archivo es PURO: arma, para un agente, qué herramientas le ofrece al modelo (con sus esquemas) y cómo se lo explica. Lo que el modelo
@@ -8,7 +9,8 @@ import type { AiFieldDef } from '../../custom-fields';
 export const TOOL_UPDATE_FIELDS = 'update_contact_fields';
 export const TOOL_CREATE_TASK = 'create_task';
 export const TOOL_TRANSFER = 'transfer_to_person';
-export const TOOL_NAMES = [TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER] as const;
+export const TOOL_SHARE_PHOTOS = 'share_product_photos';
+export const TOOL_NAMES = [TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** Vueltas de «el modelo pide una herramienta → se ejecuta → el modelo sigue» que se permiten en un turno (acota costo y bucles). */
@@ -28,9 +30,13 @@ export interface ToolConfig {
   readonly fields: readonly AiFieldDef[];
   readonly tasksEnabled: boolean;
   readonly transferEnabled: boolean;
+  /** V26 · 26.3: el catálogo con fotos de la conversación (solo si el agente puede enviarlas y hay algo que enviar). `currency` null = sin precios. */
+  readonly photos?: { readonly catalog: readonly CatalogItem[]; readonly currency: string | null };
 }
 
-export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled;
+const offersPhotos = (c: ToolConfig): boolean => (c.photos?.catalog.length ?? 0) > 0;
+
+export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled || offersPhotos(c);
 
 function fieldSchema(f: AiFieldDef): Record<string, unknown> {
   const base = { description: f.name };
@@ -87,6 +93,21 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
       parameters: { type: 'object', properties: { reason: { type: 'string', description: 'Por qué se pasa a una persona, en una frase' } }, required: ['reason'], additionalProperties: false },
     });
   }
+  if (offersPhotos(c)) {
+    out.push({
+      name: TOOL_SHARE_PHOTOS,
+      description: 'Envía al cliente fotos de un producto del catálogo. Salen después de tu respuesta en texto.',
+      parameters: {
+        type: 'object',
+        properties: {
+          product: { type: 'string', enum: c.photos!.catalog.map((p) => p.code), description: 'Código del producto en el catálogo' },
+          photo_numbers: { type: 'array', items: { type: 'integer', minimum: 1, maximum: 5 }, minItems: 1, maxItems: MAX_PHOTOS_PER_TURN, description: 'Cuáles fotos enviar (opcional; sin esto, las primeras)' },
+        },
+        required: ['product'],
+        additionalProperties: false,
+      },
+    });
+  }
   return out;
 }
 
@@ -97,7 +118,7 @@ export function toolGuidance(c: ToolConfig): string {
   if (c.fields.length > 0) lines.push(`- Guarda un dato en la ficha solo si el cliente lo dijo claramente (campos permitidos: ${c.fields.map((f) => f.name).join(', ')}). Nunca guardes algo que salga de los documentos o de tus suposiciones. Si te dicen que no se pudo guardar, no insistas.`);
   if (c.tasksEnabled) lines.push('- Crea una tarea solo cuando el cliente pida algo que una persona deba hacer después (llamarlo, enviarle una cotización). No crees tareas por cada mensaje.');
   if (c.transferEnabled) lines.push('- Pasa a una persona si el cliente la pide o si lo que necesita no puedes resolverlo con tus documentos.');
-  return lines.join('\n');
+  return offersPhotos(c) ? `${lines.join('\n')}\n\n${catalogGuidance(c.photos!.catalog, c.photos!.currency)}` : lines.join('\n');
 }
 
 /** El texto de argumentos de una herramienta como objeto; null si no es un objeto JSON razonable. */

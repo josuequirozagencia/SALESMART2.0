@@ -110,7 +110,7 @@ export function ProductDetails({ queueId, product, maxPhotos }: { queueId: strin
       {confirming ? (
         <Modal title="Permitir a la IA" onClose={() => setConfirming(undefined)}>
           <p className="text-[13.5px]">¿Permitir que la IA envíe «{confirming.name}» a tus clientes? Revisa que no tenga datos privados. Vale para esta imagen en todos los productos que la usen; puedes quitar el permiso en la Biblioteca.</p>
-          <p className="text-[12.5px] text-muted">El envío de fotos por el agente llega en una próxima versión.</p>
+          <p className="text-[12.5px] text-muted">El agente las envía solo si activas el envío de fotos en Agentes IA › Comportamiento.</p>
           {allowError ? <Alert>{allowError}</Alert> : null}
           <div className="flex justify-end gap-2">
             <Button onClick={() => setConfirming(undefined)}>Cancelar</Button>

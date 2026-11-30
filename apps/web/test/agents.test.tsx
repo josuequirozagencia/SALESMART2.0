@@ -319,7 +319,7 @@ describe('Agentes IA · Comportamiento', () => {
     await userEvent.click(d.getByLabelText(/Responder a toda hora/));
     await userEvent.click(conns.getByRole('checkbox', { name: 'Atender «WhatsApp Norte»' }));
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
-    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ reply_delay_seconds: 0, split_enabled: true, split_blocks: 4, transfer_enabled: true, transfer_queue_id: 'q1', always_on: false, capture_fields: [], tasks_enabled: false, suggestions_enabled: false, read_images: false, transcribe_audio: false, audio_fallback_text: null }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ reply_delay_seconds: 0, split_enabled: true, split_blocks: 4, transfer_enabled: true, transfer_queue_id: 'q1', always_on: false, capture_fields: [], tasks_enabled: false, suggestions_enabled: false, read_images: false, transcribe_audio: false, audio_fallback_text: null, share_products_enabled: false, share_prices: false }));
     await waitFor(() => expect(w.calls['channels']![0]!.body).toEqual({ channel_ids: ['c1'] }));
     expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
   });
@@ -457,6 +457,47 @@ describe('Agentes IA · Comportamiento', () => {
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
     await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ transfer_enabled: false, transfer_queue_id: null }));
     expect(await d.findByText(/ya la atiende el agente «Marcos»/)).toBeInTheDocument();
+  });
+});
+
+describe('Agentes IA · fotos de productos (V26)', () => {
+  it('sin productos con fotos la opción está desactivada y se explica dónde prepararlas; el precio depende de la primera', async () => {
+    const w = world({ options: { ...OPTIONS, shareable_products: 0 } });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    const s = within(await d.findByRole('region', { name: 'Fotos de productos' }));
+    expect(s.getByRole('switch', { name: 'Puede enviar fotos de los productos del departamento' })).toBeDisabled();
+    expect(s.getByRole('switch', { name: 'Incluir el precio en el pie de la foto' })).toBeDisabled();
+    expect(s.getByText(/Todavía ningún producto activo tiene fotos disponibles para la IA/)).toBeInTheDocument();
+  });
+
+  it('con productos se activa, con o sin precio, y se guarda', async () => {
+    const w = world({ options: { ...OPTIONS, shareable_products: 2 } });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    const s = within(await d.findByRole('region', { name: 'Fotos de productos' }));
+    expect(s.getByText('2 productos tienen fotos disponibles para la IA.')).toBeInTheDocument();
+    await userEvent.click(s.getByRole('switch', { name: 'Puede enviar fotos de los productos del departamento' }));
+    await userEvent.click(s.getByRole('switch', { name: 'Incluir el precio en el pie de la foto' }));
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ share_products_enabled: true, share_prices: true }));
+  });
+
+  it('si ya estaba activada se puede apagar aunque no quede ningún producto con fotos', async () => {
+    const w = world({ agents: [agent({ share_products_enabled: true })], options: { ...OPTIONS, shareable_products: 0 } });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    const toggle = await d.findByRole('switch', { name: 'Puede enviar fotos de los productos del departamento' });
+    expect(toggle).toBeEnabled();
+    await userEvent.click(toggle);
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ share_products_enabled: false }));
   });
 });
 

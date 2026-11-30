@@ -110,6 +110,8 @@ export const aiLimits = platformTable(
     testsPerDay: integer('tests_per_day').notNull().default(100),
     suggestionsPerDay: integer('suggestions_per_day').notNull().default(50),
     followUpsPerDay: integer('follow_ups_per_day').notNull().default(200),
+    /** Fotos de productos que envían los agentes (V26 · 26.3, ADR-78). */
+    sharesPerDay: integer('shares_per_day').notNull().default(300),
     /** Transcripciones de audio por día y empresa (v13 S5, ADR-70). */
     transcriptionsPerDay: integer('transcriptions_per_day').notNull().default(200),
     /** Imágenes que los agentes pueden leer por día y empresa (v13 S5, ADR-70). */
@@ -126,6 +128,7 @@ export const aiLimits = platformTable(
     check('ai_limits_follow_ups_valid', sql`${t.followUpsPerDay} >= 1 AND ${t.followUpsPerDay} <= 10000`),
     check('ai_limits_transcriptions_valid', sql`${t.transcriptionsPerDay} >= 1 AND ${t.transcriptionsPerDay} <= 10000`),
     check('ai_limits_images_valid', sql`${t.imagesPerDay} >= 1 AND ${t.imagesPerDay} <= 10000`),
+    check('ai_limits_shares_valid', sql`${t.sharesPerDay} >= 1 AND ${t.sharesPerDay} <= 10000`),
     check('ai_limits_audio_seconds_valid', sql`${t.audioMaxSeconds} >= 15 AND ${t.audioMaxSeconds} <= 300`),
   ],
 );
