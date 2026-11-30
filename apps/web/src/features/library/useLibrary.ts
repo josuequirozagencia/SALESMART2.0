@@ -19,6 +19,8 @@ export interface LibraryAsset {
   scan_status: 'clean' | 'skipped';
   created_at: string;
   archived_at: string | null;
+  /** Cuántos productos del catálogo lo usan (V26). Solo llega a quien administra. */
+  product_count?: number;
 }
 export interface LibraryFolder { id: string; name: string; asset_count: number }
 export interface LibraryUsage {
@@ -77,14 +79,14 @@ export function useLibraryAccess() {
 
 /** Qué automatizaciones adjuntan un archivo (para avisar antes de archivarlo). */
 export function useAssetUsage(id: string) {
-  return useQuery({ queryKey: ['library-usage', id], retry: false, staleTime: 0, queryFn: () => api<{ automations: Array<{ id: string; name: string; status: string }>; quick_replies?: Array<{ id: string; shortcut: string }>; personal_quick_replies?: number }>(`/library/assets/${id}/usage`) });
+  return useQuery({ queryKey: ['library-usage', id], retry: false, staleTime: 0, queryFn: () => api<{ automations: Array<{ id: string; name: string; status: string }>; quick_replies?: Array<{ id: string; shortcut: string }>; personal_quick_replies?: number; products?: Array<{ id: string; name: string; queue_id: string; queue_name: string }> }>(`/library/assets/${id}/usage`) });
 }
 
 /** Una dirección firmada de pocos minutos para ver o descargar el archivo. */
 export const assetUrl = (id: string): Promise<{ url: string; expires_at: string; kind: string; mime_type: string; name: string }> => api(`/library/assets/${id}/url`);
 
 /** La miniatura (imágenes): se pide la dirección firmada y se vuelve a pedir antes de que venza. */
-export function useAssetThumb(asset: LibraryAsset, enabled = true) {
+export function useAssetThumb(asset: Pick<LibraryAsset, 'id' | 'kind'>, enabled = true) {
   return useQuery({ queryKey: ['library-url', asset.id], enabled: enabled && asset.kind === 'image', retry: false, staleTime: 4 * 60_000, queryFn: () => assetUrl(asset.id) });
 }
 

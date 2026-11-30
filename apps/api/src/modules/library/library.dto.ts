@@ -57,6 +57,8 @@ export interface AssetView {
   scan_status: 'clean' | 'skipped';
   created_at: string;
   archived_at: string | null;
+  /** Cuántos productos del catálogo lo usan (V26). Solo en el listado de quien administra. */
+  product_count?: number;
 }
 
 export interface FolderView {

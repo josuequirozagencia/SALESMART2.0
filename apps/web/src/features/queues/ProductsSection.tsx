@@ -4,6 +4,7 @@ import { money } from '../../lib/format';
 import type { QueueProduct } from '../../lib/types';
 import { Alert, Button, Field, Input } from '../../ui/controls';
 import { Pill } from '../../ui/Pill';
+import { ProductDetails } from './ProductDetails';
 import { useCreateProduct, useQueueProducts, useUpdateProduct } from './useQueues';
 
 const KIND_LABEL: Record<QueueProduct['kind'], string> = { product: 'Producto', service: 'Servicio' };
@@ -11,6 +12,7 @@ const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[
 /** Precio como lo acepta el servidor: hasta 9 enteros y 2 decimales. */
 const PRICE = /^\d{1,9}([.,]\d{1,2})?$/;
 const asPrice = (v: string): string => v.trim().replace(',', '.');
+const photosLabel = (n: number): string => (n === 0 ? 'Sin fotos' : n === 1 ? '1 foto' : `${n} fotos`);
 
 /**
  * Catálogo de productos y servicios de la cola (M6.1, ADR-08): lo que sus asesores podrán vender (M6.2). Cada cambio se guarda al instante (no depende del botón
@@ -28,6 +30,7 @@ export function ProductsSection({ queueId }: { queueId: string }) {
   const [editing, setEditing] = useState<string>();
   const [draft, setDraft] = useState({ name: '', kind: 'product' as QueueProduct['kind'], price: '' });
   const [editError, setEditError] = useState<string>();
+  const [detail, setDetail] = useState<string>();
 
   const data = products.data;
   const currency = data?.currency ?? 'USD';
@@ -64,7 +67,7 @@ export function ProductsSection({ queueId }: { queueId: string }) {
   };
 
   return (
-    <section className="grid gap-3 rounded-2xl border border-line p-4" aria-label="Catálogo de productos y servicios">
+    <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 rounded-2xl border border-line p-4" aria-label="Catálogo de productos y servicios">
       <div>
         <span className="text-[13.5px] font-semibold">Catálogo de productos y servicios</span>
         <p className="text-[12.5px] text-muted">Lo que se puede vender desde este departamento. El precio es el sugerido (en {currency}); al registrar la venta se puede ajustar. Un departamento sin productos activos no puede vender.</p>
@@ -75,9 +78,9 @@ export function ProductsSection({ queueId }: { queueId: string }) {
       {data && data.items.length === 0 ? <p className="text-[13px] text-muted">Todavía no hay productos. Agrega el primero abajo.</p> : null}
 
       {data && data.items.length > 0 ? (
-        <ul className="grid gap-2" aria-label="Productos del departamento">
+        <ul className="grid grid-cols-[minmax(0,1fr)] gap-2" aria-label="Productos del departamento">
           {data.items.map((p) => (
-            <li key={p.id} className={`grid gap-2 rounded-xl border border-line px-3 py-2 ${p.active ? '' : 'opacity-60'}`}>
+            <li key={p.id} className="grid min-w-0 gap-2 rounded-xl border border-line px-3 py-2">
               {editing === p.id ? (
                 <div className="grid items-end gap-2 sm:grid-cols-[minmax(0,1fr)_130px_120px_auto]">
                   <Field label="Nombre">{(f) => <Input {...f} value={draft.name} maxLength={120} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />}</Field>
@@ -96,13 +99,13 @@ export function ProductsSection({ queueId }: { queueId: string }) {
                   </span>
                 </div>
               ) : (
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className={`flex flex-wrap items-center justify-between gap-2 ${p.active ? '' : 'opacity-60'}`}>
                   <span className="min-w-0">
                     <b className="break-words text-[14px]">{p.name}</b>
                     <span className="ml-2"><Pill kind={p.kind === 'service' ? 'info' : 'muted'}>{KIND_LABEL[p.kind]}</Pill></span>
                     {!p.active ? <span className="ml-2"><Pill kind="muted">Desactivado</Pill></span> : null}
                   </span>
-                  <span className="flex items-center gap-2">
+                  <span className="flex flex-wrap items-center gap-2">
                     <b className="font-mono text-[13.5px]">{money(p.price, currency)}</b>
                     <Button className="!px-3 !py-1.5 !text-[12.5px]" aria-label={`Editar ${p.name}`} onClick={() => startEdit(p)}>Editar</Button>
                     <Button className="!px-3 !py-1.5 !text-[12.5px]" aria-label={`${p.active ? 'Desactivar' : 'Activar'} ${p.name}`} onClick={() => toggle(p)}>{p.active ? 'Desactivar' : 'Activar'}</Button>
@@ -110,12 +113,22 @@ export function ProductsSection({ queueId }: { queueId: string }) {
                 </div>
               )}
               {editing === p.id && editError ? <span role="alert" className="text-[12px] font-medium text-crit">{editError}</span> : null}
+              {editing !== p.id ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="min-w-0 flex-1 text-[12.5px] text-muted">
+                    {p.description && detail !== p.id ? <span className="line-clamp-2 break-words">{p.description}</span> : null}
+                    <span className="block">{photosLabel(p.photos.length)}{p.photos.some((x) => !x.available) ? ' · hay fotos no disponibles' : ''}</span>
+                  </span>
+                  <Button className="!px-3 !py-1.5 !text-[12.5px]" aria-expanded={detail === p.id} aria-label={`Descripción y fotos de ${p.name}`} onClick={() => setDetail(detail === p.id ? undefined : p.id)}>{detail === p.id ? 'Cerrar' : 'Descripción y fotos'}</Button>
+                </div>
+              ) : null}
+              {detail === p.id && editing !== p.id ? <ProductDetails queueId={queueId} product={p} maxPhotos={data.limits.max_photos} /> : null}
             </li>
           ))}
         </ul>
       ) : null}
 
-      <div className="grid items-start gap-2 sm:grid-cols-[minmax(0,1fr)_130px_120px_auto]" role="group" aria-label="Agregar producto">
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-2 sm:grid-cols-[minmax(0,1fr)_130px_120px_auto]" role="group" aria-label="Agregar producto">
         <Field label="Nombre" error={errors.name}>{(f) => <Input {...f} value={name} maxLength={120} placeholder="Corte de cabello" onChange={(e) => setName(e.target.value)} />}</Field>
         <Field label="Tipo">
           {(f) => (

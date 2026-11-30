@@ -58,9 +58,28 @@ export function useCreateProduct(queueId: string) {
 export function useUpdateProduct(queueId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ productId, input }: { productId: string; input: Partial<{ name: string; kind: QueueProduct['kind']; price: string; active: boolean }> }) =>
+    mutationFn: ({ productId, input }: { productId: string; input: Partial<{ name: string; kind: QueueProduct['kind']; price: string; active: boolean; description: string | null }> }) =>
       api<QueueProduct>(`/queues/${queueId}/products/${productId}`, { method: 'PATCH', body: input }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['queue-products', queueId] }),
+  });
+}
+
+/** Guarda las fotos de un producto: el conjunto completo y en orden (V26). */
+export function useSetProductPhotos(queueId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ productId, assetIds }: { productId: string; assetIds: string[] }) => api<QueueProduct>(`/queues/${queueId}/products/${productId}/photos`, { method: 'PUT', body: { asset_ids: assetIds } }),
+    // La biblioteca muestra en cuántos productos se usa cada archivo.
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['queue-products', queueId] }), qc.invalidateQueries({ queryKey: ['library'] }), qc.invalidateQueries({ queryKey: ['library-usage'] })]),
+  });
+}
+
+/** Autoriza que la IA envíe un archivo (lo confirma una persona; queda en la auditoría). */
+export function useAllowAssetForAi(queueId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (assetId: string) => api<unknown>(`/library/assets/${assetId}`, { method: 'PATCH', body: { usable_by_ai: true } }),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['queue-products', queueId] }), qc.invalidateQueries({ queryKey: ['library'] })]),
   });
 }
 

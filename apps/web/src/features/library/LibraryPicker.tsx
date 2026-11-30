@@ -3,7 +3,7 @@ import { friendlyError } from '../../lib/errors';
 import type { Conversation } from '../../lib/types';
 import { Alert, Button, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
-import { KIND_LABEL, sizeLabel, useAssetThumb, useLibrary, useSendLibraryAsset, type LibraryAsset, type LibraryFilter } from './useLibrary';
+import { KIND_LABEL, sizeLabel, useAssetThumb, useLibrary, useSendLibraryAsset, type AssetKind, type LibraryAsset, type LibraryFilter } from './useLibrary';
 
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-[9px] text-[13.5px] font-normal text-fg';
 
@@ -88,8 +88,8 @@ export function LibraryPicker({ c, onClose }: { c: Conversation; onClose: () => 
 /**
  * Elegir un archivo de la biblioteca para otra cosa que no sea enviarlo ahora (por ejemplo, adjuntarlo a una automatización). Devuelve el archivo elegido; no envía nada.
  */
-export function LibraryAssetPicker({ title = 'Elegir un archivo', onPick, onClose }: { title?: string; onPick: (a: LibraryAsset) => void; onClose: () => void }) {
-  const [filter, setFilter] = useState<LibraryFilter>({ folder: 'all', q: '', kind: '' });
+export function LibraryAssetPicker({ title = 'Elegir un archivo', kind, exclude = [], onPick, onClose }: { title?: string; kind?: AssetKind; exclude?: string[]; onPick: (a: LibraryAsset) => void; onClose: () => void }) {
+  const [filter, setFilter] = useState<LibraryFilter>({ folder: 'all', q: '', kind: kind ?? '' });
   const [search, setSearch] = useState('');
   const [picked, setPicked] = useState<LibraryAsset | null>(null);
   const q = useLibrary(filter);
@@ -99,6 +99,8 @@ export function LibraryAssetPicker({ title = 'Elegir un archivo', onPick, onClos
   }, [search]);
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
   const folders = q.data?.pages[0]?.folders ?? [];
+  const shown = items.filter((a) => !exclude.includes(a.id));
+  const empty = items.length > 0 ? 'Todos los archivos de esta lista ya están elegidos.' : kind === 'image' ? 'La biblioteca todavía no tiene imágenes: súbelas en la sección «Biblioteca».' : 'La biblioteca todavía no tiene archivos: súbelos en la sección «Biblioteca».';
   return (
     <Modal title={title} onClose={onClose} wide>
       <div className="flex flex-wrap items-center gap-2">
@@ -114,8 +116,8 @@ export function LibraryAssetPicker({ title = 'Elegir un archivo', onPick, onClos
       <div className="max-h-[46vh] overflow-y-auto">
         {q.isPending ? <div className="grid place-items-center py-8 text-muted"><Spinner label="Cargando la biblioteca" /></div> : null}
         {q.isError ? <Alert>{friendlyError(q.error, 'No se pudo cargar la biblioteca')}</Alert> : null}
-        {q.isSuccess && items.length === 0 ? <p className="py-8 text-center text-[13.5px] text-muted">{filter.q || filter.folder !== 'all' ? 'No hay archivos con esos filtros.' : 'La biblioteca todavía no tiene archivos: súbelos en la sección «Biblioteca».'}</p> : null}
-        {items.length > 0 ? <ul aria-label="Archivos de la biblioteca" className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(130px,1fr))]">{items.map((a) => <PickCard key={a.id} asset={a} selected={picked?.id === a.id} onPick={setPicked} />)}</ul> : null}
+        {q.isSuccess && shown.length === 0 ? <p className="py-8 text-center text-[13.5px] text-muted">{filter.q || filter.folder !== 'all' ? 'No hay archivos con esos filtros.' : empty}</p> : null}
+        {shown.length > 0 ? <ul aria-label="Archivos de la biblioteca" className="grid gap-2 [grid-template-columns:repeat(auto-fill,minmax(130px,1fr))]">{shown.map((a) => <PickCard key={a.id} asset={a} selected={picked?.id === a.id} onPick={setPicked} />)}</ul> : null}
         {q.hasNextPage ? <div className="mt-2 grid place-items-center"><Button loading={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>Ver más</Button></div> : null}
       </div>
       <div className="flex justify-end gap-2">

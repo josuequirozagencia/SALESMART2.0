@@ -111,7 +111,7 @@ describe('Biblioteca · administrador', () => {
     expect(await screen.findByText(/No hay espacio/)).toBeInTheDocument();
   });
 
-  it('editar manda solo lo que cambió; la casilla de la IA está desactivada («próximamente»); un 409 del servidor se explica', async () => {
+  it('editar manda solo lo que cambió; un documento no se puede autorizar para la IA; un 409 del servidor se explica', async () => {
     const w = world();
     mockApi(server(w));
     renderApp('/library');
@@ -124,6 +124,36 @@ describe('Biblioteca · administrador', () => {
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
     await waitFor(() => expect(w.calls['patch']).toHaveLength(1));
     expect(w.calls['patch']![0]!.body).toEqual({ name: 'Lista de precios', usable_by_advisors: false });
+  });
+
+  it('autorizar una imagen para la IA pide confirmación; decir que no lo deja como estaba', async () => {
+    const w = world();
+    mockApi({ ...server(w), 'PATCH /library/assets/a2': (c) => { rec(w, 'patch', c); return { body: asset({ id: 'a2' }) }; } });
+    renderApp('/library');
+    await userEvent.click(await screen.findByRole('button', { name: 'Editar Corte clásico.jpg' }));
+    const d = within(await screen.findByRole('dialog', { name: 'Editar archivo' }));
+    const box = d.getByRole('checkbox', { name: 'Disponible para la IA' });
+    await userEvent.click(box);
+    await userEvent.click(d.getByRole('button', { name: 'No permitir' }));
+    expect(box).not.toBeChecked();
+    await userEvent.click(box);
+    expect(box).not.toBeChecked(); // todavía falta confirmar
+    await userEvent.click(d.getByRole('button', { name: 'Sí, permitir' }));
+    expect(box).toBeChecked();
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ usable_by_ai: true }));
+  });
+
+  it('muestra en cuántos productos se usa cada archivo, la marca «Para la IA» y los nombra al archivar', async () => {
+    const w = world({ assets: [asset({ product_count: 2, usable_by_ai: true })] });
+    mockApi({ ...server(w), 'GET /library/assets/a1/usage': () => ({ body: { automations: [], products: [{ id: 'p1', name: 'Corte', queue_id: 'q1', queue_name: 'Ventas' }] } }) });
+    renderApp('/library');
+    const g = await grid();
+    expect(g.getByText('Usado en 2 productos')).toBeInTheDocument();
+    expect(g.getByText('Para la IA')).toBeInTheDocument();
+    await userEvent.click(g.getByRole('button', { name: 'Archivar Catálogo 2026.pdf' }));
+    const d = within(await screen.findByRole('dialog', { name: 'Archivar archivo' }));
+    expect(await d.findByText('Corte (Ventas)')).toBeInTheDocument();
   });
 
   it('al llegar al 100 % muestra el límite y deja solicitar más espacio con un plan; luego dice «Solicitud enviada»', async () => {

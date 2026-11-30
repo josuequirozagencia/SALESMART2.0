@@ -389,5 +389,10 @@ describe('usos de un archivo: productos del catálogo (V26)', () => {
     for (const id of [p, oculto]) await admin.query(`INSERT INTO product_assets(organization_id, product_id, asset_id, position) VALUES ($1, $2, $3, 1)`, [ORG_A, id, a.id]);
     expect((await json<{ products: unknown }>(await call('GET', `/library/assets/${a.id}/usage`, T.alice))).products).toEqual([{ id: p, name: 'Corte', queue_id: ventas, queue_name: 'Ventas' }]);
     expect((await call('GET', `/library/assets/${a.id}/usage`, T.bob)).status).toBe(404);
+    // el listado trae el conteo solo para quien administra, y nunca el de otra empresa
+    expect((await list(T.alice)).items.map((i) => (i as { product_count?: number }).product_count)).toEqual([1]);
+    expect(await list(T.carol)).toMatchObject({ items: [{ id: a.id }] });
+    expect((await list(T.carol)).items[0]).not.toHaveProperty('product_count');
+    expect((await list(T.bob)).items).toEqual([]);
   });
 });

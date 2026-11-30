@@ -149,7 +149,7 @@ export function QueueDialog({ queue, onClose }: { queue: Queue; onClose: () => v
   const busy = update.isPending || setMembersMut.isPending || saveHours.isPending;
   return (
     <Modal title={`Configurar ${queue.name}`} onClose={onClose} wide>
-      <div className="grid max-h-[72vh] gap-4 overflow-y-auto pr-1" aria-label={`Configuración de ${queue.name}`}>
+      <div className="grid max-h-[72vh] grid-cols-[minmax(0,1fr)] gap-4 overflow-y-auto overflow-x-hidden pr-1" aria-label={`Configuración de ${queue.name}`}>
         <section className="grid gap-3" aria-label="General">
           <Field label="Nombre del departamento" error={errors.name}>{(p) => <Input {...p} value={name} onChange={(e) => setName(e.target.value)} maxLength={60} autoComplete="off" />}</Field>
           <div className="grid gap-1.5 text-[12.5px] font-semibold">Color<ColorPicker value={color} onChange={setColor} /></div>

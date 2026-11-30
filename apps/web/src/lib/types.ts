@@ -683,6 +683,15 @@ export interface QueueMember {
   /** Conversaciones que recibió hoy de esta cola. */
   today_count: number;
 }
+/** Una foto de un producto (V26): un archivo de la biblioteca. La miniatura se pide aparte a la biblioteca. */
+export interface ProductPhoto {
+  asset_id: string;
+  position: number;
+  name: string;
+  available: boolean;
+  problem: 'archived' | 'unscanned' | null;
+  usable_by_ai: boolean;
+}
 /** Producto o servicio del catálogo de una cola (M6.1). `price` es texto con 2 decimales en la moneda de la empresa. */
 export interface QueueProduct {
   id: string;
@@ -691,13 +700,15 @@ export interface QueueProduct {
   kind: 'product' | 'service';
   price: string;
   active: boolean;
+  description: string | null;
+  photos: ProductPhoto[];
   created_at: string;
   updated_at: string;
 }
 export interface QueueProductList {
   items: QueueProduct[];
   currency: string;
-  limits: { max_products: number };
+  limits: { max_products: number; max_photos: number };
 }
 export interface Queue {
   id: string;
