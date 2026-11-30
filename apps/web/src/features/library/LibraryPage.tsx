@@ -62,7 +62,9 @@ function AssetCard({ asset, manage, folders, onEdit, onArchive, onView }: { asse
         <div className="flex flex-wrap gap-1">
           {asset.state === 'archived' ? <Pill kind="muted">Archivado</Pill> : manage ? (asset.usable_by_advisors ? <Pill kind="ok">Para asesores</Pill> : <Pill kind="muted">Solo administración</Pill>) : null}
           {asset.scan_status === 'skipped' ? <span title="El archivo no se revisó con un antivirus"><Pill kind="warn">Sin revisar</Pill></span> : null}
+          {manage && asset.state === 'ready' && asset.usable_by_ai ? <Pill kind="info">Para la IA</Pill> : null}
         </div>
+        {asset.product_count ? <span className="text-[12px] text-muted">Usado en {asset.product_count === 1 ? '1 producto' : `${asset.product_count} productos`}</span> : null}
         <div className="mt-1 flex flex-wrap gap-1.5">
           <Button className={SMALL} aria-label={`Ver ${asset.name}`} onClick={() => onView(asset)}>Ver</Button>
           {manage && asset.state === 'ready' ? <Button className={SMALL} aria-label={`Editar ${asset.name}`} onClick={() => onEdit(asset)}>Editar</Button> : null}
@@ -79,6 +81,9 @@ function EditDialog({ asset, folders, onClose }: { asset: LibraryAsset; folders:
   const [description, setDescription] = useState(asset.description ?? '');
   const [folder, setFolder] = useState(asset.folder_id ?? '');
   const [advisors, setAdvisors] = useState(asset.usable_by_advisors);
+  const [ai, setAi] = useState(asset.usable_by_ai);
+  const [askingAi, setAskingAi] = useState(false);
+  const isImage = asset.kind === 'image';
   const [error, setError] = useState<string>();
   const save = (): void => {
     if (name.trim() === '') return setError('Escribe un nombre');
@@ -87,6 +92,7 @@ function EditDialog({ asset, folders, onClose }: { asset: LibraryAsset; folders:
     if (description.trim() !== (asset.description ?? '')) changes.description = description.trim() === '' ? null : description.trim();
     if ((folder || null) !== asset.folder_id) changes.folder_id = folder || null;
     if (advisors !== asset.usable_by_advisors) changes.usable_by_advisors = advisors;
+    if (ai !== asset.usable_by_ai) changes.usable_by_ai = ai;
     if (Object.keys(changes).length === 0) return onClose();
     setError(undefined);
     update.mutate({ id: asset.id, changes }, { onSuccess: onClose, onError: (e) => setError(friendlyError(e, 'No se pudo guardar el archivo')) });
@@ -107,10 +113,20 @@ function EditDialog({ asset, folders, onClose }: { asset: LibraryAsset; folders:
         <input type="checkbox" checked={advisors} onChange={(e) => setAdvisors(e.target.checked)} />
         <span><b>Disponible para los asesores</b><span className="block text-[12px] text-muted">Podrán verlo y enviarlo desde el chat. Si lo desmarcas, solo la administración lo ve.</span></span>
       </label>
-      <label className="flex items-center gap-2 text-[13.5px] opacity-60">
-        <input type="checkbox" checked={asset.usable_by_ai} disabled />
-        <span><b>Disponible para la IA</b> <span className="text-[12px] text-muted">(próximamente)</span></span>
+      {/* Autorizar pide confirmación aparte; quitar el permiso basta con desmarcar y guardar. */}
+      <label className={`flex items-center gap-2 text-[13.5px] ${isImage || ai ? '' : 'opacity-60'}`}>
+        <input type="checkbox" aria-label="Disponible para la IA" checked={ai} disabled={!isImage && !ai} onChange={(e) => { if (e.target.checked) setAskingAi(true); else { setAi(false); setAskingAi(false); } }} />
+        <span><b>Disponible para la IA</b><span className="block text-[12px] text-muted">{isImage ? 'Autoriza que el agente de IA pueda enviar esta imagen a tus clientes. El envío por el agente llega en una próxima versión.' : 'Por ahora la IA solo podrá enviar imágenes.'}</span></span>
       </label>
+      {askingAi ? (
+        <Alert kind="info">
+          <p>¿Permitir que la IA envíe «{asset.name}» a tus clientes? Revisa que no tenga datos privados.</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <Button variant="primary" className={SMALL} onClick={() => { setAi(true); setAskingAi(false); }}>Sí, permitir</Button>
+            <Button className={SMALL} onClick={() => setAskingAi(false)}>No permitir</Button>
+          </div>
+        </Alert>
+      ) : null}
       {error ? <Alert>{error}</Alert> : null}
       <div className="flex justify-end gap-2">
         <Button onClick={onClose}>Cancelar</Button>
@@ -126,6 +142,7 @@ function ConfirmArchive({ asset, onClose }: { asset: LibraryAsset; onClose: () =
   const rules = usage.data?.automations ?? [];
   const replies = usage.data?.quick_replies ?? [];
   const personal = usage.data?.personal_quick_replies ?? 0;
+  const products = usage.data?.products ?? [];
   const [error, setError] = useState<string>();
   return (
     <Modal title="Archivar archivo" onClose={onClose}>
@@ -134,6 +151,12 @@ function ConfirmArchive({ asset, onClose }: { asset: LibraryAsset; onClose: () =
         <Alert kind="info">
           <p>Este archivo lo usan {rules.length === 1 ? 'esta automatización' : 'estas automatizaciones'}: al archivarlo, ese paso fallará hasta que le pongas otro archivo.</p>
           <ul className="mt-1 list-disc pl-5">{rules.map((r) => <li key={r.id}>{r.name}{r.status === 'active' ? '' : r.status === 'paused' ? ' (en pausa)' : ' (borrador)'}</li>)}</ul>
+        </Alert>
+      ) : null}
+      {products.length > 0 ? (
+        <Alert kind="info">
+          <p>Es foto de {products.length === 1 ? 'este producto' : 'estos productos'}: al archivarlo quedará marcada como no disponible y no se enviará.</p>
+          <ul className="mt-1 list-disc pl-5">{products.map((p) => <li key={p.id}>{p.name} ({p.queue_name})</li>)}</ul>
         </Alert>
       ) : null}
       {replies.length > 0 || personal > 0 ? (

@@ -90,9 +90,24 @@ export class LibraryService {
       const byFolder = new Map(counts.map((c) => [c.folderId, c.n]));
       const folders = (await tx.select().from(mediaFolders).where(isNull(mediaFolders.archivedAt)).orderBy(asc(mediaFolders.name))).map((f) => ({ id: f.id, name: f.name, asset_count: byFolder.get(f.id) ?? 0 }));
       const usage = access.manage ? await this.usageIn(tx, quota!, true) : null;
-      return { folders, items: page.map(view), next_cursor: rows.length > limit && last ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url') : null, usage };
+      const used = access.manage ? await this.productCounts(tx, page.map((r) => r.id)) : null;
+      const items = page.map((r) => (used ? { ...view(r), product_count: used.get(r.id) ?? 0 } : view(r)));
+      return { folders, items, next_cursor: rows.length > limit && last ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url') : null, usage };
     });
     return { ...out, storage_available: storageOk };
+  }
+
+  /** Cuántos productos de departamentos vigentes usan cada archivo (V26). Solo lo ve quien administra. */
+  private async productCounts(tx: TenantTx, ids: string[]): Promise<Map<string, number>> {
+    if (ids.length === 0) return new Map();
+    const rows = await tx
+      .select({ assetId: productAssets.assetId, n: sql<number>`count(*)::int` })
+      .from(productAssets)
+      .innerJoin(queueProducts, and(eq(queueProducts.organizationId, productAssets.organizationId), eq(queueProducts.id, productAssets.productId)))
+      .innerJoin(queues, and(eq(queues.organizationId, queueProducts.organizationId), eq(queues.id, queueProducts.queueId)))
+      .where(and(inArray(productAssets.assetId, ids), isNull(queues.deletedAt)))
+      .groupBy(productAssets.assetId);
+    return new Map(rows.map((r) => [r.assetId, r.n]));
   }
 
   /** Cuánto espacio usa la empresa frente a su tope. */

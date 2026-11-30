@@ -50,6 +50,8 @@ export function friendlyError(e: unknown, fallback = 'No pudimos completar la ac
     // Conexiones de un departamento (v7, ADR-65): el servidor ya redacta el motivo
     case 'QUICK_REPLY_ASSET_NOT_SHARED': case 'QUICK_REPLY_ASSET_UNAVAILABLE': case 'CHANNEL_NO_MEDIA': return e.message;
     case 'DESTINATION_REQUIRED': case 'DESTINATION_SAME': return e.message;
+    // Fotos de productos (V26, ADR-78): el servidor ya redacta el motivo
+    case 'PRODUCT_PHOTO_LIMIT': case 'PRODUCT_PHOTO_NOT_IMAGE': case 'PRODUCT_PHOTO_UNAVAILABLE': return e.message;
     // GoHighLevel (ADR-52): el servidor ya redacta el motivo (sin tokens ni datos del cliente)
     case 'GHL_NOT_CONNECTED': case 'GHL_REJECTED': case 'GHL_UNAVAILABLE': case 'GHL_ALREADY_ENROLLED': case 'GHL_TEXT_ONLY': case 'GHL_SCHEDULE_UNSUPPORTED': case 'GHL_OUTBOX_NOT_FAILED': return e.message;
     // Google Calendar (ADR-67): el servidor ya redacta el motivo (sin tokens ni datos de la cuenta)

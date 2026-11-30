@@ -3284,5 +3284,11 @@ Navegador real del responsable, lector de pantalla y una zona horaria cambiada c
 - **Cambio frente al diseño:** el listado no trae la URL de la miniatura. La pantalla la pide con `GET /v1/library/assets/:id/url` (la misma ruta de la biblioteca: URL de 5 min y auditada), así no se firman cientos de direcciones por listado ni se abre una segunda vía sin auditoría.
 - Los adjuntos anteriores quedan sin `source_asset_id`: «no repetir en 24 h» solo cuenta los envíos desde esta versión.
 
+### 26.2 «Pantallas» (construida 2026-11-30; sin migraciones)
+- **Departamentos › Catálogo:** cada producto abre «Descripción y fotos»: descripción (500), fotos elegidas entre las imágenes de la biblioteca (sin repetir), ordenar y quitar con guardado al instante, foto no disponible marcada con su motivo y «Permitir a la IA» con confirmación.
+- **Biblioteca:** «Para la IA», «Usado en N productos» (el listado trae `product_count` solo para quien administra), aviso con los productos al archivar y «Disponible para la IA» activable en imágenes con confirmación; en otros tipos sigue desactivado (se puede quitar el permiso si ya lo tenían).
+- Las pantallas dicen que el envío por el agente llega en una próxima versión: autorizar una foto todavía no envía nada.
+- **Cambios de paso:** los diálogos se dibujan en `document.body` y Escape cierra solo el de arriba (antes, un selector abierto desde la ficha de un departamento quedaba atrapado en su desplazamiento y Escape podía cerrar ambos); la ficha del departamento ya no se desborda a 320 px.
+
 ### Impacto
 Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nueva lleva su RLS en la misma migración y entra en el catálogo de auditoría, «Descargar todo» y el borrado definitivo. Sin validar: OpenAI, Meta, Evolution y R2 reales.
