@@ -83,12 +83,21 @@ export class FakeAiProvider implements AIProvider {
     return Promise.resolve({ text: r.text, seconds: r.seconds, language: 'es' });
   }
 
+  /** Marca para las pruebas en navegador (no pueden programar el fake): «[fotos:P1]» en el último mensaje del cliente hace que pida las fotos de ese producto, si tiene la herramienta. */
+  private marked(request: ChatRequest): { text?: string; toolCalls?: ToolCall[] } | undefined {
+    if (!request.tools?.some((t) => t.name === 'share_product_photos')) return undefined;
+    const lastUser = [...request.messages].reverse().find((m) => m.role === 'user');
+    const code = lastUser ? /\[fotos:(P\d{1,2})\]/.exec(messageText(lastUser))?.[1] : undefined;
+    if (!code) return undefined;
+    return request.messages.some((m) => m.role === 'tool') ? { text: 'Claro, te envío las fotos.' } : { toolCalls: [{ id: 'fake_photos', name: 'share_product_photos', arguments: JSON.stringify({ product: code }) }] };
+  }
+
   chat(credentials: AiCredentials, request: ChatRequest): Promise<ChatResult> {
     const fail = this.failures.shift();
     if (fail) return Promise.reject(fail);
     this.keysSeen.push(credentials.apiKey);
     this.calls.push({ kind: 'chat', request });
-    const scripted = this.chatResult?.(request);
+    const scripted = this.chatResult?.(request) ?? this.marked(request);
     const text = scripted ? (scripted.text ?? '') : this.chatReply(request);
     const toolCalls = scripted?.toolCalls ?? [];
     const tokensIn = Math.ceil(request.messages.reduce((n, m) => n + messageText(m).length, 0) / 4) + this.tokensPerImage * request.messages.reduce((n, m) => n + imageCount(m), 0);

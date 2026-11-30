@@ -38,7 +38,10 @@ import { ReplySuggestionService } from './runtime/reply-suggestion.service';
 
 /** El adaptador de IA que dice la configuración (las pruebas registran el suyo sobreescribiendo `AI_PROVIDER`). */
 export function buildAiProvider(cfg: AppConfig): AIProvider {
-  return cfg.ai.provider === 'openai' ? new OpenAiProvider() : cfg.ai.provider === 'fake' ? new FakeAiProvider() : new NoAiProvider();
+  if (cfg.ai.provider === 'openai') return new OpenAiProvider();
+  if (cfg.ai.provider === 'fake') return new FakeAiProvider();
+  if (cfg.ai.provider === 'fake-with-key') return Object.assign(new FakeAiProvider(), { requiresCredentials: true });
+  return new NoAiProvider();
 }
 
 /** IA (M8, ADR-53): créditos (M8.1), conocimiento (M8.2), agentes (M8.3), simulador de prueba (M8.4) y agente en vivo en el Inbox (M8.5). */

@@ -56,6 +56,12 @@ describe('configuración validada', () => {
     expect(() => loadConfig({ ...good, NODE_ENV: 'production', CAPI_PROVIDER: 'fake' })).toThrow(/CAPI_PROVIDER/);
     expect(() => loadConfig({ ...good, CAPI_PROVIDER: 'graph' })).toThrow(/CAPI_PROVIDER/);
   });
+  it('IA (ADR-53): por defecto OpenAI; las de mentira (fake y fake-with-key) solo fuera de producción', () => {
+    expect(loadConfig({ ...good }).ai.provider).toBe('openai');
+    expect(loadConfig({ ...good, AI_PROVIDER: 'fake-with-key' }).ai.provider).toBe('fake-with-key');
+    for (const AI_PROVIDER of ['fake', 'fake-with-key']) expect(() => loadConfig({ ...good, NODE_ENV: 'production', AI_PROVIDER })).toThrow(/AI_PROVIDER/);
+    expect(() => loadConfig({ ...good, AI_PROVIDER: 'otro' })).toThrow(/AI_PROVIDER/);
+  });
   it('GoHighLevel (ADR-52): por defecto el adaptador real; none lo apaga; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
     expect(loadConfig({ ...good, GHL_PROVIDER: 'none' }).channels.ghlProvider).toBe('none');
     expect(loadConfig({ ...good, GHL_PROVIDER: 'fake' }).channels.ghlProvider).toBe('fake');

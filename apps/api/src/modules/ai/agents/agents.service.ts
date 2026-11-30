@@ -86,7 +86,7 @@ export interface AgentOptions {
   limits: { max_agents: number; max_photo_bytes: number; max_chunks: number; max_capture_fields: number };
   /** Variables que se pueden usar en las instrucciones. */
   variables: Array<{ key: string; label: string; example: string; kind: 'builtin' | 'custom' }>;
-  channels: Array<{ id: string; name: string; provider: string; status: string; agent: { id: string; name: string } | null }>;
+  channels: Array<{ id: string; name: string; provider: string; status: string; queue_id: string | null; agent: { id: string; name: string } | null }>;
   queues: Array<{ id: string; name: string }>;
   /** Campos personalizados del contacto que se pueden permitir al agente (M8.5b). */
   capture_options: Array<{ key: string; name: string; type: string }>;
@@ -150,7 +150,7 @@ export class AgentsService {
       const labels = await this.custom.labels(tx, 'contact');
       const orgAgents = await tx.select({ id: agents.id, name: agents.name }).from(agents).where(isNull(agents.deletedAt));
       const nameOf = new Map(orgAgents.map((a) => [a.id, a.name]));
-      const channelRows = await tx.select({ id: channelAccounts.id, name: channelAccounts.name, provider: channelAccounts.provider, status: channelAccounts.status }).from(channelAccounts).where(isNull(channelAccounts.deletedAt)).orderBy(asc(channelAccounts.name));
+      const channelRows = await tx.select({ id: channelAccounts.id, name: channelAccounts.name, provider: channelAccounts.provider, status: channelAccounts.status, queue_id: channelAccounts.queueId }).from(channelAccounts).where(isNull(channelAccounts.deletedAt)).orderBy(asc(channelAccounts.name));
       const used = await tx.select({ channelId: agentChannels.channelId, agentId: agentChannels.agentId }).from(agentChannels);
       const agentOf = new Map(used.map((u) => [u.channelId, u.agentId]));
       const q = await tx.select({ id: queues.id, name: queues.name }).from(queues).where(isNull(queues.deletedAt)).orderBy(asc(queues.name));

@@ -63,7 +63,7 @@ export interface AppConfig {
   };
   readonly ai: {
     /** Adaptador de IA (M8, ADR-53). */
-    readonly provider: 'openai' | 'none' | 'fake';
+    readonly provider: 'openai' | 'none' | 'fake' | 'fake-with-key';
   };
   readonly attachments: {
     /** Almacenamiento de archivos (M5.6d, ADR-50). */
@@ -205,7 +205,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (e.HTTP_OUT_PROVIDER === 'fake') issues.push('HTTP_OUT_PROVIDER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
     if (e.PUSH_PROVIDER === 'fake') issues.push('PUSH_PROVIDER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
     if (e.QR_PROVIDER === 'fake') issues.push('QR_PROVIDER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
-    if (e.AI_PROVIDER === 'fake') issues.push('AI_PROVIDER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
+    if (e.AI_PROVIDER === 'fake' || e.AI_PROVIDER === 'fake-with-key') issues.push(`AI_PROVIDER: "${e.AI_PROVIDER}" es solo para desarrollo/pruebas y no se permite en producción`);
     if (e.WHATSAPP_PROVIDER === 'fake') issues.push('WHATSAPP_PROVIDER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
     if (e.STORAGE_PROVIDER === 'fake') issues.push('STORAGE_PROVIDER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
     if (e.VIRUS_SCANNER === 'fake') issues.push('VIRUS_SCANNER: "fake" es solo para desarrollo/pruebas y no se permite en producción');

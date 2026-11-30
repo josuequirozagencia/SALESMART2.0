@@ -8,7 +8,7 @@ import { CustomValuesService } from '../../custom-fields';
 import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
-import { ProductShareService, type PhotoTurn } from './product-share.service';
+import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
 import { MAX_AI_TASKS_PER_DAY, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
@@ -22,6 +22,8 @@ export interface ToolContext {
   readonly now: Date;
   /** V26 · 26.3: las fotos que este turno puede enviar; sin esto, la herramienta de fotos se rechaza. */
   readonly photos?: PhotoTurn | null;
+  /** V26 · 26.4: en el simulador, el catálogo del departamento elegido; aquí se anota lo que se habría enviado. */
+  readonly preview?: PhotoPreview | null;
 }
 
 export type ToolOutcome = 'done' | 'unchanged' | 'rejected' | 'error' | 'simulated';
@@ -202,6 +204,7 @@ export class AgentToolsService {
 
   /** Lo aceptado se registra al cerrar el turno (cuando se sabe si salió); un rechazo, ahora mismo. */
   private async sharePhotos(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    if (ctx.dryRun && cfg.photos && ctx.preview) return this.share.simulate(ctx.preview, args);
     if (!cfg.photos || !ctx.photos || ctx.dryRun) return this.finish(ctx, TOOL_SHARE_PHOTOS, result(TOOL_SHARE_PHOTOS, 'rejected', 'en esta conversación no se pueden enviar fotos'));
     const r = await this.share.request(ctx.photos, args, ctx.now);
     return r.outcome === 'done' ? r : this.finish(ctx, TOOL_SHARE_PHOTOS, r);

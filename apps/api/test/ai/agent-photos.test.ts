@@ -1,6 +1,7 @@
 // V26 · 26.3 — El agente de IA envía las fotos de los productos (ADR-78): herramienta share_product_photos, opciones del agente, topes, guardas y aislamiento A↔B.
 //   PATCH /v1/agents/:id  (share_products_enabled, share_prices)
-//   GET /v1/agents/options  (shareable_products)
+//   GET /v1/agents/options  (shareable_products, queue_id de cada conexión)
+//   POST /v1/agents/:id/test  (queue_id: fotos «en seco»)
 import 'reflect-metadata';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -9,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
-import { AgentRuntimeService, AI_PROVIDER, AiModule, AiProviderError, buildCatalog, catalogGuidance, FakeAiProvider, MAX_CATALOG_PRODUCTS, oneLine, photoCaption, photoMessageId, toolDefinitions, type CatalogProduct } from '../../src/modules/ai';
+import { AgentRuntimeService, AI_PROVIDER, AiModule, AiProviderError, buildAiProvider, buildCatalog, catalogGuidance, FakeAiProvider, MAX_CATALOG_PRODUCTS, oneLine, photoCaption, photoMessageId, toolDefinitions, type CatalogProduct } from '../../src/modules/ai';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
 import { AiLimitsService, AiModelPricesService, AiPricingService } from '../../src/modules/platform';
@@ -524,5 +525,84 @@ describe('topes', () => {
     expect(toolReplies()[0]).toBe('done: se enviarán 1 foto de «Corte de cabello» después de tu respuesta (1 foto no se pudo preparar)');
     expect(await aiPhotos(s.conv.id)).toHaveLength(1);
     expect(await notes(s.conv.id)).toEqual(['El agente Sofía envió 1 foto de «Corte de cabello».', 'El agente Sofía no envió 1 foto de «Corte de cabello»: no se pudo preparar el archivo.']);
+  });
+});
+
+describe('simulador «Probar» con fotos (en seco)', () => {
+  interface Sim { replies: string[]; photos: Array<{ asset_id: string; product: string; caption: string }>; photos_blocked: string | null; trace: { catalog_products: number; tool_calls: Array<{ tool: string; outcome: string; detail: string }> } }
+  const sim = async (agent: string, body: Record<string, unknown>, token = T.alice): Promise<Sim> => {
+    ai.calls.length = 0;
+    const r = await call('POST', `/agents/${agent}/test`, token, { message: '¿Me mandas una foto del corte?', ...body });
+    expect(r.status, await r.clone().text()).toBe(200);
+    return json<Sim>(r);
+  };
+  const written = async () => (await admin.query(`SELECT (SELECT count(*) FROM messages)::int AS messages, (SELECT count(*) FROM message_attachments)::int AS files, (SELECT count(*) FROM ai_tool_calls)::int AS tools, (SELECT count(*) FROM conversations)::int AS conversations, (SELECT count(*) FROM audit_logs WHERE source = 'ai')::int AS audits`)).rows[0] as Row;
+
+  it('con un departamento ofrece su catálogo y dice qué fotos enviaría, sin enviar, copiar ni registrar nada', async () => {
+    const s = await scene({ share_prices: true });
+    const before = await written();
+    modelCalls([share()]);
+    const r = await sim(s.agent, { queue_id: s.queue });
+    expect(r.replies).toEqual(['Claro, te envío fotos.']);
+    expect(r.photos).toEqual(s.assets.map((asset_id) => ({ asset_id, product: 'Corte de cabello', caption: 'Corte de cabello\nPrecio referencial: USD 12.50' })));
+    expect(r.photos_blocked).toBeNull();
+    expect(r.trace.catalog_products).toBe(1);
+    expect(r.trace.tool_calls).toEqual([{ tool: 'share_product_photos', outcome: 'simulated', detail: 'se enviarán 2 fotos de «Corte de cabello» después de tu respuesta' }]);
+    expect(systemPrompt()).toContain('P1 · Corte de cabello');
+    expect(await written()).toEqual(before);
+  });
+
+  it('respeta las mismas reglas que en vivo: 3 por respuesta, códigos del catálogo, y ninguna con pase a una persona o sin texto', async () => {
+    const s = await scene({}, 5);
+    modelCalls([share('P7'), share()]);
+    const r = await sim(s.agent, { queue_id: s.queue });
+    expect(r.photos).toHaveLength(3);
+    expect(r.trace.tool_calls.map((c) => c.outcome)).toEqual(['rejected', 'simulated']);
+    modelCalls([share(), tc('transfer_to_person', { reason: 'Reclamo' })], 'Te paso con una persona.');
+    expect(await sim(s.agent, { queue_id: s.queue })).toMatchObject({ photos: [], photos_blocked: 'la conversación pasaría a una persona' });
+    modelCalls([share()], '');
+    expect(await sim(s.agent, { queue_id: s.queue })).toMatchObject({ photos: [], photos_blocked: 'el agente no escribió una respuesta' });
+  });
+
+  it('sin departamento, con la opción apagada, con un contacto que revocó o en un departamento sin fotos no las ofrece', async () => {
+    const s = await scene();
+    const none = async (label: string, body: Record<string, unknown>): Promise<void> => {
+      modelCalls([share()]);
+      const r = await sim(s.agent, body);
+      expect(offered(), label).not.toContain('share_product_photos');
+      expect([r.photos, r.trace.catalog_products], label).toEqual([[], 0]);
+    };
+    await none('sin departamento', {});
+    await none('departamento sin productos', { queue_id: await mkQueue('Vacío') });
+    await admin.query(`UPDATE contacts SET consent = 'revoked' WHERE id = $1`, [s.conv.contact]);
+    await none('consentimiento revocado', { queue_id: s.queue, contact_id: s.conv.contact });
+    expect((await call('PATCH', `/agents/${s.agent}`, T.alice, { share_products_enabled: false })).status).toBe(200);
+    await none('opción apagada', { queue_id: s.queue });
+  });
+
+  it('A↔B: un departamento de otra empresa (o inexistente) responde 404 antes de gastar créditos; las opciones traen el departamento de cada conexión propia', async () => {
+    const s = await scene();
+    const qb = await mkQueue('Tienda B', T.bob);
+    await mkProduct(qb, 'Secreto de Luna', [await mkAsset(T.bob)], {}, T.bob);
+    ai.calls.length = 0;
+    for (const queue of [qb, '00000000-0000-4000-8000-0000000000ee']) {
+      expect((await call('POST', `/agents/${s.agent}/test`, T.alice, { message: 'foto', queue_id: queue })).status).toBe(404);
+    }
+    const agentB = await liveAgent({}, T.bob, channelB);
+    expect((await call('POST', `/agents/${agentB}/test`, T.bob, { message: 'foto', queue_id: s.queue })).status).toBe(404);
+    expect((await call('POST', `/agents/${agentB}/test`, T.alice, { message: 'foto', queue_id: s.queue })).status).toBe(404);
+    expect(ai.calls).toHaveLength(0);
+    await admin.query('UPDATE channel_accounts SET queue_id = $1 WHERE id = $2', [s.queue, channelA]);
+    const channels = (await json<{ channels: Array<{ id: string; queue_id: string | null }> }>(await call('GET', '/agents/options', T.alice))).channels;
+    expect(channels).toEqual([expect.objectContaining({ id: channelA, queue_id: s.queue })]);
+  });
+
+  it('la marca [fotos:P1] hace que la IA de mentira pida las fotos (la usan las pruebas en navegador); «fake-with-key» exige la clave de la plataforma', async () => {
+    const s = await scene();
+    const r = await sim(s.agent, { queue_id: s.queue, message: 'Quiero verlo [fotos:P1]' });
+    expect(r.replies).toEqual(['Claro, te envío las fotos.']);
+    expect(r.photos).toHaveLength(2);
+    expect(buildAiProvider({ ai: { provider: 'fake-with-key' } } as never)).toMatchObject({ kind: 'fake', requiresCredentials: true });
+    expect(buildAiProvider({ ai: { provider: 'fake' } } as never)).toMatchObject({ requiresCredentials: false });
   });
 });

@@ -62,7 +62,7 @@ export interface AgentOptions {
   covers: Cover[];
   limits: { max_agents: number; max_photo_bytes: number; max_chunks: number; max_capture_fields: number };
   variables: Array<{ key: string; label: string; example: string; kind: 'builtin' | 'custom' }>;
-  channels: Array<{ id: string; name: string; provider: string; status: string; agent: { id: string; name: string } | null }>;
+  channels: Array<{ id: string; name: string; provider: string; status: string; queue_id?: string | null; agent: { id: string; name: string } | null }>;
   queues: Array<{ id: string; name: string }>;
   /** Campos personalizados del contacto que se pueden permitir al agente. */
   capture_options: Array<{ key: string; name: string; type: string }>;
@@ -75,6 +75,10 @@ export interface AgentPreview { system: string; missing: string[]; unknown: stri
 
 /** Un turno del simulador: lo que respondería el agente y «qué hizo». */
 export interface TestTurn {
+  /** Las fotos que habría enviado después de la respuesta (V26). */
+  photos?: Array<{ asset_id: string; product: string; caption: string }>;
+  /** Por qué en vivo no habrían salido las que pidió. */
+  photos_blocked?: string | null;
   replies: string[];
   trace: {
     search: { query: string; grounded: boolean; results: Array<{ document: string; score: number }> };
@@ -84,6 +88,7 @@ export interface TestTurn {
     trimmed: boolean;
     /** Lo que el agente HABRÍA hecho con sus herramientas (en la prueba no se escribe nada). */
     tool_calls?: Array<{ tool: string; outcome: string; detail: string }>;
+    catalog_products?: number;
   };
   credits_used: number;
   remaining_today: number;
@@ -150,7 +155,7 @@ export function useAgentMutations() {
     setDocuments: useMutation({ mutationFn: ({ id, ids }: { id: string; ids: string[] }) => put<Agent>(`/agents/${id}/documents`, { document_ids: ids }), onSettled: (_d, _e, v) => done(v.id)() }),
     setChannels: useMutation({ mutationFn: ({ id, ids }: { id: string; ids: string[] }) => put<Agent>(`/agents/${id}/channels`, { channel_ids: ids }), onSettled: (_d, _e, v) => done(v.id)() }),
     removePhoto: useMutation({ mutationFn: (id: string) => api<Agent>(`/agents/${id}/photo`, { method: 'DELETE' }), onSettled: (_d, _e, id) => done(id)() }),
-    test: useMutation({ mutationFn: ({ id, message, history, contactId }: { id: string; message: string; history: Array<{ role: 'user' | 'assistant'; text: string }>; contactId: string | null }) => api<TestTurn>(`/agents/${id}/test`, { method: 'POST', body: { message, history, contact_id: contactId } }) }),
+    test: useMutation({ mutationFn: ({ id, message, history, contactId, queueId }: { id: string; message: string; history: Array<{ role: 'user' | 'assistant'; text: string }>; contactId: string | null; queueId?: string | null }) => api<TestTurn>(`/agents/${id}/test`, { method: 'POST', body: { message, history, contact_id: contactId, ...(queueId ? { queue_id: queueId } : {}) } }) }),
     preview: useMutation({ mutationFn: (b: Record<string, unknown>) => api<AgentPreview>('/agents/preview', { method: 'POST', body: b }) }),
     uploadPhoto: useMutation({
       mutationFn: async ({ id, file }: { id: string; file: File }): Promise<Agent> => {

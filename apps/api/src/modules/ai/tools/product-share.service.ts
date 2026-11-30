@@ -11,6 +11,7 @@ import { LibraryService } from '../../library';
 import { OrgDirectoryService } from '../../organizations';
 import { AiLimitsService } from '../../platform';
 import { RealtimeService } from '../../realtime';
+import { NotFoundError } from '../../../errors';
 import { buildCatalog, MAX_PHOTOS_PER_CONVERSATION_DAY, MAX_PHOTOS_PER_TURN, oneLine, photoCaption, PHOTO_REPEAT_MS, photoMessageId, type CatalogItem, type CatalogProduct } from './product-catalog';
 import type { ToolResult } from './agent-tools.service';
 import { TOOL_SHARE_PHOTOS } from './tool-defs';
@@ -48,6 +49,13 @@ export interface PhotoTurn {
   readonly problems: Problem[];
   /** El tope de la empresa leído al preparar (se vuelve a comprobar al escribir, bajo candado). */
   dayLimit: number;
+}
+
+/** Lo que el simulador «Probar» ofrece y habría enviado: nada se copia ni se escribe. */
+export interface PhotoPreview {
+  readonly catalog: readonly CatalogItem[];
+  readonly currency: string | null;
+  readonly chosen: Array<{ readonly productId: string; readonly productName: string; readonly assetId: string; readonly caption: string }>;
 }
 
 const photos = (n: number): string => `${n} ${n === 1 ? 'foto' : 'fotos'}`;
@@ -97,20 +105,60 @@ export class ProductShareService {
     return (await this.products(tx, null)).filter((p) => p.assetIds.length > 0).length;
   }
 
-  /** El modelo pidió fotos de un producto. Lo aceptado queda preparado en el turno; lo que no se puede, vuelve al modelo con el motivo. */
-  async request(turn: PhotoTurn, args: Record<string, unknown>, now: Date): Promise<ToolResult> {
+  /**
+   * El simulador «Probar» (V26 · 26.4): el mismo catálogo que vería el agente en vivo para un cliente de ese departamento. 404 si el departamento no existe (o es de otra empresa). Null si el agente no
+   * puede enviar fotos, el contacto de la prueba pidió no recibir mensajes o no hay productos con fotos disponibles. Aquí no hay conversación: no aplican los topes por conversación ni por día.
+   */
+  async preview(i: { queueId: string; contactId: string | null; enabled: boolean; sharePrices: boolean; clientText: string }): Promise<PhotoPreview | null> {
+    const currency = i.sharePrices ? await this.directory.currency() : null; // identidad: ANTES de la transacción de negocio
+    return this.db.withTenant(async (tx) => {
+      const [q] = await tx.select({ id: queues.id }).from(queues).where(and(eq(queues.id, i.queueId), isNull(queues.deletedAt))).limit(1);
+      if (!q) throw new NotFoundError();
+      if (!i.enabled) return null;
+      if (i.contactId) {
+        const [c] = await tx.select({ consent: contacts.consent }).from(contacts).where(and(eq(contacts.id, i.contactId), isNull(contacts.deletedAt))).limit(1);
+        if (c?.consent === 'revoked') return null;
+      }
+      const catalog = buildCatalog(await this.products(tx, i.queueId), i.clientText);
+      return catalog.length === 0 ? null : { catalog, currency, chosen: [] };
+    });
+  }
+
+  /** Lo que el agente HABRÍA enviado en la prueba: la misma elección que en vivo, sin copiar ni escribir nada. */
+  simulate(preview: PhotoPreview, args: Record<string, unknown>): ToolResult {
+    const picked = this.pick(preview.catalog, args, preview.chosen.map((p) => p.assetId));
+    if (!picked.item) return picked.refusal;
+    const { item, wanted } = picked;
+    const room = MAX_PHOTOS_PER_TURN - preview.chosen.length;
+    if (room <= 0) return rejected(`en una respuesta salen como máximo ${MAX_PHOTOS_PER_TURN} fotos`, { product_id: item.productId });
+    const taken = wanted.slice(0, room);
+    for (const assetId of taken) preview.chosen.push({ productId: item.productId, productName: item.name, assetId, caption: photoCaption(item, preview.currency) });
+    const cut = wanted.length - taken.length;
+    return { ...done(item.productId, taken.length, `se enviarán ${photos(taken.length)} de «${oneLine(item.name, 80)}» después de tu respuesta${cut > 0 ? ` (${photos(cut)} no sale por el límite)` : ''}`), outcome: 'simulated' };
+  }
+
+  /** Traduce lo que pidió el modelo (código y números) a archivos del catálogo, quitando los que ya están en la lista. */
+  private pick(catalog: readonly CatalogItem[], args: Record<string, unknown>, listed: readonly string[]): { item: CatalogItem; wanted: string[] } | { item: null; refusal: ToolResult } {
     const code = typeof args['product'] === 'string' ? args['product'].trim().toUpperCase() : '';
-    const item = turn.catalog.find((p) => p.code === code);
-    if (!item) return rejected('ese producto no está en el catálogo');
+    const item = catalog.find((p) => p.code === code);
+    if (!item) return { item: null, refusal: rejected('ese producto no está en el catálogo') };
     const asked = args['photo_numbers'];
     let numbers: number[] | null = null;
     if (asked !== undefined) {
       const valid = Array.isArray(asked) && asked.length >= 1 && asked.length <= MAX_PHOTOS_PER_TURN && asked.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= item.assetIds.length);
-      if (!valid) return rejected(`los números de foto de ese producto van de 1 a ${item.assetIds.length}, y son como máximo ${MAX_PHOTOS_PER_TURN}`, { product_id: item.productId });
+      if (!valid) return { item: null, refusal: rejected(`los números de foto de ese producto van de 1 a ${item.assetIds.length}, y son como máximo ${MAX_PHOTOS_PER_TURN}`, { product_id: item.productId }) };
       numbers = [...new Set(asked as number[])];
     }
-    const wanted = (numbers ? numbers.map((n) => item.assetIds[n - 1]!) : [...item.assetIds]).filter((id) => !turn.pending.some((p) => p.assetId === id));
-    if (wanted.length === 0) return rejected('esas fotos ya están en la lista de este turno', { product_id: item.productId });
+    const wanted = (numbers ? numbers.map((n) => item.assetIds[n - 1]!) : [...item.assetIds]).filter((id) => !listed.includes(id));
+    if (wanted.length === 0) return { item: null, refusal: rejected('esas fotos ya están en la lista de este turno', { product_id: item.productId }) };
+    return { item, wanted };
+  }
+
+  /** El modelo pidió fotos de un producto. Lo aceptado queda preparado en el turno; lo que no se puede, vuelve al modelo con el motivo. */
+  async request(turn: PhotoTurn, args: Record<string, unknown>, now: Date): Promise<ToolResult> {
+    const picked = this.pick(turn.catalog, args, turn.pending.map((p) => p.assetId));
+    if (!picked.item) return picked.refusal;
+    const { item, wanted } = picked;
     turn.dayLimit = (await this.limits.resolve()).sharesPerDay; // plataforma: ANTES de la transacción
 
     const plan = await this.db.withTenant(async (tx) => {
