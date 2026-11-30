@@ -1,0 +1,2 @@
+ALTER TABLE "agents" ADD COLUMN "reply_delay_seconds" integer DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "agents" ADD CONSTRAINT "agents_reply_delay_valid" CHECK ("agents"."reply_delay_seconds" BETWEEN 0 AND 600);

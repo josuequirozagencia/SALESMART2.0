@@ -1596,6 +1596,12 @@ Cierra M8.5: el agente en vivo, además de contestar, puede **guardar datos en l
 - **Pruebas:** rutas (sin sesión 401; administrador, asesor y agencia 403; validación; auditoría; lo rechazado no cambia nada), permisos y `CHECK` de la tabla, y por servicio que un tope distinto se respeta (3 pruebas, 2 sugerencias, 5 seguimientos) con los de antes intactos; web: el formulario valida y manda los tres valores.
 - **Sin validar:** el efecto con varias instancias del servidor (la memoria de 30 s hace que un cambio tarde hasta ese tiempo en las otras) y navegador real.
 
+### Retraso de respuesta del agente (2026-11-29; **pedido por el responsable**; precisiones PROPUESTAS; migración `0162`)
+
+- **Decisión:** cada agente tiene un tiempo de espera antes de contestar (`agents.reply_delay_seconds`, 0 a 600 s, por omisión 0 = como hasta ahora). Se cuenta desde la **llegada** del último mensaje del cliente: cada mensaje nuevo reinicia la espera y el agente contesta todo junto.
+- **Alternativas:** contar desde el primer mensaje sin reiniciar (descartada: contestaría a medias a quien escribe en varios mensajes); retrasar el envío de la respuesta ya redactada (descartada: no agrupa los mensajes y gasta créditos en respuestas que quedan viejas).
+- **Desventajas:** un cliente que escribe sin parar pospone la respuesta; el pase a una persona que pide el cliente también espera. El tiempo real suma hasta 5 s de la tarea y lo que tarde el modelo.
+
 ## ADR-54 — Formularios, automatizaciones y WhatsApp QR (M9)
 **Estado: las decisiones del plan (`docs/M9_PLAN.md` §6, ocho) están APROBADAS el 2026-10-27 por el responsable de producto. Las precisiones de cada rebanada se anotan abajo; las de M9.1 y M9.2 están APROBADAS el 2026-10-27.** Aplica ADR-09 (formularios), ADR-31 (QR), ADR-13 (recordatorios) y las reglas de seguridad §9 (rutas públicas con token, límites, validación e idempotencia; HTTP saliente con lista de permitidos).
 

@@ -219,6 +219,9 @@ function KnowledgeTab({ a, o }: { a: Agent; o: AgentOptions }) {
   );
 }
 
+/** El mayor retraso de respuesta que admite el servidor. */
+const MAX_DELAY_SECONDS = 600;
+
 function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const m = useAgentMutations();
   const [split, setSplit] = useState(a.split_enabled);
@@ -226,6 +229,12 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const [transfer, setTransfer] = useState(a.transfer_enabled);
   const [queue, setQueue] = useState(a.transfer_queue_id ?? '');
   const [always, setAlways] = useState(a.always_on);
+  // Retraso de respuesta: se guarda en segundos; en minutos solo si son minutos exactos
+  const delaySeconds = a.reply_delay_seconds ?? 0;
+  const [delayUnit, setDelayUnit] = useState<'s' | 'm'>(delaySeconds > 0 && delaySeconds % 60 === 0 ? 'm' : 's');
+  const [delay, setDelay] = useState(String(delayUnit === 'm' ? delaySeconds / 60 : delaySeconds));
+  const delayTotal = Number(delay || 0) * (delayUnit === 'm' ? 60 : 1);
+  const delayValid = Number.isInteger(Number(delay || 0)) && delayTotal >= 0 && delayTotal <= MAX_DELAY_SECONDS;
   const [capture, setCapture] = useState<string[]>(a.capture_fields ?? []);
   const [tasks, setTasks] = useState(a.tasks_enabled ?? false);
   const [suggestions, setSuggestions] = useState(a.suggestions_enabled ?? false);
@@ -245,8 +254,12 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const save = async (): Promise<void> => {
     setOk(false);
     setError(undefined);
+    if (!delayValid) {
+      setError('El retraso de respuesta debe ser un número entero entre 0 y 600 segundos (10 minutos).');
+      return;
+    }
     try {
-      await m.update.mutateAsync({ id: a.id, patch: { split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null } });
+      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null } });
       await m.setChannels.mutateAsync({ id: a.id, ids: channels });
       setOk(true);
     } catch (e) {
@@ -260,6 +273,14 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
         <label className="inline-flex items-center gap-2 text-[13.5px] font-semibold"><input type="checkbox" checked={split} onChange={(e) => setSplit(e.target.checked)} />Dividir las respuestas largas en varios mensajes</label>
         {split ? <Field label="Máximo de mensajes por respuesta">{(f) => <select {...f} className={selectCls} value={blocks} onChange={(e) => setBlocks(e.target.value)}>{[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}</select>}</Field> : null}
         <label className="inline-flex items-center gap-2 text-[13.5px] font-semibold"><input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />Responder a toda hora (también fuera del horario del departamento)</label>
+        <fieldset className="grid gap-1">
+          <legend className="text-[13.5px] font-semibold">Retraso de respuesta</legend>
+          <div className="flex flex-wrap gap-2">
+            <input type="number" inputMode="numeric" min={0} max={delayUnit === 'm' ? MAX_DELAY_SECONDS / 60 : MAX_DELAY_SECONDS} step={1} aria-label="Tiempo de retraso" aria-invalid={!delayValid || undefined} value={delay} onChange={(e) => setDelay(e.target.value)} className="min-h-11 w-28 rounded-[10px] border border-line bg-surface px-3 text-[14px]" />
+            <select aria-label="Unidad del retraso" value={delayUnit} onChange={(e) => setDelayUnit(e.target.value as 's' | 'm')} className={`${selectCls} min-h-11`}><option value="s">Segundos</option><option value="m">Minutos</option></select>
+          </div>
+          <p className="text-[12.5px] text-muted">El agente espera este tiempo desde el último mensaje del cliente y contesta todo junto; si el cliente sigue escribiendo, la espera vuelve a empezar. Con 0 contesta en cuanto puede. A la espera se suman unos segundos que tarda en redactar. Máximo 10 minutos.</p>
+        </fieldset>
       </section>
       <section aria-label="Pasar con una persona" className="grid gap-2">
         <label className="inline-flex items-center gap-2 text-[13.5px] font-semibold"><input type="checkbox" checked={transfer} onChange={(e) => setTransfer(e.target.checked)} />Puede pasar la conversación a una persona del equipo</label>

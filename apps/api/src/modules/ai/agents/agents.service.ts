@@ -55,6 +55,7 @@ export interface AgentDetail extends AgentCard {
   transfer_enabled: boolean;
   transfer_queue_id: string | null;
   always_on: boolean;
+  reply_delay_seconds: number;
   capture_fields: string[];
   tasks_enabled: boolean;
   suggestions_enabled: boolean;
@@ -242,6 +243,7 @@ export class AgentsService {
         if (patch.transfer_enabled !== undefined) note('transfer_enabled', cur.transferEnabled, patch.transfer_enabled, () => (set.transferEnabled = patch.transfer_enabled!));
         if (patch.transfer_queue_id !== undefined) note('transfer_queue_id', cur.transferQueueId, patch.transfer_queue_id, () => (set.transferQueueId = patch.transfer_queue_id!));
         if (patch.always_on !== undefined) note('always_on', cur.alwaysOn, patch.always_on, () => (set.alwaysOn = patch.always_on!));
+        if (patch.reply_delay_seconds !== undefined) note('reply_delay_seconds', cur.replyDelaySeconds, patch.reply_delay_seconds, () => (set.replyDelaySeconds = patch.reply_delay_seconds!));
         if (patch.capture_fields !== undefined) {
           const next = [...new Set(patch.capture_fields)];
           if (JSON.stringify(next) !== JSON.stringify(cur.captureFields)) {
@@ -452,6 +454,7 @@ export class AgentsService {
       transfer_enabled: r.transferEnabled,
       transfer_queue_id: r.transferQueueId,
       always_on: r.alwaysOn,
+      reply_delay_seconds: r.replyDelaySeconds,
       capture_fields: r.captureFields,
       tasks_enabled: r.tasksEnabled,
       suggestions_enabled: r.suggestionsEnabled,
