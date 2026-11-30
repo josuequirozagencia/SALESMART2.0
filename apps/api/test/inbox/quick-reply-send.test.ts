@@ -195,7 +195,7 @@ describe('archivos de una respuesta rápida', () => {
     const borrada = await reply(T.alice, { shortcut: 'borrada', shared: true, asset_ids: [a.id] });
     await call('DELETE', `/quick-replies/${borrada.id}`, T.alice);
     const u = await json(await call('GET', `/library/assets/${a.id}/usage`, T.alice));
-    expect(u).toEqual({ automations: [], quick_replies: [{ id: s.id, shortcut: 'precios' }], personal_quick_replies: 2 });
+    expect(u).toEqual({ automations: [], quick_replies: [{ id: s.id, shortcut: 'precios' }], personal_quick_replies: 2, products: [] });
     expect(JSON.stringify(u)).not.toContain('secreta');
   });
 });
@@ -212,6 +212,8 @@ describe('enviar una respuesta rápida', () => {
     const rows = await outbound(conv);
     expect(rows.map((m) => [m['sender_type'], m['created_by']])).toEqual([['human', IDS.carol], ['human', IDS.carol]]);
     for (const m of rows) expect(String(m['storage_key'])).toMatch(new RegExp(`^org/${ORG_A}/attachments/`));
+    // V26: cada copia recuerda de qué archivo de la biblioteca salió, en su orden
+    expect((await admin.query(`SELECT a.source_asset_id FROM message_attachments a JOIN messages m ON m.id = a.message_id ORDER BY m.sent_at, m.id`)).rows.map((r) => r.source_asset_id)).toEqual([a.id, b.id]);
     expect((await admin.query(`SELECT stopped_at IS NOT NULL AS s FROM response_timers WHERE conversation_id = $1`, [conv])).rows[0].s).toBe(true);
     expect((await admin.query(`SELECT status FROM conversations WHERE id = $1`, [conv])).rows[0].status).toBe('waiting');
     const audit = (await admin.query(`SELECT new_value, actor_user_id FROM audit_logs WHERE entity_type = 'conversation' AND field = 'quick_reply'`)).rows;

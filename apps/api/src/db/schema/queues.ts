@@ -1,8 +1,9 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, integer, jsonb, numeric, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, foreignKey, index, integer, jsonb, numeric, primaryKey, smallint, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
 import { tenantTable } from './helpers';
 import { users } from './identity';
+import { mediaAssets } from './library';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
@@ -118,11 +119,14 @@ export const queueProducts = tenantTable(
     kind: text('kind').notNull().default('product'),
     price: numeric('price', { precision: 14, scale: 2 }).notNull(),
     active: boolean('active').notNull().default(true),
+    /** V26 (ADR-78): texto corto del producto. Es dato de la empresa: al modelo se le muestra como dato, nunca como instrucción. */
+    description: text('description'),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
   (t) => [
+    check('queue_products_description_len', sql`${t['description']!} IS NULL OR length(${t['description']!}) BETWEEN 1 AND 500`),
     foreignKey({ name: 'queue_products_queue_fk', columns: [t['organizationId']!, t['queueId']!], foreignColumns: [queues.organizationId, queues.id] }),
     check('queue_products_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 120`),
     check('queue_products_kind_valid', sql`${t['kind']!} IN ('product', 'service')`),
@@ -130,5 +134,28 @@ export const queueProducts = tenantTable(
     // Un nombre una sola vez por cola (incluidos los desactivados: se reactiva en vez de duplicar)
     uniqueIndex('queue_products_queue_name_uq').on(t['organizationId']!, t['queueId']!, sql`lower(${t['name']!})`),
     index('queue_products_queue_idx').on(t['organizationId']!, t['queueId']!),
+  ],
+);
+
+/**
+ * Fotos de un producto (V26, ADR-78): hasta 5 imágenes de la BIBLIOTECA (referencia, no copia), en orden. Tabla de ENLACE: guardar reemplaza el conjunto, así que `app_rw` tiene DELETE y no UPDATE.
+ * El tope lo impone la base (posición 1–5, única por producto) y las claves foráneas compuestas impiden enlazar un producto o un archivo de otra empresa.
+ */
+export const productAssets = tenantTable(
+  'product_assets',
+  {
+    productId: uuid('product_id').notNull(),
+    assetId: uuid('asset_id').notNull(),
+    position: smallint('position').notNull(),
+    createdBy: uuid('created_by').references(() => users.id),
+    createdAt: ts('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: 'product_assets_pk', columns: [t['organizationId']!, t['productId']!, t['position']!] }),
+    unique('product_assets_asset_uq').on(t['organizationId']!, t['productId']!, t['assetId']!),
+    foreignKey({ name: 'product_assets_product_fk', columns: [t['organizationId']!, t['productId']!], foreignColumns: [queueProducts.organizationId, queueProducts.id] }),
+    foreignKey({ name: 'product_assets_asset_fk', columns: [t['organizationId']!, t['assetId']!], foreignColumns: [mediaAssets.organizationId, mediaAssets.id] }),
+    check('product_assets_position_valid', sql`${t['position']!} BETWEEN 1 AND 5`),
+    index('product_assets_asset_idx').on(t['organizationId']!, t['assetId']!),
   ],
 );

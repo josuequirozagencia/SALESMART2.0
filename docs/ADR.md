@@ -3277,5 +3277,12 @@ Navegador real del responsable, lector de pantalla y una zona horaria cambiada c
 - **El turno se revalida antes de escribir** (respuesta, pase a una persona o pausa por un fallo): reserva propia (`processing_started_at`), estado `active` y agente encendido, vinculado y con la conexión activa. Si no, no se escribe nada. Pausar y reanudar mientras piensa descarta la respuesta vieja. Los créditos ya gastados y lo que hicieron las herramientas no se deshacen.
 - **Pausa mínima del QR** medida desde `messages.dispatched_at` (hora del envío real); la ventana de 24 h del calentamiento y el aviso de volumen usan la misma hora. Efecto: respuestas divididas, archivos de respuestas rápidas y seguimientos salen separados al menos 4 s (en la práctica, uno por pasada de 5 s).
 
+### 26.1 «Modelo y API» (construida 2026-11-30; migración `0164`)
+- `queue_products.description` (≤ 500; saltos de línea permitidos; vacía = nula), `product_assets` (1 a 5, sin repetir; RLS forzada; `app_rw`: SELECT, INSERT, DELETE) y `message_attachments.source_asset_id` en el envío desde la biblioteca, las respuestas rápidas y las automatizaciones.
+- `PUT /v1/queues/:id/products/:productId/photos` (`queues.manage` + `library.read`): el conjunto completo y ordenado; una foto nueva debe ser una imagen vigente de la empresa (otra empresa o inexistente = 404), más de 5 = 409; una ya vinculada puede quedarse aunque se haya archivado. Vincular no toca `usable_by_ai`.
+- El listado trae `description`, `photos` (archivo, posición, nombre, disponibilidad, motivo y `usable_by_ai`) y `limits.max_photos`; los usos de un archivo suman `products` (sin los de departamentos eliminados).
+- **Cambio frente al diseño:** el listado no trae la URL de la miniatura. La pantalla la pide con `GET /v1/library/assets/:id/url` (la misma ruta de la biblioteca: URL de 5 min y auditada), así no se firman cientos de direcciones por listado ni se abre una segunda vía sin auditoría.
+- Los adjuntos anteriores quedan sin `source_asset_id`: «no repetir en 24 h» solo cuenta los envíos desde esta versión.
+
 ### Impacto
 Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nueva lleva su RLS en la misma migración y entra en el catálogo de auditoría, «Descargar todo» y el borrado definitivo. Sin validar: OpenAI, Meta, Evolution y R2 reales.

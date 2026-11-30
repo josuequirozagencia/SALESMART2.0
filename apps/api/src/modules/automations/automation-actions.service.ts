@@ -201,7 +201,7 @@ export class AutomationActionsService {
     const origin = currentAutomationOrigin();
     const attachmentId = origin ? deterministicId(`${origin.runId}:${ctx.step}`) : uuidv7();
     const bytes = await this.library.readObject(asset.row);
-    const r = await this.outreach.sendAttachment(tx, t, { attachmentId, file: { bytes, contentType: asset.row.mimeType, filename: asset.row.name }, caption: renderText(text, c) });
+    const r = await this.outreach.sendAttachment(tx, t, { attachmentId, file: { bytes, contentType: asset.row.mimeType, filename: asset.row.name }, sourceAssetId: asset.row.id, caption: renderText(text, c) });
     return done(r.messages === 2 ? 'Archivo y mensaje en cola' : 'Archivo en cola');
   }
 

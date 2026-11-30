@@ -142,9 +142,10 @@ describe('automatizaciones con un archivo de la biblioteca', () => {
     const msgs = (await admin.query(`SELECT id, sender_type, kind, body, status FROM messages WHERE direction = 'out'`)).rows;
     expect(msgs).toHaveLength(1);
     expect(msgs[0]).toMatchObject({ sender_type: 'automation', kind: 'image', body: 'Hola Marta, este es el catálogo', status: 'queued' });
-    const att = (await admin.query(`SELECT message_id, direction, state, storage_key, kind FROM message_attachments`)).rows;
+    const att = (await admin.query(`SELECT message_id, direction, state, storage_key, kind, source_asset_id FROM message_attachments`)).rows;
     expect(att).toHaveLength(1);
     expect(att[0]).toMatchObject({ message_id: msgs[0].id, direction: 'out', state: 'ready', kind: 'image' });
+    expect(att[0].source_asset_id).toEqual(expect.any(String)); // V26: de qué archivo de la biblioteca salió
     expect(String(att[0].storage_key)).toContain(`org/${ORG_A}/attachments/`); // copia propia, no la clave de la biblioteca
     expect(String(att[0].storage_key)).not.toContain('/library/');
     expect((await admin.query(`SELECT state FROM media_assets WHERE id = $1`, [asset.id])).rows[0].state).toBe('ready');

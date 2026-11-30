@@ -358,6 +358,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/queues/:id/products', kind: 'tenant', isolationTest: '../../queues/products.test.ts' },
   { route: 'POST /v1/queues/:id/products', kind: 'tenant', isolationTest: '../../queues/products.test.ts' },
   { route: 'PATCH /v1/queues/:id/products/:productId', kind: 'tenant', isolationTest: '../../queues/products.test.ts' },
+  { route: 'PUT /v1/queues/:id/products/:productId/photos', kind: 'tenant', isolationTest: '../../queues/products.test.ts' },
   // Inbox (M5.4, ADR-16/50). Pruebas: test/inbox/inbox.test.ts (A↔B, visibilidad por persona, permisos, ventana de 24 h, envío con reintentos, notas, concurrencia)
   { route: 'GET /v1/conversations', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },
   { route: 'GET /v1/conversations/options', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },

@@ -24,6 +24,7 @@ interface Copy {
   key: string;
   scan: 'clean' | 'skipped';
   file: PreparedFile;
+  sourceAssetId: string;
 }
 
 const KIND_LABEL: Record<string, string> = { image: 'imagen', video: 'video', audio: 'audio', document: 'documento' };
@@ -73,7 +74,7 @@ export class QuickReplySendService {
         const file = await this.files.prepareUpload(bytes, row.mimeType, row.name);
         const id = uuidv7();
         const stored = await this.files.scanAndStore(organizationId, id, file);
-        copies.push({ id, key: stored.key, scan: stored.scanStatus, file });
+        copies.push({ id, key: stored.key, scan: stored.scanStatus, file, sourceAssetId: row.id });
       }
       const timeZone = (await this.directory.current()).timeZone;
       const result = await this.db.withTenant(async (tx) => {
@@ -95,7 +96,7 @@ export class QuickReplySendService {
           ids.push(m!.id);
           const copy = copies.find((c) => c.id === part.fileId);
           if (copy) {
-            await tx.insert(messageAttachments).values({ id: copy.id, conversationId, messageId: m!.id, direction: 'out', kind: copy.file.kind, mimeType: copy.file.mime, filename: copy.file.filename, sizeBytes: copy.file.bytes.length, storageKey: copy.key, checksum: copy.file.checksum, state: 'ready', scanStatus: copy.scan, createdBy: scope.userId });
+            await tx.insert(messageAttachments).values({ id: copy.id, conversationId, messageId: m!.id, direction: 'out', kind: copy.file.kind, mimeType: copy.file.mime, filename: copy.file.filename, sizeBytes: copy.file.bytes.length, storageKey: copy.key, checksum: copy.file.checksum, state: 'ready', scanStatus: copy.scan, sourceAssetId: copy.sourceAssetId, createdBy: scope.userId });
           }
         }
         // La llave se guarda en la misma transacción: si dos peticiones iguales llegan a la vez, una choca con la clave primaria y no envía nada

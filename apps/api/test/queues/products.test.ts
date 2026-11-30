@@ -2,7 +2,9 @@
 //   GET /v1/queues/:id/products
 //   POST /v1/queues/:id/products
 //   PATCH /v1/queues/:id/products/:productId
+//   PUT /v1/queues/:id/products/:productId/photos
 import 'reflect-metadata';
+import { randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
@@ -51,7 +53,7 @@ async function start(): Promise<void> {
 }
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE queue_products, queue_members, queue_distribution_state, queues, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE product_assets, media_assets, media_folders, queue_products, queue_members, queue_distribution_state, queues, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) {
     await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'America/Guayaquil')`, [id, kind, name]);
   }
@@ -165,6 +167,118 @@ describe('catálogo de la cola', () => {
     expect((await call('POST', `/queues/${queueA}/products`, T.alice, { name: 'X', price: 1 })).status).toBe(404);
     expect((await call('GET', `/queues/${NOBODY}/products`, T.alice)).status).toBe(404);
     expect((await call('GET', `/queues/no-es-uuid/products`, T.alice)).status).toBe(400);
+  });
+});
+
+/** Un archivo de la biblioteca puesto directamente en la base (estas pruebas no suben nada al almacenamiento). */
+const media = async (org: string, o: { name?: string; kind?: string; state?: string; scan?: string; ai?: boolean } = {}): Promise<string> => {
+  const r = await admin.query(
+    `INSERT INTO media_assets(organization_id, id, name, kind, mime_type, size_bytes, storage_key, checksum, scan_status, state, archived_at, usable_by_ai)
+     VALUES ($1, gen_random_uuid(), $2, $3, 'image/jpeg', 100, $7, repeat('a', 64), $4, $5, CASE WHEN $5 = 'archived' THEN now() END, $6) RETURNING id`,
+    [org, o.name ?? 'foto.jpg', o.kind ?? 'image', o.scan ?? 'clean', o.state ?? 'ready', o.ai ?? false, `org/${org}/library/${randomUUID()}`],
+  );
+  return r.rows[0].id as string;
+};
+interface Photo { asset_id: string; position: number; name: string; available: boolean; problem: string | null; usable_by_ai: boolean }
+type WithPhotos = Product & { description: string | null; photos: Photo[] };
+const putPhotos = (q: string, p: string, ids: unknown, token: string | undefined = T.alice) => call('PUT', `/queues/${q}/products/${p}/photos`, token, { asset_ids: ids });
+const links = async () => (await admin.query(`SELECT product_id, asset_id, position FROM product_assets ORDER BY product_id, position`)).rows as Array<{ product_id: string; asset_id: string; position: number }>;
+
+describe('descripción y fotos de un producto (V26)', () => {
+  it('la descripción se guarda recortada, admite saltos de línea, se vacía con "" o null y no pasa de 500', async () => {
+    const p = (await make(queueA, { name: 'Corte', price: 10, description: '  Corte clásico\r\ncon lavado\u0007  ' })) as WithPhotos;
+    expect(p).toMatchObject({ description: 'Corte clásico\ncon lavado', photos: [] });
+    const patch = async (body: unknown) => call('PATCH', `/queues/${queueA}/products/${p.id}`, T.alice, body);
+    expect(await json<WithPhotos>(await patch({ description: 'Nueva' }))).toMatchObject({ description: 'Nueva' });
+    expect(await json<WithPhotos>(await patch({ description: '   ' }))).toMatchObject({ description: null });
+    expect(await json<WithPhotos>(await patch({ description: null }))).toMatchObject({ description: null });
+    expect((await patch({ description: 'x'.repeat(501) })).status).toBe(400);
+    expect((await patch({ description: 'x'.repeat(500) })).status).toBe(200);
+    const l = (await json<{ limits: { max_photos: number } }>(await call('GET', `/queues/${queueA}/products`, T.alice)));
+    expect(l.limits.max_photos).toBe(5);
+  });
+
+  it('se ponen en orden, se reordenan y se quitan; la lista las trae con su estado; cada cambio se audita y repetir lo mismo no deja rastro', async () => {
+    const p = await make(queueA, { name: 'Corte', price: 10 });
+    const [a, b] = [await media(ORG_A, { name: 'uno.jpg', ai: true }), await media(ORG_A, { name: 'dos.jpg' })];
+    const r = await putPhotos(queueA, p.id, [a, b]);
+    expect(r.status, await r.clone().text()).toBe(200);
+    expect((await json<WithPhotos>(r)).photos).toEqual([
+      { asset_id: a, position: 1, name: 'uno.jpg', available: true, problem: null, usable_by_ai: true },
+      { asset_id: b, position: 2, name: 'dos.jpg', available: true, problem: null, usable_by_ai: false },
+    ]);
+    expect((await json<WithPhotos>(await putPhotos(queueA, p.id, [b, a]))).photos.map((x) => x.name)).toEqual(['dos.jpg', 'uno.jpg']);
+    expect((await putPhotos(queueA, p.id, [b, a])).status).toBe(200);
+    expect(((await list(queueA)).items[0] as WithPhotos).photos.map((x) => x.asset_id)).toEqual([b, a]);
+    const audit = (await admin.query(`SELECT old_value, new_value FROM audit_logs WHERE entity_type = 'queue_product' AND field = 'photos' ORDER BY id`)).rows;
+    expect(audit).toEqual([{ old_value: [], new_value: [a, b] }, { old_value: [a, b], new_value: [b, a] }]);
+    expect((await json<WithPhotos>(await putPhotos(queueA, p.id, []))).photos).toEqual([]);
+    expect(await links()).toEqual([]);
+  });
+
+  it('rechaza lo que no es una imagen vigente, más de 5 y repetidas; no cambia nada', async () => {
+    const p = await make(queueA, { name: 'Corte', price: 10 });
+    const ok = await media(ORG_A);
+    expect(await code(await putPhotos(queueA, p.id, [ok, await media(ORG_A, { kind: 'document' })]))).toBe('PRODUCT_PHOTO_NOT_IMAGE');
+    expect(await code(await putPhotos(queueA, p.id, [await media(ORG_A, { state: 'archived' })]))).toBe('PRODUCT_PHOTO_UNAVAILABLE');
+    const six = await Promise.all(Array.from({ length: 6 }, () => media(ORG_A)));
+    const many = await putPhotos(queueA, p.id, six);
+    expect(many.status).toBe(409);
+    expect(await code(many)).toBe('PRODUCT_PHOTO_LIMIT');
+    expect((await putPhotos(queueA, p.id, [ok, ok])).status).toBe(400);
+    expect((await putPhotos(queueA, p.id, ['no-es-uuid'])).status).toBe(400);
+    expect((await putPhotos(queueA, p.id, [NOBODY])).status).toBe(404);
+    expect(await links()).toEqual([]);
+    expect((await putPhotos(queueA, p.id, six.slice(0, 5))).status).toBe(200);
+  });
+
+  it('una foto que se archiva queda marcada «archivada» y se puede conservar al reordenar o quitar', async () => {
+    const p = await make(queueA, { name: 'Corte', price: 10 });
+    const [a, b] = [await media(ORG_A, { name: 'uno.jpg' }), await media(ORG_A, { name: 'dos.jpg' })];
+    await putPhotos(queueA, p.id, [a, b]);
+    await admin.query(`UPDATE media_assets SET state = 'archived', archived_at = now() WHERE id = $1`, [a]);
+    const r = await putPhotos(queueA, p.id, [b, a]);
+    expect(r.status).toBe(200);
+    expect((await json<WithPhotos>(r)).photos[1]).toMatchObject({ asset_id: a, available: false, problem: 'archived' });
+    expect((await putPhotos(queueA, p.id, [b])).status).toBe(200);
+    expect(await code(await putPhotos(queueA, p.id, [b, a]))).toBe('PRODUCT_PHOTO_UNAVAILABLE'); // quitada y archivada: ya no se vuelve a poner
+  });
+
+  it('permisos y A↔B: un asesor 403, sin sesión 401; un producto, departamento o archivo de otra empresa es 404 y nada se enlaza', async () => {
+    const p = await make(queueA, { name: 'Corte', price: 10 });
+    const pb = await make(queueB, { name: 'Soporte', price: 10 }, T.bob);
+    const [a, b] = [await media(ORG_A), await media(ORG_B)];
+    expect((await putPhotos(queueA, p.id, [a], T.carol)).status).toBe(403);
+    expect((await call('PUT', `/queues/${queueA}/products/${p.id}/photos`, undefined, { asset_ids: [a] })).status).toBe(401);
+    expect((await putPhotos(queueA, p.id, [b])).status).toBe(404); // archivo de B en un producto de A
+    expect((await putPhotos(queueA, p.id, [b], T.bob)).status).toBe(404); // producto de A desde B
+    expect((await putPhotos(queueB, p.id, [b], T.bob)).status).toBe(404); // producto de A por la cola de B
+    expect((await putPhotos(queueB, pb.id, [a], T.bob)).status).toBe(404); // archivo de A en un producto de B
+    expect(await links()).toEqual([]);
+    expect((await putPhotos(queueB, pb.id, [b], T.bob)).status).toBe(200);
+    expect(((await list(queueA)).items[0] as WithPhotos).photos).toEqual([]);
+  });
+
+  it('la base: posiciones 1 a 5, sin repetir, sin cruzar empresas; la aplicación borra enlaces pero no los edita y la RLS esconde los ajenos', async () => {
+    const p = await make(queueA, { name: 'Corte', price: 10 });
+    const [a, b] = [await media(ORG_A), await media(ORG_B)];
+    const insert = (asset: string, position: number) => admin.query(`INSERT INTO product_assets(organization_id, product_id, asset_id, position) VALUES ($1, $2, $3, $4)`, [ORG_A, p.id, asset, position]);
+    for (const position of [0, 6]) await expect(insert(a, position)).rejects.toThrow(/product_assets_position_valid/);
+    await expect(insert(b, 1)).rejects.toThrow(/product_assets_asset_fk/);
+    await insert(a, 1);
+    await expect(insert(a, 2)).rejects.toThrow(/product_assets_asset_uq/);
+    const privs = (await admin.query(`SELECT privilege_type FROM information_schema.role_table_grants WHERE table_name = 'product_assets' AND grantee = 'app_rw' ORDER BY privilege_type`)).rows.map((r) => r.privilege_type);
+    expect(privs).toEqual(['DELETE', 'INSERT', 'SELECT']);
+    const c = new Client({ connectionString: info.rwUrl });
+    await c.connect();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.org_id', $1, true)`, [ORG_B]);
+      expect((await c.query(`SELECT count(*)::int n FROM product_assets`)).rows[0].n).toBe(0);
+      await c.query('ROLLBACK');
+    } finally {
+      await c.end();
+    }
   });
 });
 

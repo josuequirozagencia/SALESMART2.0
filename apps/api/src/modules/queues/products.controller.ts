@@ -1,8 +1,8 @@
-import { Body, Controller, Get, Header, HttpCode, Inject, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Inject, Param, Patch, Post, Put } from '@nestjs/common';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../../http';
 import { RequirePermission } from '../../rbac';
-import { createProductSchema, updateProductSchema, type CreateProductDto, type UpdateProductDto } from './products.dto';
+import { createProductSchema, setProductPhotosSchema, updateProductSchema, type CreateProductDto, type SetProductPhotosDto, type UpdateProductDto } from './products.dto';
 import { ProductsService } from './products.service';
 
 const idParam = new ZodValidationPipe(z.uuid());
@@ -32,5 +32,13 @@ export class ProductsController {
   @Header('Cache-Control', 'no-store')
   update(@Param('id', idParam) id: string, @Param('productId', idParam) productId: string, @Body(new ZodValidationPipe(updateProductSchema)) b: UpdateProductDto) {
     return this.products.update(id, productId, b);
+  }
+
+  /** Las fotos del producto (V26): el conjunto completo y ordenado de archivos de la biblioteca. Hace falta además poder ver la biblioteca. */
+  @RequirePermission('queues.manage', 'library.read')
+  @Put(':productId/photos')
+  @Header('Cache-Control', 'no-store')
+  photos(@Param('id', idParam) id: string, @Param('productId', idParam) productId: string, @Body(new ZodValidationPipe(setProductPhotosSchema)) b: SetProductPhotosDto) {
+    return this.products.setPhotos(id, productId, b);
   }
 }
