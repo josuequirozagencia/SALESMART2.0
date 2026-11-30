@@ -1,10 +1,11 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { channelAccounts, contactPhones, conversations, Database, messageAttachments, messages, qrAccounts } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { AttachmentsService } from '../attachments';
 import type { MediaKind } from '../channels';
+import { PREVIOUS_FAILED_TEXT, previousMessageFailed } from '../conversations';
 import { QrConnectionsService } from './qr-connections.service';
 import { sendGate } from './qr-limits';
 import { isRetryableQr, QR_SESSION, QrSessionError, type QrCredentials, type QrSessionProvider } from './qr-session.port';
@@ -21,6 +22,7 @@ const backoff = (attempts: number): number => Math.min(15_000 * 2 ** Math.max(at
 const ERROR_TEXT: Readonly<Record<string, string>> = {
   channel_off: 'La conexión de WhatsApp por QR está desactivada o borrada. Actívala y vuelve a intentar',
   no_recipient: 'El contacto no tiene un teléfono al cual escribir',
+  previous_failed: PREVIOUS_FAILED_TEXT,
   lid_no_phone: 'WhatsApp no nos entregó el teléfono de este contacto, así que por ahora solo podemos recibir sus mensajes. Podrás responderle cuando aparezca su teléfono o cuando se habilite el envío a estos contactos',
   qr_unsupported: 'Por WhatsApp por QR no se pueden enviar plantillas ni stickers',
   attachment_data: 'Faltan los datos del archivo: súbelo de nuevo e inténtalo',
@@ -84,7 +86,7 @@ export class QrOutboundService {
     }
     try {
       const sent = plan.attachment && bytes ? await this.provider.sendMedia(creds, plan.instance, { to: plan.to, kind: plan.attachment.kind, bytes, mimeType: plan.attachment.mimeType, filename: plan.attachment.filename, caption: plan.text || null }) : await this.provider.sendText(creds, plan.instance, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined });
-      await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sent.externalId, nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
+      await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sent.externalId, dispatchedAt: new Date(), nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
       return { outcome: 'sent' };
     } catch (e) {
       return this.onError(e, plan, creds, now);
@@ -153,7 +155,7 @@ export class QrOutboundService {
             sql`NOT EXISTS (SELECT 1 FROM messages o WHERE o.organization_id = ${messages.organizationId} AND o.conversation_id = ${messages.conversationId} AND o.direction = 'out' AND o.status = 'queued' AND (o.sent_at, o.id) < (${messages.sentAt}, ${messages.id}) AND o.kind <> 'note')`,
           ),
         )
-        .returning({ id: messages.id, senderType: messages.senderType, conversationId: messages.conversationId, channelAccountId: messages.channelAccountId, body: messages.body, attempts: messages.attempts, kind: messages.kind, sentAt: messages.sentAt, replyToMessageId: messages.replyToMessageId });
+        .returning({ id: messages.id, senderType: messages.senderType, conversationId: messages.conversationId, channelAccountId: messages.channelAccountId, body: messages.body, attempts: messages.attempts, kind: messages.kind, sentAt: messages.sentAt, replyToMessageId: messages.replyToMessageId, meta: messages.meta });
       const m = rows[0];
       if (!m) return { kind: 'skipped' as const };
 
@@ -185,6 +187,8 @@ export class QrOutboundService {
         return { kind: 'wait' as const, code };
       };
 
+      // V26 · 26.0: un mensaje que acompaña a otro no sale solo
+      if (await previousMessageFailed(tx, m.meta)) return failLocal('previous_failed');
       if (!ctx || ctx.deletedAt !== null || ctx.status !== 'active' || !ctx.instance) return failLocal('channel_off');
       if (m.kind === 'template' || m.kind === 'sticker') return failLocal('qr_unsupported');
       // ADR-73: un `…@lid` NO es un teléfono (sus dígitos son otro número): nunca se manda a esos dígitos. Se usa el teléfono del contacto si ya se conoce; si no, el mensaje falla con su motivo
@@ -214,10 +218,12 @@ export class QrOutboundService {
       if (ctx.state !== 'open') return waitLocal('session_down', SESSION_RETRY_MS);
       // Calentamiento y pausa mínima: cuántos mensajes salieron ya por esta sesión en las últimas 24 h y cuándo fue el último
       const since = new Date(now.getTime() - 24 * 60 * 60_000);
+      // V26 · 26.0: cuenta la hora del ENVÍO real, no la de escritura (varios mensajes creados a la vez saldrían sin pausa)
+      const out = sql`coalesce(${messages.dispatchedAt}, ${messages.sentAt})`;
       const [stat] = await tx
-        .select({ n: sql<number>`count(*)::int`, last: sql<Date | null>`max(${messages.sentAt})` })
+        .select({ n: sql<number>`count(*)::int`, last: sql<Date | null>`max(${out})` })
         .from(messages)
-        .where(and(eq(messages.channelAccountId, m.channelAccountId), eq(messages.direction, 'out'), inArray(messages.status, ['sent', 'delivered', 'read']), gt(messages.sentAt, since), sql`${messages.id} <> ${m.id}`, sql`coalesce(${messages.meta}->>'origin', '') <> 'device'`));
+        .where(and(eq(messages.channelAccountId, m.channelAccountId), eq(messages.direction, 'out'), inArray(messages.status, ['sent', 'delivered', 'read']), sql`${out} > ${since.toISOString()}::timestamptz`, sql`${messages.id} <> ${m.id}`, sql`coalesce(${messages.meta}->>'origin', '') <> 'device'`));
       // Lo escrito desde el TELÉFONO no se cuenta (no pasó por la plataforma ni es envío automático). Una respuesta a un cliente que escribió en las últimas 24 h no se frena con el límite del día (la campaña no cuenta como respuesta)
       const replyInWindow = m.senderType !== 'campaign' && ctx.inWindow;
       const gate = sendGate({ sentLast24h: stat?.n ?? 0, lastSentAt: stat?.last ? new Date(stat.last) : null, firstConnectedAt: ctx.firstConnectedAt, now, replyInWindow, warmupWaived: ctx.warmupWaived });

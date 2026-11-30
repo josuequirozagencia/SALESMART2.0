@@ -43,6 +43,8 @@ interface Claimed {
   attempts: number;
   emptyReplies: number;
   handledUntil: Date | null;
+  /** La reserva de este turno (`processing_started_at`): quien pausa, reanuda o retoma la conversación la cambia. */
+  claimedAt: Date;
 }
 
 export interface AgentStatusView {
@@ -164,7 +166,7 @@ export class AgentRuntimeService {
         .insert(aiConversationState)
         .values({ conversationId: r.conversation_id, agentId: r.agent_id, processingStartedAt: now, createdAt: now, updatedAt: now })
         .onConflictDoUpdate({ target: [aiConversationState.organizationId, aiConversationState.conversationId], set: { agentId: r.agent_id, processingStartedAt: now, updatedAt: now } });
-      return { conversationId: r.conversation_id, contactId: r.contact_id, channelAccountId: r.channel_account_id, queueId: r.queue_id, agentId: r.agent_id, turns: Number(r.turns), unsupportedStreak: Number(r.streak), attempts: Number(r.attempts), emptyReplies: Number(r.empty_replies), handledUntil: r.handled_until ? new Date(r.handled_until) : null };
+      return { conversationId: r.conversation_id, contactId: r.contact_id, channelAccountId: r.channel_account_id, queueId: r.queue_id, agentId: r.agent_id, turns: Number(r.turns), unsupportedStreak: Number(r.streak), attempts: Number(r.attempts), emptyReplies: Number(r.empty_replies), handledUntil: r.handled_until ? new Date(r.handled_until) : null, claimedAt: now };
     });
   }
 
@@ -198,7 +200,7 @@ export class AgentRuntimeService {
         const plan = await this.media.prepareImages(job.conversationId, imageMessages.map((m) => ({ id: m.id, at: m.at })), now);
         if (plan.status === 'waiting') {
           // El archivo aún se descarga: se vuelve a mirar en unos segundos (sin gastar intentos)
-          await this.db.withTenant((tx) => tx.update(aiConversationState).set({ processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + 10_000), updatedAt: now }).where(eq(aiConversationState.conversationId, job.conversationId)));
+          await this.db.withTenant((tx) => tx.update(aiConversationState).set({ processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + 10_000), updatedAt: now }).where(this.mine(job)));
           return 'retry';
         }
         if (plan.images.length > 0) {
@@ -229,7 +231,7 @@ export class AgentRuntimeService {
       if (readsAudio) {
         const r = await this.media.transcribeForTurn({ agentName: settings.name, agentId: job.agentId, conversationId: job.conversationId, audios: audioMessages.map((m) => ({ id: m.id, at: m.at, meta: m.meta })), now });
         if (r.status === 'waiting') {
-          await this.db.withTenant((tx) => tx.update(aiConversationState).set({ processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + 10_000), updatedAt: now }).where(eq(aiConversationState.conversationId, job.conversationId)));
+          await this.db.withTenant((tx) => tx.update(aiConversationState).set({ processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + 10_000), updatedAt: now }).where(this.mine(job)));
           return 'retry';
         }
         if (r.status === 'handoff') {
@@ -259,7 +261,7 @@ export class AgentRuntimeService {
         this.log.warn({ org_id: TenantContext.current().organizationId, conversation_id: job.conversationId, agent_id: job.agentId, reason: 'empty_reply', grounded: turn.grounded }, 'agente de IA: el modelo no generó texto');
         // Un modelo que no genera texto se reintenta UNA vez; si vuelve a pasar, lo ve una persona (nunca queda en silencio)
         if (job.emptyReplies < 1) {
-          await this.db.withTenant((tx) => tx.update(aiConversationState).set({ emptyReplies: job.emptyReplies + 1, processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + 15_000), updatedAt: now }).where(eq(aiConversationState.conversationId, job.conversationId)));
+          await this.db.withTenant((tx) => tx.update(aiConversationState).set({ emptyReplies: job.emptyReplies + 1, processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + 15_000), updatedAt: now }).where(this.mine(job)));
           return 'retry';
         }
         return await this.handoff(job, settings.name, 'empty_reply', newest, false, now, route);
@@ -270,6 +272,28 @@ export class AgentRuntimeService {
     }
   }
 
+  /** La fila de estado, solo mientras la reserva siga siendo de este turno. */
+  private mine(job: Claimed) {
+    return and(eq(aiConversationState.conversationId, job.conversationId), eq(aiConversationState.processingStartedAt, job.claimedAt));
+  }
+
+  /**
+   * ¿Sigue valiendo este turno? (V26 · 26.0). Entre tomar la conversación y escribir pasan segundos: alguien pudo pausar o reanudar al agente (eso suelta la reserva), otra pasada pudo retomarla
+   * (reserva vencida) o pudieron apagar el agente, quitarle la conexión o desactivarla. Se llama con la conversación ya bloqueada; deja bloqueada también la fila de estado.
+   */
+  private async stillCurrent(tx: TenantTx, job: Claimed): Promise<boolean> {
+    const [own] = await tx.select({ status: aiConversationState.status }).from(aiConversationState).where(this.mine(job)).for('update').limit(1);
+    if (!own || own.status !== 'active') return false;
+    const res = await tx.execute(sql`SELECT 1 FROM agent_channels ac JOIN agents a ON a.id = ac.agent_id AND a.organization_id = ac.organization_id AND a.active AND a.deleted_at IS NULL JOIN channel_accounts ch ON ch.id = ac.channel_id AND ch.organization_id = ac.organization_id AND ch.status = 'active' AND ch.deleted_at IS NULL WHERE ac.channel_id = ${job.channelAccountId} AND ac.agent_id = ${job.agentId} LIMIT 1`);
+    return res.rows.length > 0;
+  }
+
+  /** El turno ya no vale: no se escribe nada. Solo se suelta la reserva si sigue siendo suya; lo pendiente se vuelve a mirar cuando el agente pueda atenderlo. */
+  private async discard(tx: TenantTx, job: Claimed, now: Date): Promise<'skipped'> {
+    await tx.update(aiConversationState).set({ processingStartedAt: null, updatedAt: now }).where(this.mine(job));
+    return 'skipped';
+  }
+
   /** Guarda las respuestas y deja el estado de la conversación al día. Si una persona escribió mientras el agente pensaba, NO envía nada y pausa. */
   private async finish(job: Claimed, newest: Date, r: { replied: number; grounded: boolean; outcome?: 'out_of_hours' }, now: Date, replies: string[] | null, agentName: string, route: Route, extra: { notes: string[]; transfer: boolean } = { notes: [], transfer: false }): Promise<AgentOutcome> {
     return this.db.withTenant(async (tx) => {
@@ -278,6 +302,7 @@ export class AgentRuntimeService {
         await tx.update(aiConversationState).set({ processingStartedAt: null, handledUntil: newest, updatedAt: now }).where(eq(aiConversationState.conversationId, job.conversationId));
         return 'skipped' as const;
       }
+      if (!(await this.stillCurrent(tx, job))) return this.discard(tx, job, now);
       if (replies && (await this.humanWroteSince(tx, job.conversationId, now))) {
         await this.setState(tx, job.conversationId, job.agentId, { status: 'paused', reason: 'human_message' }, now, 'automation', agentName || undefined);
         return 'paused' as const;
@@ -310,6 +335,8 @@ export class AgentRuntimeService {
   /** Pasa la conversación a una persona: aviso al cliente (si fue él quien lo pidió), nota interna y estado. */
   private async handoff(job: Claimed, agentName: string, reason: HandoffReason, newest: Date, tellClient: boolean, now: Date, route: Route, audioFallback: string | null = null): Promise<AgentOutcome> {
     return this.db.withTenant(async (tx) => {
+      await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, job.conversationId)).for('update').limit(1);
+      if (!(await this.stillCurrent(tx, job))) return this.discard(tx, job, now);
       if (tellClient && !(await this.humanWroteSince(tx, job.conversationId, now))) await this.sendReplies(tx, job, [HANDOFF_MESSAGE], newest, now);
       // V23-D: si no se pudo escuchar un audio y el agente tiene un texto fijo, se envía UNA sola vez por conversación (sin créditos: no pasa por la IA) y nunca si una persona ya escribió
       if (audioFallback && CANT_HEAR.has(reason) && !(await this.humanWroteSince(tx, job.conversationId, now))) {
@@ -341,12 +368,14 @@ export class AgentRuntimeService {
     const name = await this.agents.runtimeSettings(job.agentId).then((s) => s.name).catch(() => 'de IA');
     if (code === 'AI_NO_CREDITS') {
       return this.db.withTenant(async (tx) => {
+        await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, job.conversationId)).for('update').limit(1);
+        if (!(await this.stillCurrent(tx, job))) return this.discard(tx, job, now);
         await this.setState(tx, job.conversationId, job.agentId, { status: 'paused', reason: 'no_credits' }, now, 'ai', name);
         return 'paused' as const;
       });
     }
     if (code === 'AI_NOT_CONFIGURED') {
-      await this.db.withTenant((tx) => tx.update(aiConversationState).set({ processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + WAIT_FOR_AI_MS), updatedAt: now }).where(eq(aiConversationState.conversationId, job.conversationId)));
+      await this.db.withTenant((tx) => tx.update(aiConversationState).set({ processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + WAIT_FOR_AI_MS), updatedAt: now }).where(this.mine(job)));
       return 'retry';
     }
     const attempts = job.attempts + 1;
@@ -355,12 +384,14 @@ export class AgentRuntimeService {
       const queueId = await this.agents.runtimeSettings(job.agentId).then((s) => s.transferQueueId).catch(() => null);
       const dir = await this.directory.current(); // identidad: antes de la transacción
       return this.db.withTenant(async (tx) => {
+        await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, job.conversationId)).for('update').limit(1);
+        if (!(await this.stillCurrent(tx, job))) return this.discard(tx, job, now);
         await this.setState(tx, job.conversationId, job.agentId, { status: 'handed_off', reason: 'ai_error' }, now, 'ai', name);
         await this.routeToQueue(tx, job, { queueId, ctx: { now, timeZone: dir.timeZone, assignable: dir.assignable } }, now);
         return 'handed_off' as const;
       });
     }
-    await this.db.withTenant((tx) => tx.update(aiConversationState).set({ attempts, processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + Math.min(2 ** attempts * 15_000, MAX_BACKOFF_MS)), updatedAt: now }).where(eq(aiConversationState.conversationId, job.conversationId)));
+    await this.db.withTenant((tx) => tx.update(aiConversationState).set({ attempts, processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + Math.min(2 ** attempts * 15_000, MAX_BACKOFF_MS)), updatedAt: now }).where(this.mine(job)));
     return 'retry';
   }
 

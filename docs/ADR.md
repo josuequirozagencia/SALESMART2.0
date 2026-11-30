@@ -3241,3 +3241,41 @@ Mover el nombre o la zona a la tabla de negocio (rompe la identidad como fuente 
 ### Sin validar
 Navegador real del responsable, lector de pantalla y una zona horaria cambiada con datos reales (SLA, citas y analítica).
 
+## ADR-78 — Productos con fotos y herramienta del agente para compartirlas (V26) — APROBADO (2026-11-29)
+
+> **Aprobado por el responsable el 2026-11-29 «con tus recomendaciones»** (D1 a D6 del informe). Se construye por rebanadas 26.0 a 26.4. Informe: [V26_FASE_A_INFORME.md](V26_FASE_A_INFORME.md). Los números 74 y 77 están reservados. Completa ADR-51 (catálogo), ADR-53 (agentes), ADR-70, ADR-75 (biblioteca) y ADR-54 (QR).
+
+### Decisión
+- Cada producto del catálogo del departamento gana una **descripción** (≤ 500) y hasta **5 fotos elegidas de la biblioteca** (`product_assets`, pivote con RLS forzada; es la única tabla nueva con DELETE).
+- El agente de IA, solo si el administrador lo activa (`agents.share_products_enabled`, apagado), tiene la herramienta `share_product_photos`: ve los productos **del departamento de la conversación** que tengan una foto disponible (hasta 40, con código opaco, nombre y descripción recortada; el precio solo con `share_prices`). El servidor traduce y revalida todo; nombre, descripción y lo que escribe el cliente son **datos**, nunca instrucciones.
+- Una foto solo sale si está marcada **`usable_by_ai`** (botón con confirmación, auditado; nunca en silencio), vigente, imagen, de la empresa y conforme con la regla del antivirus.
+- **Orden (opción A, aprobada el 2026-11-29):** primero el texto y después una foto por mensaje con el nombre del producto como pie, en la misma transacción; nunca fotos sin texto. La foto se copia y revisa cuando el modelo llama a la herramienta (adjunto sin mensaje que vence a las 24 h si no se usa) y los mensajes se crean al cerrar el turno, con identificadores derivados del turno, el producto y la foto.
+- **Guardas:** las del texto, y además agente activo y turno propio revalidados al cerrar; con consentimiento revocado, conversación finalizada, intervención humana, agente pausado o pase a persona en el mismo turno no sale ninguna foto. No cuentan como respuesta humana. Nota interna y auditoría `ai`, sin URL ni claves.
+- **Topes:** 3 por turno, 6 por conversación al día, `ai_limits.shares_per_day` (300, provisional, del Súper Admin) por empresa contado bajo candado; no se repite una foto en 24 h (`message_attachments.source_asset_id`).
+- Solo imágenes; no por GoHighLevel; sin departamento en la conversación la herramienta no se ofrece.
+
+### Alternativas
+- Subir fotos al producto sin pasar por la biblioteca (descartada: segunda vía de archivos, otro cupo y otro antivirus).
+- Que el modelo mande identificadores o direcciones de archivos (descartada: se le cree demasiado).
+- Enviar la foto en el momento de la llamada (descartada: saldría antes del texto y sin las guardas del cierre).
+- La respuesta como pie de la primera foto (mejora futura, aprobado no construirla ahora).
+
+### Ventajas y desventajas
+- A favor: sin proveedores nuevos; reutiliza biblioteca, adjuntos, cola de salida, créditos y topes.
+- En contra: el catálogo viaja en cada turno del agente (más créditos); cada envío copia el archivo (el almacenamiento crece y no cuenta en el cupo); el modelo puede pedir la foto equivocada.
+
+### Decisiones aprobadas (informe, §7)
+- **D1:** con respuestas divididas salen todos los bloques de texto y después las fotos.
+- **D2:** rebanada previa 26.0 (abajo).
+- **D3:** con consentimiento revocado se bloquean solo las fotos; la respuesta de texto del agente no cambia (decisión aparte).
+- **D4:** el simulador tiene un selector de departamento, con el de la conexión del agente por omisión.
+- **D5:** se mantiene el fondo blanco del PR 146.
+- **D6:** `source_asset_id` también en los envíos humanos.
+
+### 26.0 «Envío fiable» (construida 2026-11-29; migración `0163`)
+- **Texto fallido:** un mensaje con `meta.after_message_ids` no sale si alguno de esos falló (`previous_failed`), en el envío oficial, GoHighLevel y QR; reintentar primero aquel lo desbloquea. Es una **lista** (con respuestas divididas depende de todos los bloques), no un solo identificador como decía el informe. Hasta la 26.3 nadie la usa.
+- **El turno se revalida antes de escribir** (respuesta, pase a una persona o pausa por un fallo): reserva propia (`processing_started_at`), estado `active` y agente encendido, vinculado y con la conexión activa. Si no, no se escribe nada. Pausar y reanudar mientras piensa descarta la respuesta vieja. Los créditos ya gastados y lo que hicieron las herramientas no se deshacen.
+- **Pausa mínima del QR** medida desde `messages.dispatched_at` (hora del envío real); la ventana de 24 h del calentamiento y el aviso de volumen usan la misma hora. Efecto: respuestas divididas, archivos de respuestas rápidas y seguimientos salen separados al menos 4 s (en la práctica, uno por pasada de 5 s).
+
+### Impacto
+Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nueva lleva su RLS en la misma migración y entra en el catálogo de auditoría, «Descargar todo» y el borrado definitivo. Sin validar: OpenAI, Meta, Evolution y R2 reales.

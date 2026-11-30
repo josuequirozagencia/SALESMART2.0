@@ -156,6 +156,8 @@ export const messages = tenantTable(
     error: text('error'),
     /** Cuándo lo envió quien lo escribió (la hora que informa el proveedor). */
     sentAt: ts('sent_at').notNull(),
+    /** Cuándo la plataforma lo ENTREGÓ al proveedor (`sent_at` es cuándo se escribió). Solo salientes; los anteriores a la 0163 y lo escrito desde el teléfono no la tienen. */
+    dispatchedAt: ts('dispatched_at'),
     deliveredAt: ts('delivered_at'),
     readAt: ts('read_at'),
     /** Quién lo escribió (mensajes humanos y notas); null en los que entran y en los automáticos. */

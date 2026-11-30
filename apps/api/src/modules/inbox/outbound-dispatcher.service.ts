@@ -5,6 +5,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { ChannelVault, isRetryableError, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
 import { AttachmentsService } from '../attachments';
+import { PREVIOUS_FAILED_TEXT, previousMessageFailed } from '../conversations';
 import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
 import { QrOutboundService } from '../qr';
 import { RealtimeService } from '../realtime';
@@ -34,6 +35,7 @@ const ERROR_TEXT: Readonly<Record<string, string>> = {
   media_rejected: 'WhatsApp no aceptó el archivo',
   media_unavailable: 'El archivo ya no está disponible',
   channel_off: 'La conexión de WhatsApp está desactivada o desconectada. Actívala y vuelve a intentar',
+  previous_failed: PREVIOUS_FAILED_TEXT,
   credentials: 'No se pueden leer las credenciales de la conexión: el administrador debe volver a pegar el token',
   no_recipient: 'El contacto no tiene un teléfono al cual escribir',
   template_data: 'Faltan los datos de la plantilla: vuelve a elegirla y enviarla',
@@ -167,7 +169,7 @@ export class OutboundDispatcher {
 
     const done = new Date();
     if (sentId !== null) {
-      await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sentId, nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
+      await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sentId, dispatchedAt: done, nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
       return { outcome: 'sent' };
     }
     const failure = code ?? 'unavailable';
@@ -252,10 +254,13 @@ export class OutboundDispatcher {
         .where(eq(conversations.id, m.conversationId))
         .limit(1);
 
-      const fail = async (code: 'channel_off' | 'credentials' | 'no_recipient' | 'template_data' | 'attachment_data' | 'ghl_credentials' | 'ghl_no_contact' | 'ghl_type_unknown' | 'ghl_unsupported', text: string) => {
+      const fail = async (code: 'previous_failed' | 'channel_off' | 'credentials' | 'no_recipient' | 'template_data' | 'attachment_data' | 'ghl_credentials' | 'ghl_no_contact' | 'ghl_type_unknown' | 'ghl_unsupported', text: string) => {
         await tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: text, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` }).where(eq(messages.id, m.id));
         return { kind: 'failed' as const, code };
       };
+
+      // V26 · 26.0: un mensaje que acompaña a otro no sale solo
+      if (await previousMessageFailed(tx, m.meta)) return fail('previous_failed', PREVIOUS_FAILED_TEXT);
 
       // GoHighLevel (M7.4): sin número de WhatsApp ni token propio del canal; se escribe por la API de GHL con la conexión de la empresa
       if (ctx?.provider === 'ghl') {

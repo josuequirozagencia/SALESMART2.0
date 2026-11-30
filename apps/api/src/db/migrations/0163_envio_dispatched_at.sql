@@ -1,0 +1,1 @@
+ALTER TABLE "messages" ADD COLUMN "dispatched_at" timestamp with time zone;

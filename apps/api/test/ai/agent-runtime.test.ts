@@ -381,6 +381,83 @@ describe('cuando una persona interviene', () => {
   });
 });
 
+describe('lo que cambia mientras el agente piensa (V26 · 26.0)', () => {
+  /** Ejecuta `change` cuando el modelo ya contestó pero la tarea todavía no guardó nada; devuelve la función de pasada ya envuelta. */
+  async function tickWhile(change: () => Promise<unknown>): Promise<void> {
+    const orig = ai.chat.bind(ai);
+    ai.chat = async (cred, req) => {
+      const r = await orig(cred, req);
+      await change();
+      return r;
+    };
+    try {
+      await tick();
+    } finally {
+      ai.chat = orig;
+    }
+  }
+  async function pendingMessage(): Promise<{ agent: string; conv: string }> {
+    const agent = await liveAgent();
+    const c = await mkConv();
+    await inbound(c.id, 'Hola');
+    return { agent, conv: c.id };
+  }
+
+  it('si una persona pausa al agente con el botón, la respuesta se descarta y la pausa queda como la dejó', async () => {
+    const { conv } = await pendingMessage();
+    await tickWhile(async () => expect((await call('POST', `/conversations/${conv}/ai/pause`, T.alice)).status).toBe(200));
+    expect(await aiMessages(conv)).toHaveLength(0);
+    expect(await state(conv)).toMatchObject({ status: 'paused', reason: 'manual', processing_started_at: null });
+  });
+
+  it('si lo pausan y lo reanudan mientras piensa, la respuesta vieja tampoco sale', async () => {
+    const { conv } = await pendingMessage();
+    await tickWhile(async () => {
+      expect((await call('POST', `/conversations/${conv}/ai/pause`, T.alice)).status).toBe(200);
+      expect((await call('POST', `/conversations/${conv}/ai/resume`, T.alice)).status).toBe(200);
+    });
+    expect(await aiMessages(conv)).toHaveLength(0);
+    expect(await state(conv)).toMatchObject({ status: 'active' });
+    expect(await tick()).toBe(0); // reanudar significa «desde ahora»
+  });
+
+  it('si apagan el agente o le quitan la conexión, no envía nada; al volver a encenderlo contesta', async () => {
+    const { agent, conv } = await pendingMessage();
+    await tickWhile(async () => expect((await call('PATCH', `/agents/${agent}`, T.alice, { active: false })).status).toBe(200));
+    expect(await aiMessages(conv)).toHaveLength(0);
+    expect(await state(conv)).toMatchObject({ status: 'active', processing_started_at: null });
+    expect((await call('PATCH', `/agents/${agent}`, T.alice, { active: true })).status).toBe(200);
+    await tickWhile(async () => expect((await call('PUT', `/agents/${agent}/channels`, T.alice, { channel_ids: [] })).status).toBe(200));
+    expect(await aiMessages(conv)).toHaveLength(0);
+    expect((await call('PUT', `/agents/${agent}/channels`, T.alice, { channel_ids: [channelA] })).status).toBe(200);
+    await admin.query(`UPDATE agent_channels SET created_at = now() - interval '1 hour'`);
+    await tick();
+    expect(await aiMessages(conv)).toHaveLength(1);
+  });
+
+  it('si otra instancia tomó la conversación (arrendamiento vencido), este turno no escribe nada ni le quita la reserva', async () => {
+    const { conv } = await pendingMessage();
+    await tickWhile(() => admin.query(`UPDATE ai_conversation_state SET processing_started_at = now() + interval '1 second' WHERE conversation_id = $1`, [conv]));
+    expect(await aiMessages(conv)).toHaveLength(0);
+    expect((await state(conv))?.['processing_started_at']).not.toBeNull();
+  });
+
+  it('un fallo de la IA después de pausar a mano no cambia el motivo de la pausa', async () => {
+    const { conv } = await pendingMessage();
+    const orig = ai.chat.bind(ai);
+    ai.chat = async () => {
+      expect((await call('POST', `/conversations/${conv}/ai/pause`, T.alice)).status).toBe(200);
+      throw new AiProviderError('ocupado', true);
+    };
+    try {
+      await tick();
+    } finally {
+      ai.chat = orig;
+    }
+    expect(await state(conv)).toMatchObject({ status: 'paused', reason: 'manual' });
+  });
+});
+
 describe('desenlaces sin respuesta (v4, parte B)', () => {
   it('un modelo que devuelve vacío se reintenta UNA vez y a la segunda pasa a una persona (nota «empty_reply»)', async () => {
     await liveAgent();
