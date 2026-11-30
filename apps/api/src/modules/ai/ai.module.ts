@@ -4,6 +4,7 @@ import { APP_CONFIG } from '../../tokens';
 import { AttachmentsModule } from '../attachments';
 import { ContactsModule } from '../contacts';
 import { CustomFieldsModule } from '../custom-fields';
+import { LibraryModule } from '../library';
 import { RealtimeModule } from '../realtime';
 import { TaskNoticesModule } from '../task-notices';
 import { QueuesModule } from '../queues';
@@ -16,6 +17,7 @@ import { AiGateway } from './ai-gateway.service';
 import { AgentTestService } from './agents/agent-test.service';
 import { AgentTurnService } from './agents/agent-turn.service';
 import { AgentToolsService } from './tools/agent-tools.service';
+import { ProductShareService } from './tools/product-share.service';
 import { AgentsController } from './agents/agents.controller';
 import { AgentsService } from './agents/agents.service';
 import { AiAdminController, AiCreditsController } from './ai.controller';
@@ -41,7 +43,7 @@ export function buildAiProvider(cfg: AppConfig): AIProvider {
 
 /** IA (M8, ADR-53): créditos (M8.1), conocimiento (M8.2), agentes (M8.3), simulador de prueba (M8.4) y agente en vivo en el Inbox (M8.5). */
 @Module({
-  imports: [OrganizationsModule, PlatformModule, AttachmentsModule, ContactsModule, CustomFieldsModule, RealtimeModule, SlaModule, QueuesModule, TaskNoticesModule],
+  imports: [OrganizationsModule, PlatformModule, AttachmentsModule, ContactsModule, CustomFieldsModule, RealtimeModule, SlaModule, QueuesModule, TaskNoticesModule, LibraryModule],
   controllers: [AiCreditsController, AiAdminController, KnowledgeController, AgentsController, ConversationAiController],
   providers: [
     AiCreditsService,
@@ -52,6 +54,7 @@ export function buildAiProvider(cfg: AppConfig): AIProvider {
     AgentTestService,
     AgentTurnService,
     AgentToolsService,
+    ProductShareService,
     AgentRuntimeService,
     AgentMediaService,
     ReplySuggestionService,

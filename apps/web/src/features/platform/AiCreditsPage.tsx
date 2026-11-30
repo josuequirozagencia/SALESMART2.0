@@ -47,6 +47,7 @@ const LIMIT_FIELDS = [
   { key: 'follow_ups_per_day', label: 'Seguimientos automáticos por día', hint: 'Mensajes que el agente envía cuando el cliente deja de responder.' },
   { key: 'images_per_day', label: 'Imágenes que leen los agentes por día', hint: 'Las fotos de clientes que un agente con «Leer imágenes» manda a la IA.' },
   { key: 'transcriptions_per_day', label: 'Audios que transcriben los agentes por día', hint: 'Las notas de voz que un agente con «Escuchar audios» manda a transcribir.' },
+  { key: 'shares_per_day', label: 'Fotos de productos que envían los agentes por día', hint: 'Las fotos del catálogo que un agente manda a los clientes.' },
 ] as const;
 const AUDIO_MAX = { min: 15, max: 300 } as const;
 const LIMIT_MAX = 10_000;
@@ -54,7 +55,7 @@ const LIMIT_MAX = 10_000;
 /** Topes diarios de la IA: el mismo número para toda empresa, contado por empresa en las últimas 24 horas. */
 function LimitsForm({ l }: { l: AiLimits }) {
   const set = useSetAiLimits();
-  const [vals, setVals] = useState<Record<(typeof LIMIT_FIELDS)[number]['key'], string>>({ tests_per_day: String(l.tests_per_day), suggestions_per_day: String(l.suggestions_per_day), follow_ups_per_day: String(l.follow_ups_per_day), images_per_day: String(l.images_per_day), transcriptions_per_day: String(l.transcriptions_per_day) });
+  const [vals, setVals] = useState<Record<(typeof LIMIT_FIELDS)[number]['key'], string>>({ tests_per_day: String(l.tests_per_day), suggestions_per_day: String(l.suggestions_per_day), follow_ups_per_day: String(l.follow_ups_per_day), images_per_day: String(l.images_per_day), transcriptions_per_day: String(l.transcriptions_per_day), shares_per_day: String(l.shares_per_day) });
   const [audioMax, setAudioMax] = useState(String(l.audio_max_seconds));
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);

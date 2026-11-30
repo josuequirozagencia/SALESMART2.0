@@ -26,6 +26,8 @@ export const limitsSchema = z.strictObject({
   transcriptions_per_day: limit.optional(),
   images_per_day: limit.optional(),
   audio_max_seconds: z.number().int().min(15).max(300).optional(),
+  /** Fotos de productos que envían los agentes (V26). */
+  shares_per_day: limit.optional(),
 });
 export type LimitsDto = z.infer<typeof limitsSchema>;
 

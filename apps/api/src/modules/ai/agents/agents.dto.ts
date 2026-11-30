@@ -43,6 +43,10 @@ export const updateAgentSchema = z
     /** El agente transcribe las notas de voz del cliente (v13 S5b, ADR-70): el audio se envía al proveedor de IA. */
     transcribe_audio: z.boolean(),
     audio_fallback_text: z.string().trim().min(1).max(300).nullable(),
+    /** El agente envía las fotos de los productos del departamento de la conversación (V26, ADR-78): archivos de la empresa que salen al cliente. */
+    share_products_enabled: z.boolean(),
+    /** El pie de la foto lleva el precio referencial del catálogo. */
+    share_prices: z.boolean(),
   })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'No hay nada que cambiar');

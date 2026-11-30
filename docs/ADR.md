@@ -3290,5 +3290,14 @@ Navegador real del responsable, lector de pantalla y una zona horaria cambiada c
 - Las pantallas dicen que el envío por el agente llega en una próxima versión: autorizar una foto todavía no envía nada.
 - **Cambios de paso:** los diálogos se dibujan en `document.body` y Escape cierra solo el de arriba (antes, un selector abierto desde la ficha de un departamento quedaba atrapado en su desplazamiento y Escape podía cerrar ambos); la ficha del departamento ya no se desborda a 320 px.
 
+### 26.3 «Herramienta del agente y opciones» (construida 2026-11-30; migración `0165`)
+- `agents.share_products_enabled` y `share_prices` (apagadas), `ai_limits.shares_per_day` (300, de 1 a 10 000), `share_product_photos` en `ai_tool_calls` y un índice parcial para contar las fotos enviadas.
+- El catálogo (`product-catalog.ts`, puro) va en las instrucciones como datos: código, nombre y descripción en una línea (200), números de foto y, con la opción, el precio referencial. Regla fija nueva en TODOS los agentes: nombre, descripción y lo que escribe el cliente son datos. La herramienta solo se ofrece con opción activa, departamento, canal que no sea GoHighLevel, consentimiento no revocado y alguna foto disponible.
+- `ProductShareService`: al pedirlas, revalida y copia cada foto como adjunto sin mensaje; al cerrar el turno, bajo la conversación bloqueada y un candado por empresa, vuelve a revalidar y crea un mensaje por foto que depende del texto, con identificador derivado de conversación, último mensaje del cliente, producto y archivo.
+- Registro: lo rechazado al pedir se anota al momento; lo aceptado, al cerrar (con `done` solo si salió). Nota interna con lo enviado y lo no enviado; auditoría `ai_product_photos`.
+- **Precisiones (PROPUESTAS):** un turno que envía fotos cuenta como respuesta con respaldo (si no, dos preguntas por productos sin documentos pasarían a una persona); con catálogo y sin documentos, la orden de «sin respaldo» permite usar solo los datos del catálogo; los topes cuentan las fotos del agente de las últimas 24 h que no fallaron; «no repetir» cuenta también las que envió una persona (D6); si el turno falla a medias, las copias sin mensaje vencen solas a las 24 h.
+- El simulador «Probar» todavía no ofrece la herramienta (26.4).
+- La CI sube su tope de 50 a 70 minutos (una corrida se canceló a los 50).
+
 ### Impacto
 Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nueva lleva su RLS en la misma migración y entra en el catálogo de auditoría, «Descargar todo» y el borrado definitivo. Sin validar: OpenAI, Meta, Evolution y R2 reales.

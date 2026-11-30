@@ -15,6 +15,7 @@ import { isOpenAt, SlaService } from '../../sla';
 import { AgentTurnService } from '../agents/agent-turn.service';
 import { AgentsService } from '../agents/agents.service';
 import { AgentToolsService } from '../tools/agent-tools.service';
+import { ProductShareService, type PhotoTurn } from '../tools/product-share.service';
 import { AgentMediaService, type MediaImage } from './agent-media.service';
 import { AgentReplyBus } from './agent-reply.bus';
 import { hasTools } from '../tools/tool-defs';
@@ -96,6 +97,7 @@ export class AgentRuntimeService {
     @Inject(RealtimeService) private readonly realtime: RealtimeService,
     @Inject(AgentReplyBus) private readonly replyBus: AgentReplyBus,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
+    @Inject(ProductShareService) private readonly share: ProductShareService,
   ) {}
 
   /** Procesa lo pendiente de la empresa del contexto. Devuelve cuántas conversaciones tocó. */
@@ -250,15 +252,25 @@ export class AgentRuntimeService {
         .filter((m) => m.kind === 'text' && m.body && !pending.includes(m) && (m.direction === 'in' || m.status !== 'failed'))
         .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), text: m.body!.slice(0, 1500) }));
       // Herramientas del agente (M8.5b): se ejecutan en el servidor con lo que el agente tiene permitido
-      const config = await this.tools.configFor(job.agentId);
-      const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId: job.agentId, agentName: settings.name, conversationId: job.conversationId, contactId: job.contactId, dryRun: false, now }, call) } : undefined;
+      const base = await this.tools.configFor(job.agentId);
+      // V26 · 26.3: si el agente puede enviar fotos y en esta conversación hay qué enviar, se le da el catálogo del departamento
+      const photos = settings.shareProductsEnabled ? await this.share.open({ conversationId: job.conversationId, contactId: job.contactId, agentId: job.agentId, agentName: settings.name, sharePrices: settings.sharePrices, clientText: said, turnAt: newest }) : null;
+      const config = photos ? { ...base, photos: { catalog: photos.catalog, currency: photos.currency } } : base;
+      const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId: job.agentId, agentName: settings.name, conversationId: job.conversationId, contactId: job.contactId, dryRun: false, now, photos }, call) } : undefined;
       const turn = await this.turns.run({ agentId: job.agentId, message: `${said.slice(0, 1000)}${mention}`, history, contactId: job.contactId, kind: 'use', ...(images.length > 0 ? { images } : {}), ...(tools ? { tools } : {}) });
       // Solo metadatos de lo que se leyó (nunca el contenido): cuenta para el tope diario
       await this.media.record(job.agentId, job.conversationId, settings.model, images, 'ok');
       const notes = turn.toolCalls.flatMap((c) => (c.summary ? [`El agente ${settings.name} ${c.summary}.`] : []));
-      const extra = { notes, transfer: turn.transfer };
+      const extra = { notes, transfer: turn.transfer, photos };
       if (turn.replies.length === 0 && !turn.transfer && notes.length === 0) {
         this.log.warn({ org_id: TenantContext.current().organizationId, conversation_id: job.conversationId, agent_id: job.agentId, reason: 'empty_reply', grounded: turn.grounded }, 'agente de IA: el modelo no generó texto');
+        // Sin texto no salen fotos (V26): queda registrado
+        if (photos && (photos.pending.length > 0 || photos.problems.length > 0)) {
+          await this.db.withTenant(async (tx) => {
+            await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, job.conversationId)).for('update').limit(1);
+            if (await this.stillCurrent(tx, job)) await this.share.cancel(tx, photos, 'el agente no escribió una respuesta', now);
+          });
+        }
         // Un modelo que no genera texto se reintenta UNA vez; si vuelve a pasar, lo ve una persona (nunca queda en silencio)
         if (job.emptyReplies < 1) {
           await this.db.withTenant((tx) => tx.update(aiConversationState).set({ emptyReplies: job.emptyReplies + 1, processingStartedAt: null, nextAttemptAt: new Date(now.getTime() + 15_000), updatedAt: now }).where(this.mine(job)));
@@ -295,23 +307,34 @@ export class AgentRuntimeService {
   }
 
   /** Guarda las respuestas y deja el estado de la conversación al día. Si una persona escribió mientras el agente pensaba, NO envía nada y pausa. */
-  private async finish(job: Claimed, newest: Date, r: { replied: number; grounded: boolean; outcome?: 'out_of_hours' }, now: Date, replies: string[] | null, agentName: string, route: Route, extra: { notes: string[]; transfer: boolean } = { notes: [], transfer: false }): Promise<AgentOutcome> {
+  private async finish(job: Claimed, newest: Date, r: { replied: number; grounded: boolean; outcome?: 'out_of_hours' }, now: Date, replies: string[] | null, agentName: string, route: Route, extra: { notes: string[]; transfer: boolean; photos?: PhotoTurn | null } = { notes: [], transfer: false }): Promise<AgentOutcome> {
     return this.db.withTenant(async (tx) => {
       const [c] = await tx.select({ status: conversations.status }).from(conversations).where(eq(conversations.id, job.conversationId)).for('update').limit(1);
       if (!c || c.status === 'closed') {
+        if (extra.photos) await this.share.cancel(tx, extra.photos, 'la conversación está finalizada', now);
         await tx.update(aiConversationState).set({ processingStartedAt: null, handledUntil: newest, updatedAt: now }).where(eq(aiConversationState.conversationId, job.conversationId));
         return 'skipped' as const;
       }
       if (!(await this.stillCurrent(tx, job))) return this.discard(tx, job, now);
       if (replies && (await this.humanWroteSince(tx, job.conversationId, now))) {
+        if (extra.photos) await this.share.cancel(tx, extra.photos, 'una persona escribió en la conversación', now);
         await this.setState(tx, job.conversationId, job.agentId, { status: 'paused', reason: 'human_message' }, now, 'automation', agentName || undefined);
         return 'paused' as const;
       }
       // Si el agente decidió pasar la conversación a una persona y no dijo nada, se le avisa al cliente con el texto fijo
       const toSend = replies && extra.transfer && replies.length === 0 ? [HANDOFF_MESSAGE] : replies;
-      if (toSend && toSend.length > 0) await this.sendReplies(tx, job, toSend, newest, now);
+      const text = toSend && toSend.length > 0 ? await this.sendReplies(tx, job, toSend, newest, now) : null;
       for (const n of extra.notes) await this.systemNote(tx, job, n, now);
-      const streak = replies === null ? job.unsupportedStreak : r.grounded ? 0 : job.unsupportedStreak + 1;
+      // Una respuesta que acompaña fotos del catálogo tiene respaldo, aunque no venga de un documento
+      const grounded = r.grounded || (extra.photos?.pending.length ?? 0) > 0;
+      const streak = replies === null ? job.unsupportedStreak : grounded ? 0 : job.unsupportedStreak + 1;
+      // V26 · 26.3: las fotos salen después del texto, en esta misma transacción; si no hay texto o la conversación pasa a una persona, no salen
+      let lastAt = text?.lastAt ?? null;
+      if (extra.photos) {
+        if (replies && (extra.transfer || streak >= MAX_UNSUPPORTED_STREAK)) await this.share.cancel(tx, extra.photos, 'la conversación pasa a una persona', now);
+        else if (!text) await this.share.cancel(tx, extra.photos, 'el agente no escribió una respuesta', now);
+        else lastAt = (await this.share.commit(tx, extra.photos, { textIds: text.ids, after: text.lastAt, now })) ?? lastAt;
+      }
       await tx
         .update(aiConversationState)
         .set({ handledUntil: newest, turns: replies ? job.turns + 1 : job.turns, unsupportedStreak: streak, attempts: 0, emptyReplies: 0, lastOutcome: r.outcome ?? null, processingStartedAt: null, nextAttemptAt: now, updatedAt: now })
@@ -327,7 +350,7 @@ export class AgentRuntimeService {
         return 'handed_off' as const;
       }
       // v11 S5 (ADR-68): el agente respondió y sigue atendiendo: quien lo necesite (los seguimientos) arma lo suyo en esta misma transacción
-      if (toSend && toSend.length > 0) await this.replyBus.publish(tx, { conversationId: job.conversationId, agentId: job.agentId, channelAccountId: job.channelAccountId, contactId: job.contactId, sentAt: new Date(Math.max(now.getTime(), newest.getTime() + 1) + toSend.length - 1) });
+      if (lastAt) await this.replyBus.publish(tx, { conversationId: job.conversationId, agentId: job.agentId, channelAccountId: job.channelAccountId, contactId: job.contactId, sentAt: lastAt });
       return replies ? ('replied' as const) : ('skipped' as const);
     });
   }
@@ -537,18 +560,21 @@ export class AgentRuntimeService {
   }
 
   /** Inserta las respuestas del agente como mensajes `ai` en cola, DESPUÉS del último mensaje del cliente, y mueve la última actividad de la conversación. */
-  private async sendReplies(tx: TenantTx, job: Claimed, replies: readonly string[], newest: Date, now: Date): Promise<void> {
+  private async sendReplies(tx: TenantTx, job: Claimed, replies: readonly string[], newest: Date, now: Date): Promise<{ ids: string[]; lastAt: Date }> {
     const base = Math.max(now.getTime(), newest.getTime() + 1);
     let last = base;
+    const ids: string[] = [];
     for (const [i, body] of replies.entries()) {
       last = base + i;
       const [m] = await tx
         .insert(messages)
         .values({ conversationId: job.conversationId, channelAccountId: job.channelAccountId, direction: 'out', senderType: 'ai', kind: 'text', body, status: 'queued', sentAt: new Date(last), attempts: 0, nextAttemptAt: now, meta: { agent_id: job.agentId } })
         .returning({ id: messages.id });
+      ids.push(m!.id);
       this.realtime.touchHere(job.conversationId, { message: { id: m!.id, kind: 'created' } });
     }
     await tx.update(conversations).set({ lastMessageAt: sql`GREATEST(COALESCE(${conversations.lastMessageAt}, ${new Date(last)}::timestamptz), ${new Date(last)}::timestamptz)`, updatedAt: now }).where(eq(conversations.id, job.conversationId));
+    return { ids, lastAt: new Date(last) };
   }
 }
 

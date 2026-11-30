@@ -238,6 +238,9 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const [capture, setCapture] = useState<string[]>(a.capture_fields ?? []);
   const [tasks, setTasks] = useState(a.tasks_enabled ?? false);
   const [suggestions, setSuggestions] = useState(a.suggestions_enabled ?? false);
+  const [shareProducts, setShareProducts] = useState(a.share_products_enabled ?? false);
+  const [sharePrices, setSharePrices] = useState(a.share_prices ?? false);
+  const shareable = o.shareable_products ?? 0;
   const [readImages, setReadImages] = useState(a.read_images ?? false);
   const [listens, setListens] = useState(a.transcribe_audio ?? false);
   const canListen = o.transcription_available ?? false;
@@ -259,7 +262,7 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
       return;
     }
     try {
-      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null } });
+      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices } });
       await m.setChannels.mutateAsync({ id: a.id, ids: channels });
       setOk(true);
     } catch (e) {
@@ -306,6 +309,20 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
           </ul>
         )}
         <label className="inline-flex items-center gap-2 text-[13.5px] font-semibold"><input type="checkbox" checked={tasks} onChange={(e) => setTasks(e.target.checked)} />Puede crear tareas de seguimiento para el responsable de la conversación</label>
+      </section>
+      <section aria-label="Fotos de productos" className="grid gap-2">
+        <h3 className="text-[13.5px] font-bold">Fotos de productos</h3>
+        <label className={`flex items-start gap-2 text-[13.5px] font-semibold ${shareable === 0 && !shareProducts ? 'opacity-60' : ''}`}>
+          <input type="checkbox" role="switch" aria-label="Puede enviar fotos de los productos del departamento" checked={shareProducts} disabled={shareable === 0 && !shareProducts} onChange={(e) => setShareProducts(e.target.checked)} className="mt-1" />
+          <span>Puede enviar fotos de los productos del departamento
+            <span className="block text-[12.5px] font-normal text-muted">Cuando el cliente pregunta por un producto, el agente le envía, después de su respuesta, las fotos que autorizaste en la Biblioteca: son archivos de tu empresa que salen al cliente. Hasta 3 por respuesta y 6 por conversación al día, sin repetir la misma en 24 horas. No funciona por GoHighLevel ni en conversaciones sin departamento.</span>
+            <span className="block text-[12.5px] font-normal text-muted">{shareable === 0 ? 'Todavía ningún producto activo tiene fotos disponibles para la IA: agrégalas en Departamentos › Catálogo y autorízalas.' : shareable === 1 ? '1 producto tiene fotos disponibles para la IA.' : `${shareable} productos tienen fotos disponibles para la IA.`}</span>
+          </span>
+        </label>
+        <label className={`flex items-start gap-2 text-[13.5px] font-semibold ${!shareProducts ? 'opacity-60' : ''}`}>
+          <input type="checkbox" role="switch" aria-label="Incluir el precio en el pie de la foto" checked={sharePrices} disabled={!shareProducts} onChange={(e) => setSharePrices(e.target.checked)} className="mt-1" />
+          <span>Incluir el precio en el pie de la foto<span className="block text-[12.5px] font-normal text-muted">El agente también podrá decir ese precio del catálogo, siempre como referencial.</span></span>
+        </label>
       </section>
       <section aria-label="Qué puede entender el cliente" className="grid gap-2">
         <h3 className="text-[13.5px] font-bold">Qué puede entender el agente de lo que envía el cliente</h3>
@@ -367,7 +384,7 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
 interface Bubble { from: 'user' | 'agent'; texts: string[]; turn?: TestTurn }
 const SHORTCUTS = ['¿Cuál es el horario de atención?', '¿Cuánto cuesta?', '¿Tienen cupos disponibles?', 'Quiero hablar con un asesor'];
 
-const TOOL_LABELS: Record<string, string> = { update_contact_fields: 'Guardar datos en la ficha', create_task: 'Crear tarea', transfer_to_person: 'Pasar a una persona' };
+const TOOL_LABELS: Record<string, string> = { update_contact_fields: 'Guardar datos en la ficha', create_task: 'Crear tarea', transfer_to_person: 'Pasar a una persona', share_product_photos: 'Enviar fotos de productos' };
 
 /** «Qué hizo el agente» en un turno: los documentos que consultó, si no encontró respaldo, las variables sin datos y el consumo. */
 function Trace({ t }: { t: TestTurn }) {

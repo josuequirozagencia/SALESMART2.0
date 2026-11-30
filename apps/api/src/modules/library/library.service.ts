@@ -205,6 +205,15 @@ export class LibraryService {
     return this.files.read(row.storageKey);
   }
 
+  /** Por qué el agente de IA NO puede enviar ahora un archivo (null = sí puede; V26): vigente, imagen, autorizado para la IA y conforme con la regla del antivirus. */
+  problemForAi(row: AssetRow): 'archived' | 'not_image' | 'not_for_ai' | 'unscanned' | null {
+    if (row.state !== 'ready') return 'archived';
+    if (row.kind !== 'image') return 'not_image';
+    if (!row.usableByAi) return 'not_for_ai';
+    if (this.cfg.attachments.requireVirusScan && row.scanStatus === 'skipped') return 'unscanned';
+    return null;
+  }
+
   /** Las automatizaciones (no borradas) que adjuntan este archivo: archivarlo hará que esos pasos fallen. */
   async usedByAutomations(id: string): Promise<Array<{ id: string; name: string; status: string }>> {
     return this.db.withTenant(async (tx) => {

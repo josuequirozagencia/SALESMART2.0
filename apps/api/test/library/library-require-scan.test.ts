@@ -5,13 +5,14 @@ import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CoreModule } from '../../src/core.module';
-import { DbModule } from '../../src/db';
+import { Database, DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
-import { LibraryModule } from '../../src/modules/library';
+import { LibraryModule, LibraryService } from '../../src/modules/library';
 import { OrganizationsModule } from '../../src/modules/organizations';
 import { QuickRepliesModule } from '../../src/modules/quick-replies';
 import { Argon2idHasher } from '../../src/security';
+import { TenantContext } from '../../src/tenant';
 import { ORG_A, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 
@@ -81,6 +82,14 @@ describe('antivirus obligatorio y sin antivirus', () => {
     }
     expect((await call('PATCH', `/library/assets/${a.id}`, T.alice, { name: 'Renombrado', usable_by_advisors: false })).status).toBe(200); // lo demás sigue permitido
     expect((await admin.query(`SELECT usable_by_advisors FROM media_assets`)).rows).toEqual([{ usable_by_advisors: false }]);
+  });
+
+  it('aunque ya estuviera marcado para la IA, el agente no puede enviar un archivo sin revisar (V26)', async () => {
+    const a = (await (await up(T.alice)).json()) as { id: string };
+    await admin.query('UPDATE media_assets SET usable_by_ai = true');
+    const library = app.get(LibraryService);
+    const row = await TenantContext.run({ organizationId: ORG_A }, () => app.get(Database).withTenant(async (tx) => (await library.forLinks(tx, [a.id])).get(a.id)!));
+    expect(library.problemForAi(row)).toBe('unscanned');
   });
 
   it('una respuesta rápida no puede enlazar un archivo sin revisar', async () => {

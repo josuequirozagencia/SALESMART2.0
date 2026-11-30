@@ -81,7 +81,7 @@ export class AgentTurnService {
     const guidance = [req.guidance?.trim() ?? '', req.tools ? toolGuidance(req.tools.config) : ''].filter((x) => x !== '').join('\n\n');
     const messages: ChatMessage[] = buildChatMessages({ system: guidance ? `${prompt.system}
 
-${guidance}` : prompt.system, fragments, history: req.history, message, ...(req.images && req.images.length > 0 ? { images: req.images } : {}) });
+${guidance}` : prompt.system, fragments, history: req.history, message, ...((req.tools?.config.photos?.catalog.length ?? 0) > 0 ? { catalog: true } : {}), ...(req.images && req.images.length > 0 ? { images: req.images } : {}) });
     const price = await this.gateway.chatPrice(settings.model);
     if (!price) throw this.unavailable(new AiUnavailableError('failed', 'El precio del modelo de IA no está cargado'));
     if (req.images && req.images.length > 0 && !price.vision) throw new ConflictError('MODEL_NO_VISION', 'El modelo de este agente no entiende imágenes');

@@ -21,6 +21,7 @@ const PHOTO_URL_TTL_SECONDS = 300;
 const PHOTO_TYPES: Readonly<Record<string, { mime: string; ext: string }>> = { jpeg: { mime: 'image/jpeg', ext: 'jpg' }, png: { mime: 'image/png', ext: 'png' }, webp: { mime: 'image/webp', ext: 'webp' } };
 const MIME_BY_EXT: Readonly<Record<string, string>> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 const SAMPLE_CONTACT = { name: 'Ana Torres', custom: {} as Record<string, never> };
+import { ProductShareService } from '../tools/product-share.service';
 
 type Row = typeof agents.$inferSelect;
 
@@ -62,6 +63,8 @@ export interface AgentDetail extends AgentCard {
   read_images: boolean;
   transcribe_audio: boolean;
   audio_fallback_text: string | null;
+  share_products_enabled: boolean;
+  share_prices: boolean;
   document_ids: string[];
   channel_ids: string[];
   /** Qué le falta para poder responder (la pantalla lo muestra como lista de pendientes). */
@@ -87,6 +90,8 @@ export interface AgentOptions {
   queues: Array<{ id: string; name: string }>;
   /** Campos personalizados del contacto que se pueden permitir al agente (M8.5b). */
   capture_options: Array<{ key: string; name: string; type: string }>;
+  /** Productos activos con al menos una foto que el agente podría enviar (V26): sin ninguno, activar el envío no tiene efecto. */
+  shareable_products: number;
   documents: Array<{ id: string; name: string; status: string; chunk_count: number; active: boolean }>;
 }
 
@@ -115,6 +120,7 @@ export class AgentsService {
     @Inject(CustomValuesService) private readonly custom: CustomValuesService,
     @Inject(ContactsService) private readonly contacts: ContactsService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
+    @Inject(ProductShareService) private readonly share: ProductShareService,
   ) {}
 
   // ------------------------------------------------------------------ lectura
@@ -163,6 +169,7 @@ export class AgentsService {
         queues: q,
         capture_options: labels.map((f) => ({ key: f.key, name: f.name, type: f.type })),
         documents: docs,
+        shareable_products: await this.share.shareableCount(tx),
       };
     });
   }
@@ -255,6 +262,8 @@ export class AgentsService {
         if (patch.suggestions_enabled !== undefined) note('suggestions_enabled', cur.suggestionsEnabled, patch.suggestions_enabled, () => (set.suggestionsEnabled = patch.suggestions_enabled!));
         if (patch.read_images !== undefined) note('read_images', cur.readImages, patch.read_images, () => (set.readImages = patch.read_images!));
         if (patch.audio_fallback_text !== undefined) note('audio_fallback_text', cur.audioFallbackText === null ? 'sin texto' : 'con texto', patch.audio_fallback_text === null ? 'sin texto' : 'con texto', () => (set.audioFallbackText = patch.audio_fallback_text ?? null));
+        if (patch.share_products_enabled !== undefined) note('share_products_enabled', cur.shareProductsEnabled, patch.share_products_enabled, () => (set.shareProductsEnabled = patch.share_products_enabled!));
+        if (patch.share_prices !== undefined) note('share_prices', cur.sharePrices, patch.share_prices, () => (set.sharePrices = patch.share_prices!));
         if (patch.transcribe_audio !== undefined) note('transcribe_audio', cur.transcribeAudio, patch.transcribe_audio, () => (set.transcribeAudio = patch.transcribe_audio!));
         if (changes.length === 0) return;
         await tx.update(agents).set(set).where(eq(agents.id, id));
@@ -415,9 +424,9 @@ export class AgentsService {
   }
 
   /** Los ajustes que necesita el simulador (y, después, el agente en vivo): modelo, límites y cómo dividir. 404 si no existe. */
-  async runtimeSettings(id: string): Promise<{ id: string; name: string; model: string; temperature: number; maxTokens: number; maxChars: number; splitEnabled: boolean; splitBlocks: number; transferEnabled: boolean; audioFallbackText: string | null; alwaysOn: boolean; captureFields: string[]; tasksEnabled: boolean; suggestionsEnabled: boolean; readImages: boolean; transcribeAudio: boolean; transferQueueId: string | null }> {
+  async runtimeSettings(id: string): Promise<{ id: string; name: string; model: string; temperature: number; maxTokens: number; maxChars: number; splitEnabled: boolean; splitBlocks: number; transferEnabled: boolean; audioFallbackText: string | null; alwaysOn: boolean; captureFields: string[]; tasksEnabled: boolean; suggestionsEnabled: boolean; readImages: boolean; transcribeAudio: boolean; transferQueueId: string | null; shareProductsEnabled: boolean; sharePrices: boolean }> {
     const r = await this.db.withTenant((tx) => this.byId(tx, id, false));
-    return { id: r.id, name: r.name, model: r.model, temperature: Number(r.temperature), maxTokens: r.maxTokens, maxChars: r.maxChars, splitEnabled: r.splitEnabled, splitBlocks: r.splitBlocks, transferEnabled: r.transferEnabled, audioFallbackText: r.audioFallbackText, alwaysOn: r.alwaysOn, captureFields: r.captureFields, tasksEnabled: r.tasksEnabled, suggestionsEnabled: r.suggestionsEnabled, readImages: r.readImages, transcribeAudio: r.transcribeAudio, transferQueueId: r.transferQueueId };
+    return { id: r.id, name: r.name, model: r.model, temperature: Number(r.temperature), maxTokens: r.maxTokens, maxChars: r.maxChars, splitEnabled: r.splitEnabled, splitBlocks: r.splitBlocks, transferEnabled: r.transferEnabled, audioFallbackText: r.audioFallbackText, alwaysOn: r.alwaysOn, captureFields: r.captureFields, tasksEnabled: r.tasksEnabled, suggestionsEnabled: r.suggestionsEnabled, readImages: r.readImages, transcribeAudio: r.transcribeAudio, transferQueueId: r.transferQueueId, shareProductsEnabled: r.shareProductsEnabled, sharePrices: r.sharePrices };
   }
 
   // ------------------------------------------------------------------ interno
@@ -461,6 +470,8 @@ export class AgentsService {
       read_images: r.readImages,
       transcribe_audio: r.transcribeAudio,
       audio_fallback_text: r.audioFallbackText,
+      share_products_enabled: r.shareProductsEnabled,
+      share_prices: r.sharePrices,
       document_ids: rel.documentIds,
       channel_ids: rel.channels.map((c) => c.id),
       readiness: { instructions: r.personality.trim() !== '' || r.objective.trim() !== '', documents: rel.documentIds.length > 0, channel: rel.channels.length > 0 },

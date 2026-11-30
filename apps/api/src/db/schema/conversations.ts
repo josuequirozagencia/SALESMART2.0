@@ -189,6 +189,8 @@ export const messages = tenantTable(
     uniqueIndex('messages_channel_external_uq').on(t['organizationId']!, t['channelAccountId']!, t['externalId']!).where(sql`${t['externalId']!} IS NOT NULL`),
     index('messages_conversation_idx').on(t['organizationId']!, t['conversationId']!, t['sentAt']!, t['id']!),
     index('messages_outbox_idx').on(t['organizationId']!, t['nextAttemptAt']!).where(sql`${t['status']!} = 'queued'`),
+    // V26 · 26.3: contar las fotos que envió el agente en las últimas 24 h (tope por empresa y por conversación)
+    index('messages_ai_images_idx').on(t['organizationId']!, t['sentAt']!).where(sql`${t['senderType']!} = 'ai' AND ${t['kind']!} = 'image'`),
   ],
 );
 
