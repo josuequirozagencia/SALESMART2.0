@@ -72,18 +72,76 @@ export function explainPushError(e: unknown): string {
   return 'No pudimos activar las notificaciones en este navegador. Inténtalo de nuevo o prueba en otro navegador.';
 }
 
+/** Quién activó los avisos en este navegador (solo su identificador). */
+export const PUSH_OWNER_KEY = 'ss.push.owner.v1';
+function owner(): string | null {
+  try {
+    return window.localStorage.getItem(PUSH_OWNER_KEY);
+  } catch {
+    return null;
+  }
+}
+function setOwner(userId: string | null): void {
+  try {
+    if (userId === null) window.localStorage.removeItem(PUSH_OWNER_KEY);
+    else window.localStorage.setItem(PUSH_OWNER_KEY, userId);
+  } catch {
+    /* sin almacenamiento */
+  }
+}
+
+/**
+ * V27: este navegador deja de recibir avisos (se cierra la sesión o entra otra persona). Intenta la baja en el servidor y SIEMPRE cancela la suscripción del navegador: así el servicio de push la da
+ * por muerta y el servidor la revoca en cualquier empresa al próximo envío. Nunca lanza.
+ */
+export async function dropBrowserPush(): Promise<void> {
+  try {
+    const sub = await currentSubscription();
+    if (!sub) return;
+    await api<PushStatus>('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => undefined);
+    await sub.unsubscribe();
+  } catch {
+    /* sin push o sin red: no impide cerrar la sesión */
+  } finally {
+    setOwner(null);
+  }
+}
+
+/** Al entrar: si los avisos de este navegador eran de otra persona, se dan de baja; si no se sabía de quién eran y son de quien entra, se anota. Nunca lanza. */
+export async function claimBrowserPush(userId: string): Promise<void> {
+  try {
+    const sub = await currentSubscription();
+    if (!sub) return;
+    const previous = owner();
+    if (previous !== null && previous !== userId) {
+      await sub.unsubscribe();
+      setOwner(null);
+    } else if (previous === null && (await fetchPushStatus(sub.endpoint)).subscribed) setOwner(userId);
+  } catch {
+    /* se volverá a intentar al próximo inicio */
+  }
+}
+
 /** Activa las notificaciones: permiso, service worker, suscripción y alta en el servidor. Lanza con un mensaje claro si algo falla. */
-export async function enablePush(publicKey: string, showText: boolean): Promise<PushStatus> {
+export async function enablePush(publicKey: string, showText: boolean, userId: string): Promise<PushStatus> {
   const permission = await Notification.requestPermission();
   if (permission !== 'granted') throw new Error(permission === 'denied' ? 'El navegador bloqueó las notificaciones. Actívalas desde el candado de la barra de direcciones.' : 'No diste permiso para las notificaciones.');
   let sub: PushSubscription;
   try {
     const reg = await registration();
-    sub = (await reg.pushManager.getSubscription()) ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyToBytes(publicKey) }));
+    let existing = await reg.pushManager.getSubscription();
+    // Si era de otra persona, se crea una nueva: la anterior deja de recibir en cualquier empresa
+    if (existing && owner() !== null && owner() !== userId) {
+      await existing.unsubscribe();
+      existing = null;
+    }
+    sub = existing ?? (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyToBytes(publicKey) }));
   } catch (e) {
     throw new Error(explainPushError(e), { cause: e });
   }
-  return api<PushStatus>('/push/subscribe', { method: 'POST', body: body(sub, showText) });
+  const status = await api<PushStatus>('/push/subscribe', { method: 'POST', body: body(sub, showText) });
+  setOwner(userId);
+  return status;
 }
 
 /** Cambia si la notificación lleva el texto del mensaje (misma suscripción). */
@@ -107,4 +165,5 @@ export async function disablePush(): Promise<void> {
   if (!sub) return;
   await api<PushStatus>('/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } });
   await sub.unsubscribe();
+  setOwner(null);
 }

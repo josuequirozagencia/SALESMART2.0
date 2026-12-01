@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
@@ -20,6 +20,7 @@ import { Argon2idHasher } from '../../src/security';
 import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
+import { RealtimeService } from '../../src/modules/realtime';
 
 @Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ChannelsModule, NotificationsModule, ConnectionHealthModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
@@ -251,6 +252,18 @@ describe('alertas al administrador', () => {
     // la asesora no ve nada de esto
     const carol = await ok<{ items: Array<{ type: string }> }>(await call('GET', '/notifications', T.carol));
     expect(carol.items.filter((i) => i.type === 'connection_health')).toEqual([]);
+  });
+
+  it('cada alerta nueva avisa en vivo a quien la recibe; las repetidas no (V27)', async () => {
+    const spy = vi.spyOn(app.get(RealtimeService, { strict: false }), 'notify');
+    expect(await passA()).toBe(4);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]![0]).toBe(ORG_A);
+    expect(spy.mock.calls[0]![1]).toHaveLength(4);
+    expect(spy.mock.calls[0]![1].every((x) => x.type === 'connection_health')).toBe(true);
+    await passA();
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
   });
 
   it('cuando el problema se resuelve la alerta se da por leída; si vuelve a ocurrir, avisa de nuevo', async () => {

@@ -35,9 +35,10 @@ import { PasswordConfirmationService } from './company-lifecycle/password-confir
 import { SignupController } from './signup/signup.controller';
 import { SignupLimiter } from './signup/signup-limiter';
 import { SignupService } from './signup/signup.service';
+import { PushModule } from '../push';
 
 @Module({
-  imports: [AuditModule, PlatformModule, OrganizationsModule, MailModule],
+  imports: [AuditModule, PlatformModule, OrganizationsModule, MailModule, PushModule],
   controllers: [AccessResetController, PlatformAccessResetController, AuthController, SignupController, PasswordController, InvitationsController, PlatformInvitationsController, PlatformAgencyCreationController, AgencyClientRegistrationController, ContextController, PlatformAccessSessionsController, PlatformCompanyLifecycleController],
   providers: [
     AuthService,

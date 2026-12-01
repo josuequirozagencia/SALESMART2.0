@@ -9,6 +9,7 @@ import { OrgDirectoryService, OrgMembersService, TeamMembersService, type TeamMe
 import { QueuesService } from '../queues';
 import { UserHoursService, type HoursDto, type WeekView } from '../sla';
 import type { DepartmentsDto, InviteDto, LeaveDto, PermissionsDto } from './team.dto';
+import { PushService } from '../push';
 
 export interface DepartmentRef {
   id: string;
@@ -60,6 +61,7 @@ export class TeamService implements OnModuleInit {
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(UserHoursService) private readonly userHours: UserHoursService,
+    @Inject(PushService) private readonly push: PushService,
   ) {}
 
   /** Los departamentos elegidos al invitar se aplican cuando la persona acepta (la aceptación es pública y de identidad). */
@@ -181,6 +183,7 @@ export class TeamService implements OnModuleInit {
     const released = await this.release.release(userId, target ? { action: 'transfer', to: target.id, toName: target.name } : { action: 'unassign' }, { id: actorId, name: actorName }, leaver.name);
     // 4) Sacarla del equipo (identidad: membresía, sesiones, historia)
     const left = await this.members.leave(userId, reason);
+    await this.push.revokeUser(userId);
     // 5) Sacarla de los departamentos (si es una persona ya desactivada que se quita, ya no está en ninguno)
     await this.queues.setUserDepartments(userId, []);
     this.directory.invalidate();
@@ -203,6 +206,7 @@ export class TeamService implements OnModuleInit {
 
   async revokeSessions(userId: string): Promise<{ user_id: string; sessions_revoked: number }> {
     const r = await this.members.revokeSessions(userId);
+    await this.push.revokeUser(userId); // V27: un navegador sin sesión no debe seguir recibiendo avisos
     await this.audit.record({ entityType: 'user', entityId: userId, field: 'sessions_revoked', newValue: { revoked: r.revoked }, source: 'manual' });
     return { user_id: userId, sessions_revoked: r.revoked };
   }

@@ -4,6 +4,7 @@ import { MailModule } from '../../mail';
 import { APP_CONFIG } from '../../tokens';
 import { OrganizationsModule } from '../organizations';
 import { PlatformModule } from '../platform';
+import { RealtimeModule } from '../realtime';
 import { CalendarConnectionService } from './calendar-connection.service';
 import { CalendarSyncJob } from './calendar-sync.job';
 import { CalendarSyncService } from './calendar-sync.service';
@@ -25,7 +26,7 @@ export class CalendarModule {
     const mod: DynamicModule = {
       module: CalendarModule,
       global: true,
-      imports: [MailModule, OrganizationsModule, PlatformModule],
+      imports: [MailModule, OrganizationsModule, PlatformModule, RealtimeModule],
       controllers: [CalendarController, CalendarCallbackController],
       providers: [
         CalendarConnectionService,

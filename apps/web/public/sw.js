@@ -39,6 +39,19 @@ function brandInfo() {
     });
 }
 
+/** V27: dice a las pestañas abiertas que llegó un push, para que toquen el sonido de la marca. SOLO identificadores: ni título, ni texto, ni datos del cliente. */
+function tellWindows(data) {
+  var id = typeof data.message_id === 'string' ? data.message_id : typeof data.notification_id === 'string' ? data.notification_id : null;
+  if (!id) return Promise.resolve();
+  var message = { type: 'push-received', id: id, tag: typeof data.tag === 'string' ? data.tag : null, kind: typeof data.kind === 'string' ? data.kind : null, organization_id: typeof data.organization_id === 'string' ? data.organization_id : null, own: data.own === true };
+  return self.clients
+    .matchAll({ type: 'window', includeUncontrolled: true })
+    .then(function (wins) {
+      for (var i = 0; i < wins.length; i++) wins[i].postMessage(message);
+    })
+    .catch(function () {});
+}
+
 self.addEventListener('push', function (event) {
   var data = {};
   try {
@@ -46,6 +59,7 @@ self.addEventListener('push', function (event) {
   } catch (e) {
     data = {};
   }
+  event.waitUntil(tellWindows(data));
   event.waitUntil(
     // v13 S4.1: AQUÍ no se decide si mostrar el aviso. Quién está mirando qué conversación lo sabe el servidor (presencia por persona con latido); si el mensaje es de la conversación que la persona
     // tiene abierta y a la vista, el servidor ni siquiera manda el push. Antes se ocultaba con CUALQUIER ventana a la vista, y quien miraba otra conversación nunca se enteraba. Cada mensaje lleva

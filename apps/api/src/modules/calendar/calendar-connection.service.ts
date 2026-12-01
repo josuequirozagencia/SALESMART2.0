@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { AppConfig } from '../../config';
 import { calendarConnections, Database, notifications } from '../../db';
@@ -12,6 +12,7 @@ import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { CredentialVault, PlatformCredentialsReader, VaultOpenError } from '../platform';
 import { CALENDAR_PROVIDER, CalendarError, MODE_SCOPES, type CalendarMode, type CalendarProvider, type OAuthClient } from './calendar.ports';
 import { deriveKey, maskEmail, newNonce, pkceFor, signState, STATE_TTL_MS, verifyState } from './oauth-state';
+import { RealtimeService } from '../realtime';
 
 /** El servicio de la plataforma donde el Súper Admin carga la aplicación de Google (Proveedores › Calendario › Google). */
 export const CALENDAR_SERVICE = 'calendar';
@@ -69,6 +70,7 @@ export class CalendarConnectionService {
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
     @Inject(MAIL_PROVIDER) private readonly mail: MailProvider,
+    @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
   ) {
     this.vault = CredentialVault.fromConfig(cfg.providers.credentialsKeys);
     const master = cfg.providers.credentialsKeys?.current.key;
@@ -362,15 +364,20 @@ export class CalendarConnectionService {
     // A quién avisar es dato de identidad: se lee ANTES de la transacción de negocio
     const { organizationName, people } = await this.members.recipientsWithPermission('integrations.manage');
     const admins = people.map((p) => p.id);
+    let fresh: Array<{ userId: string; notificationId: string; type: string }> = [];
     const changed = await this.db.withTenant(async (tx) => {
       const [cur] = await tx.select().from(calendarConnections).where(eq(calendarConnections.id, id)).for('update').limit(1);
       if (!cur || cur.status === 'needs_reconnect' || cur.status === 'disconnected') return false;
       await tx.update(calendarConnections).set({ status: 'needs_reconnect', lastError: text.slice(0, 300), updatedAt: new Date() }).where(eq(calendarConnections.id, id));
       await writeAudit(tx, { entityType: 'calendar_connection', entityId: id, field: 'status', oldValue: cur.status, newValue: 'needs_reconnect', source: 'automation' });
       // Aviso en la campana a cada administrador de integraciones (la citas siguen guardándose; solo esperan para salir hacia Google). Repetirlo no acumula: una sin leer por persona.
-      if (admins.length > 0) await tx.insert(notifications).values(admins.map((userId) => ({ userId, type: 'calendar_reconnect' }))).onConflictDoNothing();
+      if (admins.length > 0) {
+        const inserted = await tx.insert(notifications).values(admins.map((userId) => ({ userId, type: 'calendar_reconnect' }))).onConflictDoNothing().returning({ id: notifications.id, userId: notifications.userId });
+        fresh = inserted.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'calendar_reconnect' }));
+      }
       return true;
     });
+    if (fresh.length > 0) this.realtime?.notify(TenantContext.current().organizationId, fresh);
     // El correo sale UNA vez por cada caída (la transición está bajo bloqueo: repetirla no avisa de nuevo), ya con la transacción confirmada
     if (changed) await this.mailReconnect(organizationName, people);
   }

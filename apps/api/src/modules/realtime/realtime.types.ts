@@ -12,7 +12,7 @@ export interface RealtimeEnvelope {
   request_id: string;
   at: string;
   /** Eventos de una conversación llevan `conversation_id` (y a veces `message_id`); el aviso nuevo de una persona (F1, ADR-57) lleva solo `notification_id`. */
-  data: { conversation_id?: string; message_id?: string; notification_id?: string };
+  data: { conversation_id?: string; message_id?: string; notification_id?: string; type?: string; own?: boolean };
 }
 
 export interface TouchOptions {

@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { clearDrafts } from '../features/inbox/draftStore';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, CSRF_HEADER, CSRF_VALUE, onSessionLost, refreshSession, tokens } from './api';
+import { claimBrowserPush, dropBrowserPush } from './push';
 import type { LoginResponse, Me, ViewAsRole } from './types';
 
 export type AuthState = { status: 'loading' } | { status: 'anon' } | { status: 'authed'; me: Me };
@@ -70,7 +71,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return me;
   }, [qc]);
 
+  // V27: si los avisos de este navegador eran de otra persona, dejan de llegar al entrar
+  const userId = state.status === 'authed' ? state.me.user.id : null;
+  useEffect(() => {
+    if (userId) void claimBrowserPush(userId);
+  }, [userId]);
+
   const logout = useCallback(async (): Promise<void> => {
+    // V27: antes de perder la sesión, este navegador se da de baja de los avisos (sin demorar el cierre más de 3 s)
+    await Promise.race([dropBrowserPush(), new Promise((r) => setTimeout(r, 3_000))]);
     try {
       await api<void>('/auth/logout', { method: 'POST', auth: false, body: {}, headers: { [CSRF_HEADER]: CSRF_VALUE } });
     } catch {

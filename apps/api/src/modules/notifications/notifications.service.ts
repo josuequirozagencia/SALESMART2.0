@@ -49,6 +49,9 @@ export interface NotificationPage {
 export interface CreatedNotice {
   userId: string;
   notificationId: string;
+  /** Para el aviso en vivo (V27): el tipo y, en una mención, su conversación (solo identificadores). */
+  type?: NotificationType;
+  conversationId?: string;
 }
 
 const KEY = sql<string>`to_char(${notifications.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
@@ -78,15 +81,15 @@ export class NotificationsService {
       .insert(notifications)
       .values(targets.map((userId) => ({ userId, type: 'mention', actorId: input.actorId, conversationId: input.conversationId, messageId: input.messageId })))
       .returning({ id: notifications.id, userId: notifications.userId });
-    return rows.map((r) => ({ userId: r.userId, notificationId: r.id }));
+    return rows.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'mention' as const, conversationId: input.conversationId }));
   }
 
   /**
-   * «Nueva venta» (v13 S4.2): un aviso por persona de `recipients` (menos quien la registró), en su propia transacción —se llama DESPUÉS de confirmar la venta, nunca dentro—. Es idempotente:
+   * «Nueva venta» (v13 S4.2): un aviso por persona de `recipients` (incluida quien la registró si está entre ellas, V27), en su propia transacción —se llama DESPUÉS de confirmar la venta, nunca dentro—. Es idempotente:
    * una persona tiene a lo sumo UN aviso por venta (índice único), así que repetir la llamada no duplica. Devuelve solo a quienes se les creó ahora (para el aviso en vivo).
    */
   async recordSaleCreated(input: { saleId: string; actorId: string; recipients: readonly string[] }): Promise<CreatedNotice[]> {
-    const ids = [...new Set(input.recipients)].filter((u) => u !== input.actorId);
+    const ids = [...new Set(input.recipients)];
     if (ids.length === 0) return [];
     const rows = await this.db.withTenant((tx) =>
       tx
@@ -95,7 +98,7 @@ export class NotificationsService {
         .onConflictDoNothing()
         .returning({ id: notifications.id, userId: notifications.userId }),
     );
-    return rows.map((r) => ({ userId: r.userId, notificationId: r.id }));
+    return rows.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'sale_created' as const }));
   }
 
   /** Las personas mencionadas en cada nota (por id de mensaje), con su nombre actual. Lectura para armar la vista del hilo. */

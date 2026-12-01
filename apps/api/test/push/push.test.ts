@@ -27,6 +27,9 @@ import { Argon2idHasher } from '../../src/security';
 import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
+import { APP_LOGGER } from '../../src/tokens';
+import type { AppLogger } from '../../src/logger';
+import { PlatformContext } from '../../src/tenant';
 
 @Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, OpportunitiesModule, ChannelsModule, QueuesModule, InboxModule, RealtimeModule, PushModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
@@ -455,12 +458,15 @@ describe('aviso de una venta nueva por push (v13 S4.2)', () => {
     await ok(await sub(T.carol, EP_C, true)); // asesora: no es destinataria
     await ok(await sub(T.eve, EP_E, false));
     const push = app.get(PushService, { strict: false });
-    const run = (recipients: string[]) => TenantContext.run({ organizationId: ORG_A, requestId: 'r' }, () => push.notifySale(recipients, { saleId: 'sale-1', seller: 'Carolina Vera', amount: '$120.00', contact: 'Ana Torres' }));
+    const run = (recipients: string[]) => TenantContext.run({ organizationId: ORG_A, requestId: 'r' }, () => push.notifySale(recipients.map((userId) => ({ userId, notificationId: 'n-' + userId })), { saleId: 'sale-1', authorId: IDS.alice, seller: 'Carolina Vera', amount: '$120.00', contact: 'Ana Torres' }));
     await run([IDS.alice, IDS.eve]);
     const sent = sender().sent.map((x) => ({ endpoint: x.endpoint, ...(JSON.parse(x.payload) as { title: string; body: string; url: string; tag: string }) }));
     expect(sent.map((x) => x.endpoint).sort()).toEqual([EP_A, EP_E].sort());
     expect(sent.find((x) => x.endpoint === EP_A)).toMatchObject({ title: 'Nueva venta', body: 'Carolina Vera · $120.00 · Ana Torres', url: '/sales', tag: 'sale-sale-1' });
     expect(sent.find((x) => x.endpoint === EP_E)!.body).toBe('Se registró una venta nueva'); // sin «mostrar el texto»: nada de nombres ni montos
+    // V27: identificadores para sonar una sola vez, y «propia» solo para quien la registró
+    expect(sent.find((x) => x.endpoint === EP_A)).toMatchObject({ kind: 'sale', organization_id: ORG_A, notification_id: 'n-' + IDS.alice, own: true });
+    expect(sent.find((x) => x.endpoint === EP_E)).toMatchObject({ notification_id: 'n-' + IDS.eve, own: false });
     sender().sent.length = 0;
     await run([]);
     expect(sender().sent).toHaveLength(0);
@@ -472,9 +478,56 @@ describe('aviso de una venta nueva por push (v13 S4.2)', () => {
     await ok(await sub(T.alice, EP_E, true));
     sender().results.set(EP_E, 'gone');
     const push = app.get(PushService, { strict: false });
-    await TenantContext.run({ organizationId: ORG_A, requestId: 'r' }, () => push.notifySale([IDS.alice, IDS.bob], { saleId: 's', seller: 'x', amount: '1', contact: 'y' }));
+    await TenantContext.run({ organizationId: ORG_A, requestId: 'r' }, () => push.notifySale([{ userId: IDS.alice, notificationId: 'n1' }, { userId: IDS.bob, notificationId: 'n2' }], { saleId: 's', authorId: IDS.carol, seller: 'x', amount: '1', contact: 'y' }));
     expect(sender().sent.map((x) => x.endpoint)).toEqual([EP_A]); // una sola vez: la de Alicia (la de Beto es de la empresa B y no se toca)
     expect((await rows()).find((x) => x.endpoint === EP_E)!.revoked_at).not.toBeNull();
     expect((await rows()).find((x) => x.organization_id === ORG_B)!.revoked_at).toBeNull();
+  });
+});
+
+describe('registro de cada aviso, sin datos personales (V27)', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const lines = (spy: { mock: { calls: unknown[][] } }): Array<Record<string, unknown>> => spy.mock.calls.filter((c) => String(c[1]).startsWith('push: aviso')).map((c) => c[0] as Record<string, unknown>);
+
+  it('una línea por mensaje con los conteos y, si no sale nada, el motivo', async () => {
+    const info = vi.spyOn(app.get<AppLogger>(APP_LOGGER, { strict: false }), 'info');
+    const push = app.get(PushService, { strict: false });
+    const conv = await mkConv({ owner: IDS.carol });
+    const msg = await mkInbound(conv);
+    await push.notifyInbound(ORG_A, conv, msg, new Set());
+    await push.notifyInbound(ORG_A, conv, msg, new Set([IDS.carol]), new Set([IDS.carol]));
+    await push.notifyInbound(ORG_A, conv, msg, new Set([IDS.carol]));
+    await ok(await sub(T.carol, EP_C, true));
+    await push.notifyInbound(ORG_A, conv, msg, new Set([IDS.carol]));
+    expect(lines(info)).toEqual([
+      { org_id: ORG_A, conversation_id: conv, message_id: msg, recipients: 0, subscriptions: 0, sent: 0, gone: 0, failed: 0, reason: 'no_recipients' },
+      { org_id: ORG_A, conversation_id: conv, message_id: msg, recipients: 0, subscriptions: 0, sent: 0, gone: 0, failed: 0, reason: 'all_watching' },
+      { org_id: ORG_A, conversation_id: conv, message_id: msg, recipients: 1, subscriptions: 0, sent: 0, gone: 0, failed: 0, reason: 'no_subscriptions' },
+      { org_id: ORG_A, conversation_id: conv, message_id: msg, recipients: 1, subscriptions: 1, sent: 1, gone: 0, failed: 0 },
+    ]);
+    expect(JSON.stringify(lines(info))).not.toMatch(/Cliente|mañana|mozilla|5939/);
+  });
+
+  it('el aviso de venta deja la suya, con los fallos contados y sin vendedor, monto ni cliente', async () => {
+    const info = vi.spyOn(app.get<AppLogger>(APP_LOGGER, { strict: false }), 'info');
+    await ok(await sub(T.alice, EP_A, true));
+    await ok(await sub(T.alice, EP_E, true));
+    sender().results.set(EP_E, 'failed');
+    await TenantContext.run({ organizationId: ORG_A, requestId: 'r' }, () => app.get(PushService, { strict: false }).notifySale([{ userId: IDS.alice, notificationId: 'n' }], { saleId: 's1', authorId: IDS.carol, seller: 'Carolina Vera', amount: '$9.00', contact: 'Ana Torres' }));
+    expect(lines(info)).toEqual([{ org_id: ORG_A, sale_id: 's1', recipients: 1, subscriptions: 2, sent: 1, gone: 0, failed: 1 }]);
+    expect(JSON.stringify(lines(info))).not.toMatch(/Carolina|Torres|9\.00|googleapis/);
+  });
+});
+
+describe('bajas desde fuera de la empresa (V27)', () => {
+  it('desde el contexto de otra empresa o de la plataforma, cada empresa da de baja solo lo de esa persona', async () => {
+    await ok(await sub(T.alice, EP_A));
+    await ok(await sub(T.bob, EP_A));
+    await ok(await sub(T.carol, EP_C));
+    const push = app.get(PushService, { strict: false });
+    await TenantContext.run({ organizationId: ORG_B, requestId: 'r' }, () => push.revokeUserIn(IDS.alice, [ORG_A]));
+    expect((await rows()).filter((r) => r.revoked_at === null).map((r) => [r.user_id, r.organization_id]).sort()).toEqual([[IDS.bob, ORG_B], [IDS.carol, ORG_A]].sort());
+    await PlatformContext.run({ actorUserId: IDS.root }, () => push.revokeUserIn(IDS.carol, [ORG_A, ORG_B]));
+    expect((await rows()).filter((r) => r.revoked_at === null).map((r) => r.user_id)).toEqual([IDS.bob]);
   });
 });

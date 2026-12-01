@@ -13,10 +13,12 @@ export interface Brand {
   badge96: string | null;
   /** El sonido propio de mensaje nuevo (con su versión) o `null`: la aplicación usa su tono por omisión. */
   sound: string | null;
+  /** Volumen base del sonido que fija la plataforma (50 a 200 %; V27). */
+  soundGain: number;
 }
 
 export const DEFAULT_BRAND_NAME = 'Sales Smart 2.0';
-const DEFAULT: Brand = { name: DEFAULT_BRAND_NAME, shortName: null, version: 'default-1', logo: { light: null, dark: null }, iconCustom: false, icon192: null, badge96: null, sound: null };
+const DEFAULT: Brand = { name: DEFAULT_BRAND_NAME, shortName: null, version: 'default-1', logo: { light: null, dark: null }, iconCustom: false, icon192: null, badge96: null, sound: null, soundGain: 100 };
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 /** Solo direcciones de la propia aplicación (`/v1/branding/...`): nada que cargue una imagen de otro sitio. */
@@ -40,6 +42,7 @@ export function parseBrand(raw: unknown): Brand {
     icon192: own(icon['icon_192']),
     badge96: own(icon['badge_96']),
     sound: own(r['sound']),
+    soundGain: typeof r['sound_gain'] === 'number' && r['sound_gain'] >= 50 && r['sound_gain'] <= 200 ? r['sound_gain'] : 100,
   };
 }
 
