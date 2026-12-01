@@ -12,9 +12,10 @@ async function uiLogin(page: Page, email: string): Promise<void> {
 }
 
 for (const scheme of ['light', 'dark'] as const) {
-  test(`notificaciones (${scheme}): sonido bloqueado y desbloqueado, volumen recordado, estado del navegador y prueba sin navegadores`, async ({ page, context, request }) => {
+  test(`notificaciones (${scheme}): sonido bloqueado y desbloqueado, volumen recordado, estado del navegador y prueba sin navegadores`, async ({ page, request }) => {
     const email = await createAccount(request, uniqueEmail(`v27${scheme}`));
-    await context.grantPermissions(['notifications']);
+    // El permiso que informa el navegador sin interfaz depende de cuál sea (el de la CI dice «bloqueado» aunque se le conceda): se fija en «sin decidir», que es como llega una persona nueva
+    await page.addInitScript(() => Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'default' }));
     await page.emulateMedia({ colorScheme: scheme });
     await uiLogin(page, email);
     await page.goto('/settings/notifications');
@@ -52,6 +53,17 @@ for (const scheme of ['light', 'dark'] as const) {
     }
   });
 }
+
+test('con el permiso bloqueado la tarjeta lo dice, explica cómo desbloquearlo y no deja activar', async ({ page, request }) => {
+  const email = await createAccount(request, uniqueEmail('v27blocked'));
+  await page.addInitScript(() => Object.defineProperty(Notification, 'permission', { configurable: true, get: () => 'denied' }));
+  await uiLogin(page, email);
+  await page.goto('/settings/notifications');
+  const card = page.getByRole('region', { name: 'Notificaciones del navegador' });
+  await expect(card.getByRole('status', { name: 'Estado de los avisos' })).toContainText('El permiso está bloqueado.');
+  await expect(card.getByRole('status', { name: 'Estado de los avisos' })).toContainText(/candado|Notificaciones/);
+  await expect(card.getByRole('button', { name: 'Activar notificaciones' })).toBeDisabled();
+});
 
 test('el Súper Admin fija el volumen base y llega a la marca pública', async ({ page, request }) => {
   const { rootEmail, rootPassword, apiBase } = state();
