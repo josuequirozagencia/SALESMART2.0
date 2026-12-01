@@ -2,6 +2,7 @@
 //   GET /v1/platform/branding · PUT /v1/platform/branding · PUT /v1/platform/branding/icon · DELETE /v1/platform/branding/icon
 //   PUT /v1/platform/branding/logo-light · DELETE /v1/platform/branding/logo-light · PUT /v1/platform/branding/logo-dark · DELETE /v1/platform/branding/logo-dark
 //   PUT /v1/platform/branding/sound · DELETE /v1/platform/branding/sound
+//   PUT /v1/platform/branding/sound-gain
 //   GET /v1/branding · GET /v1/branding/manifest.webmanifest · GET /v1/branding/favicon · GET /v1/branding/:file
 import 'reflect-metadata';
 import { randomBytes } from 'node:crypto';
@@ -78,7 +79,7 @@ interface View {
   logo_light: { version: string; content_type: string; px: number | null } | null;
   logo_dark: { version: string; content_type: string; px: number | null } | null;
 }
-interface Pub { name: string; short_name: string; version: string; icon: { custom: boolean; favicon: string; apple_touch: string; icon_192: string; icon_512: string; badge_96: string }; logo: { light: string | null; dark: string | null }; sound: string | null }
+interface Pub { name: string; short_name: string; version: string; icon: { custom: boolean; favicon: string; apple_touch: string; icon_192: string; icon_512: string; badge_96: string }; logo: { light: string | null; dark: string | null }; sound: string | null; sound_gain: number }
 
 // ---- imágenes reales (sharp): un círculo índigo con transparencia, uno opaco, etc.
 const circleSvg = (n: number): Buffer => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${n}" height="${n}"><circle cx="${n / 2}" cy="${n / 2}" r="${n / 2 - 4}" fill="#4f46e5"/></svg>`);
@@ -150,6 +151,7 @@ describe('acceso: solo el Súper Admin cambia la marca', () => {
       ['DELETE', '/platform/branding/logo-dark', undefined],
       ['PUT', '/platform/branding/sound', mp3()],
       ['DELETE', '/platform/branding/sound', undefined],
+      ['PUT', '/platform/branding/sound-gain', { gain: 150 }],
     ];
     for (const [m, p, b] of attempts) {
       expect((await call(m, p, undefined, b)).status, `${m} ${p} sin sesión`).toBe(401);
@@ -196,6 +198,7 @@ describe('lo público: sin nada propio entrega los valores por defecto y no reve
       icon: { custom: false, favicon: '/v1/branding/favicon?v=default-1', apple_touch: '/v1/branding/apple-touch-icon.png?v=default-1', icon_192: '/v1/branding/icon-192.png?v=default-1', icon_512: '/v1/branding/icon-512.png?v=default-1', badge_96: '/v1/branding/badge-96.png?v=default-1' },
       logo: { light: null, dark: null },
       sound: null,
+      sound_gain: 100,
     });
     expect(JSON.stringify(p)).not.toMatch(/Barbería|Agencia Uno|alice|root@/);
     const etag = r.headers.get('etag')!;
@@ -533,6 +536,27 @@ describe('sonido de notificación', () => {
   it('el archivo solo se pide por su nombre exacto', async () => {
     await call('PUT', '/platform/branding/sound', T.root, mp3());
     for (const f of ['sound.mp3', 'sound.m4a', 'Sound']) expect((await call('GET', `/branding/${f}`)).status, f).toBe(404);
+  });
+});
+
+describe('volumen base del sonido (V27)', () => {
+  it('el Súper Admin lo cambia entre 50 y 200; se ve en la consola, en lo público y queda auditado', async () => {
+    expect((await json<{ sound_gain: number }>(await call('GET', '/platform/branding', T.root))).sound_gain).toBe(100);
+    const r = await call('PUT', '/platform/branding/sound-gain', T.root, { gain: 150 });
+    expect(r.status).toBe(200);
+    expect((await json<{ sound_gain: number }>(r)).sound_gain).toBe(150);
+    expect((await json<Pub>(await call('GET', '/branding'))).sound_gain).toBe(150);
+    expect((await audits()).map((x) => x.action)).toEqual(['branding.sound.gain']);
+  });
+
+  it('fuera de rango o mal formado: 400 y no cambia nada; la base también lo rechaza', async () => {
+    for (const body of [{ gain: 49 }, { gain: 201 }, { gain: 100.5 }, { gain: '150' }, {}, { gain: 150, otro: 1 }]) {
+      expect((await call('PUT', '/platform/branding/sound-gain', T.root, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    // La consola lee siempre de la base (y renueva la memoria de 30 s de lo público, que una prueba anterior pudo llenar)
+    expect((await json<{ sound_gain: number }>(await call('GET', '/platform/branding', T.root))).sound_gain).toBe(100);
+    expect((await json<Pub>(await call('GET', '/branding'))).sound_gain).toBe(100);
+    await expect(admin.query('INSERT INTO platform_branding(id, sound_gain) VALUES (1, 201)')).rejects.toThrow(/platform_branding_sound_gain/);
   });
 });
 

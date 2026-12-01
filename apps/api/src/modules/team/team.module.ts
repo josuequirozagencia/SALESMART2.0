@@ -7,10 +7,11 @@ import { QueuesModule } from '../queues';
 import { SlaModule } from '../sla';
 import { TeamController } from './team.controller';
 import { TeamService } from './team.service';
+import { PushModule } from '../push';
 
 /** Usuarios del equipo (M10.3, ADR-56): coordina identidad (organizations/auth) con negocio (inbox, queues) sin tocar las tablas de identidad. */
 @Module({
-  imports: [AuditModule, AuthModule, OrganizationsModule, InboxModule, QueuesModule, SlaModule],
+  imports: [AuditModule, AuthModule, OrganizationsModule, InboxModule, QueuesModule, SlaModule, PushModule],
   controllers: [TeamController],
   providers: [TeamService],
 })

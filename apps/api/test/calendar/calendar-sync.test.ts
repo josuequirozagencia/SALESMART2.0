@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { MAIL_PROVIDER, MemoryMailProvider } from '../../src/mail';
 import { DbModule } from '../../src/db';
@@ -26,6 +26,7 @@ import { Argon2idHasher } from '../../src/security';
 import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
+import { RealtimeService } from '../../src/modules/realtime';
 
 const gcal = new FakeCalendarProvider();
 
@@ -472,7 +473,11 @@ describe('Citas → Google Calendar · aviso al administrador cuando requiere re
     const { conv } = await mkConv();
     await mk(conv);
     gcal.liveRefreshTokens.clear(); // la persona revocó el acceso en su cuenta de Google
+    const spy = vi.spyOn(app.get(RealtimeService, { strict: false }), 'notify');
     await runSync();
+    // V27: el aviso también sale en vivo, una vez
+    expect(spy.mock.calls).toEqual([[ORG_A, [expect.objectContaining({ userId: IDS.alice, type: 'calendar_reconnect' })]]]);
+    spy.mockRestore();
     const alice = await notices(T.alice);
     expect(alice.items).toHaveLength(1);
     expect(alice.items[0]).toMatchObject({ type: 'calendar_reconnect', read_at: null, conversation: null, task: null, actor: null });

@@ -624,6 +624,17 @@ describe('desactivar y quitar', () => {
     expect((await call('POST', `/users/${IDS.eve}/deactivate`, T.alice, leaveBody('unassign'))).status).toBe(404);
   });
 
+  it('cerrar sesiones o desactivar a una persona da de baja sus navegadores en ESTA empresa, no los de otra persona ni los de otra empresa (V27)', async () => {
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_A, IDS.carol, 'https://fcm.googleapis.com/fcm/send/carol-a']);
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_B, IDS.carol, 'https://fcm.googleapis.com/fcm/send/carol-b']);
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_A, IDS.eve, 'https://fcm.googleapis.com/fcm/send/eva-a']);
+    const live = async (): Promise<string[]> => (await admin.query('SELECT endpoint FROM push_subscriptions WHERE revoked_at IS NULL ORDER BY endpoint')).rows.map((r) => String(r.endpoint).split('/').pop()!);
+    await ok(await call('POST', `/users/${IDS.carol}/sessions/revoke`, T.alice));
+    expect(await live()).toEqual(['carol-b', 'eva-a']);
+    await ok(await call('POST', `/users/${IDS.eve}/deactivate`, T.alice, leaveBody('unassign')));
+    expect(await live()).toEqual(['carol-b']);
+  });
+
   it('cerrar las sesiones de una persona la saca ahora mismo sin desactivarla; las de otra empresa no se tocan', async () => {
     const r = await ok<{ sessions_revoked: number }>(await call('POST', `/users/${IDS.eve}/sessions/revoke`, T.alice));
     expect(r.sessions_revoked).toBe(1);

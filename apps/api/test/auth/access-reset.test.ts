@@ -439,3 +439,28 @@ describe('sin servicio de correo', () => {
     }
   });
 });
+
+describe('restablecer el acceso da de baja los navegadores de la persona (V27)', () => {
+  const live = async (): Promise<string[]> => (await admin.query('SELECT endpoint FROM push_subscriptions WHERE revoked_at IS NULL ORDER BY endpoint')).rows.map((r) => String(r.endpoint).split('/').pop()!);
+
+  it('desde la empresa: los de esa persona en esa empresa; los de otras personas se mantienen', async () => {
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_A, IDS.carol, 'https://fcm.googleapis.com/fcm/send/carol']);
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_A, IDS.eve, 'https://fcm.googleapis.com/fcm/send/eva']);
+    expect((await reset(T.alice, IDS.carol)).status).toBe(200);
+    expect(await live()).toEqual(['eva']);
+  });
+
+  it('desde la plataforma: los de todas sus empresas', async () => {
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_A, IDS.hugo, 'https://fcm.googleapis.com/fcm/send/hugo-a']);
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_B, IDS.hugo, 'https://fcm.googleapis.com/fcm/send/hugo-b']);
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_B, IDS.gina, 'https://fcm.googleapis.com/fcm/send/gina']);
+    expect((await platReset(IDS.hugo, { reason: REASON })).status).toBe(200);
+    expect(await live()).toEqual(['gina']);
+  });
+
+  it('un restablecimiento rechazado no da de baja nada', async () => {
+    await admin.query(`INSERT INTO push_subscriptions(id, organization_id, user_id, endpoint, p256dh, auth) VALUES (gen_random_uuid(), $1, $2, $3, 'clave-publica', 'clave-auth')`, [ORG_A, IDS.hugo, 'https://fcm.googleapis.com/fcm/send/hugo-a']);
+    expect((await reset(T.alice, IDS.hugo)).status).toBe(403);
+    expect(await live()).toEqual(['hugo-a']);
+  });
+});

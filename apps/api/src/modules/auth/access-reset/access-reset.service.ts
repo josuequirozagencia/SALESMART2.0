@@ -18,6 +18,7 @@ import { ThrottleService } from '../throttle.service';
 import { hashSecret } from '../tokens';
 import type { AccessResetDto, AccessResetItem, AccessResetList, AccessResetResult, ListAccessResetsQuery } from './access-reset.dto';
 import { actorKindOf, companyVerdict, maskEmail, reasonProblem, type ResetActorKind } from './access-reset.policy';
+import { PushService } from '../../push';
 
 const NOT_ALLOWED = 'Esta cuenta solo puede restablecerla la plataforma';
 
@@ -54,6 +55,7 @@ export class AccessResetService {
     @Inject(PasswordConfirmationService) private readonly confirm: PasswordConfirmationService,
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(PlatformAuditService) private readonly platformAudit: PlatformAuditService,
+    @Inject(PushService) private readonly push: PushService,
   ) {}
 
   // ── Ruta de empresa ──────────────────────────────────────────────────────────
@@ -77,6 +79,7 @@ export class AccessResetService {
       const applied = await this.apply(tx, { actor, kind, actorOrgId: t.actingOrgId ?? null, target, orgIds: [orgId], singleOrgId: orgId, reason, ip, via: 'company' });
       return { target, applied };
     });
+    await this.push.revokeUserIn(targetId, [orgId]); // V27: sus navegadores dejan de recibir avisos
     try {
       await this.audit.record({ entityType: 'user', entityId: targetId, field: 'access_reset', oldValue: null, newValue: { reason, sessions_revoked: applied.revoked, by: kind }, source: 'manual' });
     } catch (e) {
@@ -115,6 +118,7 @@ export class AccessResetService {
       const applied = await this.apply(tx, { actor, kind: 'super_admin', actorOrgId: null, target, orgIds: orgs.map((o) => o.id), singleOrgId: orgs.length === 1 ? (orgs[0]?.id ?? null) : null, reason, ip, via: 'platform' });
       return { target, orgs, applied };
     });
+    await this.push.revokeUserIn(targetId, orgs.map((o) => o.id));
     try {
       await this.platformAudit.record({ action: 'user.access_reset', entityType: 'user', entityId: targetId, details: { reason, sessions_revoked: applied.revoked, organizations: orgs.length } });
     } catch (e) {

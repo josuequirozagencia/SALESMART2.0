@@ -30,6 +30,8 @@ export interface BrandingView {
   logo_dark: { version: string; bytes: number; content_type: string; px: number | null } | null;
   /** El sonido propio de mensaje nuevo; `null` = el tono por omisión de la aplicación. */
   sound: { version: string; bytes: number; content_type: string } | null;
+  /** Volumen base del sonido de notificación (50 a 200 %). */
+  sound_gain: number;
   updated_at: string | null;
 }
 
@@ -43,6 +45,8 @@ export interface PublicBranding {
   logo: { light: string | null; dark: string | null };
   /** Dirección del sonido propio (con su versión) o `null`. */
   sound: string | null;
+  /** Volumen base del sonido (50 a 200 %). */
+  sound_gain: number;
 }
 
 export interface ServedFile {
@@ -90,7 +94,7 @@ export class BrandingService {
       return value;
     } catch (e) {
       this.log.warn({ err: e instanceof Error ? e.message : 'desconocido' }, 'no se pudo leer la marca: se entregan los valores por defecto');
-      return this.snap?.value ?? { name: null, shortName: null, updatedAt: null, assets: new Map() };
+      return this.snap?.value ?? { name: null, shortName: null, updatedAt: null, soundGain: 100, assets: new Map() };
     }
   }
 
@@ -113,6 +117,7 @@ export class BrandingService {
       logo_light: meta(a.get('logo-light')),
       logo_dark: meta(a.get('logo-dark')),
       sound: ((r) => (r ? { version: r.version, bytes: r.bytes, content_type: r.contentType } : null))(a.get('sound')),
+      sound_gain: s.soundGain,
       updated_at: s.updatedAt?.toISOString() ?? null,
     };
   }
@@ -135,13 +140,14 @@ export class BrandingService {
       icon: { custom: s.assets.has('icon-192'), favicon: url('favicon', v), apple_touch: url('apple-touch-icon.png', v), icon_192: url('icon-192.png', v), icon_512: url('icon-512.png', v), badge_96: url('badge-96.png', s.assets.get('badge-96')?.version ?? DEFAULT_VERSION) },
       logo: { light: light ? url('logo-light', light.version) : null, dark: dark || light ? url(dark ? 'logo-dark' : 'logo-light', (dark ?? light)!.version) : null },
       sound: s.assets.has('sound') ? url('sound', s.assets.get('sound')!.version) : null,
+      sound_gain: s.soundGain,
     };
   }
 
   /** Lo que se escribe en el HTML al servirlo: el nombre (el servidor lo escapa), la versión de los iconos y los logos para el primer pintado de la interfaz. */
-  async indexBrand(): Promise<{ name: string; short_name: string; version: string; logo: PublicBranding['logo']; sound: string | null; icon: { custom: boolean; icon_192: string; badge_96: string } }> {
+  async indexBrand(): Promise<{ name: string; short_name: string; version: string; logo: PublicBranding['logo']; sound: string | null; sound_gain: number; icon: { custom: boolean; icon_192: string; badge_96: string } }> {
     const p = await this.publicInfo();
-    return { name: p.name, short_name: p.short_name, version: p.version, logo: p.logo, sound: p.sound, icon: { custom: p.icon.custom, icon_192: p.icon.icon_192, badge_96: p.icon.badge_96 } };
+    return { name: p.name, short_name: p.short_name, version: p.version, logo: p.logo, sound: p.sound, sound_gain: p.sound_gain, icon: { custom: p.icon.custom, icon_192: p.icon.icon_192, badge_96: p.icon.badge_96 } };
   }
 
   /** El manifest de la aplicación instalable. */
@@ -193,6 +199,11 @@ export class BrandingService {
   }
 
   // ------------------------------------------------------------------ cambios (Súper Admin)
+
+  async setSoundGain(gain: number): Promise<BrandingView> {
+    await this.store.saveSoundGain(gain);
+    return this.view();
+  }
 
   async setName(name: string | null, shortName: string | null): Promise<BrandingView> {
     const c = checkName(name, shortName);

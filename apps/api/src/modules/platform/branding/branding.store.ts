@@ -22,6 +22,8 @@ export interface BrandSnapshot {
   readonly name: string | null;
   readonly shortName: string | null;
   readonly updatedAt: Date | null;
+  /** Volumen base del sonido de notificación (50 a 200 %). */
+  readonly soundGain: number;
   readonly assets: ReadonlyMap<BrandingAsset, AssetRef>;
 }
 
@@ -52,7 +54,7 @@ export class BrandingStore {
     return this.db.withPlatform(async (tx) => {
       const [b] = await tx.select().from(platformBranding).where(eq(platformBranding.id, 1)).limit(1);
       const rows = await tx.select().from(platformBrandingAssets);
-      return { name: b?.appName ?? null, shortName: b?.appShortName ?? null, updatedAt: b?.updatedAt ?? null, assets: new Map(rows.map((r) => [r.asset as BrandingAsset, refOf(r)])) };
+      return { name: b?.appName ?? null, shortName: b?.appShortName ?? null, updatedAt: b?.updatedAt ?? null, soundGain: b?.soundGain ?? 100, assets: new Map(rows.map((r) => [r.asset as BrandingAsset, refOf(r)])) };
     });
   }
 
@@ -70,6 +72,17 @@ export class BrandingStore {
         details: { before: { name: before?.appName ?? null, short_name: before?.appShortName ?? null }, after: { name, short_name: shortName } },
         requestId: actor.requestId,
       });
+    });
+  }
+
+  /** Guarda el volumen base del sonido de notificación (con su auditoría en la misma transacción). */
+  async saveSoundGain(gain: number): Promise<void> {
+    const actor = PlatformContext.current();
+    await this.db.withPlatform(async (tx) => {
+      const [before] = await tx.select({ gain: platformBranding.soundGain }).from(platformBranding).where(eq(platformBranding.id, 1)).limit(1);
+      const set = { soundGain: gain, updatedAt: new Date(), updatedBy: actor.actorUserId };
+      await tx.insert(platformBranding).values({ id: 1, ...set }).onConflictDoUpdate({ target: platformBranding.id, set });
+      await tx.insert(platformAudit).values({ action: 'branding.sound.gain', entityType: 'platform_branding', actorUserId: actor.actorUserId, details: { before: before?.gain ?? 100, after: gain }, requestId: actor.requestId });
     });
   }
 

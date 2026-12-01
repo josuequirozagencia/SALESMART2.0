@@ -255,12 +255,12 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
    * Avisa a cada persona que le llegó un aviso nuevo (F1, ADR-57): solo el id de SU aviso, por su propia sala; el cliente vuelve a pedir la lista por la API (que aplica la visibilidad de siempre).
    * Se llama DESPUÉS de confirmar la transacción que lo creó. Nunca lanza.
    */
-  notify(organizationId: string, items: ReadonlyArray<{ userId: string; notificationId: string }>): void {
+  notify(organizationId: string, items: ReadonlyArray<{ userId: string; notificationId: string; type?: string; own?: boolean; conversationId?: string }>): void {
     const io = this.io;
     if (!io) return;
     try {
       for (const it of items) {
-        const body: RealtimeEnvelope = { organization_id: organizationId, request_id: crypto.randomUUID(), at: new Date().toISOString(), data: { notification_id: it.notificationId } };
+        const body: RealtimeEnvelope = { organization_id: organizationId, request_id: crypto.randomUUID(), at: new Date().toISOString(), data: { notification_id: it.notificationId, ...(it.type ? { type: it.type } : {}), ...(it.own ? { own: true } : {}), ...(it.conversationId ? { conversation_id: it.conversationId } : {}) } };
         io.to(personRoom(organizationId, it.userId)).emit('notification.created', body);
       }
     } catch (e) {

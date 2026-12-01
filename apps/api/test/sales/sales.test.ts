@@ -16,7 +16,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
@@ -32,6 +32,8 @@ import { SalesModule } from '../../src/modules/sales';
 import { Argon2idHasher } from '../../src/security';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
+import { RealtimeService } from '../../src/modules/realtime';
+import { OrgDirectoryService } from '../../src/modules/organizations';
 
 @Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, ChannelsModule, QueuesModule, OpportunitiesModule, AttributionModule.register(), InboxModule, SalesModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
@@ -520,12 +522,33 @@ describe('aviso de venta nueva (v13 S4.2)', () => {
     expect(await rows()).toEqual([{ user_id: IDS.alice, sale_id: sale.id, actor_id: IDS.carol }]);
   });
 
-  it('quien registra la venta no se avisa a sí mismo (una administradora que vende en una conversación ajena)', async () => {
+  it('si quien registra la venta es administradora también recibe su aviso (marcado como propio); la asesora dueña de la conversación no (V27)', async () => {
+    const spy = vi.spyOn(app.get(RealtimeService, { strict: false }), 'notify');
     const { conv } = await mkConv();
     const mine = await mk(conv, {}, T.alice); // la administradora puede registrar en nombre del dueño
     expect(mine.seller).toMatchObject({ id: IDS.carol });
-    expect((await bell(T.alice)).items).toEqual([]);
-    expect(await rows()).toEqual([]);
+    expect((await bell(T.alice)).items).toHaveLength(1);
+    expect((await bell(T.carol)).items).toEqual([]);
+    expect(await rows()).toEqual([{ user_id: IDS.alice, sale_id: mine.id, actor_id: IDS.alice }]);
+    expect(spy.mock.calls.at(-1)![1]).toEqual([expect.objectContaining({ userId: IDS.alice, type: 'sale_created', own: true })]);
+    spy.mockRestore();
+  });
+
+  it('con dos administradoras ambas lo reciben, también quien la registró, y repetir la petición no duplica (V27)', async () => {
+    const second = '0a000000-0000-4000-8000-0000000000a2';
+    await admin.query(`INSERT INTO users(id,email,password_hash,status,email_verified_at,full_name) SELECT $1,'segunda@a.test',password_hash,'active',now(),'Segunda Admin' FROM users WHERE id = $2`, [second, IDS.alice]);
+    await admin.query(`INSERT INTO organization_members(id,user_id,organization_id,role) VALUES (gen_random_uuid(),$1,$2,'client_admin')`, [second, ORG_A]);
+    app.get(OrgDirectoryService, { strict: false }).invalidate();
+    const spy = vi.spyOn(app.get(RealtimeService, { strict: false }), 'notify');
+    const { conv } = await mkConv();
+    const k = key();
+    expect((await sell(T.alice, { conversation_id: conv, product_id: productA, amount: 25 }, k)).status).toBe(201);
+    expect((await sell(T.alice, { conversation_id: conv, product_id: productA, amount: 25 }, k)).status).toBe(200);
+    expect((await rows()).map((r) => r.user_id).sort()).toEqual([IDS.alice, second].sort());
+    expect(spy).toHaveBeenCalledTimes(1);
+    const items = spy.mock.calls[0]![1];
+    expect(Object.fromEntries(items.map((x) => [x.userId, x.own ?? false]))).toEqual({ [IDS.alice]: true, [second]: false });
+    spy.mockRestore();
   });
 
   it('una repetición con la misma Idempotency-Key no avisa otra vez; dos peticiones simultáneas con la misma llave dejan un solo aviso', async () => {

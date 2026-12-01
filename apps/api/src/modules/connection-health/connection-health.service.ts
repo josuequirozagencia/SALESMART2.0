@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { channelAccounts, Database, notifications, qrAccounts, webhookEvents, whatsappAccounts, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError } from '../../errors';
@@ -6,6 +6,8 @@ import { writeAudit } from '../audit';
 import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { businessSecondsBetween, SlaService } from '../sla';
 import { ALERT_LAG_WINDOW_MS, alertReasons, BACKLOG_S, describeError, HEALTH_WINDOW_MS, judge, type AlertReason, type HealthFacts, type HealthLevel, type HealthReason } from './health-model';
+import { RealtimeService } from '../realtime';
+import { TenantContext } from '../../tenant';
 
 const DAY_MS = 86_400_000;
 const FAILED_LIST_LIMIT = 10;
@@ -73,6 +75,7 @@ export class ConnectionHealthService {
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(SlaService) private readonly sla: SlaService,
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
+    @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
   ) {}
 
   async list(now = new Date()): Promise<HealthList> {
@@ -101,7 +104,8 @@ export class ConnectionHealthService {
   async alertPass(now: Date): Promise<number> {
     const tz = (await this.directory.current()).timeZone;
     const admins = await this.members.withPermission('channels.manage'); // identidad: se lee ANTES de la transacción de negocio
-    return this.db.withTenant(async (tx) => {
+    const fresh: Array<{ userId: string; notificationId: string; type: string }> = [];
+    const total = await this.db.withTenant(async (tx) => {
       const computed = await this.compute(tx, tz, now);
       const active = new Set<string>();
       let created = 0;
@@ -110,8 +114,9 @@ export class ConnectionHealthService {
         for (const reason of alertReasons(c.facts)) {
           active.add(`${c.view.id}:${reason}`);
           if (admins.length === 0) continue;
-          const inserted = await tx.insert(notifications).values(admins.map((userId) => ({ userId, type: 'connection_health', channelAccountId: c.view.id, alertReason: reason }))).onConflictDoNothing().returning({ id: notifications.id });
+          const inserted = await tx.insert(notifications).values(admins.map((userId) => ({ userId, type: 'connection_health', channelAccountId: c.view.id, alertReason: reason }))).onConflictDoNothing().returning({ id: notifications.id, userId: notifications.userId });
           created += inserted.length;
+          fresh.push(...inserted.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'connection_health' })));
         }
       }
       // Lo que ya no aplica se da por leído (y la próxima vez que vuelva a pasar, avisará otra vez)
@@ -120,6 +125,9 @@ export class ConnectionHealthService {
       if (stale.length > 0) await tx.update(notifications).set({ readAt: now }).where(inArray(notifications.id, stale));
       return created;
     });
+    // Después de confirmar: la campana de quien está conectado se actualiza al momento
+    if (fresh.length > 0) this.realtime?.notify(TenantContext.current().organizationId, fresh);
+    return total;
   }
 
   // ------------------------------------------------------------------ cálculo

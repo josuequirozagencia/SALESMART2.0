@@ -21,11 +21,14 @@ export const platformBranding = platformTable(
     /** Nombre de la plataforma (texto de la pestaña); NULL = «Sales Smart 2.0». Y su versión corta para el manifest (hasta 12). */
     appName: text('app_name'),
     appShortName: text('app_short_name'),
+    /** V27: volumen base del sonido de notificación, en porcentaje (cada persona lo multiplica por el suyo). */
+    soundGain: integer('sound_gain').notNull().default(100),
     updatedAt: ts('updated_at').notNull().defaultNow(),
     updatedBy: uuid('updated_by'),
   },
   (t) => [
     check('platform_branding_single_row', sql`${t.id} = 1`),
+    check('platform_branding_sound_gain', sql`${t.soundGain} BETWEEN 50 AND 200`),
     check('platform_branding_favicon_consistent', sql`(${t.faviconKey} IS NULL) = (${t.faviconVersion} IS NULL) AND (${t.faviconKey} IS NULL) = (${t.faviconContentType} IS NULL)`),
     check('platform_branding_favicon_type', sql`${t.faviconContentType} IS NULL OR ${t.faviconContentType} IN ('image/png', 'image/x-icon', 'image/webp')`),
     check('platform_branding_favicon_key_shape', sql`${t.faviconKey} IS NULL OR ${t.faviconKey} ~ '^platform/branding/favicon-[0-9a-f-]{36}$'`),

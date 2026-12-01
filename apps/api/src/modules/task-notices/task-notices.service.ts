@@ -8,6 +8,7 @@ import { RealtimeService } from '../realtime';
 export interface TaskNotice {
   readonly userId: string;
   readonly notificationId: string;
+  readonly type?: 'task_assigned' | 'task_due';
 }
 
 /** Cuántas tareas por vuelta (la siguiente vuelta, un minuto después, sigue con el resto). */
@@ -38,7 +39,7 @@ export class TaskNoticesService {
       .values({ userId: input.assigneeId, type: 'task_assigned', actorId: input.actorId, taskId: input.taskId })
       .onConflictDoNothing()
       .returning({ id: notifications.id });
-    return row ? { userId: input.assigneeId, notificationId: row.id } : null;
+    return row ? { userId: input.assigneeId, notificationId: row.id, type: 'task_assigned' } : null;
   }
 
   /**
@@ -76,7 +77,7 @@ export class TaskNoticesService {
       for (const t of due) {
         if (assignable.has(t.assigneeId)) {
           const [row] = await tx.insert(notifications).values({ userId: t.assigneeId, type: 'task_due', taskId: t.id }).onConflictDoNothing().returning({ id: notifications.id });
-          if (row) created.push({ userId: t.assigneeId, notificationId: row.id });
+          if (row) created.push({ userId: t.assigneeId, notificationId: row.id, type: 'task_due' });
         }
         await tx.update(tasks).set({ noticeAt: null }).where(eq(tasks.id, t.id));
       }

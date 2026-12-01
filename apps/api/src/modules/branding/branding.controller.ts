@@ -42,6 +42,8 @@ function readBody(req: Request, limit: number, code: string): Promise<Buffer> {
 
 const nameSchema = z.strictObject({ name: z.string().max(200).nullable(), short_name: z.string().max(100).nullable() });
 type NameDto = z.infer<typeof nameSchema>;
+const gainSchema = z.strictObject({ gain: z.number().int().min(50).max(200) });
+type GainDto = z.infer<typeof gainSchema>;
 
 /**
  * Marca de la plataforma para el Súper Admin (v11 §3): ver el estado, cambiar el nombre y subir o quitar el icono y los logos (cuerpo crudo: la imagen). El tipo que declare el navegador no se usa:
@@ -111,6 +113,13 @@ export class BrandingController {
   @Header('Cache-Control', 'no-store')
   async setSound(@Req() req: Request) {
     return this.branding.setSound(await readBody(req, SOUND_MAX_BYTES, 'SOUND_TOO_LARGE'));
+  }
+
+  /** Volumen base del sonido de notificación para toda la plataforma (50 a 200 %). */
+  @Put('sound-gain')
+  @Header('Cache-Control', 'no-store')
+  setSoundGain(@Body(new ZodValidationPipe(gainSchema)) b: GainDto) {
+    return this.branding.setSoundGain(b.gain);
   }
 
   /** Vuelve al tono por omisión de la aplicación. */
