@@ -5,7 +5,7 @@ import { testSound, type SoundTestResult } from '../../lib/notifySound';
 import { DEFAULT_BRAND_NAME, useBrand } from '../../lib/platformBrand';
 import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { showTestNotification, type TestNotificationResult } from './testNotification';
-import { ICON_ACCEPT, iconProblem, LOGO_ACCEPT, logoProblem, SOUND_ACCEPT, SOUND_ADVISED_SECONDS, soundDuration, soundProblem, useBranding, useClearIcon, useClearLogo, useClearSound, useSetName, useUploadIcon, useUploadLogo, useUploadSound, type BrandingFile, type BrandingView } from './useBranding';
+import { ICON_ACCEPT, iconProblem, LOGO_ACCEPT, logoProblem, SOUND_ACCEPT, SOUND_ADVISED_SECONDS, soundDuration, soundProblem, useBranding, useClearIcon, useClearLogo, useClearSound, useSetName, useUploadIcon, useUploadLogo, useUploadSound, type BrandingFile, type BrandingView, useSetSoundGain } from './useBranding';
 
 const kb = (bytes: number): number => Math.max(1, Math.round(bytes / 1024));
 
@@ -190,6 +190,8 @@ function SoundSection({ v }: { v: BrandingView }) {
   const [done, setDone] = useState<string>();
   const [note, setNote] = useState<string>();
   const [testing, setTesting] = useState(false);
+  const saveGain = useSetSoundGain();
+  const [gain, setGain] = useState(v.sound_gain ?? 100);
   const sound = v.sound;
   const pick = (f: File | undefined): void => {
     if (!f) return;
@@ -212,7 +214,7 @@ function SoundSection({ v }: { v: BrandingView }) {
   const test = (): void => {
     setTesting(true);
     setProblem(undefined);
-    void testSound(sound ? `/v1/branding/sound?v=${encodeURIComponent(sound.version)}` : null).then((r) => {
+    void testSound(sound ? `/v1/branding/sound?v=${encodeURIComponent(sound.version)}` : null, gain).then((r) => {
       setTesting(false);
       if (r !== 'ok') setProblem(SOUND_TEST[r].text);
     });
@@ -220,7 +222,7 @@ function SoundSection({ v }: { v: BrandingView }) {
   return (
     <section aria-label="Sonido de notificación" className={card}>
       <h3 className="text-[15px] font-bold">Sonido de notificación</h3>
-      <p className="max-w-[70ch] text-[12.5px] text-muted">Suena cuando llega un mensaje nuevo con la aplicación abierta. No suena por los mensajes propios ni al cargar el historial, y respeta el ajuste de sonido de cada persona (Configuración › Notificaciones).</p>
+      <p className="max-w-[70ch] text-[12.5px] text-muted">Suena cuando llega un mensaje nuevo o un aviso de la campana con la aplicación abierta. No suena por las acciones propias ni al cargar el historial, y respeta el ajuste de sonido de cada persona (Configuración › Notificaciones).</p>
       <p className="text-[12.5px] text-muted">
         {sound ? <>Sonido propio · {sound.content_type === 'audio/mp4' ? 'M4A' : 'MP3'} · {kb(sound.bytes)} KB</> : 'Sin sonido propio: se usa el tono por omisión de la aplicación.'}
       </p>
@@ -228,6 +230,7 @@ function SoundSection({ v }: { v: BrandingView }) {
         <li>Formato: MP3 (recomendado) o M4A (AAC), a 128 kbps, estéreo o mono.</li>
         <li>Duración: de 1 a 3 segundos.</li>
         <li>Peso: hasta 100 KB recomendado; el máximo aceptado es 200 KB.</li>
+        <li>Para que se oiga fuerte, sube un MP3 ya normalizado y sin silencios al inicio.</li>
       </ul>
       <ul className="grid gap-1 text-[12.5px] text-muted" aria-label="Limitaciones del sonido">
         <li>Con la aplicación cerrada, la notificación del navegador usa el sonido del sistema, no este archivo.</li>
@@ -238,6 +241,15 @@ function SoundSection({ v }: { v: BrandingView }) {
         <Button variant="primary" loading={upload.isPending} onClick={() => input.current?.click()}>{sound ? 'Cambiar sonido' : 'Subir sonido'}</Button>
         <Button loading={testing} onClick={test}>Probar sonido</Button>
         {sound ? <RemoveButton label="Restaurar sonido por defecto" question="¿Quitar el sonido propio y volver al tono por omisión?" busy={clear.isPending} onConfirm={remove} /> : null}
+      </div>
+      <div className="grid gap-1.5">
+        <label className="flex flex-wrap items-center gap-3 text-[13px] font-semibold">
+          Volumen base
+          <input type="range" min={50} max={200} step={10} value={gain} onChange={(e) => { setGain(Number(e.target.value)); setDone(undefined); }} aria-valuetext={`${gain} %`} className="w-48 accent-[var(--accent)]" />
+          <span aria-hidden="true">{gain} %</span>
+        </label>
+        <p className="text-[12px] text-muted">Se multiplica por el volumen que cada persona elige. Por encima de 100 % se usa un limitador para no distorsionar.</p>
+        <div><Button loading={saveGain.isPending} disabled={gain === (v.sound_gain ?? 100)} onClick={() => { setProblem(undefined); saveGain.mutate(gain, { onSuccess: () => setDone('Volumen base guardado. Quien ya tenga la aplicación abierta lo notará al recargar la página.'), onError: (e) => setProblem(friendlyError(e, 'No pudimos guardar el volumen.')) }); }}>Guardar volumen</Button></div>
       </div>
       {problem ? <Alert>{problem}</Alert> : null}
       {note ? <Alert kind="info">{note}</Alert> : null}

@@ -1,7 +1,8 @@
 import { useQueryClient, type InfiniteData, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
-import { playIncomingSound, soundEnabled } from '../../lib/notifySound';
+import { soundEnabled, soundVolume } from '../../lib/notifySound';
+import { markSilent, ringOnce } from '../../lib/soundDedupe';
 import { PRESENCE_HEARTBEAT_MS, reportPresence, startRealtime } from '../../lib/realtime';
 import { recordMissingGaveUp, recordMissingRetry } from '../../lib/realtimeStats';
 import type { ChatMessagePage, Conversation } from '../../lib/types';
@@ -57,15 +58,18 @@ export function useInboxRealtime(userId: string, organizationId: string, pathnam
      * Sonido de mensaje entrante: solo si llegó un mensaje NUEVO del cliente (el último de la conversación es entrante: lo propio, las notas internas y los automáticos salen como «out»), la persona
      * lo tiene activado y no está mirando esa conversación con la pestaña visible. Una vez por mensaje.
      */
-    const maybeSound = async (id: string): Promise<void> => {
+    /** ¿La persona tiene esa conversación abierta y a la vista? */
+    const watching = (id: string): boolean => document.visibilityState === 'visible' && here.current.startsWith(`/inbox/${id}`);
+    const maybeSound = async (id: string, messageId?: string): Promise<void> => {
       if (!soundEnabled(userId, organizationId)) return;
       try {
         const c = await qc.fetchQuery({ queryKey: ['conversation', id], staleTime: 0, queryFn: () => api<Conversation>(`/conversations/${id}`) });
         const last = c.last_message;
         if (!last || last.direction !== 'in' || lastSound.get(id) === last.at) return;
         lastSound.set(id, last.at);
-        if (document.visibilityState === 'visible' && here.current.startsWith(`/inbox/${id}`)) return;
-        playIncomingSound();
+        const key = messageId ?? `${id}|${last.at}`;
+        if (watching(id)) return void (await markSilent(key));
+        await ringOnce(key, soundVolume(userId, organizationId));
       } catch {
         // sin permiso para verla o sin red: no suena
       }
@@ -113,20 +117,36 @@ export function useInboxRealtime(userId: string, organizationId: string, pathnam
     const stop = startRealtime({
       onChange: ({ conversationId, event, messageId }) => {
         if (event === 'message.created') {
-          void maybeSound(conversationId);
+          void maybeSound(conversationId, messageId);
           if (messageId) announced.set(conversationId, (announced.get(conversationId) ?? new Set<string>()).add(messageId));
         }
         conversations.add(conversationId);
         timer ??= setTimeout(flush, COALESCE_MS);
       },
-      onNotification: () => {
+      onNotification: (n) => {
         void qc.invalidateQueries({ queryKey: ['notifications'] });
+        // V27: los avisos de la campana también suenan; no los propios ni los de la conversación que se está mirando
+        if (!n.id || !soundEnabled(userId, organizationId)) return;
+        if (n.own || (n.conversationId && watching(n.conversationId))) return void markSilent(n.id);
+        void ringOnce(n.id, soundVolume(userId, organizationId));
       },
       onResync: () => {
         for (const key of ['conversations', 'inbox-unread', 'conversation', 'messages', 'scheduled', 'conversation-ai', 'notifications']) void qc.invalidateQueries({ queryKey: [key] });
       },
     });
+    // V27: el service worker avisa de cada push a las pestañas abiertas (solo identificadores) para que suene el sonido de la marca aunque estén en segundo plano
+    const onPush = (e: MessageEvent): void => {
+      const d = e.data as { type?: unknown; id?: unknown; organization_id?: unknown; own?: unknown } | null;
+      if (!d || d.type !== 'push-received' || typeof d.id !== 'string' || d.organization_id !== organizationId) return;
+      if (!soundEnabled(userId, organizationId)) return;
+      if (d.own === true) return void markSilent(d.id);
+      void ringOnce(d.id, soundVolume(userId, organizationId));
+    };
+    const worker = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
+    worker?.addEventListener('message', onPush);
+    worker?.startMessages?.();
     return () => {
+      worker?.removeEventListener('message', onPush);
       clearTimeout(timer);
       for (const t of retryTimers) clearTimeout(t);
       retryTimers.clear();

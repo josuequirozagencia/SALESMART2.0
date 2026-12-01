@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBrand, resetBrand } from '../src/lib/platformBrand';
@@ -23,7 +23,7 @@ beforeEach(() => {
 const NO_TRIALS = { items: [], next_cursor: null, pending_extensions: 0, summary: { active: 0, expiring_soon: 0, pending: 0, extension_days: 3 } };
 const EMPTY: BrandingView = {
   name: null, short_name: null, default_name: 'Sales Smart 2.0', effective_name: 'Sales Smart 2.0',
-  icon: { custom: false, version: null, px: null, has_badge: false, updated_at: null }, logo_light: null, logo_dark: null, sound: null, updated_at: null,
+  icon: { custom: false, version: null, px: null, has_badge: false, updated_at: null }, logo_light: null, logo_dark: null, sound: null, sound_gain: 100, updated_at: null,
 };
 const ICON_V = 'aaaaaaaa-0000-4000-8000-000000000001';
 const SOUND_V = 'bbbbbbbb-0000-4000-8000-000000000002';
@@ -276,7 +276,7 @@ describe('Plataforma › Marca (solo Súper Admin)', () => {
       expect(w.queryByRole('button', { name: 'Restaurar sonido por defecto' })).not.toBeInTheDocument();
       vi.mocked(testSound).mockResolvedValue('ok');
       await userEvent.click(w.getByRole('button', { name: 'Probar sonido' }));
-      await waitFor(() => expect(testSound).toHaveBeenCalledWith(null));
+      await waitFor(() => expect(testSound).toHaveBeenCalledWith(null, 100));
     });
 
     it('subir un MP3 lo manda tal cual, muestra el resultado y la marca de la interfaz recibe la dirección del sonido', async () => {
@@ -299,12 +299,30 @@ describe('Plataforma › Marca (solo Súper Admin)', () => {
       const w = await section('Sonido de notificación');
       vi.mocked(testSound).mockResolvedValueOnce('ok').mockResolvedValueOnce('error').mockResolvedValueOnce('unsupported');
       await userEvent.click(await w.findByRole('button', { name: 'Probar sonido' }));
-      await waitFor(() => expect(testSound).toHaveBeenCalledWith(`/v1/branding/sound?v=${SOUND_V}`));
+      await waitFor(() => expect(testSound).toHaveBeenCalledWith(`/v1/branding/sound?v=${SOUND_V}`, 100));
       expect(w.queryByRole('alert')).not.toBeInTheDocument();
       await userEvent.click(w.getByRole('button', { name: 'Probar sonido' }));
       expect(await w.findByRole('alert')).toHaveTextContent(/No se pudo reproducir el sonido/);
       await userEvent.click(w.getByRole('button', { name: 'Probar sonido' }));
       await waitFor(() => expect(w.getByRole('alert')).toHaveTextContent(/no puede reproducir audio/));
+    });
+
+    it('el volumen base se prueba antes de guardarlo y se guarda en la plataforma (V27)', async () => {
+      const api = mockApi(server(EMPTY, { 'PUT /platform/branding/sound-gain': (c) => ({ body: { ...EMPTY, sound_gain: (c.body as { gain: number }).gain } }) }).routes);
+      renderApp('/platform/branding');
+      const w = await section('Sonido de notificación');
+      const slider = await w.findByRole('slider', { name: /Volumen base/ });
+      expect(slider).toHaveValue('100');
+      expect(w.getByRole('button', { name: 'Guardar volumen' })).toBeDisabled();
+      expect(w.getByText(/sube un MP3 ya normalizado y sin silencios al inicio/)).toBeInTheDocument();
+      fireEvent.change(slider, { target: { value: '150' } });
+      vi.mocked(testSound).mockResolvedValue('ok');
+      await userEvent.click(w.getByRole('button', { name: 'Probar sonido' }));
+      await waitFor(() => expect(testSound).toHaveBeenCalledWith(null, 150));
+      await userEvent.click(w.getByRole('button', { name: 'Guardar volumen' }));
+      expect(await w.findByText(/Volumen base guardado/)).toBeInTheDocument();
+      expect(api.last('PUT /platform/branding/sound-gain')!.body).toEqual({ gain: 150 });
+      expect(w.getByRole('button', { name: 'Guardar volumen' })).toBeDisabled();
     });
 
     it('rechaza en la pantalla otros formatos y más de 200 KB, sin llamar al servidor', async () => {

@@ -53,13 +53,21 @@ export function useRealtimeStatus(): RealtimeStatus {
   return useSyncExternalStore(subscribe, getRealtimeStatus, getRealtimeStatus);
 }
 
+/** Un aviso nuevo de la campana, tal como llega en vivo. */
+export interface LiveNotice {
+  id: string | null;
+  /** Lo provocó la propia persona (su venta): no suena. */
+  own: boolean;
+  conversationId: string | null;
+}
+
 interface Handlers {
   /** Algo cambió en una conversación (solo identificadores: lo que cambió se vuelve a pedir a la API). */
   onChange(change: RealtimeChange): void;
   /** Se recuperó la conexión después de una caída: pudo perderse algún aviso, hay que volver a pedir todo lo abierto. */
   onResync(): void;
-  /** A la persona le llegó un aviso nuevo (F1, ADR-57): solo el id; la lista se vuelve a pedir a la API. */
-  onNotification?(): void;
+  /** A la persona le llegó un aviso nuevo (F1, ADR-57): solo identificadores y el tipo (V27); la lista se vuelve a pedir a la API. */
+  onNotification?(notice: LiveNotice): void;
 }
 
 /**
@@ -111,7 +119,10 @@ export function startRealtime(h: Handlers): () => void {
       setStatus('down');
     }
   });
-  socket.on('notification.created', () => h.onNotification?.());
+  socket.on('notification.created', (body: { data?: { notification_id?: string; type?: string; own?: boolean; conversation_id?: string } } | undefined) => {
+    const d = body?.data;
+    h.onNotification?.({ id: typeof d?.notification_id === 'string' ? d.notification_id : null, own: d?.own === true, conversationId: typeof d?.conversation_id === 'string' ? d.conversation_id : null });
+  });
   for (const event of EVENTS) {
     socket.on(event, (body: { at?: string; data?: { conversation_id?: string; message_id?: string } } | undefined) => {
       const conversationId = body?.data?.conversation_id;

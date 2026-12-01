@@ -2,8 +2,9 @@ import userEvent from '@testing-library/user-event';
 import { screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, Conversation, ConversationList } from '../src/lib/types';
+import { resetSoundLedger } from '../src/lib/soundDedupe';
 import { sockets, lastSocket } from './fake-socket';
-import { authed, ME_ADVISOR, mockApi, renderApp, resetWorld, type Handler } from './helpers';
+import { authed, err, ME_ADVISOR, mockApi, renderApp, resetWorld, type Handler } from './helpers';
 
 const play = vi.hoisted(() => vi.fn(() => true));
 const push = vi.hoisted(() => ({ support: 'ok' as 'ok' | 'unsupported' | 'insecure', sub: null as { endpoint: string } | null, enable: vi.fn(), disable: vi.fn(), showText: vi.fn() }));
@@ -16,7 +17,8 @@ vi.mock('../src/lib/push', async (importOriginal) => ({
   disablePush: push.disable,
   updateShowText: push.showText,
 }));
-vi.mock('../src/lib/notifySound', async (importOriginal) => ({ ...(await importOriginal<typeof import('../src/lib/notifySound')>()), playIncomingSound: play }));
+const audio = vi.hoisted(() => ({ ready: true }));
+vi.mock('../src/lib/notifySound', async (importOriginal) => ({ ...(await importOriginal<typeof import('../src/lib/notifySound')>()), playIncomingSound: play, soundReady: () => audio.ready, useSoundReady: () => audio.ready, unlockSound: () => { audio.ready = true; } }));
 
 beforeEach(() => {
   push.support = 'ok';
@@ -28,6 +30,8 @@ beforeEach(() => {
   resetWorld();
   sockets.length = 0;
   play.mockClear();
+  audio.ready = true;
+  resetSoundLedger();
 });
 
 const NOW = new Date().toISOString();
@@ -124,7 +128,8 @@ describe('Configuración › Notificaciones', () => {
   it('si el servidor no tiene push, lo dice y no ofrece activarlo', async () => {
     mockApi(cfg(false));
     renderApp('/settings/notifications');
-    expect(await screen.findByText(/no están activadas en este servidor/)).toBeInTheDocument();
+    expect(await screen.findByText('Los avisos no están disponibles en el servidor.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enviar notificación de prueba' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Activar notificaciones' })).toBeNull();
   });
 
@@ -132,7 +137,8 @@ describe('Configuración › Notificaciones', () => {
     push.support = 'unsupported';
     mockApi(cfg(true));
     renderApp('/settings/notifications');
-    expect(await screen.findByText(/no admite notificaciones push/)).toBeInTheDocument();
+    expect(await screen.findByText('Este navegador no admite avisos.')).toBeInTheDocument();
+    expect(screen.getByText(/instala primero la app en la pantalla de inicio/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Activar notificaciones' })).toBeNull();
   });
 
@@ -146,8 +152,8 @@ describe('Configuración › Notificaciones', () => {
     const btn = await screen.findByRole('button', { name: 'Activar notificaciones' });
     expect(push.enable).not.toHaveBeenCalled(); // nada se pide al entrar
     await userEvent.click(btn);
-    expect(push.enable).toHaveBeenCalledWith('A'.repeat(87), false);
-    expect(await screen.findByText('Activadas en este navegador.')).toBeInTheDocument();
+    expect(push.enable).toHaveBeenCalledWith('A'.repeat(87), false, 'u2');
+    expect(await screen.findByText('Activas en este navegador.')).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: /Mostrar el texto del mensaje/ })).not.toBeChecked();
     await userEvent.click(screen.getByRole('switch', { name: /Mostrar el texto del mensaje/ }));
     expect(push.showText).toHaveBeenCalledWith(true);
@@ -157,10 +163,11 @@ describe('Configuración › Notificaciones', () => {
     });
     await userEvent.click(screen.getByRole('button', { name: 'Desactivar en este navegador' }));
     expect(push.disable).toHaveBeenCalled();
-    expect(await screen.findByText('Desactivadas en este navegador.')).toBeInTheDocument();
+    expect(await screen.findByText('No activadas en este navegador.')).toBeInTheDocument();
   });
 
   it('«Enviar notificación de prueba» llama al servidor y explica el resultado (enviada, navegador dado de baja, rechazada)', async () => {
+    window.localStorage.setItem('ss.sound.v1:u2:o1', 'on'); // otra prueba lo apagó y esa preferencia también vive en memoria
     push.sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/x' };
     let result = { sent: 1, gone: 0, failed: 0 };
     let calls = 0;
@@ -169,21 +176,26 @@ describe('Configuración › Notificaciones', () => {
     const btn = await screen.findByRole('button', { name: 'Enviar notificación de prueba' });
     expect(calls).toBe(0); // nada se manda al entrar
     await userEvent.click(btn);
-    expect(await screen.findByText(/Enviada\. Debería aparecer como notificación del sistema/)).toBeInTheDocument();
+    expect(await screen.findByText(/Aviso enviado a 1 navegador\. Debería aparecer/)).toBeInTheDocument();
+    expect(play).toHaveBeenCalledWith(100); // la prueba también suena, con el volumen elegido
     result = { sent: 0, gone: 1, failed: 0 };
     await userEvent.click(screen.getByRole('button', { name: 'Enviar notificación de prueba' }));
-    expect(await screen.findByText(/ya no estaba suscrito/)).toBeInTheDocument();
+    expect(await screen.findByText(/1 navegador ya no estaba suscrito/)).toBeInTheDocument();
     result = { sent: 0, gone: 0, failed: 1 };
     await userEvent.click(screen.getByRole('button', { name: 'Enviar notificación de prueba' }));
     expect(await screen.findByText(/no aceptó el aviso/)).toBeInTheDocument();
     expect(calls).toBe(3);
   });
 
-  it('sin suscripción en este navegador no se ofrece la prueba', async () => {
-    mockApi({ ...cfg(true), 'POST /push/status': () => ({ body: { subscribed: false, show_text: false } }) });
+  it('sin suscripción en este navegador la prueba sigue disponible (prueba todos los de la persona) y dice si no hay ninguno o si hay que esperar', async () => {
+    let tries = 0;
+    mockApi({ ...cfg(true), 'POST /push/status': () => ({ body: { subscribed: false, show_text: false } }), 'POST /push/test': () => (++tries === 1 ? { body: { sent: 0, gone: 0, failed: 0 } } : err(429, 'TOO_MANY_ATTEMPTS', 'Demasiados intentos')) });
     renderApp('/settings/notifications');
     await screen.findByRole('button', { name: 'Activar notificaciones' });
-    expect(screen.queryByRole('button', { name: 'Enviar notificación de prueba' })).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Enviar notificación de prueba' }));
+    expect(await screen.findByText('No tienes ningún navegador activado.')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Enviar notificación de prueba' }));
+    expect(await screen.findByText('Espera unos segundos antes de volver a probar.')).toBeInTheDocument();
   });
 
   it('si el navegador niega el permiso, el mensaje de error se muestra', async () => {

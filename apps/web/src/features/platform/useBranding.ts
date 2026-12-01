@@ -17,6 +17,8 @@ export interface BrandingView {
   logo_dark: BrandingFile | null;
   /** El sonido propio de mensaje nuevo; `null` = el tono por omisión de la aplicación. */
   sound: { version: string; bytes: number; content_type: string } | null;
+  /** Volumen base del sonido (50 a 200 %). */
+  sound_gain: number;
   updated_at: string | null;
 }
 
@@ -126,6 +128,11 @@ export function useUploadSound() {
 export function useClearSound() {
   const done = useDone();
   return useMutation({ mutationFn: () => api<BrandingView>('/platform/branding/sound', { method: 'DELETE' }), onSuccess: done });
+}
+
+export function useSetSoundGain() {
+  const done = useDone();
+  return useMutation({ mutationFn: (gain: number) => api<BrandingView>('/platform/branding/sound-gain', { method: 'PUT', body: { gain } }), onSuccess: done });
 }
 
 export function useUploadLogo(which: 'light' | 'dark') {

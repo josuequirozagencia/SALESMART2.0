@@ -84,6 +84,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     QR_PROVIDER: 'fake',
     // Solo E2E: IA de mentira que, como la real, no funciona hasta que se guarda su clave en Proveedores (las pruebas «sin IA configurada» siguen valiendo)
     AI_PROVIDER: 'fake-with-key',
+    // Solo E2E: avisos push de mentira, para ver los estados de Configuración › Notificaciones
+    PUSH_PROVIDER: 'fake',
     FRONTEND_BASE_URL: `http://127.0.0.1:${apiPort}`,
     WEB_DIST_DIR: path.join(WEB, 'dist-e2e'),
     // Todas las pruebas salen de la misma IP: límites holgados (los límites en sí los cubre la suite de la API)

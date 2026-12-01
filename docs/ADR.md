@@ -2716,6 +2716,16 @@ La aplicación no tiene favicon propio: la pestaña del navegador muestra el ico
 
 ---
 
+### V27 «Notificaciones: sonido en todos los avisos, volumen, estado y diagnóstico» (2026-11-30; migración `0166`; enmienda a ADR-64 y ADR-69)
+Decisiones D1 a D6 APROBADAS por el responsable el 2026-11-30 (versión revisada del prompt V27).
+- **Sonido:** el sonido de la marca suena también con los avisos de la campana y con los push (el service worker avisa a las pestañas SOLO con identificadores). Un sonido por suceso entre vías y pestañas: memoria por identificador de 60 s y ventana de 1,5 s, en `localStorage` bajo `navigator.locks`. No suenan las acciones propias (la venta que uno registra), la conversación abierta a la vista ni con la preferencia apagada.
+- **Volumen:** personal 0–100 % (`ss.soundvol.v1`) por base de plataforma 50–200 % (`platform_branding.sound_gain`, `PUT /v1/platform/branding/sound-gain`). Limitador (`DynamicsCompressorNode`: umbral −6 dB, razón 20) solo cuando el nivel pedido pasa del 100 %. El tono por omisión sube de pico 0,18 a 0,35 (provisional).
+- **Bajas (D1):** cerrar sesión cancela la suscripción del navegador; al entrar otra persona se cancela; «Cerrar sesiones», salir del equipo y «Restablecer acceso» revocan en el servidor sus navegadores (en cada empresa afectada). El vencimiento de la sesión no la cancela. El cambio de contraseña no revoca.
+- **Venta nueva (D3):** también la recibe quien la registra si es `client_admin` (campana, en vivo y push), sin sonido de marca.
+- **Alertas de conexión y calendario (D4):** ahora salen en vivo; siguen sin push.
+- **Registro:** una línea por aviso de mensaje y de venta con destinatarios, suscripciones, enviados, bajas, fallos y motivo (`push_disabled`, `no_recipients`, `all_watching`, `no_subscriptions`), sin datos personales.
+- **Sin validar:** Safari y Firefox (`decodeAudioData`, `navigator.locks`), iPhone y Android reales, navegador cerrado, volumen a oído y push contra los servicios reales tras estos cambios.
+
 ## ADR-70 — Agentes de IA que leen imágenes y escuchan audios del cliente (v13, S5)
 **Estado:** APROBADO el 2026-11-13: el responsable aceptó las nueve decisiones del final «según la recomendación» (ver «Decisiones aprobadas»). Se construye en dos rebanadas: **S5a imágenes** (migración `0140` completa, puerto, motor, runtime y pantallas) y **S5b audios**. Este ADR cierra las cuatro reglas de diseño que pidió el prompt.
 
