@@ -392,6 +392,10 @@ describe('AudioTranscoder', () => {
     expect(out.indexOf('moov')).toBeLessThan(out.indexOf('mdat'));
     // Una lista de reproducción disfrazada de audio no se interpreta
     expect(await errorOf(t.oggToM4a(Buffer.from('#EXTM3U\nhttp://127.0.0.1:1/x.ts\n')))).toBeInstanceOf(TranscodeError);
+    // Lo que graba un teléfono Android (WebM/Opus) sale como la nota de voz OGG que WhatsApp entiende
+    const webm = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libopus', '-f', 'webm', 'pipe:1'], { maxBuffer: 5_000_000 });
+    expect(webm.status).toBe(0);
+    expect((await t.toOggOpus(webm.stdout)).subarray(0, 4).toString('latin1')).toBe('OggS');
     // El grabador sigue convirtiendo a OGG como antes
     expect((await t.toOggOpus(out)).subarray(0, 4).toString('latin1')).toBe('OggS');
   });

@@ -1796,6 +1796,12 @@ Tablas `forms`, `form_fields`, `form_submissions` (M9.1), `form_routes` (identid
 - **Alternativas:** convertir todas las notas de voz al recibirlas (gasta proceso y espacio en audios que se escuchan en computadora); decodificar en el navegador con WebAssembly (dependencia nueva y cambios en la política de contenido); mostrar las correcciones como mensajes nuevos (ruido).
 - **Sin validar:** el iPhone real, y WhatsApp real para las formas que aún no aparecieron (correcciones desde el cliente con texto visible, plantillas ajenas).
 
+### Notas de voz desde Android y computadora (2026-12-01; **APROBADA por el responsable el 2026-12-01**; corrige la cabecera de ADR-36)
+
+- **Hallazgo:** la web se servía con `Permissions-Policy: microphone=()` desde ADR-36 (2026-10-11), antes de que existiera el grabador (M5.8). Chrome, Edge y Android negaban el micrófono sin preguntar; Safari no aplica esa cabecera, por eso en iPhone sí se grababa. Reproducido en Edge: con la cabecera, `NotAllowedError`; con `microphone=(self)`, graba WebM/Opus.
+- **Decisión:** `microphone=(self)`; cámara, ubicación y pagos siguen cerrados. La prueba de cabeceras fija el valor y la CI convierte un WebM real a OGG.
+- **Sin validar:** la grabación en un teléfono Android real y su envío por WhatsApp.
+
 ## ADR-55 — Historial de toques y «Anuncio ganador» (fase A); conexión con Facebook, Messenger/Instagram y TikTok (fases B–D)
 **Estado: fase A APROBADA de palabra el 2026-10-26 por el responsable de producto (sus cuatro decisiones, abajo) y CONSTRUIDA el 2026-11-01 como M6.6; las precisiones de implementación de la fase A las **APROBÓ el responsable el 2026-11-02** («Apruebo todo y lo pendiente»). Las fases B, C y D siguen PROPUESTAS y no se han empezado.** El texto original de la propuesta (con el detalle de las fases B–D) está en la rama `docs/propuesta-adr55` (`docs/PROPUESTA_ADR55_INTEGRACIONES_META.md`).
 
