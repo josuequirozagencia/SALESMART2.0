@@ -63,6 +63,13 @@ const KIND_LABEL: Record<string, string> = {
 };
 export const kindLabel = (kind: string): string => KIND_LABEL[kind] ?? 'Mensaje';
 
+/** Avisos de WhatsApp que no se pueden mostrar como son pero sí se sabe qué son (`extra.notice`). */
+const NOTICE_LABEL: Record<string, string> = { order: 'Pedido del catálogo', view_on_phone: 'Solo en el teléfono' };
+/** El rótulo de una burbuja: el del aviso si se sabe qué es; si no, el de su tipo. */
+export const bubbleLabel = (m: Pick<ChatMessage, 'kind' | 'extra'>): string => (typeof m.extra?.['notice'] === 'string' ? NOTICE_LABEL[m.extra['notice']] : undefined) ?? kindLabel(m.kind);
+/** La marca de un mensaje corregido por quien lo escribió; null si no se corrigió. */
+export const editedLabel = (m: Pick<ChatMessage, 'edited'>): string | null => (m.edited ? (m.edited.hidden ? 'Editado, ver en WhatsApp' : 'Editado') : null);
+
 const MIME_TYPE_LABEL: Record<string, string> = {
   'application/pdf': 'PDF',
   'application/msword': 'DOC',

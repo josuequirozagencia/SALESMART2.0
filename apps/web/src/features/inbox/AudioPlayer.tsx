@@ -42,12 +42,39 @@ export function useStableUrl(id: string, url: string): [string, () => boolean] {
   return [cur.url, refresh];
 }
 
+/** Cuánto debe haber durado una copia antes de pedir otra: así una que falla de entrada no se pide en bucle y una que venció (5 min) sí se renueva. */
+const COPY_RETRY_MS = 60_000;
+
+/**
+ * Cuando el navegador no puede con el audio (un iPhone con iOS anterior al 18.4 no reproduce OGG, el formato de las notas de voz), pide al servidor una copia compatible (`fallback`) y la usa.
+ */
+function useCompatibleCopy(id: string, fallback: (() => Promise<string>) | undefined, onFail: () => void) {
+  const [copy, setCopy] = useState<{ id: string; url: string; at: number } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const busy = useRef(false);
+  const own = copy?.id === id ? copy : null;
+  /** true si se está pidiendo (o se acaba de pedir) una copia: todavía no hay que darlo por fallido. */
+  const request = (): boolean => {
+    if (!fallback) return false;
+    if (busy.current) return true;
+    if (own && Date.now() - own.at < COPY_RETRY_MS) return false;
+    busy.current = true;
+    setLoading(true);
+    fallback()
+      .then((u) => setCopy({ id, url: u, at: Date.now() }))
+      .catch(onFail)
+      .finally(() => { busy.current = false; setLoading(false); });
+    return true;
+  };
+  return { url: own?.url ?? null, loading, request };
+}
+
 /**
  * Reproductor de audio de la bandeja (como el de WhatsApp): botón de reproducir/pausar, onda con el avance, los segundos corriendo (o la duración cuando está quieto) y la velocidad (1×, 1,5×, 2×).
  * La onda es decorativa (se deriva del identificador): no es el audio real.
  */
-export function AudioPlayer({ id, url, filename }: { id: string; url: string; filename?: string | null }) {
-  const [src, refreshSrc] = useStableUrl(id, url);
+export function AudioPlayer({ id, url, filename, fallback }: { id: string; url: string; filename?: string | null; /** La dirección de una copia compatible, si el navegador no puede con el original. */ fallback?: (() => Promise<string>) | undefined }) {
+  const [original, refreshSrc] = useStableUrl(id, url);
   const ref = useRef<HTMLAudioElement>(null);
   const [playing, setPlaying] = useState(false);
   const [time, setTime] = useState(0);
@@ -55,6 +82,13 @@ export function AudioPlayer({ id, url, filename }: { id: string; url: string; fi
   const [rate, setRate] = useState<(typeof RATES)[number]>(1);
   const [failed, setFailed] = useState(false);
   const bars = useMemo(() => waveform(id), [id]);
+  const copy = useCompatibleCopy(id, fallback, () => setFailed(true));
+  const src = copy.url ?? original;
+  /** El audio no se pudo cargar o reproducir: dirección nueva (si venció), copia compatible y, si nada sirve, descargarlo. */
+  const recover = (): void => {
+    if (!copy.url && refreshSrc()) return;
+    if (!copy.request()) setFailed(true);
+  };
 
   // Algunos audios (WhatsApp en OGG, grabaciones del navegador en WebM) no traen la duración: se fuerza al final una vez para que el navegador la calcule y se vuelve al principio.
   useEffect(() => {
@@ -78,7 +112,8 @@ export function AudioPlayer({ id, url, filename }: { id: string; url: string; fi
   const toggle = (): void => {
     const a = ref.current;
     if (!a) return;
-    if (a.paused) void a.play().catch(() => setFailed(true));
+    // `AbortError`: la reproducción se interrumpió porque cambió la dirección o se pausó; no es un fallo del audio
+    if (a.paused) void a.play().catch((e: unknown) => { if ((e as { name?: unknown } | null)?.name !== 'AbortError') recover(); });
     else a.pause();
   };
   const seek = (pct: number): void => {
@@ -99,7 +134,7 @@ export function AudioPlayer({ id, url, filename }: { id: string; url: string; fi
     return (
       <span className="flex flex-wrap items-center gap-2 text-[12.5px]">
         <span>No se pudo reproducir este audio aquí.</span>
-        <a href={src} download={filename ?? 'audio'} className="font-semibold underline">Descargar</a>
+        <a href={original} download={filename ?? 'audio'} className="font-semibold underline">Descargar</a>
       </span>
     );
   }
@@ -114,7 +149,7 @@ export function AudioPlayer({ id, url, filename }: { id: string; url: string; fi
         onEnded={() => { setPlaying(false); setTime(0); if (ref.current) ref.current.currentTime = 0; }}
         onTimeUpdate={(e) => { const t = e.currentTarget.currentTime; if (t < 1e6) setTime(t); }}
         onDurationChange={(e) => { const d = e.currentTarget.duration; if (Number.isFinite(d)) setDuration(d); }}
-        onError={() => { if (!refreshSrc()) setFailed(true); }}
+        onError={recover}
       />
       {playing || time > 0 ? <button type="button" onClick={cycle} aria-label={`Velocidad ${rate} veces`} className="grid h-8 min-w-[44px] place-items-center rounded-full bg-black/20 px-2 text-[12px] font-bold">{rate === 1 ? '1×' : `${String(rate).replace('.', ',')}×`}</button> : null}
       <button type="button" onClick={toggle} aria-label={playing ? 'Pausar el audio' : 'Reproducir el audio'} className="grid size-11 shrink-0 place-items-center rounded-full">
@@ -139,7 +174,7 @@ export function AudioPlayer({ id, url, filename }: { id: string; url: string; fi
           {bars.map((h, i) => <span key={i} aria-hidden="true" className={`w-[3px] shrink-0 rounded-full bg-current ${i / BARS < pct ? 'opacity-100' : 'opacity-35'}`} style={{ height: `${Math.round(h * 100)}%` }} />)}
           <span aria-hidden="true" className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-current" style={{ left: `${pct * 100}%` }} />
         </div>
-        <span className="text-[12px] tabular-nums opacity-80">{clock(shown)}</span>
+        <span className="text-[12px] tabular-nums opacity-80">{copy.loading ? 'Preparando el audio…' : clock(shown)}</span>
       </div>
     </div>
   );

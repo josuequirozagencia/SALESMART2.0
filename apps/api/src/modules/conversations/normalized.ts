@@ -81,6 +81,19 @@ export interface NormalizedReaction {
   readonly at: Date;
 }
 
+/** Alguien corrigió un mensaje ya enviado (WhatsApp por QR). No es un mensaje nuevo: cambia (o marca) el original. */
+export interface NormalizedEdit {
+  /** Identificador, en el proveedor, del mensaje corregido. */
+  readonly targetExternalId: string;
+  /** El texto nuevo; null cuando WhatsApp lo manda cifrado y solo se puede saber que cambió. */
+  readonly text: string | null;
+  /** Quién corrigió: `true` la línea de la empresa, `false` el cliente. Solo el autor de un mensaje puede corregirlo. */
+  readonly fromMe: boolean;
+  /** Identificadores del chat (el que informa el proveedor y su variante): la corrección de un cliente solo vale en su propio chat. */
+  readonly chatIds: readonly string[];
+  readonly at: Date;
+}
+
 /** Todo lo que un proveedor avisó de UN número en un mismo aviso. */
 export interface NormalizedInboundEvent {
   /** Identificador del número de la empresa al que llegó (con él se resuelve la empresa). */
@@ -88,4 +101,5 @@ export interface NormalizedInboundEvent {
   readonly messages: readonly NormalizedMessage[];
   readonly statuses: readonly NormalizedStatus[];
   readonly reactions: readonly NormalizedReaction[];
+  readonly edits?: readonly NormalizedEdit[];
 }

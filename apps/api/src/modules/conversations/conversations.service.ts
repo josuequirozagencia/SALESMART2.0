@@ -9,7 +9,7 @@ import { AssignmentService, type AssignmentContext } from '../queues';
 import { RealtimeService } from '../realtime';
 import { SlaService } from '../sla';
 import { AutoMessagesService } from './auto-messages.service';
-import type { NormalizedMessage, NormalizedReaction, NormalizedStatus } from './normalized';
+import type { NormalizedEdit, NormalizedMessage, NormalizedReaction, NormalizedStatus } from './normalized';
 
 /** Tipos de mensaje entrante que traen un archivo para descargar (M5.6d). Vive aquí y no en `attachments`: ese módulo depende de `channels`, que depende de este (sería un ciclo). */
 const FILE_KINDS: ReadonlySet<string> = new Set(['image', 'video', 'audio', 'document', 'sticker']);
@@ -40,6 +40,10 @@ export interface IngestResult {
 
 export type StatusResult = 'updated' | 'unchanged' | 'unknown';
 export type ReactionResult = 'updated' | 'unchanged' | 'unknown';
+export type EditResult = 'updated' | 'unchanged' | 'unknown';
+
+/** El texto de una corrección, acotado al largo de la columna. */
+const clipBody = (t: string): string => t.slice(0, 8000);
 
 /** Orden de los estados de un mensaje enviado: nunca se retrocede (los avisos pueden llegar desordenados). */
 const RANK: Readonly<Record<string, number>> = { queued: 0, sent: 1, delivered: 2, read: 3 };
@@ -288,6 +292,39 @@ export class ConversationsService {
     await tx
       .update(messages)
       .set({ meta: r.emoji ? sql`${messages.meta} || ${patch}::jsonb` : sql`(${messages.meta} - 'reaction') || ${patch}::jsonb` })
+      .where(eq(messages.id, row.id));
+    this.realtime?.touchHere(row.conversationId, { message: { id: row.id, kind: 'updated' } });
+    return 'updated';
+  }
+
+  /**
+   * Aplica la corrección de un mensaje ya guardado (WhatsApp por QR, ADR-54): con el texto visible, lo reemplaza y conserva el original en `meta.edited.previous` (el primero, aunque haya varias correcciones);
+   * cifrada, solo lo marca como editado. Solo corrige quien lo escribió: la línea sus mensajes de salida y el cliente los suyos, en su propio chat. NO es un mensaje nuevo: no suma no leídos, no mueve la
+   * conversación, no avisa, no detiene cronómetros ni despierta al agente. Una corrección más vieja que la aplicada no la pisa. `unknown`: no conocemos el mensaje (quien llama decide si vuelve a mirar).
+   */
+  async applyEdit(tx: TenantTx, channelAccountId: string, e: NormalizedEdit): Promise<EditResult> {
+    const [row] = await tx
+      .select({ id: messages.id, conversationId: messages.conversationId, direction: messages.direction, body: messages.body, meta: messages.meta })
+      .from(messages)
+      .where(and(eq(messages.channelAccountId, channelAccountId), eq(messages.externalId, e.targetExternalId), ne(messages.kind, 'note')))
+      .for('update')
+      .limit(1);
+    if (!row) return 'unknown';
+    if ((row.direction === 'out') !== e.fromMe) return 'unchanged';
+    if (!e.fromMe && !e.chatIds.includes(String(row.meta['wa_id']))) return 'unchanged';
+
+    const raw = row.meta['edited'];
+    const prev = typeof raw === 'object' && raw !== null ? (raw as { at?: unknown; hidden?: unknown; previous?: unknown }) : null;
+    const prevAt = typeof prev?.at === 'string' ? Date.parse(prev.at) : Number.NaN;
+    // La misma corrección puede llegar dos veces: solo cambia algo si ahora sí trae el texto que antes venía cifrado
+    if (!Number.isNaN(prevAt) && (prevAt > e.at.getTime() || (prevAt === e.at.getTime() && !(prev?.hidden === true && e.text !== null)))) return 'unchanged';
+
+    const text = e.text === null ? null : clipBody(e.text);
+    const previous = prev && 'previous' in prev ? prev.previous : text !== null ? row.body : undefined;
+    const edited = { at: e.at.toISOString(), hidden: text === null, ...(previous !== undefined ? { previous } : {}) };
+    await tx
+      .update(messages)
+      .set({ ...(text !== null ? { body: text } : {}), meta: sql`${messages.meta} || ${JSON.stringify({ edited })}::jsonb` })
       .where(eq(messages.id, row.id));
     this.realtime?.touchHere(row.conversationId, { message: { id: row.id, kind: 'updated' } });
     return 'updated';

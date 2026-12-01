@@ -332,3 +332,65 @@ describe('miniatura del anuncio (adThumbnailOf) y redacción del aviso (v20 · A
     expect(out.data.message.imageMessage).toEqual({ jpegThumbnail: '[miniatura]', caption: 'foto' });
   });
 });
+
+describe('avisos internos de WhatsApp, copias, correcciones y tipos explicados (ADR-54, enmienda)', () => {
+  const parse = (id: string, message: Record<string, unknown>, keyOver: Record<string, unknown> = {}) => parseEvolutionWebhook(upsert(id, message, {}, keyOver), NOW);
+  const first = (id: string, message: Record<string, unknown>) => parse(id, message).events[0]!.event.messages[0]!;
+
+  it('la cabecera de un álbum, fijar, la mención en un estado y las señales técnicas no son mensajes: se cuentan como ignorados y no se guardan', () => {
+    const notices: Array<Record<string, unknown>> = [
+      { albumMessage: { expectedImageCount: 3, expectedVideoCount: 0 }, messageContextInfo: { messageSecret: 'x' } },
+      { pinInChatMessage: { key: { id: 'A' }, type: 1 } },
+      { statusMentionMessage: { message: { protocolMessage: { type: 25 } } } },
+      { protocolMessage: { type: 18 }, messageContextInfo: {} },
+      { protocolMessage: { type: 3, ephemeralExpiration: 0 } },
+    ];
+    for (const [i, message] of notices.entries()) {
+      const p = parse(`NTC-000000000000${i}`, message);
+      expect(p.events, Object.keys(message)[0]).toEqual([]);
+      expect(p).toMatchObject({ ignored: 1, ignoredReason: 'unsupported' });
+    }
+  });
+
+  it('lista cerrada: otra señal, un borrado o un aviso interno que venga con contenido se siguen mostrando como no compatibles', () => {
+    expect(first('UNK-0000000000000001', { protocolMessage: { type: 0, key: { id: 'A' } } }).kind).toBe('unsupported');
+    expect(first('UNK-0000000000000002', { protocolMessage: { type: 5 } }).kind).toBe('unsupported');
+    expect(first('UNK-0000000000000003', { algoNuevoMessage: {} }).kind).toBe('unsupported');
+    expect(first('UNK-0000000000000004', { albumMessage: {}, algoNuevoMessage: {} }).kind).toBe('unsupported');
+    expect(first('UNK-0000000000000005', { secretEncryptedMessage: { secretEncType: 1, targetMessageKey: { id: 'A' } } }).kind).toBe('unsupported');
+    expect(first('UNK-0000000000000006', { placeholderMessage: { type: 7 } }).text).toBeNull();
+    // un texto manda sobre cualquier aviso que lo acompañe
+    expect(first('UNK-0000000000000007', { conversation: 'hola', albumMessage: {} })).toMatchObject({ kind: 'text', text: 'hola' });
+  });
+
+  it('las copias (HD y clip de foto en movimiento) se ignoran; un «hijo» que no es copia se lee como el contenido que lleva', () => {
+    for (const paired of [2, 4, 6, 8, '6']) {
+      const p = parse(`CPY-${paired}`, { associatedChildMessage: { message: { videoMessage: { mimetype: 'video/mp4', contextInfo: { pairedMediaType: paired } } } } });
+      expect(p.events, String(paired)).toEqual([]);
+    }
+    expect(parse('CPY-ASOC', { associatedChildMessage: { message: { imageMessage: { mimetype: 'image/jpeg' } } }, messageContextInfo: { messageAssociation: { associationType: 10 } } }).events).toEqual([]);
+    const real = parse('CHD-0000000000000001', { associatedChildMessage: { message: { imageMessage: { mimetype: 'image/jpeg', caption: 'es otra', contextInfo: { pairedMediaType: 0 } } } }, base64: '/9j/' });
+    expect(real.events[0]!.event.messages[0]).toMatchObject({ kind: 'image', text: 'es otra' });
+    expect(real.inlineMedia.get('CHD-0000000000000001')).toBe('/9j/');
+  });
+
+  it('una corrección cifrada marca el original sin texto; con el texto visible lo trae; llevan quién corrigió y en qué chat', () => {
+    const secret = parse('EDT-0000000000000001', { secretEncryptedMessage: { secretEncType: 2, targetMessageKey: { id: 'ORIG-1' }, encPayload: 'x' }, messageContextInfo: {} });
+    expect(secret.events[0]!.event).toMatchObject({ messages: [], edits: [{ targetExternalId: 'ORIG-1', text: null, fromMe: false, chatIds: [`${CLIENT}@s.whatsapp.net`, `${CLIENT}@s.whatsapp.net`] }] });
+    const plain = parse('EDT-0000000000000002', { protocolMessage: { type: 14, key: { id: 'ORIG-2' }, editedMessage: { conversation: 'Soy de Guayaquil' } } }, { fromMe: true });
+    expect(plain.events[0]!.event.edits).toEqual([expect.objectContaining({ targetExternalId: 'ORIG-2', text: 'Soy de Guayaquil', fromMe: true, at: new Date(1793143471 * 1000) })]);
+    expect(parse('EDT-0000000000000003', { protocolMessage: { type: 14, key: { id: 'ORIG-3' }, editedMessage: { imageMessage: { caption: 'nuevo pie' } } } }).events[0]!.event.edits![0]!.text).toBe('nuevo pie');
+    const long = parse('EDT-0000000000000004', { protocolMessage: { type: 14, key: { id: 'ORIG-4' }, editedMessage: { conversation: 'a'.repeat(9000) } } });
+    expect(long.events[0]!.event.edits![0]!.text).toHaveLength(8000);
+    // sin a qué apunta no hay corrección: se muestra como no compatible
+    expect(first('EDT-0000000000000005', { protocolMessage: { type: 14, editedMessage: { conversation: 'x' } } }).kind).toBe('unsupported');
+  });
+
+  it('un pedido del catálogo, un mensaje que solo se ve en el teléfono y una plantilla de otro negocio dicen qué son', () => {
+    expect(first('ORD-0000000000000001', { orderMessage: { itemCount: 2, message: 'Quiero estos', orderId: '1', sellerJid: 'x' } })).toMatchObject({ kind: 'unsupported', text: 'Pedido del catálogo de WhatsApp (2 productos). Ábrelo en WhatsApp para ver el detalle.\nQuiero estos', extra: { notice: 'order' } });
+    expect(first('PHD-0000000000000001', { placeholderMessage: { type: 0 } })).toMatchObject({ kind: 'unsupported', extra: { notice: 'view_on_phone' } });
+    expect(first('TMP-0000000000000001', { templateMessage: { templateId: '1', hydratedTemplate: { hydratedTitleText: 'Oferta', hydratedContentText: 'Solo hoy', hydratedFooterText: 'Salir' } } })).toMatchObject({ kind: 'interactive', text: 'Oferta\nSolo hoy\nSalir' });
+    expect(first('TMP-0000000000000002', { templateMessage: { templateId: '2', interactiveMessageTemplate: { body: { text: 'Tu cita' } } } })).toMatchObject({ kind: 'interactive', text: 'Tu cita' });
+    expect(first('TMP-0000000000000003', { templateMessage: { templateId: '3' } })).toMatchObject({ kind: 'unsupported', text: null });
+  });
+});

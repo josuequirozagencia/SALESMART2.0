@@ -71,6 +71,8 @@ export interface MessageView {
   reaction: string | null;
   /** Reacción NUESTRA a este mensaje del cliente (M5.8), o null. */
   my_reaction: string | null;
+  /** Si quien lo escribió lo corrigió después (WhatsApp por QR): cuándo, y `hidden` si el texto nuevo solo se ve en WhatsApp. Null si no se corrigió. */
+  edited: { at: string; hidden: boolean } | null;
   /** Transcripción por IA de una nota de voz del cliente (v13 S5b, ADR-70), o null. Puede contener errores. */
   transcript: { text: string; seconds: number } | null;
   status: string;
@@ -175,7 +177,15 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
 type MessageRow = typeof messages.$inferSelect;
 
 /** `wa_id`, el código del último error de envío y la hora de la reacción son de uso interno: no se muestran (la reacción se muestra aparte). */
-const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript']);
+const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited']);
+
+/** La marca de «editado»: solo cuándo y si el texto nuevo está a la vista (el texto anterior es interno). */
+function editedOf(meta: Record<string, unknown>): MessageView['edited'] {
+  const e = meta['edited'];
+  if (e === null || typeof e !== 'object') return null;
+  const o = e as Record<string, unknown>;
+  return typeof o['at'] === 'string' ? { at: o['at'], hidden: o['hidden'] === true } : null;
+}
 
 /** De lo que guarda una plantilla enviada, solo lo que se muestra (nunca los datos de envío). */
 function templateOf(meta: Record<string, unknown>): MessageView['template'] {
@@ -215,6 +225,7 @@ export function messageView(m: MessageRow, author: { id: string; name: string } 
     extra: Object.keys(extra).length > 0 ? extra : null,
     reaction: typeof m.meta['reaction'] === 'string' ? m.meta['reaction'] : null,
     my_reaction: typeof m.meta['my_reaction'] === 'string' ? m.meta['my_reaction'] : null,
+    edited: editedOf(m.meta),
     transcript: transcriptOf(m.meta),
     status: m.status,
     error: m.error,

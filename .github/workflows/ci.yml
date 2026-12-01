@@ -22,16 +22,17 @@ jobs:
     env:
       TEST_PG_ADMIN_URL: postgresql://postgres:ci-only-admin-pw@127.0.0.1:5432/postgres
       REQUIRE_PGBOUNCER: "1"
+      REQUIRE_FFMPEG: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4          # versión tomada de "packageManager"
       - uses: actions/setup-node@v4
         with: { node-version-file: .nvmrc, cache: pnpm }
-      - name: Instalar PgBouncer (prueba de compatibilidad en modo transacción)
+      - name: Instalar PgBouncer (modo transacción) y ffmpeg (conversión de audio real)
         run: |
-          # El espejo de Ubuntu a veces no resuelve el DNS: se reintenta antes de dar la prueba por perdida (REQUIRE_PGBOUNCER=1 la exige).
+          # El espejo de Ubuntu a veces no resuelve el DNS: se reintenta antes de dar la prueba por perdida (REQUIRE_PGBOUNCER=1 y REQUIRE_FFMPEG=1 las exigen).
           for i in 1 2 3 4; do
-            if sudo apt-get update && sudo apt-get install -y --no-install-recommends pgbouncer; then break; fi
+            if sudo apt-get update && sudo apt-get install -y --no-install-recommends pgbouncer ffmpeg; then break; fi
             echo "apt falló (intento $i); espero y reintento"; sleep $((i * 15))
           done
           sudo systemctl stop pgbouncer || true

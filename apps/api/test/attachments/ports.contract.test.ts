@@ -1,5 +1,6 @@
 // Contratos de los puertos de M5.6d (ADR-50): almacenamiento, antivirus y conversor de audio. Cada adaptador real se prueba contra un servidor simulado
 // (S3 por HTTP, clamd por TCP) y debe comportarse igual que su fake. NINGUNO se ha probado todavía contra el servicio real.
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -365,6 +366,34 @@ describe('AudioTranscoder', () => {
 
   it('sin conversor configurado: unavailable', async () => {
     expect(await code(new NoTranscoder())).toBe('unavailable');
+  });
+
+  it('copia M4A: el fake devuelve un MP4 (ftyp); roto, sin conversor y ffmpeg ausente o que falla se distinguen igual', async () => {
+    const m4a = async (t: AudioTranscoder, input = Buffer.from('audio')): Promise<string> => {
+      const e = await errorOf(t.oggToM4a(input));
+      return e instanceof TranscodeError ? e.code : 'ok';
+    };
+    expect((await new FakeTranscoder().oggToM4a(Buffer.from('audio'))).subarray(4, 8).toString('latin1')).toBe('ftyp');
+    expect(await m4a(new FakeTranscoder(), Buffer.from('FAKE-BROKEN-AUDIO'))).toBe('failed');
+    expect(await m4a(new NoTranscoder())).toBe('unavailable');
+    expect(await m4a(new FfmpegTranscoder('/ruta/que/no/existe/ffmpeg'))).toBe('unavailable');
+    expect(await m4a(new FfmpegTranscoder(process.execPath))).toBe('failed');
+  });
+
+  // Con ffmpeg de verdad (la CI lo exige con REQUIRE_FFMPEG=1; en una máquina sin él se omite)
+  const real = spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0;
+  it.skipIf(!real && process.env['REQUIRE_FFMPEG'] !== '1')('ffmpeg real: una nota de voz OGG/Opus sale como M4A reproducible; lo que no es OGG se rechaza', async () => {
+    const ogg = spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libopus', '-f', 'ogg', 'pipe:1'], { maxBuffer: 5_000_000 });
+    expect(ogg.status).toBe(0);
+    const t = new FfmpegTranscoder('ffmpeg');
+    const out = await t.oggToM4a(ogg.stdout);
+    expect(out.subarray(4, 8).toString('latin1')).toBe('ftyp');
+    // «faststart»: el índice va antes de los datos, para que se pueda reproducir mientras se descarga
+    expect(out.indexOf('moov')).toBeLessThan(out.indexOf('mdat'));
+    // Una lista de reproducción disfrazada de audio no se interpreta
+    expect(await errorOf(t.oggToM4a(Buffer.from('#EXTM3U\nhttp://127.0.0.1:1/x.ts\n')))).toBeInstanceOf(TranscodeError);
+    // El grabador sigue convirtiendo a OGG como antes
+    expect((await t.toOggOpus(out)).subarray(0, 4).toString('latin1')).toBe('OggS');
   });
 
   it('ffmpeg que no existe en el servidor: unavailable; un programa que falla: failed (nunca se cuelga ni lanza otra cosa)', async () => {

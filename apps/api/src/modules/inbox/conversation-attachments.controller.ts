@@ -17,6 +17,9 @@ const idParam = new ZodValidationPipe(z.uuid());
 /** `?as=file`: enviar una foto o un video como archivo original (documento). */
 const uploadQuerySchema = z.object({ as: z.literal('file').optional() }).strict();
 type UploadQuery = z.infer<typeof uploadQuerySchema>;
+/** `?format=m4a`: un audio OGG como copia en M4A. */
+const urlQuerySchema = z.object({ format: z.literal('m4a').optional() }).strict();
+type UrlQuery = z.infer<typeof urlQuerySchema>;
 
 const accessOf = (req: AuthedRequest): InboxAccess => ({
   viewAll: req.principal?.permissions?.has('inbox.view_all') === true,
@@ -91,7 +94,7 @@ export class AttachmentsController {
   @RequirePermission('inbox.read')
   @Get(':id/url')
   @Header('Cache-Control', 'no-store')
-  url(@Req() req: AuthedRequest, @Param('id', idParam) id: string) {
-    return this.attachments.url(accessOf(req), id);
+  url(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Query(new ZodValidationPipe(urlQuerySchema)) q: UrlQuery) {
+    return this.attachments.url(accessOf(req), id, q.format);
   }
 }
