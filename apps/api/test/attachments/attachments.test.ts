@@ -11,6 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
+import { AUDIO_TRANSCODER, StorageGateway, type FakeTranscoder } from '../../src/modules/attachments';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { ChannelsModule, FAKE_WHATSAPP_TOKEN, FakeWhatsAppProvider, WHATSAPP_PROVIDER } from '../../src/modules/channels';
 import { ContactsModule } from '../../src/modules/contacts';
@@ -263,5 +264,54 @@ describe('base de datos', () => {
     const row = (await admin.query(`SELECT storage_key, scan_status FROM message_attachments WHERE id = $1`, [att.id])).rows[0];
     expect(row.storage_key).toMatch(/^org\//);
     expect(['clean', 'skipped']).toContain(row.scan_status);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+describe('copia compatible de un audio OGG (?format=m4a)', () => {
+  const oggBytes = Buffer.concat([Buffer.from('OggS'), Buffer.from([0, 2, 0, 0, 0, 0, 0, 0]), Buffer.from('OpusHead-de-prueba')]);
+  const transcoder = (): FakeTranscoder => app.get(AUDIO_TRANSCODER, { strict: false }) as FakeTranscoder;
+  const keys = (): string[] => [...app.get(StorageGateway, { strict: false }).fake.objects.keys()];
+  async function audio(): Promise<Att> {
+    const conv = await mkConv();
+    return ok<Att>(await uploadRaw(T.carol, conv, oggBytes, 'audio/ogg', 'nota.ogg'), 201);
+  }
+  beforeEach(() => {
+    transcoder().down = false;
+    transcoder().toM4a.length = 0;
+  });
+
+  it('entrega una copia M4A bajo la empresa, la convierte una sola vez y deja el original intacto', async () => {
+    const att = await audio();
+    const one = await ok<{ url: string; mime_type: string; filename: string }>(await call('GET', `/attachments/${att.id}/url?format=m4a`, T.carol));
+    expect(one).toMatchObject({ mime_type: 'audio/mp4', filename: 'audio.m4a' });
+    const copy = `org/${ORG_A}/playback/${att.id}/audio.m4a`;
+    expect(one.url).toContain(copy);
+    await ok(await call('GET', `/attachments/${att.id}/url?format=m4a`, T.alice));
+    expect(transcoder().toM4a).toHaveLength(1);
+    expect(keys().filter((k) => k === copy)).toHaveLength(1);
+    const plain = await ok<{ url: string; mime_type: string }>(await call('GET', `/attachments/${att.id}/url`, T.carol));
+    expect(plain.mime_type).toBe('audio/ogg');
+    expect(plain.url).not.toContain('playback');
+  });
+
+  it('A↔B y visibilidad: quien no ve la conversación recibe 404 y no se convierte nada', async () => {
+    const att = await audio();
+    expect((await call('GET', `/attachments/${att.id}/url?format=m4a`, T.bob)).status).toBe(404);
+    expect((await call('GET', `/attachments/${att.id}/url?format=m4a`, T.eve)).status).toBe(404);
+    expect(transcoder().toM4a).toHaveLength(0);
+  });
+
+  it('lo que no es OGG se entrega tal cual; otro formato pedido es 400; sin conversor, 503 y el original sigue disponible', async () => {
+    const conv = await mkConv();
+    const img = await ok<Att>(await uploadRaw(T.carol, conv, jpegBytes(), 'image/jpeg', 'foto.jpg'), 201);
+    expect((await ok<{ mime_type: string }>(await call('GET', `/attachments/${img.id}/url?format=m4a`, T.carol))).mime_type).toBe('image/jpeg');
+    expect((await call('GET', `/attachments/${img.id}/url?format=wav`, T.carol)).status).toBe(400);
+    const att = await audio();
+    transcoder().down = true;
+    const r = await call('GET', `/attachments/${att.id}/url?format=m4a`, T.carol);
+    expect(r.status).toBe(503);
+    expect(await code(r)).toBe('AUDIO_CONVERSION_UNAVAILABLE');
+    expect((await call('GET', `/attachments/${att.id}/url`, T.carol)).status).toBe(200);
   });
 });

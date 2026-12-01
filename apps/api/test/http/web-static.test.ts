@@ -65,6 +65,8 @@ describe('web servida por la API', () => {
       expect(r.headers.get('x-content-type-options'), p).toBe('nosniff');
       expect(r.headers.get('referrer-policy'), p).toBe('no-referrer');
       expect(r.headers.get('x-frame-options'), p).toBe('DENY');
+      // Las notas de voz necesitan el micrófono en la propia aplicación; cámara, ubicación y pagos siguen cerrados
+      expect(r.headers.get('permissions-policy'), p).toBe('camera=(), microphone=(self), geolocation=(), payment=()');
       expect(r.headers.get('strict-transport-security'), p).toBeNull(); // solo en producción
     }
   });

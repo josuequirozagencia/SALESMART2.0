@@ -1,6 +1,6 @@
 import { readLocation } from './location';
 import { timingSafeEqual } from 'node:crypto';
-import type { DeliveryState, InboundKind, NormalizedInboundEvent, NormalizedMedia, NormalizedMessage, NormalizedReaction, NormalizedReferral, NormalizedStatus } from '../conversations';
+import type { DeliveryState, InboundKind, NormalizedEdit, NormalizedInboundEvent, NormalizedMedia, NormalizedMessage, NormalizedReaction, NormalizedReferral, NormalizedStatus } from '../conversations';
 import { stripNul } from './meta-webhook';
 
 /**
@@ -152,7 +152,104 @@ interface Content {
   inline: string | null;
 }
 
-function contentOf(id: string, message: Record<string, unknown>): Content | 'reaction' {
+/**
+ * Avisos internos de WhatsApp que NO son un mensaje (ADR-54, enmienda): la cabecera de un álbum (sus fotos y videos llegan aparte), fijar un mensaje y una mención en un estado. Lista CERRADA: lo que no esté
+ * aquí se sigue mostrando como «no compatible», para no esconder nunca algo que no conocemos.
+ */
+const NOTICE_ONLY = ['albumMessage', 'pinInChatMessage', 'statusMentionMessage'] as const;
+/** `protocolMessage.type` de WhatsApp que son señales técnicas: 3 = mensajes temporales activados o quitados; 18 = «el cliente abrió el chat» (aviso de bienvenida). */
+const TECHNICAL_PROTOCOL: ReadonlySet<number> = new Set([3, 18]);
+const PROTOCOL_EDIT = 14;
+/** `secretEncType` 2 = la corrección de un mensaje, cifrada. */
+const SECRET_EDIT = 2;
+/** `pairedMediaType` de una COPIA de algo que ya llega aparte: video HD (2), foto HD (4), clip de una foto en movimiento (6) y video HEVC (8). */
+const PAIRED_COPY: ReadonlySet<number> = new Set([2, 4, 6, 8]);
+/** Lo mismo en `messageAssociation.associationType`: video HD (5), foto HD (10), foto en movimiento (12) y video HEVC (19). */
+const ASSOCIATED_COPY: ReadonlySet<number> = new Set([5, 10, 12, 19]);
+/** Largo máximo de un texto guardado (el de la columna). */
+const MAX_BODY = 8000;
+
+const num = (v: unknown): number | null => (typeof v === 'number' ? v : typeof v === 'string' && /^\d{1,6}$/.test(v) ? Number(v) : null);
+const at = (o: Record<string, unknown>, ...path: string[]): unknown => path.reduce<unknown>((v, k) => (isObj(v) ? v[k] : undefined), o);
+
+/** Una corrección de un mensaje anterior, antes de saber de quién es (eso lo da la clave del aviso). */
+interface EditContent {
+  readonly edit: { readonly targetId: string; readonly text: string | null };
+}
+type Classified = Content | 'reaction' | 'ignore' | EditContent;
+
+/** El texto nuevo de una corrección con el texto visible: el mensaje o el pie del archivo. */
+function editedText(edited: Record<string, unknown>): string | null {
+  const t =
+    str(edited['conversation']) ??
+    str(at(edited, 'extendedTextMessage', 'text')) ??
+    str(at(edited, 'imageMessage', 'caption')) ??
+    str(at(edited, 'videoMessage', 'caption')) ??
+    str(at(edited, 'documentMessage', 'caption')) ??
+    str(at(edited, 'documentWithCaptionMessage', 'message', 'documentMessage', 'caption'));
+  return t === null ? null : t.slice(0, MAX_BODY);
+}
+
+/** Lo que WhatsApp manda y no es contenido del cliente: avisos que se ignoran, correcciones y copias. `null`: no es ninguno de estos. */
+function noticeOf(id: string, message: Record<string, unknown>): Classified | null {
+  const only = (key: string): boolean => isObj(message[key]) && Object.keys(message).every((k) => k === key || k === 'messageContextInfo');
+  if (NOTICE_ONLY.some(only)) return 'ignore';
+  const protocol = isObj(message['protocolMessage']) ? message['protocolMessage'] : null;
+  if (protocol) {
+    const type = num(protocol['type']);
+    if (type !== null && TECHNICAL_PROTOCOL.has(type)) return 'ignore';
+    const targetId = str(at(protocol, 'key', 'id'));
+    const edited = isObj(protocol['editedMessage']) ? protocol['editedMessage'] : null;
+    if (type === PROTOCOL_EDIT && targetId && edited) return { edit: { targetId, text: editedText(edited) } };
+  }
+  const secret = isObj(message['secretEncryptedMessage']) ? message['secretEncryptedMessage'] : null;
+  if (secret && num(secret['secretEncType']) === SECRET_EDIT) {
+    const targetId = str(at(secret, 'targetMessageKey', 'id'));
+    if (targetId) return { edit: { targetId, text: null } };
+  }
+  // Un «hijo» de otro mensaje: si es una copia (HD, o el clip de una foto en movimiento) se ignora; si no, es contenido real y se lee lo de dentro
+  const child = at(message, 'associatedChildMessage', 'message');
+  if (isObj(child) && !isObj(child['associatedChildMessage'])) {
+    const paired = Object.values(child).some((v) => isObj(v) && PAIRED_COPY.has(num(at(v, 'contextInfo', 'pairedMediaType')) ?? -1));
+    const associated = [message, child].some((m) => ASSOCIATED_COPY.has(num(at(m, 'messageContextInfo', 'messageAssociation', 'associationType')) ?? -1));
+    if (paired || associated) return 'ignore';
+    return contentOf(id, { ...child, ...(message['base64'] !== undefined ? { base64: message['base64'] } : {}) });
+  }
+  return null;
+}
+
+/** Tipos que no se pueden mostrar como son, con el texto que sí se puede decir. `extra.notice` le da su rótulo en la pantalla. */
+function explainedOf(message: Record<string, unknown>): Content | null {
+  const base = { media: null, inline: null };
+  const joined = (parts: Array<string | null>): string | null => {
+    const t = parts.filter((x): x is string => x !== null).join('\n');
+    return t !== '' ? t.slice(0, MAX_BODY) : null;
+  };
+  const order = isObj(message['orderMessage']) ? message['orderMessage'] : null;
+  if (order) {
+    const n = num(order['itemCount']);
+    const count = n !== null && n > 0 ? ` (${n} ${n === 1 ? 'producto' : 'productos'})` : '';
+    return { ...base, kind: 'unsupported', text: joined([`Pedido del catálogo de WhatsApp${count}. Ábrelo en WhatsApp para ver el detalle.`, str(order['message'])]), extra: { notice: 'order' } };
+  }
+  if (num(at(message, 'placeholderMessage', 'type')) === 0) {
+    return { ...base, kind: 'unsupported', text: 'Este mensaje solo se puede ver en el teléfono: WhatsApp no lo envía a los equipos vinculados.', extra: { notice: 'view_on_phone' } };
+  }
+  // Una plantilla que manda otro negocio: se muestra el texto que ve quien la recibe
+  const tpl = isObj(message['templateMessage']) ? message['templateMessage'] : null;
+  if (tpl) {
+    const h = ['hydratedTemplate', 'hydratedFourRowTemplate'].map((k) => tpl[k]).find(isObj);
+    const i = isObj(tpl['interactiveMessageTemplate']) ? tpl['interactiveMessageTemplate'] : null;
+    const text = h
+      ? joined([str(h['hydratedTitleText']), str(h['hydratedContentText']), str(h['hydratedFooterText'])])
+      : i
+        ? joined([str(at(i, 'header', 'title')), str(at(i, 'body', 'text')), str(at(i, 'footer', 'text'))])
+        : null;
+    if (text !== null) return { ...base, kind: 'interactive', text, extra: {} };
+  }
+  return null;
+}
+
+function contentOf(id: string, message: Record<string, unknown>): Classified {
   if (isObj(message['reactionMessage'])) return 'reaction';
   const inline = str(message['base64']);
   if (str(message['conversation'])) return { kind: 'text', text: str(message['conversation']), media: null, extra: {}, inline: null };
@@ -190,7 +287,7 @@ function contentOf(id: string, message: Record<string, unknown>): Content | 'rea
     const text = [part('header', 'title'), part('body', 'text'), part('footer', 'text')].filter((x): x is string => x !== null).join('\n');
     return { kind: 'interactive', text: text !== '' ? text : null, media: null, extra: {}, inline: null };
   }
-  return { kind: 'unsupported', text: null, media: null, extra: {}, inline: null };
+  return noticeOf(id, message) ?? explainedOf(message) ?? { kind: 'unsupported', text: null, media: null, extra: {}, inline: null };
 }
 
 /** Los estados de Evolution (los de Baileys) → los nuestros. `PENDING` no es un estado de entrega: se ignora. */
@@ -245,6 +342,12 @@ function upsert(instance: string, data: Record<string, unknown>, now: Date): Omi
     if (!target || emoji.length > 32 || /\p{Cc}/u.test(emoji)) return { ...EMPTY, ignored: 1, ignoredReason: 'malformed' };
     const reaction: NormalizedReaction = { targetExternalId: target, emoji: emoji === '' ? null : emoji, at: toDate(data['messageTimestamp'], now) };
     return { ...EMPTY, events: [{ event: { phoneNumberId: instance, messages: [], statuses: [], reactions: [reaction] }, raw: redactEvolutionPayload(data) }] };
+  }
+  if (content === 'ignore') return { ...EMPTY, ignored: 1, ignoredReason: 'unsupported' };
+  if ('edit' in content) {
+    const alt = str(key['remoteJidAlt']);
+    const edit: NormalizedEdit = { targetExternalId: content.edit.targetId, text: content.edit.text, fromMe, chatIds: alt ? [remote, alt] : [remote], at: toDate(data['messageTimestamp'], now) };
+    return { ...EMPTY, events: [{ event: { phoneNumberId: instance, messages: [], statuses: [], reactions: [], edits: [edit] }, raw: redactEvolutionPayload(data) }] };
   }
   // El teléfono sale del identificador de teléfono; si solo hay un `@lid`, se usa la variante `remoteJidAlt` que Evolution da en los chats 1:1
   const from = phoneFromJid(remote) ?? phoneFromJid(key['remoteJidAlt']);

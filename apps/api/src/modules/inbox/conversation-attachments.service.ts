@@ -97,7 +97,8 @@ export class ConversationAttachmentsService {
     }
   }
 
-  async url(access: InboxAccess, attachmentId: string): Promise<AttachmentUrl> {
+  /** La URL firmada de un adjunto. Con `format = 'm4a'`, un audio OGG se entrega como copia en M4A (para los navegadores que no reproducen OGG); lo demás, tal cual. */
+  async url(access: InboxAccess, attachmentId: string, format?: 'm4a'): Promise<AttachmentUrl> {
     const scope = scopeOf(access);
     const row = await this.db.withTenant(async (tx) => {
       const [a] = await tx.select().from(messageAttachments).where(eq(messageAttachments.id, attachmentId)).limit(1);
@@ -106,6 +107,11 @@ export class ConversationAttachmentsService {
       return a;
     });
     if (row.state !== 'ready' || !row.storageKey) throw this.notReady(row.state, row.error);
+    if (format === 'm4a' && row.kind === 'audio' && row.mimeType === 'audio/ogg') {
+      const key = await this.files.playbackCopy(row.organizationId, row.id, row.storageKey);
+      const copy = await this.files.signedUrl(key, 'audio', 'audio/mp4', 'audio.m4a');
+      return { url: copy.url, expires_at: copy.expiresAt.toISOString(), kind: row.kind, mime_type: 'audio/mp4', filename: 'audio.m4a' };
+    }
     const signed = await this.files.signedUrl(row.storageKey, row.kind as 'image', row.mimeType, row.filename);
     return { url: signed.url, expires_at: signed.expiresAt.toISOString(), kind: row.kind, mime_type: row.mimeType, filename: row.filename };
   }

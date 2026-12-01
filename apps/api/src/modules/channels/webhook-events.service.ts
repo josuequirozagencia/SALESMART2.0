@@ -129,6 +129,8 @@ export class WebhookEventsService {
           }
           for (const s of event.statuses) if ((await this.conversations.applyStatus(tx, ev.channelAccountId, s)) === 'unknown') unknownTargets += 1;
           for (const r of event.reactions) if ((await this.conversations.applyReaction(tx, ev.channelAccountId, r)) === 'unknown') unknownTargets += 1;
+          // Como una reacción: la corrección puede llegar antes que su mensaje
+          for (const e of event.edits ?? []) if ((await this.conversations.applyEdit(tx, ev.channelAccountId, e)) === 'unknown') unknownTargets += 1;
         }
       }
       await tx.execute(sql`RELEASE SAVEPOINT webhook_event`);

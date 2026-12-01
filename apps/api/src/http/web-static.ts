@@ -98,7 +98,8 @@ function securityHeaders(res: Response, production: boolean, csp: string = CSP):
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer'); // el enlace de restablecer lleva el token en el fragmento: nunca sale en Referer
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  // El micrófono solo para la propia aplicación: las notas de voz se graban desde el redactor (con `microphone=()` ningún navegador basado en Chrome dejaba grabar, ni siquiera preguntaba)
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(self), geolocation=(), payment=()');
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
   if (production) res.setHeader('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
 }

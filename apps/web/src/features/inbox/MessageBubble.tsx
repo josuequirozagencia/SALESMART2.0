@@ -6,7 +6,8 @@ import type { ChatMessage } from '../../lib/types';
 import { Button } from '../../ui/controls';
 import { QUICK_REACTIONS } from './emoji';
 import { fileSize } from '../../lib/format';
-import { attachmentTypeLabel, bubbleTime, describeExtra, firstName, kindLabel, personName } from './inboxFormat';
+import { api } from '../../lib/api';
+import { attachmentTypeLabel, bubbleLabel, bubbleTime, describeExtra, editedLabel, firstName, kindLabel, personName } from './inboxFormat';
 import { useSwipeReply } from './useSwipeReply';
 import type { ReplyQuote } from '../../lib/types';
 import { splitMentions } from './mentions';
@@ -87,7 +88,7 @@ function Body({ m }: { m: ChatMessage }) {
   return (
     <>
       {card ? <LocationCard place={card.place} name={card.name} address={card.address} /> : null}
-      {!isText && !card && (!FILE_KINDS.has(m.kind) || !att?.url) ? <span className="mb-0.5 block text-[12px] font-semibold opacity-80">{kindLabel(m.kind)}</span> : null}
+      {!isText && !card && (!FILE_KINDS.has(m.kind) || !att?.url) ? <span className="mb-0.5 block text-[12px] font-semibold opacity-80">{bubbleLabel(m)}</span> : null}
       {m.text ? <span className="block whitespace-pre-wrap break-words">{m.is_note && m.mentions && m.mentions.length > 0 ? splitMentions(m.text, m.mentions).map((p, i) => (p.mention ? <mark key={i} className="rounded bg-accent-soft px-0.5 font-semibold text-accent">{p.text}</mark> : <span key={i}>{p.text}</span>)) : m.text}</span> : null}
       {extra ? <span className="block text-[12.5px] opacity-80">{extra}</span> : null}
       {att ? (
@@ -96,7 +97,7 @@ function Body({ m }: { m: ChatMessage }) {
         : att.url ? (
           att.mime_type?.startsWith('image/') ? <ChatImage url={att.url} name="Imagen" />
           : att.mime_type?.startsWith('video/') ? <><span className="mb-0.5 block text-[12px] font-semibold opacity-80">Video</span><ChatVideo id={att.id} url={att.url} /></>
-          : att.mime_type?.startsWith('audio/') ? <AudioPlayer id={att.id} url={att.url} filename={att.filename} />
+          : att.mime_type?.startsWith('audio/') ? <AudioPlayer id={att.id} url={att.url} filename={att.filename} fallback={att.mime_type.startsWith('audio/ogg') ? () => api<{ url: string }>(`/attachments/${att.id}/url?format=m4a`).then((r) => r.url) : undefined} />
           : <DocumentCard url={att.url} mime={att.mime_type} size={att.size_bytes} filename={att.filename} />
         ) : att.scan_status === 'skipped' && m.kind !== 'text' ? <span className="mt-0.5 block text-[12px] italic opacity-70">El archivo aún no se puede ver aquí · sin revisar</span>
         : m.media ? <span className="mt-0.5 block text-[12px] italic opacity-70">El archivo aún no se puede ver aquí.</span> : null
@@ -201,6 +202,7 @@ export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar,
             {isImage ? <ChatImage url={att.url} name="Imagen" bleed /> : <ChatVideo id={att.id} url={att.url} bleed />}
             {overlayTime ? (
               <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-end bg-gradient-to-t from-black/60 to-transparent px-2 pb-1 pt-6 text-[11px] text-white [--bubble-time:#fff] [--tick-grey:#fff] [--tick-read:#7fd4ff]">
+                {editedLabel(m) ? <span className="mr-1">{editedLabel(m)} ·</span> : null}
                 <time dateTime={m.sent_at}>{bubbleTime(m.sent_at)}</time>
                 {out ? <Ticks status={m.status} /> : null}
               </span>
@@ -216,6 +218,7 @@ export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar,
         {overlayTime ? null : (
           <span className={`mt-0.5 flex items-center justify-end text-[11px] text-[var(--bubble-time)] ${bleed ? 'px-3 pb-1.5' : ''}`}>
             {out && m.extra?.['origin'] === 'device' ? <span className="mr-1">Desde el teléfono ·</span> : null}
+            {editedLabel(m) ? <span className="mr-1">{editedLabel(m)} ·</span> : null}
             <time dateTime={m.sent_at}>{bubbleTime(m.sent_at)}</time>
             {out ? <Ticks status={m.status} /> : null}
           </span>

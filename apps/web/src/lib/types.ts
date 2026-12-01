@@ -907,6 +907,8 @@ export interface ChatMessage {
   my_reaction?: string | null;
   /** Transcripción por IA de una nota de voz del cliente (v13 S5b, ADR-70); puede contener errores. */
   transcript?: { text: string; seconds: number } | null;
+  /** Si quien lo escribió lo corrigió después (WhatsApp por QR); `hidden`: el texto nuevo solo se ve en WhatsApp. */
+  edited?: { at: string; hidden: boolean } | null;
   status: MessageStatus;
   error: string | null;
   sent_at: string;

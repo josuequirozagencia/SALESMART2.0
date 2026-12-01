@@ -1351,3 +1351,94 @@ describe('anuncios de la empresa: GET /v1/ads/creatives (v20 · ADR-55)', () => 
     expect(r.items['120210000000000011']).toMatchObject({ headline: 'Define Tu Abdomen', thumbnail_url: null });
   });
 });
+
+// ═══════════════════════════════════════════════════════════════════════════ avisos internos y correcciones (ADR-54, enmienda)
+
+describe('avisos internos y correcciones de mensajes por QR', () => {
+  const edit = (target: string, text: string) => ({ protocolMessage: { type: 14, key: { id: target }, editedMessage: { conversation: text } } });
+  const secretEdit = (target: string) => ({ secretEncryptedMessage: { secretEncType: 2, targetMessageKey: { id: target }, encPayload: 'x' } });
+  const later = (e: ReturnType<typeof evt>, s: number) => ({ ...e, data: { ...(e.data as Record<string, unknown>), messageTimestamp: Math.floor(Date.now() / 1000) + s } });
+  async function withMessage(): Promise<{ v: View; inst: string; conv: string }> {
+    const v = await mk(T.alice);
+    const inst = await instanceOf(v.id);
+    await post(v.id, upsert(inst, 'ED-IN-000000000001', { conversation: 'Soy d gu' }));
+    await runEvents();
+    return { v, inst, conv: (await convOf(v.id))!.id as string };
+  }
+  const row = async (ext: string) => (await admin.query(`SELECT body, kind, meta FROM messages WHERE external_id = $1`, [ext])).rows[0] as { body: string | null; kind: string; meta: Record<string, unknown> };
+  const view = async (conv: string) => (await json<{ items: Array<{ text: string | null; edited: unknown }> }>(await call('GET', `/conversations/${conv}/messages`, T.alice))).items;
+
+  it('un álbum o una señal técnica no crean contacto, conversación ni mensaje; quedan contados como ignorados', async () => {
+    const v = await mk(T.alice);
+    const inst = await instanceOf(v.id);
+    for (const [id, message] of [['NT-0000000000000001', { albumMessage: { expectedImageCount: 2 } }], ['NT-0000000000000002', { protocolMessage: { type: 18 } }]] as const) {
+      expect((await post(v.id, upsert(inst, id, message))).status).toBe(200);
+    }
+    await runEvents();
+    expect(await countOf('messages')).toBe(0);
+    expect(await countOf('conversations')).toBe(0);
+    expect(await countOf('contacts')).toBe(0);
+    expect((await admin.query(`SELECT sum(n)::int AS n FROM webhook_ignored WHERE reason = 'unsupported'`)).rows[0].n).toBe(2);
+  });
+
+  it('una corrección con texto reemplaza el mensaje, guarda el original y no suma no leídos ni crea otro mensaje', async () => {
+    const { v, inst, conv } = await withMessage();
+    const before = (await convOf(v.id))!;
+    await post(v.id, later(upsert(inst, 'ED-AV-000000000001', edit('ED-IN-000000000001', 'Soy de Guayaquil')), 5));
+    await runEvents();
+    await post(v.id, later(upsert(inst, 'ED-AV-000000000002', edit('ED-IN-000000000001', 'Soy de Guayaquil, norte')), 9));
+    await runEvents();
+    expect(await countOf('messages')).toBe(1);
+    expect(await row('ED-IN-000000000001')).toMatchObject({ body: 'Soy de Guayaquil, norte', meta: { edited: { hidden: false, previous: 'Soy d gu' } } });
+    expect(await convOf(v.id)).toMatchObject({ unread_count: before['unread_count'], last_inbound_at: before['last_inbound_at'] });
+    const [m] = await view(conv);
+    expect(m).toMatchObject({ text: 'Soy de Guayaquil, norte', edited: { hidden: false } });
+    // el texto anterior es interno: no sale en la API
+    expect(JSON.stringify(m)).not.toContain('Soy d gu');
+    // una corrección más vieja que la aplicada no la pisa
+    await post(v.id, later(upsert(inst, 'ED-AV-000000000003', edit('ED-IN-000000000001', 'vieja')), 2));
+    await runEvents();
+    expect((await row('ED-IN-000000000001')).body).toBe('Soy de Guayaquil, norte');
+  });
+
+  it('una corrección cifrada solo marca el original: el texto se conserva', async () => {
+    const { v, inst, conv } = await withMessage();
+    await post(v.id, later(upsert(inst, 'ED-AV-000000000004', secretEdit('ED-IN-000000000001')), 5));
+    await runEvents();
+    expect(await countOf('messages')).toBe(1);
+    expect((await row('ED-IN-000000000001')).body).toBe('Soy d gu');
+    expect((await view(conv))[0]).toMatchObject({ text: 'Soy d gu', edited: { hidden: true } });
+  });
+
+  it('nadie corrige lo ajeno: otro chat, el sentido contrario o una conexión de otra empresa no cambian nada', async () => {
+    const { v, inst } = await withMessage();
+    // otro cliente de la misma conexión
+    await post(v.id, later(upsert(inst, 'ED-AV-000000000005', edit('ED-IN-000000000001', 'de otro chat'), '593990000009'), 5));
+    // la línea no corrige lo que escribió el cliente
+    await post(v.id, later(sent(inst, 'ED-AV-000000000006', edit('ED-IN-000000000001', 'desde la línea')), 6));
+    // la empresa B con el mismo identificador
+    const b = await mk(T.bob, 'Chip B');
+    await post(b.id, later(upsert(await instanceOf(b.id), 'ED-AV-000000000007', edit('ED-IN-000000000001', 'desde B')), 7));
+    await runEvents();
+    await runEvents(ORG_B);
+    expect((await row('ED-IN-000000000001')).body).toBe('Soy d gu');
+    expect((await row('ED-IN-000000000001')).meta['edited']).toBeUndefined();
+    expect(await countOf('messages')).toBe(1);
+  });
+
+  it('la corrección que llega antes que su mensaje espera y se aplica; la de un mensaje que nunca llega se da por terminada', async () => {
+    const v = await mk(T.alice);
+    const inst = await instanceOf(v.id);
+    await post(v.id, later(upsert(inst, 'ED-AV-000000000008', edit('ED-IN-000000000002', 'corregido')), 5));
+    await runEvents();
+    expect(await countOf('webhook_events', `status = 'pending'`)).toBe(1);
+    await post(v.id, upsert(inst, 'ED-IN-000000000002', { conversation: 'original' }));
+    await runEventsAt(15_000);
+    await runEventsAt(30_000);
+    expect((await row('ED-IN-000000000002')).body).toBe('corregido');
+    await post(v.id, later(upsert(inst, 'ED-AV-000000000009', edit('NO-EXISTE', 'x')), 5));
+    await runEventsAt(3 * 60_000);
+    expect(await countOf('webhook_events', `status = 'pending'`)).toBe(0);
+    expect(await countOf('messages')).toBe(1);
+  });
+});

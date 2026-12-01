@@ -121,6 +121,47 @@ export class AttachmentsService {
     }
   }
 
+  /**
+   * La copia en M4A de un audio OGG, para quien no puede reproducir OGG. Se convierte la primera vez que alguien la pide y queda guardada bajo `org/<empresa>/playback/<adjunto>/` (la borra el borrado
+   * de la empresa); el original no se toca. Devuelve la clave de la copia.
+   */
+  playbackCopy(organizationId: string, attachmentId: string, sourceKey: string): Promise<string> {
+    const folder = `org/${organizationId}/playback/${attachmentId}/`;
+    const running = this.converting.get(folder);
+    if (running) return running;
+    const job = this.makePlaybackCopy(folder, sourceKey).finally(() => this.converting.delete(folder));
+    this.converting.set(folder, job);
+    return job;
+  }
+
+  /** Copias que se están haciendo ahora: dos pantallas que piden la misma no convierten dos veces. */
+  private readonly converting = new Map<string, Promise<string>>();
+
+  private async makePlaybackCopy(folder: string, sourceKey: string): Promise<string> {
+    const key = `${folder}audio.m4a`;
+    try {
+      if ((await this.storage.countByPrefix(folder, 1)) > 0) return key;
+    } catch (e) {
+      throw this.storageFailure(e);
+    }
+    const source = await this.read(sourceKey);
+    let copy: Buffer;
+    try {
+      copy = await this.transcoder.oggToM4a(source);
+    } catch (e) {
+      if (!(e instanceof TranscodeError)) throw e;
+      this.log.warn({ err: e.code }, 'no se pudo hacer la copia M4A de un audio');
+      if (e.code === 'unavailable') throw new AppError(503, 'AUDIO_CONVERSION_UNAVAILABLE', 'Este servidor aún no puede convertir audios');
+      throw new AppError(422, 'AUDIO_CONVERSION_FAILED', 'No pudimos convertir este audio');
+    }
+    try {
+      await this.storage.put(key, copy, 'audio/mp4');
+    } catch (e) {
+      throw this.storageFailure(e);
+    }
+    return key;
+  }
+
   async read(key: string): Promise<Buffer> {
     try {
       return await this.storage.get(key);
