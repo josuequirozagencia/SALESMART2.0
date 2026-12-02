@@ -46,7 +46,7 @@ export interface SyncStats {
 type Link = typeof appointmentCalendarEvents.$inferSelect;
 interface Loaded {
   link: Link;
-  appt: { id: string; status: string; calendarSync: boolean; startsAt: Date; durationMinutes: number; kind: string; ownerId: string; conversationId: string | null; contactName: string; videoCall: boolean } | null;
+  appt: { id: string; status: string; calendarSync: boolean; startsAt: Date; durationMinutes: number; kind: string; ownerId: string | null; conversationId: string | null; contactName: string; videoCall: boolean } | null;
 }
 
 /**
@@ -160,7 +160,7 @@ export class CalendarSyncService {
       } else if (appt.status === 'completed') {
         result = { eventId: link.eventId, etag: link.etag, state: 'synced', calendarId: link.calendarId, note: null, generation: link.generation }; // una cita realizada se deja en el calendario como historia
       } else {
-        const owner = (await this.members.labels([appt.ownerId])).get(appt.ownerId)?.name ?? 'Asesor';
+        const owner = appt.ownerId ? ((await this.members.labels([appt.ownerId])).get(appt.ownerId)?.name ?? 'Asesor') : 'Sin asesor';
         // La reunión se pide una sola vez (con un id de petición propio de esta pasada: reintentarla no crea otra); mientras Google la prepara solo se vuelve a consultar el evento
         const meetingRequest = appt.videoCall && (link.meetingState === 'none' || link.meetingState === 'failed') ? { requestId: `${eventIdOf(link.appointmentId, link.generation)}m${link.seq}` } : undefined;
         const event = this.eventOf(appt, owner, timeZone, link.appointmentId, link.generation, meetingRequest);

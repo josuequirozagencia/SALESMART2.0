@@ -1177,6 +1177,13 @@
       "when": 1798300000000,
       "tag": "0167_v28_meet",
       "breakpoints": true
+    },
+    {
+      "idx": 168,
+      "version": "7",
+      "when": 1798400000000,
+      "tag": "0168_v28_agendas_tipos",
+      "breakpoints": true
     }
   ]
 }

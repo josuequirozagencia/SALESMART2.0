@@ -19,6 +19,7 @@ export { messageAttachments } from './attachments';
 export { queues, queueMembers, queueDistributionState, queueProducts, productAssets } from './queues';
 export { sales, salePayments, saleStatusHistory, saleChangeRequests } from './sales';
 export { appointments, appointmentReminders } from './appointments';
+export { agendas, appointmentTypes } from './agendas';
 export { metaSettings } from './meta';
 export { analyticsSettings, analyticsExports } from './analytics';
 export { ghlConnections } from './ghl';
