@@ -361,6 +361,17 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/queues/:id/products', kind: 'tenant', isolationTest: '../../queues/products.test.ts' },
   { route: 'PATCH /v1/queues/:id/products/:productId', kind: 'tenant', isolationTest: '../../queues/products.test.ts' },
   { route: 'PUT /v1/queues/:id/products/:productId/photos', kind: 'tenant', isolationTest: '../../queues/products.test.ts' },
+  // Agendas compartidas y tipos de cita (V28 PR 4, ADR-79). Pruebas: test/agendas/agendas.test.ts (A↔B, permisos, validación, tope, auditoría)
+  { route: 'GET /v1/agendas', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'POST /v1/agendas', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'PATCH /v1/agendas/:id', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'POST /v1/agendas/:id/archive', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'POST /v1/agendas/:id/restore', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'GET /v1/appointment-types', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'POST /v1/appointment-types', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'PATCH /v1/appointment-types/:id', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'POST /v1/appointment-types/:id/archive', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
+  { route: 'POST /v1/appointment-types/:id/restore', kind: 'tenant', isolationTest: '../../agendas/agendas.test.ts' },
   // Inbox (M5.4, ADR-16/50). Pruebas: test/inbox/inbox.test.ts (A↔B, visibilidad por persona, permisos, ventana de 24 h, envío con reintentos, notas, concurrencia)
   { route: 'GET /v1/conversations', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },
   { route: 'GET /v1/conversations/options', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },

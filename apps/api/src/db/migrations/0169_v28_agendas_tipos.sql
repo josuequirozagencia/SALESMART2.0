@@ -101,7 +101,7 @@ ON CONFLICT DO NOTHING;--> statement-breakpoint
 -- Un tipo de cita por cada texto distinto de «kind» que ya exista en las citas de cada empresa (sin distinguir mayúsculas), con las reglas por omisión y SIN permisos para la IA;
 -- cada cita conserva su texto y gana su tipo. Empresa por empresa: con RLS forzada, un INSERT o UPDATE sin app.org_id no tocaría ninguna fila.
 DO $$ DECLARE o RECORD; BEGIN
-  FOR o IN SELECT DISTINCT "organization_id" AS "id" FROM "appointments" LOOP
+  FOR o IN SELECT "id" FROM "organizations" LOOP
     PERFORM set_config('app.org_id', o."id"::text, true);
     INSERT INTO "appointment_types" ("organization_id", "id", "name")
       SELECT o."id", gen_random_uuid(), x."name"

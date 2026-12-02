@@ -3343,3 +3343,37 @@ Navegador real del responsable, lector de pantalla y una zona horaria cambiada c
 
 ### Impacto
 Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nueva lleva su RLS en la misma migración y entra en el catálogo de auditoría, «Descargar todo» y el borrado definitivo. Sin validar: OpenAI, Meta, Evolution y R2 reales.
+
+## ADR-79 — Agendas compartidas, tipos de cita y la IA que agenda (V28) — APROBADO (2026-12-01); precisiones del PR 4 PROPUESTAS
+
+> **Aprobado por el responsable el 2026-12-01 «con tus recomendaciones»** (D1 a D18 del informe [V28_FASE_A_INFORME.md](V28_FASE_A_INFORME.md)). Se construye por PR: 2 videollamada (hecho, ADR-67) · 3 núcleo de disponibilidad (hecho) · **4 agendas y tipos (este)** · 5 reservas con disponibilidad · 5b automatizaciones por citas · 6 a 8 la IA que agenda. Las **precisiones de implementación** de abajo están **PROPUESTAS**, pendientes del OK del responsable.
+
+### Decisión
+- Hay **dos clases de agenda**. La **personal** de cada asesor es implícita (una cita sin `agenda_id` pertenece a la de su asesor, capacidad 1, su horario propio o el del departamento o la empresa). Las **compartidas** (`agendas`) las crea el administrador: nombre, capacidad de 1 a 20 citas a la vez, descanso de 0 a 60 minutos después de cada cita y un horario que es **propio** (siete días de hasta tres tramos, la misma forma que `business_hours.days`) o **heredado** de un departamento o de la empresa; nunca los dos.
+- Un **tipo de cita** (`appointment_types`) reemplaza la lista fija del formulario «Agendar»: modalidad (presencial, videollamada, teléfono o enlace), «hecho» con el que se nombra en los mensajes, agenda por omisión, duración (mínima, máxima y por omisión), anticipación mínima, horizonte, máximo de citas activas por contacto, mensajes de **confirmación** y de **recordatorio** con variables, los «N minutos antes» iniciales y lo que la IA puede hacer con él (agendar, reprogramar, cancelar, con su anticipación mínima, máximo de reprogramaciones y si exige motivo para cancelar). El texto de los mensajes se **copia a la cita al agendar** (D17): editar el tipo no cambia lo ya programado.
+- `owner_id`, `created_by` y `cancelled_by` de las citas pasan a admitir nulo (una cita de agenda compartida que nadie ha tomado, o creada por la IA, una automatización o un formulario) y se añade `created_via`; la restricción de cancelación pasa a «cancelada ⇔ fecha y motivo».
+- La disponibilidad (`modules/appointments/availability.ts`, pura) usa una rejilla de 15 minutos alineada a la época, la capacidad como máximo de citas simultáneas, el descanso extendiendo cada cita existente y la persona ocupada con capacidad 1.
+- La IA que agenda llega en los PR 6 a 8 detrás del mismo puerto de herramientas del agente, con topes por conversación y tipo y siempre por el camino de reservas con disponibilidad (nunca escribe una cita por su cuenta).
+
+### Alternativas
+- Ampliar `business_hours` con un tercer alcance (descartada: su restricción `scope IN ('org','queue')` y sus dos índices únicos no encajan con varias agendas por empresa).
+- Una agenda personal como fila real por asesor (descartada: duplica el horario de cada persona y exige mantenerlo sincronizado).
+- Guardar el tipo como texto libre en la cita (lo que había: sin reglas ni mensajes; se conserva `kind` por compatibilidad).
+- Una tabla de operaciones de agenda como cola (descartada: el estado deseado de cada cita ya basta para sincronizar).
+
+### Ventajas y desventajas
+- A favor: el administrador define cómo se agenda sin tocar código; los mensajes por tipo dejan de ser un texto fijo; la IA y las personas comparten las mismas reglas.
+- En contra: hay que mantener dos horarios por agenda compartida (propio o heredado) y los tipos viejos nacen de los textos que ya existían (se revisan a mano); la rejilla de 15 minutos limita las horas que se ofrecen.
+
+### Precisiones del PR 4 (PROPUESTAS)
+- **Migración `0169`** (con el `when` del diario fijado a mano en `1798400000000`; la `0168` la tomó V29): tablas `agendas` y `appointment_types` (negocio, RLS forzada, `app_rw` con SELECT, INSERT y UPDATE y **sin DELETE**: se archivan), columnas nuevas de `appointments`, el permiso `agendas.manage` (solo el administrador; fuera del techo del asesor) y el relleno de tipos desde el `kind` de las citas que ya existen (un tipo por texto distinto sin distinguir mayúsculas, con las reglas por omisión y **sin permisos para la IA**; cada cita conserva su texto y gana su `type_id`). El relleno recorre **todas las empresas** leyendo `organizations`, no `appointments`: con RLS forzada y sin `app.org_id` esa lectura no ve ninguna fila y el relleno no haría nada (la misma lección de la `0168`).
+- **API** (`modules/agendas`, módulo hoja): `GET|POST /v1/agendas`, `PATCH /v1/agendas/:id`, `POST /v1/agendas/:id/archive|restore` y lo mismo en `/v1/appointment-types`. **Ver** exige `appointments.read` (quien agenda necesita verlos; el asesor los ve); **crear, editar, archivar y restaurar** exigen `agendas.manage`. Lo de otra empresa responde 404 igual que lo inexistente. La lista oculta lo archivado salvo `?include_archived=1`.
+- **Reglas:** nombre único entre los vigentes sin distinguir mayúsculas (409 `AGENDA_EXISTS`/`TYPE_EXISTS`); tope provisional de **50** agendas y **50** tipos vigentes por empresa (409 `AGENDA_LIMIT`/`TYPE_LIMIT`, contados bajo un bloqueo por empresa para que dos altas simultáneas no lo pasen); un cambio parcial se valida contra el **estado final** (la duración nunca queda fuera de la mínima y la máxima); los mensajes solo usan variables que existen (`{{primer_nombre}}`, `{{nombre}}`, `{{mi_nombre}}`, `{{empresa}}`, `{{fecha}}`, `{{hora}}`, `{{tipo}}`, `{{hecho}}`, `{{asesor}}`, `{{agenda}}`, `{{enlace_videollamada}}` y `{{contact.<campo>}}`; no `{{telefono}}`) y el enlace de la videollamada solo en un tipo de videollamada; una agenda no se archiva si un tipo vigente la usa por omisión (409 `AGENDA_IN_USE`) o tiene citas por venir (409 `AGENDA_HAS_APPOINTMENTS`); un tipo restaurado vuelve sin agenda por omisión si esa agenda se archivó mientras tanto.
+- **Auditoría** (`agenda`, `appointment_type`, origen `manual`): cada campo cambiado con su valor anterior y nuevo; los **textos de los mensajes** solo por su largo.
+- **Fuera de este PR:** la pantalla de Configuración › Citas (PR 4b), el traspaso de citas al cambiar el responsable de un contacto, la selección de agenda y tipo en «Agendar», las reservas con disponibilidad y la IA.
+
+### Impacto
+- Multi-tenancy: tablas de negocio con `organization_id`, RLS forzada y claves foráneas compuestas; prueba A↔B por ruta (`test/agendas/agendas.test.ts`) y registro de endpoints.
+- Seguridad: solo el administrador escribe; los mensajes no pasan a la auditoría; nada de lo que ve el asesor incluye datos de otra empresa.
+- Datos: las citas existentes no cambian de texto ni de asesor; `owner_id` nulo se maneja en analítica y en la sincronización con Google Calendar.
+- Sin validar: la migración sobre los datos reales de staging (revisar los tipos creados antes de ofrecerlos a la IA) y el comportamiento con volumen.
