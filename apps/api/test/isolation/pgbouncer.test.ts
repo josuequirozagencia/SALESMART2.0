@@ -6,6 +6,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { sql } from 'drizzle-orm';
 import { Client, Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Database } from '../../src/db';
@@ -79,6 +80,24 @@ describe.skipIf(!HAVE)('compatibilidad con PgBouncer (modo transacción, 2 conex
     const c = new Client({ connectionString: via('app_rw', TEST_PASSWORDS.rw) });
     await c.connect();
     try { expect((await c.query('SELECT * FROM fx_contacts')).rowCount).toBe(0); } finally { await c.end(); }
+  });
+  it('V28: el bloqueo de transacción por organización + clave serializa a dos reservas simultáneas también a través del pooler (2 conexiones de servidor)', async () => {
+    const order: string[] = [];
+    const critical = (name: string, key: string, holdMs: number, org = ORG_A) =>
+      asOrg(org, () =>
+        db.withTenant(async (tx) => {
+          await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agenda:${key}`}::text || ':' || app_org()::text, 0))`);
+          order.push(`${name}:entra`);
+          await sleep(holdMs);
+          order.push(`${name}:sale`);
+        }),
+      );
+    await Promise.all([critical('a1', 'X', 200), sleep(40).then(() => critical('a2', 'X', 10))]);
+    expect(order).toEqual(['a1:entra', 'a1:sale', 'a2:entra', 'a2:sale']);
+    // soltado al confirmar: la misma conexión de servidor, ya reutilizada, lo toma de nuevo sin esperar
+    order.length = 0;
+    await critical('b1', 'X', 5);
+    expect(order).toEqual(['b1:entra', 'b1:sale']);
   });
   it('withIdentity también funciona a través del pooler', async () => {
     await expect(db.withIdentity((tx) => tx.execute('SELECT 1' as never))).resolves.toBeDefined();

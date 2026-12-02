@@ -1,5 +1,6 @@
 // Concurrencia: ≥200 transacciones, 3 organizaciones, pool pequeño (mucha reutilización de conexiones): cero fugas.
 import { afterAll, describe, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
 import { Client } from 'pg';
 import { contacts } from '../fixtures/schema';
 import { ORG_A, ORG_B, ORG_C } from '../support/constants';
@@ -51,5 +52,47 @@ describe('concurrencia multiempresa', () => {
       await admin.end();
     }
     expect(rig.appPool.totalCount).toBeLessThanOrEqual(5);
+  });
+});
+
+describe('bloqueo de transacción por organización + clave (V28 · Fase A: base de la reserva atómica por agenda)', () => {
+  /** El mismo patrón que ya usa `openConversation`: `pg_advisory_xact_lock` sobre la clave y `app_org()`. */
+  const critical = (name: string, key: string, holdMs: number, order: string[], org = ORG_A) =>
+    asOrg(org, () =>
+      rig.db.withTenant(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`agenda:${key}`}::text || ':' || app_org()::text, 0))`);
+        order.push(`${name}:entra`);
+        await sleep(holdMs);
+        order.push(`${name}:sale`);
+      }),
+    );
+  const later = <T,>(ms: number, fn: () => Promise<T>): Promise<T> => sleep(ms).then(fn);
+
+  it('dos transacciones por la misma agenda se serializan; otra agenda u otra empresa no esperan', async () => {
+    const same: string[] = [];
+    await Promise.all([critical('a1', 'X', 150, same), later(30, () => critical('a2', 'X', 10, same))]);
+    expect(same).toEqual(['a1:entra', 'a1:sale', 'a2:entra', 'a2:sale']);
+
+    const apart: string[] = [];
+    await Promise.all([critical('b1', 'X', 200, apart), later(30, () => critical('b2', 'Y', 10, apart)), later(30, () => critical('b3', 'X', 10, apart, ORG_B))]);
+    expect(apart.indexOf('b2:sale')).toBeLessThan(apart.indexOf('b1:sale'));
+    expect(apart.indexOf('b3:sale')).toBeLessThan(apart.indexOf('b1:sale'));
+  });
+
+  it('el bloqueo se suelta al confirmar o al fallar (no queda ninguno colgado en la conexión reutilizada)', async () => {
+    await expect(asOrg(ORG_A, () => rig.db.withTenant(async (tx) => { await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'agenda:Z'}::text || ':' || app_org()::text, 0))`); throw new Error('falla a propósito'); }))).rejects.toThrow('falla a propósito');
+    const order: string[] = [];
+    await critical('c1', 'Z', 5, order);
+    expect(order).toEqual(['c1:entra', 'c1:sale']);
+  });
+
+  it('con `lock_timeout` quien espera de más recibe un error en vez de agotar el pool', async () => {
+    const held = critical('d1', 'W', 300, []);
+    const waiter = later(40, () => asOrg(ORG_A, () => rig.db.withTenant(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '80ms'`);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'agenda:W'}::text || ':' || app_org()::text, 0))`);
+    })));
+    await expect(waiter).rejects.toThrow();
+    await held;
   });
 });
