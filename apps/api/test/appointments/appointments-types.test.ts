@@ -9,12 +9,12 @@ import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AgendasModule } from '../../src/modules/agendas';
-import { AppointmentsModule, AppointmentsService, formatWhen, REMINDER_LIMIT, REMINDER_LIMIT_EXTENDED, REMINDER_MAX_LATE_MS } from '../../src/modules/appointments';
+import { AppointmentsModule, AppointmentsService } from '../../src/modules/appointments';
 import { AttributionModule } from '../../src/modules/attribution';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { ChannelsModule, FAKE_TEMPLATES, FAKE_WHATSAPP_TOKEN, FakeWhatsAppProvider, WHATSAPP_PROVIDER } from '../../src/modules/channels';
 import { ContactsModule } from '../../src/modules/contacts';
-import { InboxModule, OutboundDispatcher } from '../../src/modules/inbox';
+import { InboxModule } from '../../src/modules/inbox';
 import { OpportunitiesModule } from '../../src/modules/opportunities';
 import { OrganizationsModule } from '../../src/modules/organizations';
 import { QueuesModule } from '../../src/modules/queues';
@@ -80,7 +80,6 @@ async function login(email: string): Promise<string> {
   return ((await r.json()) as { access_token: string }).access_token;
 }
 const json = async <X,>(r: Response): Promise<X> => (await r.json()) as X;
-const code = async (r: Response): Promise<string> => (await json<{ error: { code: string } }>(r)).error.code;
 const key = (): string => `k-${randomUUID()}`;
 const idem = (k = key()) => ({ 'idempotency-key': k });
 const fake = (): FakeWhatsAppProvider => app.get(WHATSAPP_PROVIDER, { strict: false }) as FakeWhatsAppProvider;
@@ -117,18 +116,7 @@ const get = async (id: string, token = T.alice): Promise<Appt> => {
   return json<Appt>(r);
 };
 const count = async (sql: string): Promise<number> => (await admin.query(sql)).rows[0].n as number;
-/** La tarea de recordatorios corriendo «ahora» (o en el instante que se indique). */
-const runReminders = (at: Date, org = ORG_A): Promise<number> => TenantContext.run({ organizationId: org }, () => app.get(AppointmentsService).runDue(at, TZ));
-const dispatch = (at = new Date(Date.now() + 5_000), org = ORG_A) => TenantContext.run({ organizationId: org }, () => app.get(OutboundDispatcher).runDue(at));
 const reminderRows = async (appt: string) => (await admin.query(`SELECT offset_minutes, status, via, reason, message_id FROM appointment_reminders WHERE appointment_id = $1 ORDER BY send_at, offset_minutes`, [appt])).rows as Array<{ offset_minutes: number; status: string; via: string | null; reason: string | null; message_id: string | null }>;
-
-/** Sincroniza las plantillas del catálogo de ejemplo y devuelve la de recordatorio con valores para todas sus variables. */
-async function reminderTemplate(): Promise<{ id: string; params: Record<string, string> }> {
-  expect((await call('POST', `/channels/${channelA}/templates/sync`, T.alice)).status).toBeLessThan(300);
-  const list = await json<{ items: Array<{ id: string; name: string; language: string; variables: Array<{ id: string }> }> }>(await call('GET', `/channels/${channelA}/templates`, T.alice));
-  const t = list.items.find((x) => x.name === 'recordatorio_cita' && x.language === 'es')!;
-  return { id: t.id, params: Object.fromEntries(t.variables.map((v) => [v.id, 'valor'])) };
-}
 
 beforeAll(async () => {
   admin = new Client({ connectionString: info.adminDbUrl });
