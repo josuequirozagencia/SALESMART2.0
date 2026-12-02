@@ -11,14 +11,17 @@
 //   PUT /v1/agents/:id/photo
 //   DELETE /v1/agents/:id/photo
 import 'reflect-metadata';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CoreModule } from '../../src/core.module';
-import { DbModule } from '../../src/db';
+import { Database, DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AI_PROVIDER, AiModule, composePrompt, FakeAiProvider, KnowledgeProcessorService, MAX_AGENTS, MAX_CAPTURE_FIELDS, MAX_CHUNKS_PER_AGENT, MAX_PHOTO_BYTES } from '../../src/modules/ai';
+import { releaseAgentLinks } from '../../src/modules/agent-links';
 import { StorageGateway } from '../../src/modules/attachments';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
@@ -587,6 +590,113 @@ describe('armar el mensaje de sistema (función pura)', () => {
     expect(out.system).toContain('Hola {{empresa}}, tu teléfono es {{telefono}} y vives en Quito');
     expect(out.missing).toEqual(['telefono']);
     expect(out.system).not.toContain('593984217730');
+  });
+});
+
+describe('conexiones eliminadas (V29)', () => {
+  const link = (agent: string, channel: string, org = ORG_A) => admin.query(`INSERT INTO agent_channels(organization_id, agent_id, channel_id) VALUES ($1, $2, $3)`, [org, agent, channel]);
+  const remove = (channel: string) => admin.query(`UPDATE channel_accounts SET deleted_at = now(), status = 'disabled' WHERE id = $1`, [channel]);
+  const linked = async (agent: string) => (await admin.query(`SELECT channel_id FROM agent_channels WHERE agent_id = $1 ORDER BY 1`, [agent])).rows.map((r) => r['channel_id'] as string);
+
+  it('el agente con un vínculo a una conexión eliminada no la lista y puede volver a guardar sus conexiones (aunque la pantalla vieja la mande)', async () => {
+    const id = (await mk(T.alice, 'Sofía'))['id'] as string;
+    const live = await insertChannel(ORG_A, 'WhatsApp Norte');
+    const gone = await insertChannel(ORG_A, 'QR viejo', 'evolution');
+    await link(id, live);
+    await link(id, gone);
+    await remove(gone); // el estado de antes: la conexión se borró y el vínculo quedó
+    expect((await call('GET', `/agents/${id}`, T.alice).then((r) => json<Row>(r)))['channel_ids']).toEqual([live]);
+    expect(((await call('GET', '/agents', T.alice).then((r) => json<{ items: Row[] }>(r))).items[0]!['channels'] as Array<{ id: string }>).map((c) => c.id)).toEqual([live]);
+    // la pantalla vieja manda también la fantasma: ya no falla y el vínculo se limpia
+    const saved = await call('PUT', `/agents/${id}/channels`, T.alice, { channel_ids: [live, gone] });
+    expect(saved.status).toBe(200);
+    expect((await json<Row>(saved))['channel_ids']).toEqual([live]);
+    expect(await linked(id)).toEqual([live]);
+    expect((await audits(id)).some((x) => x['field'] === 'channels')).toBe(true);
+    // y con solo las vivas también
+    expect((await call('PUT', `/agents/${id}/channels`, T.alice, { channel_ids: [live] })).status).toBe(200);
+  });
+
+  it('un id que nunca existió, de otra empresa o de una eliminada que el agente NO tenía sigue dando el mismo 400, sin revelar nada', async () => {
+    const id = (await mk(T.alice, 'Sofía'))['id'] as string;
+    const live = await insertChannel(ORG_A, 'WhatsApp Norte');
+    const other = await insertChannel(ORG_B, 'Canal de B');
+    const goneBefore = await insertChannel(ORG_A, 'Vieja', 'evolution');
+    await remove(goneBefore);
+    const bodies: unknown[] = [];
+    for (const bad of [other, '00000000-0000-4000-8000-00000000dead', goneBefore]) {
+      const r = await call('PUT', `/agents/${id}/channels`, T.alice, { channel_ids: [live, bad] });
+      expect(r.status, bad).toBe(400);
+      const b = await json<{ error: { code: string; message: string; details: Array<{ path: string; code: string; message: string }> } }>(r);
+      expect(b.error.code).toBe('VALIDATION_ERROR');
+      expect(b.error.details[0]).toEqual({ path: 'channel_ids', code: 'not_found', message: 'Alguna de las conexiones no existe' });
+      bodies.push(b.error.details);
+    }
+    expect(new Set(bodies.map((b) => JSON.stringify(b))).size).toBe(1); // idénticos: no se distingue el motivo
+    expect(await linked(id)).toEqual([]);
+    // A↔B: B no ve ni toca vínculos de A
+    await call('PUT', `/agents/${id}/channels`, T.alice, { channel_ids: [live] });
+    expect((await call('GET', `/agents/${id}`, T.bob)).status).toBe(404);
+    expect((await call('PUT', `/agents/${id}/channels`, T.bob, { channel_ids: [] })).status).toBe(404);
+    expect(await linked(id)).toEqual([live]);
+  });
+
+  it('una conexión sigue siendo de un solo agente (409) y una eliminada deja de contar como ocupada', async () => {
+    const a = (await mk(T.alice, 'Sofía'))['id'] as string;
+    const b = (await mk(T.alice, 'Marcos'))['id'] as string;
+    const ch = await insertChannel(ORG_A, 'WhatsApp Norte');
+    expect((await call('PUT', `/agents/${a}/channels`, T.alice, { channel_ids: [ch] })).status).toBe(200);
+    const clash = await call('PUT', `/agents/${b}/channels`, T.alice, { channel_ids: [ch] });
+    expect(clash.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(clash)).error.code).toBe('CHANNEL_HAS_AGENT');
+  });
+
+  it('eliminar la conexión suelta su vínculo en la misma transacción y deja rastro en el agente (origen automatización)', async () => {
+    const id = (await mk(T.alice, 'Sofía'))['id'] as string;
+    const other = (await mk(T.alice, 'Marcos'))['id'] as string;
+    const ch = await insertChannel(ORG_A, 'QR', 'evolution');
+    const keep = await insertChannel(ORG_A, 'WhatsApp Norte');
+    await link(id, ch);
+    await link(other, keep);
+    const n = await TenantContext.run({ organizationId: ORG_A, userId: IDS.alice }, () => app.get(Database).withTenant((tx) => releaseAgentLinks(tx, ch)));
+    expect(n).toBe(1);
+    expect(await linked(id)).toEqual([]);
+    expect(await linked(other)).toEqual([keep]); // lo demás no se toca
+    const au = (await audits(id)).filter((x) => x['field'] === 'channels');
+    expect(au).toHaveLength(1);
+    expect(au[0]!['old_value']).toEqual({ channel_id: ch });
+    expect(au[0]!['new_value']).toEqual({ released: true, reason: 'connection_deleted' });
+    expect(await TenantContext.run({ organizationId: ORG_A, userId: IDS.alice }, () => app.get(Database).withTenant((tx) => releaseAgentLinks(tx, ch)))).toBe(0); // repetir no hace nada
+  });
+
+  it('la migración de limpieza borra solo los vínculos con conexiones eliminadas, en todas las empresas, y se puede repetir', async () => {
+    const block = readFileSync(path.join(__dirname, '../../src/db/migrations/0168_v29_limpiar_vinculos_agente.sql'), 'utf8').split('--> statement-breakpoint').find((x) => x.includes('DO $$'))!;
+    const a = (await mk(T.alice, 'Sofía'))['id'] as string;
+    const b = (await mk(T.bob, 'Beto IA'))['id'] as string;
+    const aLive = await insertChannel(ORG_A, 'Viva A');
+    const aOff = await insertChannel(ORG_A, 'Apagada A');
+    const aGone = await insertChannel(ORG_A, 'Eliminada A', 'evolution');
+    const bLive = await insertChannel(ORG_B, 'Viva B');
+    const bGone = await insertChannel(ORG_B, 'Eliminada B', 'evolution');
+    await link(a, aLive);
+    await link(a, aOff);
+    await link(a, aGone);
+    await link(b, bLive, ORG_B);
+    await link(b, bGone, ORG_B);
+    await admin.query(`UPDATE channel_accounts SET status = 'disabled' WHERE id = $1`, [aOff]); // apagada (no eliminada): se queda
+    await remove(aGone);
+    await remove(bGone);
+    const owner = new Client({ connectionString: info.ownerUrl }); // con RLS forzada: sin el bucle por empresa no tocaría nada
+    await owner.connect();
+    try {
+      await owner.query(block);
+      expect(await linked(a)).toEqual([aLive, aOff].sort());
+      expect(await linked(b)).toEqual([bLive]);
+      await owner.query(block); // idempotente
+      expect(await linked(a)).toEqual([aLive, aOff].sort());
+    } finally {
+      await owner.end();
+    }
   });
 });
 

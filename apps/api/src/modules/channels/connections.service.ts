@@ -6,6 +6,7 @@ import { AppError, ConflictError, NotFoundError, ServiceUnavailableError } from 
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
+import { releaseAgentLinks } from '../agent-links';
 import { writeAudit } from '../audit';
 import { ChannelRoutesService } from '../organizations';
 import { ConnectionQueueService } from '../connection-queue';
@@ -200,6 +201,7 @@ export class ConnectionsService {
       const now = new Date();
       await tx.update(channelAccounts).set({ deletedAt: now, updatedAt: now, credentialsSealed: null, keyVersion: null, tokenLast4: null }).where(eq(channelAccounts.id, id));
       await tx.update(whatsappAccounts).set({ active: false, updatedAt: now }).where(eq(whatsappAccounts.channelAccountId, id));
+      await releaseAgentLinks(tx, id); // el agente deja de usar esta conexión en la misma transacción (V29)
       await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'deleted', oldValue: false, newValue: true, source: 'manual' });
       return w.phoneNumberId;
     });
