@@ -54,6 +54,31 @@ export function isOpenAt(cal: Calendar, at: Date): boolean {
   return dayWindows(cal, localDate(at, cal.timeZone)).some(([s, e]) => s <= t && t < e);
 }
 
+/**
+ * Los tramos abiertos dentro de [from, to), como instantes y en orden. Los que se tocan (el cierre de un día a medianoche y la apertura del siguiente) se unen en uno solo: así una cita
+ * puede cruzar la medianoche en un horario de 24 h. Hasta `HORIZON_DAYS` días de ventana.
+ */
+export function openWindows(cal: Calendar, from: Date, to: Date): Array<readonly [Date, Date]> {
+  const lo = from.getTime();
+  const hi = to.getTime();
+  if (hi <= lo) return [];
+  const out: Array<[number, number]> = [];
+  let d: LocalDate = localDate(from, cal.timeZone);
+  for (let i = 0; i < HORIZON_DAYS; i++) {
+    if (instantAt(d, 0, cal.timeZone).getTime() >= hi) break;
+    for (const [s, e] of dayWindows(cal, d)) {
+      const a = Math.max(s, lo);
+      const b = Math.min(e, hi);
+      if (b <= a) continue;
+      const last = out[out.length - 1];
+      if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+      else out.push([a, b]);
+    }
+    d = addDays(d, 1);
+  }
+  return out.map(([a, b]) => [new Date(a), new Date(b)] as const);
+}
+
 /** El primer instante abierto desde `from` (el mismo `from` si ya está abierto); null si no hay horario abierto en más de un año. */
 export function nextOpenAt(cal: Calendar, from: Date): Date | null {
   const t = from.getTime();
