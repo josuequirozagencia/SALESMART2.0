@@ -7,6 +7,7 @@ import { channelAccounts, Database, messages, qrAccounts, type TenantTx } from '
 import { ConflictError, NotFoundError, ServiceUnavailableError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { APP_CONFIG, APP_LOGGER } from '../../tokens';
+import { releaseAgentLinks } from '../agent-links';
 import { writeAudit } from '../audit';
 import { ConnectionQueueService } from '../connection-queue';
 import { QrRoutesService } from '../organizations';
@@ -239,6 +240,7 @@ export class QrConnectionsService {
     await this.routes.revoke(id);
     await this.db.withTenant(async (tx) => {
       await tx.update(channelAccounts).set({ deletedAt: new Date(), status: 'disabled', updatedAt: new Date() }).where(eq(channelAccounts.id, id));
+      await releaseAgentLinks(tx, id); // el agente deja de usar esta conexión en la misma transacción (V29)
       await writeAudit(tx, { entityType: AUDIT, entityId: id, oldValue: { name: r.a.name, provider: 'evolution' }, newValue: null, source: 'manual' });
     });
     return { id, deleted: true };
