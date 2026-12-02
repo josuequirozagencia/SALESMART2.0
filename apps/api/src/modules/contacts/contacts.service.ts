@@ -3,6 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { contactPhones, contacts, Database, opportunities, type TenantTx } from '../../db';
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
+import { ContactOwnerChangedBus } from './contact-owner-changed.bus';
 import { DomainEventBus } from '../events';
 import { writeAudit, type AuditSource } from '../audit';
 import { CustomValuesService, type CustomValues } from '../custom-fields';
@@ -137,6 +138,8 @@ export class ContactsService {
     @Inject(ContactTaggingService) private readonly tagging: ContactTaggingService,
     @Inject(ContactListsRepository) private readonly lists: ContactListsRepository,
     @Optional() @Inject(DomainEventBus) private readonly events?: DomainEventBus,
+    /** Aviso del cambio de responsable (V28, D15): las citas abiertas del contacto lo siguen. Opcional: sin oyentes no pasa nada. */
+    @Optional() @Inject(ContactOwnerChangedBus) private readonly ownerChanged?: ContactOwnerChangedBus,
   ) {}
 
   async list(scope: ContactScope, q: ListContactsQuery): Promise<ContactList> {
@@ -321,6 +324,7 @@ export class ContactsService {
     if (!cur || cur.ownerId === userId) return false;
     await tx.update(contacts).set({ ownerId: userId, updatedAt: new Date() }).where(eq(contacts.id, id));
     await writeAudit(tx, { entityType: 'contact', entityId: id, field: 'owner_id', oldValue: cur.ownerId, newValue: userId, source });
+    await this.ownerChanged?.publish(tx, { contactId: id, from: cur.ownerId, to: userId, source });
     return true;
   }
 

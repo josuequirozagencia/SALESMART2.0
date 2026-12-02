@@ -1,10 +1,11 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, asc, eq, gte, inArray, lt, sql, type SQL } from 'drizzle-orm';
-import { appointmentCalendarEvents, appointmentReminders, appointments, calendarConnections, channelAccounts, contacts, conversations, Database, messages, messageTemplates, type TenantTx } from '../../db';
+import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
+import { and, asc, eq, gte, inArray, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
+import { agendas, appointmentCalendarEvents, appointmentTypes, appointmentReminders, appointments, calendarConnections, channelAccounts, contacts, conversations, Database, messages, messageTemplates, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { AttributionService } from '../attribution';
 import { writeAudit } from '../audit';
 import { CalendarSyncService, meetUrlOf } from '../calendar';
+import { ContactOwnerChangedBus, type ContactOwnerChanged } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
 import { BUILT_IN_VARIABLES, customKeysIn, resolveQuickReply, variablesIn } from '../quick-replies';
 import { hasWindow, loadConversation, scopeOf, WINDOW_MS, type InboxAccess } from '../inbox';
@@ -27,7 +28,7 @@ export const REMINDER_BATCH = 50;
 const PAST_TOLERANCE_MS = 60_000;
 
 /** Variables propias de una cita en los mensajes de confirmación (además de las del contacto y `{{contact.<campo>}}`). */
-export const APPOINTMENT_VARIABLES = ['fecha', 'hora', 'tipo', 'asesor', 'enlace_videollamada'] as const;
+export const APPOINTMENT_VARIABLES = ['fecha', 'hora', 'tipo', 'hecho', 'asesor', 'agenda', 'enlace_videollamada'] as const;
 /** Textos de confirmación por omisión: la persona los edita en el formulario «Agendar». */
 export const CONFIRMATION_DEFAULT = 'Tu cita quedó agendada para {{fecha}} a las {{hora}}.';
 export const CONFIRMATION_DEFAULT_VIDEO = `${CONFIRMATION_DEFAULT}\nAquí está el enlace de la videollamada: {{enlace_videollamada}}`;
@@ -59,6 +60,10 @@ export interface AppointmentView {
   ends_at: string;
   duration_minutes: number;
   kind: string;
+  /** El tipo de cita de la empresa (V28); nulo en las citas antiguas cuyo texto no corresponde a ningún tipo. */
+  type: { id: string; name: string; modality: string } | null;
+  /** La agenda compartida donde está la cita; nulo = la agenda personal de su asesor. */
+  agenda: { id: string; name: string } | null;
   notes: string | null;
   status: 'scheduled' | 'completed' | 'cancelled';
   cancel_reason: string | null;
@@ -88,6 +93,9 @@ export interface AppointmentOptions {
   video: { available: boolean };
   /** Textos de confirmación por omisión y las variables que admiten. */
   confirmation: { default_text: string; default_text_video: string; variables: string[] };
+  /** Tipos de cita vigentes de la empresa y agendas compartidas vigentes (V28): con ellos se llena «Agendar». Sin tipos, la interfaz ofrece la lista de siempre. */
+  types: Array<{ id: string; name: string; modality: string; duration_minutes: number; default_agenda_id: string | null; confirmation_enabled: boolean; confirmation_text: string | null; reminder_offsets: number[] }>;
+  agendas: Array<{ id: string; name: string }>;
 }
 export interface AppointmentList {
   items: AppointmentView[];
@@ -126,7 +134,7 @@ export const reminderText = (kind: string, at: Date, timeZone: string): string =
  * La empresa sale SIEMPRE de TenantContext; lo que la persona no ve responde 404.
  */
 @Injectable()
-export class AppointmentsService {
+export class AppointmentsService implements OnModuleInit {
   constructor(
     @Inject(Database) private readonly db: Database,
     @Inject(AttributionService) private readonly attribution: AttributionService,
@@ -138,7 +146,42 @@ export class AppointmentsService {
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
     /** Google Calendar (67b, ADR-67): cada cambio de una cita se anota para reconciliarla con el calendario conectado. Opcional: sin el módulo de calendario no pasa nada. */
     @Optional() @Inject(CalendarSyncService) private readonly calendar?: CalendarSyncService,
+    /** Traspaso de citas (V28, D15): cuando cambia el responsable de un contacto, sus citas abiertas pasan al nuevo. */
+    @Optional() @Inject(ContactOwnerChangedBus) private readonly ownerChanged?: ContactOwnerChangedBus,
   ) {}
+
+  onModuleInit(): void {
+    this.ownerChanged?.subscribe((tx, e) => this.followOwner(tx, e));
+  }
+
+  /**
+   * Traspaso de citas (V28, D15). Dentro de la transacción que cambia al responsable del contacto: sus citas ABIERTAS pasan al nuevo responsable (auditado con el mismo origen), el evento de Google se
+   * actualiza (el asesor va en su descripción) y, si el nuevo responsable ya tenía otra cita a esa hora, queda una nota interna en la conversación: NO se bloquea el traspaso. Las ya cerradas no se tocan.
+   */
+  private async followOwner(tx: TenantTx, e: ContactOwnerChanged): Promise<void> {
+    const rows = await tx
+      .select({ id: appointments.id, ownerId: appointments.ownerId, conversationId: appointments.conversationId, calendarSync: appointments.calendarSync, startsAt: appointments.startsAt, durationMinutes: appointments.durationMinutes })
+      .from(appointments)
+      .where(and(eq(appointments.contactId, e.contactId), eq(appointments.status, 'scheduled'), sql`${appointments.ownerId} IS DISTINCT FROM ${e.to}`))
+      .orderBy(asc(appointments.startsAt), asc(appointments.id))
+      .for('update');
+    const now = new Date();
+    for (const a of rows) {
+      await tx.update(appointments).set({ ownerId: e.to, updatedAt: now }).where(eq(appointments.id, a.id));
+      await writeAudit(tx, { entityType: AUDIT, entityId: a.id, field: 'owner_id', oldValue: a.ownerId, newValue: e.to, source: e.source });
+      await this.calendar?.markDirty(tx, a.id, a.calendarSync);
+      const [clash] = await tx
+        .select({ id: appointments.id })
+        .from(appointments)
+        .where(and(eq(appointments.ownerId, e.to), eq(appointments.status, 'scheduled'), ne(appointments.id, a.id), lt(appointments.startsAt, new Date(a.startsAt.getTime() + a.durationMinutes * 60_000)), sql`${appointments.startsAt} + make_interval(mins => ${appointments.durationMinutes}) > ${a.startsAt.toISOString()}::timestamptz`))
+        .limit(1);
+      if (a.conversationId) {
+        const conv = await this.conversationFacts(tx, a.conversationId);
+        if (conv) await this.note(tx, a.conversationId, conv.channelId, `Una cita de este contacto pasó a su nuevo responsable.${clash ? ' Ojo: ya tenía otra cita a esa hora.' : ''}`, now);
+        this.realtime?.touchHere(a.conversationId);
+      }
+    }
+  }
 
   // ------------------------------------------------------------------ opciones del formulario
 
@@ -153,12 +196,18 @@ export class AppointmentsService {
       else if (channel.state !== 'active') blocked = 'channel_off';
       const [cal] = await tx.select({ status: calendarConnections.status }).from(calendarConnections).limit(1);
       const calendar: AppointmentOptions['calendar']['state'] = !cal || cal.status === 'disconnected' ? 'none' : (cal.status as 'connected' | 'needs_reconnect' | 'pending_calendar');
+      const types = await tx
+        .select({ id: appointmentTypes.id, name: appointmentTypes.name, modality: appointmentTypes.modality, durationMinutes: appointmentTypes.durationMinutes, defaultAgendaId: appointmentTypes.defaultAgendaId, confirmationEnabled: appointmentTypes.confirmationEnabled, confirmationText: appointmentTypes.confirmationText, reminderOffsets: appointmentTypes.reminderOffsets })
+        .from(appointmentTypes)
+        .where(isNull(appointmentTypes.archivedAt))
+        .orderBy(asc(sql`lower(${appointmentTypes.name})`));
+      const agendaRows = await tx.select({ id: agendas.id, name: agendas.name }).from(agendas).where(isNull(agendas.archivedAt)).orderBy(asc(sql`lower(${agendas.name})`));
       const end = c.lastInboundAt ? c.lastInboundAt.getTime() + WINDOW_MS : null;
       const open = end !== null && end > Date.now();
       // GoHighLevel no tiene la ventana de 24 h de WhatsApp oficial (M7.4): los recordatorios salen como texto cuando toque
       // Solo WhatsApp oficial tiene ventana de 24 h y plantillas: WhatsApp por QR y GoHighLevel envían texto cuando toque
       const noWindow = contactSource.provider !== null && !hasWindow(contactSource.provider);
-      return { channelId: c.channelAccountId, noWindow, blocked, calendar, max: this.limitFor(contactSource.provider, contactSource.source), window: noWindow ? { open: true, expires_at: null } : { open, expires_at: end !== null ? new Date(end).toISOString() : null } };
+      return { channelId: c.channelAccountId, noWindow, blocked, calendar, types, agendas: agendaRows, max: this.limitFor(contactSource.provider, contactSource.source), window: noWindow ? { open: true, expires_at: null } : { open, expires_at: end !== null ? new Date(end).toISOString() : null } };
     });
     // Las plantillas existen solo en WhatsApp oficial: pedirlas de un canal QR o de GoHighLevel daba 404 y el formulario no cargaba
     const list = base.blocked === 'channel_off' || base.noWindow ? { items: [] } : await this.templates.forChannel(base.channelId);
@@ -171,6 +220,8 @@ export class AppointmentsService {
       calendar: { state: base.calendar },
       video: { available: base.calendar === 'connected' },
       confirmation: { default_text: CONFIRMATION_DEFAULT, default_text_video: CONFIRMATION_DEFAULT_VIDEO, variables: [...BUILT_IN_VARIABLES, ...APPOINTMENT_VARIABLES] },
+      types: base.types.map((t) => ({ id: t.id, name: t.name, modality: t.modality, duration_minutes: t.durationMinutes, default_agenda_id: t.defaultAgendaId, confirmation_enabled: t.confirmationEnabled, confirmation_text: t.confirmationText, reminder_offsets: t.reminderOffsets })),
+      agendas: base.agendas,
     };
   }
 
@@ -213,6 +264,7 @@ export class AppointmentsService {
     const offsets = [...(input.reminders ?? [])].sort((a, b) => b - a);
     const tpl = await this.checkReminders(tx, { offsets, startsAt, now, channelId: c.channelAccountId, lastInboundAt: c.lastInboundAt, noWindow: contactSource.provider !== null && !hasWindow(contactSource.provider), limit: this.limitFor(contactSource.provider, contactSource.source), templateId: input.reminder_template_id ?? null, params: input.reminder_params ?? {} });
 
+    const { type, agendaId } = await this.resolveBooking(tx, input.type_id, input.agenda_id);
     const video = input.video_call === true;
     if (video) await this.assertVideoAvailable(tx, input.calendar_event);
     const confirmation = input.confirmation_text ?? null;
@@ -225,8 +277,12 @@ export class AppointmentsService {
         conversationId: c.id,
         ownerId: c.ownerId,
         startsAt,
-        durationMinutes: input.duration_minutes ?? 30,
-        kind: input.kind ?? 'Cita',
+        durationMinutes: input.duration_minutes ?? type?.durationMinutes ?? 30,
+        // El tipo de la empresa manda sobre el texto libre; sus mensajes se COPIAN a la cita (D17): editar el tipo después no cambia lo ya programado
+        kind: type?.name ?? input.kind ?? 'Cita',
+        typeId: type?.id ?? null,
+        agendaId,
+        reminderText: type?.reminderText ?? null,
         notes: input.notes ?? null,
         reminderOffsets: offsets,
         reminderTemplateId: tpl ? input.reminder_template_id! : null,
@@ -241,7 +297,7 @@ export class AppointmentsService {
       .returning();
     const appt = a!;
     await this.insertReminders(tx, appt.id, offsets, startsAt, now);
-    await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null }, source: 'manual' });
+    await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, type_id: appt.typeId, agenda_id: appt.agendaId, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null }, source: 'manual' });
 
     // Efectos de agendar (F13): etiqueta + Schedule a Meta por la CITA, y la oportunidad pasa a la etapa de cita
     await this.attribution.onAppointmentCreated(tx, { contactId: appt.contactId, appointmentId: appt.id, startsAt }, now);
@@ -250,6 +306,24 @@ export class AppointmentsService {
     await this.calendar?.markDirty(tx, appt.id, appt.calendarSync);
     this.realtime?.touchHere(c.id);
     return { appointment: (await this.viewMany(tx, [appt.id], scope))[0]!, created: true };
+  }
+
+  /**
+   * El tipo y la agenda elegidos al agendar (V28). Un tipo archivado o de otra empresa responde igual que uno inexistente. Sin agenda en la petición se usa la del tipo si sigue vigente. Las reglas del
+   * tipo (duración mínima y máxima, anticipación, horizonte, citas activas por contacto) son de las reservas automáticas y de la disponibilidad; una persona que agenda a mano no las encuentra como tope.
+   */
+  private async resolveBooking(tx: TenantTx, typeId: string | undefined, agendaId: string | null | undefined): Promise<{ type: typeof appointmentTypes.$inferSelect | null; agendaId: string | null }> {
+    let type: typeof appointmentTypes.$inferSelect | null = null;
+    if (typeId) {
+      const [t] = await tx.select().from(appointmentTypes).where(and(eq(appointmentTypes.id, typeId), isNull(appointmentTypes.archivedAt))).limit(1);
+      if (!t) throw new ValidationError([{ path: 'type_id', code: 'not_found', message: 'Ese tipo de cita no existe o está archivado' }]);
+      type = t;
+    }
+    const wanted = agendaId === undefined ? (type?.defaultAgendaId ?? null) : agendaId;
+    if (!wanted) return { type, agendaId: null };
+    const [a] = await tx.select({ id: agendas.id }).from(agendas).where(and(eq(agendas.id, wanted), isNull(agendas.archivedAt))).limit(1);
+    if (!a && agendaId) throw new ValidationError([{ path: 'agenda_id', code: 'not_found', message: 'Esa agenda no existe o está archivada' }]);
+    return { type, agendaId: a?.id ?? null };
   }
 
   // ------------------------------------------------------------------ editar / reprogramar / cancelar / completar
@@ -383,7 +457,17 @@ export class AppointmentsService {
    * AUTOMÁTICO en cola (no es una respuesta humana: no detiene el SLA ni mueve la conversación); lo envía el despachador de siempre y su estado de entrega es el del mensaje.
    * Dentro de la ventana de 24 h va como texto; fuera, con la plantilla de la cita; sin plantilla, queda `skipped` con el motivo. Devuelve cuántos resolvió.
    */
-  async runDue(now: Date, timeZone: string, batch = REMINDER_BATCH): Promise<number> {
+  async runDue(now: Date, timeZone: string, batch = REMINDER_BATCH, orgName = ''): Promise<number> {
+    // Los nombres de las personas son de identidad: se leen ANTES de la transacción de negocio (los de los asesores de lo que ya toca enviar)
+    const owners = await this.db.withTenant(async (tx) =>
+      tx
+        .select({ ownerId: appointments.ownerId })
+        .from(appointmentReminders)
+        .innerJoin(appointments, and(eq(appointments.organizationId, appointmentReminders.organizationId), eq(appointments.id, appointmentReminders.appointmentId)))
+        .where(and(eq(appointmentReminders.status, 'scheduled'), sql`${appointmentReminders.sendAt} <= ${now.toISOString()}::timestamptz`, sql`${appointments.reminderText} IS NOT NULL`))
+        .limit(batch),
+    );
+    const names = owners.length === 0 ? new Map<string, { name: string }>() : await this.members.labels([...new Set(owners.flatMap((o) => (o.ownerId ? [o.ownerId] : [])))]);
     return this.db.withTenant(async (tx) => {
       const due = await tx
         .select({ r: appointmentReminders, a: appointments })
@@ -397,7 +481,7 @@ export class AppointmentsService {
       for (const { r, a } of due) {
         await tx.execute(sql`SAVEPOINT reminder_one`);
         try {
-          const outcome = await this.deliver(tx, r, a, now, timeZone);
+          const outcome = await this.deliver(tx, r, a, now, timeZone, { orgName, advisor: (a.ownerId ? names.get(a.ownerId)?.name : undefined) ?? 'tu asesor' });
           await tx.update(appointmentReminders).set({ status: outcome.status, via: outcome.via ?? null, messageId: outcome.messageId ?? null, reason: outcome.reason ?? null, resolvedAt: now }).where(eq(appointmentReminders.id, r.id));
           await tx.execute(sql`RELEASE SAVEPOINT reminder_one`);
           if (a.conversationId) this.realtime?.touchHere(a.conversationId);
@@ -419,6 +503,7 @@ export class AppointmentsService {
     a: Row,
     now: Date,
     tz: string,
+    who: { orgName: string; advisor: string },
   ): Promise<{ status: 'sent' | 'skipped'; via?: 'text' | 'template'; messageId?: string; reason?: string }> {
     if (a.status !== 'scheduled') return { status: 'skipped', reason: 'appointment_closed' };
     if (a.startsAt.getTime() <= now.getTime()) return { status: 'skipped', reason: 'expired' };
@@ -435,7 +520,14 @@ export class AppointmentsService {
     let meta: Record<string, unknown> = {};
     if (windowOpen) {
       kind = 'text';
-      body = reminderText(a.kind, a.startsAt, tz) + (await this.meetingLine(tx, a));
+      if (a.reminderText) {
+        // El texto del tipo (congelado al agendar) con los datos de HOY: el nombre del asesor puede haber cambiado tras un traspaso
+        const out = await this.typedReminder(tx, a, tz, who);
+        if (out.missing.length > 0) return { status: 'skipped', reason: 'missing_variable' };
+        body = out.text;
+      } else {
+        body = reminderText(a.kind, a.startsAt, tz) + (await this.meetingLine(tx, a));
+      }
     } else if (a.reminderTemplateId) {
       try {
         const row = await this.templates.getSendable(tx, conv.channelId, a.reminderTemplateId);
@@ -454,6 +546,25 @@ export class AppointmentsService {
       .values({ conversationId: a.conversationId, channelAccountId: conv.channelId, direction: 'out', senderType: 'automation', kind, body, meta, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now })
       .returning({ id: messages.id });
     return { status: 'sent', via: kind, messageId: m!.id };
+  }
+
+  /** El recordatorio de un tipo de cita: su texto con las variables resueltas con lo que se sabe hoy (contacto, asesor, agenda, enlace de la videollamada). */
+  private async typedReminder(tx: TenantTx, a: Row, tz: string, who: { orgName: string; advisor: string }): Promise<{ text: string; missing: string[] }> {
+    const text = a.reminderText ?? '';
+    const keys = customKeysIn(text);
+    const custom = keys.length === 0 ? {} : Object.fromEntries(Object.entries((await this.custom.valuesFor(tx, 'contact', [a.contactId])).get(a.contactId) ?? {}).filter(([k]) => keys.includes(k)));
+    const contact = await this.contactFacts(tx, a.contactId);
+    const facts = await this.typeFacts(tx, a);
+    const url = a.videoCall ? meetUrlOf((await tx.select({ url: appointmentCalendarEvents.meetingUrl }).from(appointmentCalendarEvents).where(eq(appointmentCalendarEvents.appointmentId, a.id)).limit(1))[0]?.url) : null;
+    const parts = whenParts(a.startsAt, tz);
+    return resolveQuickReply(text, { contactName: contact?.name ?? '', contactPhone: null, agentName: who.advisor, orgName: who.orgName, custom, extras: { fecha: parts.fecha, hora: parts.hora, tipo: a.kind, hecho: facts.fact, asesor: who.advisor, agenda: facts.agenda, enlace_videollamada: url } });
+  }
+
+  /** «Lo que pasa» según el tipo («fecha de pago»; «cita» si no lo nombra) y el nombre de la agenda compartida (nulo en una agenda personal). */
+  private async typeFacts(tx: TenantTx, a: Row): Promise<{ fact: string; agenda: string | null }> {
+    const [t] = a.typeId ? await tx.select({ fact: appointmentTypes.factName }).from(appointmentTypes).where(eq(appointmentTypes.id, a.typeId)).limit(1) : [];
+    const [g] = a.agendaId ? await tx.select({ name: agendas.name }).from(agendas).where(eq(agendas.id, a.agendaId)).limit(1) : [];
+    return { fact: t?.fact ?? 'cita', agenda: g?.name ?? null };
   }
 
   // ------------------------------------------------------------------ videollamada (Google Meet) y confirmación
@@ -573,7 +684,8 @@ export class AppointmentsService {
     if (conv.consent === 'revoked') return skip('consent_revoked', 'el contacto pidió no recibir mensajes');
     const windowOpen = !hasWindow(conv.provider) || (conv.lastInboundAt !== null && conv.lastInboundAt.getTime() + WINDOW_MS - WINDOW_MARGIN_MS > now.getTime());
 
-    const extras = { fecha: whenParts(a.startsAt, tz).fecha, hora: whenParts(a.startsAt, tz).hora, tipo: a.kind, asesor: advisor, enlace_videollamada: url } as const;
+    const facts = await this.typeFacts(tx, a);
+    const extras = { fecha: whenParts(a.startsAt, tz).fecha, hora: whenParts(a.startsAt, tz).hora, tipo: a.kind, hecho: facts.fact, asesor: advisor, agenda: facts.agenda, enlace_videollamada: url } as const;
     const base = { contactName: contact?.name ?? '', contactPhone: null, agentName: advisor, orgName, extras };
 
     if (awaitingLink) {
@@ -731,6 +843,12 @@ export class AppointmentsService {
       links.set(l.appointmentId, l.state);
       meetings.set(l.appointmentId, { state: l.meetingState, url: l.meetingUrl, error: l.meetingError, sync: l.state, lastError: l.lastError });
     }
+    const typeIds = [...new Set(rows.flatMap((r) => (r.a.typeId ? [r.a.typeId] : [])))];
+    const typeInfo = new Map<string, { id: string; name: string; modality: string }>();
+    if (typeIds.length > 0) for (const t of await tx.select({ id: appointmentTypes.id, name: appointmentTypes.name, modality: appointmentTypes.modality }).from(appointmentTypes).where(inArray(appointmentTypes.id, typeIds))) typeInfo.set(t.id, t);
+    const agendaIds = [...new Set(rows.flatMap((r) => (r.a.agendaId ? [r.a.agendaId] : [])))];
+    const agendaInfo = new Map<string, { id: string; name: string }>();
+    if (agendaIds.length > 0) for (const g of await tx.select({ id: agendas.id, name: agendas.name }).from(agendas).where(inArray(agendas.id, agendaIds))) agendaInfo.set(g.id, g);
     const order = new Map(ids.map((id, i) => [id, i]));
     return rows
       .map((r): AppointmentView => {
@@ -746,6 +864,8 @@ export class AppointmentsService {
           ends_at: new Date(a.startsAt.getTime() + a.durationMinutes * 60_000).toISOString(),
           duration_minutes: a.durationMinutes,
           kind: a.kind,
+          type: a.typeId ? (typeInfo.get(a.typeId) ?? null) : null,
+          agenda: a.agendaId ? (agendaInfo.get(a.agendaId) ?? null) : null,
           notes: a.notes,
           status: a.status as AppointmentView['status'],
           cancel_reason: a.cancelReason,

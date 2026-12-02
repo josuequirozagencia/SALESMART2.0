@@ -21,6 +21,7 @@ export function SettingsNav() {
         <NavLink to="/settings/meta" className={tab}>API de Conversiones</NavLink>
         <NavLink to="/settings/ghl" className={tab}>GoHighLevel</NavLink>
         <NavLink to="/settings/calendar" className={tab}>Google Calendar</NavLink>
+        {company ? <NavLink to="/settings/appointments" className={tab}>Citas</NavLink> : null}
         <NavLink to="/settings/knowledge" className={tab}>Conocimiento</NavLink>
         <NavLink to="/settings/credits" className={tab}>Créditos IA</NavLink>
         <NavLink to="/settings/connections" className={tab}>Conexiones</NavLink>

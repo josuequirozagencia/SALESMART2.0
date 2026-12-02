@@ -6,6 +6,21 @@ export function waitText(seconds: number): string {
   return m < 90 ? `${m} minutos` : `${Math.ceil(m / 60)} horas`;
 }
 
+/** Códigos de detalle que genera la validación automática de formularios (mensajes técnicos): no se muestran. Los demás los redactó el servidor para la persona. */
+const AUTO_DETAIL_CODES = new Set(['invalid_type', 'too_small', 'too_big', 'invalid_format', 'custom', 'unrecognized_keys', 'invalid_value', 'invalid_union', 'not_multiple_of', 'invalid_key', 'invalid_element']);
+
+/**
+ * Como `friendlyError`, pero un `VALIDATION_ERROR` con un motivo redactado por el servidor (p. ej. «La variable {{x}} no existe») muestra ese motivo en vez de «Revisa los datos ingresados» (V29).
+ * Solo para las pantallas que lo piden: en el resto el mensaje genérico es lo deseado.
+ */
+export function friendlyDetailError(e: unknown, fallback?: string): string {
+  if (e instanceof ApiError && e.code === 'VALIDATION_ERROR') {
+    const d = e.details.find((x) => x.message && !AUTO_DETAIL_CODES.has(x.code));
+    if (d) return d.message;
+  }
+  return friendlyError(e, fallback);
+}
+
 /** Texto para el usuario a partir de un error de la API. Nunca revela si un correo existe (el servidor ya es uniforme). */
 export function friendlyError(e: unknown, fallback = 'No pudimos completar la acción. Inténtalo de nuevo.'): string {
   if (!(e instanceof ApiError)) return fallback;
@@ -26,6 +41,8 @@ export function friendlyError(e: unknown, fallback = 'No pudimos completar la ac
     case 'AGENCY_NOT_FOUND': case 'AGENCY_SUSPENDED': case 'NO_AGENCY': return e.message;
     // Proveedores (ADR-42): el servidor ya redacta el motivo para el Súper Admin (sin datos secretos)
     case 'PROVIDER_NOT_CONFIGURED': case 'PROVIDER_ACTIVE': case 'PROVIDER_VAULT_UNAVAILABLE': case 'PROVIDER_VAULT_MISMATCH': case 'SERVICE_NOT_CONFIGURABLE': return e.message;
+    // Agendas y tipos de cita (V28): el servidor redacta el motivo (nombre repetido, tope, agenda en uso…)
+    case 'AGENDA_EXISTS': case 'TYPE_EXISTS': case 'AGENDA_LIMIT': case 'TYPE_LIMIT': case 'AGENDA_IN_USE': case 'AGENDA_HAS_APPOINTMENTS': return e.message;
     // Modelos de IA de la plataforma (v11 S4): el servidor ya redacta el motivo
     case 'MODEL_EXISTS': case 'MODEL_NO_VISION': case 'VISION_ONLY_CHAT': return e.message;
     // Sugerencias de respuesta (v11 S4, ADR-61): el servidor ya redacta el motivo

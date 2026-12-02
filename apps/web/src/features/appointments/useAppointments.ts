@@ -21,6 +21,10 @@ export interface Appointment {
   ends_at: string;
   duration_minutes: number;
   kind: string;
+  /** Tipo de cita de la empresa (V28); nulo en las citas antiguas. */
+  type?: { id: string; name: string; modality: string } | null;
+  /** Agenda compartida donde está la cita; nulo = la agenda personal de su asesor. */
+  agenda?: { id: string; name: string } | null;
   notes: string | null;
   status: 'scheduled' | 'completed' | 'cancelled';
   cancel_reason: string | null;
@@ -49,6 +53,9 @@ export interface AppointmentOptions {
   video?: { available: boolean };
   /** Textos de confirmación por omisión y las variables que admiten. */
   confirmation?: { default_text: string; default_text_video: string; variables: string[] };
+  /** Tipos de cita vigentes y agendas compartidas vigentes de la empresa (V28). Sin tipos, el formulario ofrece la lista de siempre. */
+  types?: Array<{ id: string; name: string; modality: string; duration_minutes: number; default_agenda_id: string | null; confirmation_enabled: boolean; confirmation_text: string | null; reminder_offsets: number[] }>;
+  agendas?: Array<{ id: string; name: string }>;
 }
 export interface AppointmentList { items: Appointment[]; timezone: string }
 export interface AgendaFilters { from: string; to: string }
@@ -57,7 +64,11 @@ export interface CreateAppointmentInput {
   conversation_id: string;
   starts_at: string;
   duration_minutes: number;
-  kind: string;
+  kind?: string;
+  /** Tipo de cita de la empresa: el servidor toma de él el nombre, y los textos de los mensajes. */
+  type_id?: string;
+  /** Agenda compartida; sin ella, la del tipo o la personal. */
+  agenda_id?: string | null;
   notes?: string;
   reminders: number[];
   reminder_template_id?: string;

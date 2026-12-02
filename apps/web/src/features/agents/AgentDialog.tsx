@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
-import { ApiError } from '../../lib/api';
-import { friendlyError as genericError } from '../../lib/errors';
+import { friendlyDetailError as friendlyError } from '../../lib/errors';
 import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
 import { Pill } from '../../ui/Pill';
@@ -9,18 +8,6 @@ import { FollowUpTab } from './FollowUpTab';
 import { Avatar, COVER_CLASS, COVER_LABEL } from './agentUi';
 import { useAgent, useAgentMutations, useAgentOptions, useContactSearch, type Agent, type AgentOptions, type AgentPatch, type Cover, type TestTurn } from './useAgents';
 import { useAssetThumb } from '../library/useLibrary';
-
-/** Códigos de detalle que genera la validación automática de formularios (mensajes técnicos): no se muestran. Los demás los redactó el servidor para la persona. */
-const AUTO_DETAIL_CODES = new Set(['invalid_type', 'too_small', 'too_big', 'invalid_format', 'custom', 'unrecognized_keys', 'invalid_value', 'invalid_union', 'not_multiple_of', 'invalid_key', 'invalid_element']);
-
-/** Como `friendlyError`, pero un `VALIDATION_ERROR` con un motivo redactado por el servidor (p. ej. «Alguna de las conexiones no existe») muestra ese motivo en vez de «Revisa los datos ingresados» (V29). Solo en esta pantalla. */
-function friendlyError(e: unknown, fallback?: string): string {
-  if (e instanceof ApiError && e.code === 'VALIDATION_ERROR') {
-    const d = e.details.find((x) => x.message && !AUTO_DETAIL_CODES.has(x.code));
-    if (d) return d.message;
-  }
-  return genericError(e, fallback);
-}
 
 const FALLBACK_DEFAULT = 'Por ahora no puedo escuchar audios, ¿me lo escribes?';
 
