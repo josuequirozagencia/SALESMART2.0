@@ -91,6 +91,7 @@ export const PERMISSION_META: Readonly<Record<ManageableKey, PermissionMeta>> = 
   'library.read': own('conversations', 'Ver la biblioteca de archivos', 'Ver y enviar desde el chat los archivos de la biblioteca marcados para asesores.'),
   'organization.read': own('setup', 'Ver el perfil de la empresa', 'Ver el nombre, la zona horaria y los datos básicos de la empresa.'),
   'organization.manage': cfg('team', 'Editar el perfil de la empresa', 'Cambiar el nombre, el país, la zona horaria y los datos básicos.', false),
+  'agendas.manage': cfg('setup', 'Agendas y tipos de cita', 'Crear y editar las agendas compartidas y los tipos de cita, con sus mensajes y reglas.', false),
   'library.manage': cfg('setup', 'Biblioteca de archivos', 'Subir, ordenar, marcar usos y archivar los archivos de la biblioteca.', false),
   'ghl.enroll': own('channels', 'Inscribir en flujos de GoHighLevel', 'Inscribir un contacto en un flujo.'),
   'channels.manage': cfg('channels', 'Conectar canales', 'Conectar, cambiar y desconectar los números de WhatsApp.'),

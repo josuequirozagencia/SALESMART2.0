@@ -517,7 +517,7 @@ export class AppointmentsService {
     );
     if (candidates.length === 0) return 0;
     // Los nombres son de identidad: se leen ANTES de la transacción de negocio
-    const names = await this.members.labels([...new Set(candidates.map((c) => c.ownerId))]);
+    const names = await this.members.labels([...new Set(candidates.flatMap((c) => (c.ownerId ? [c.ownerId] : [])))]);
     return this.db.withTenant(async (tx) => {
       const due: Array<{ a: Row; meetingState: string | null; meetingUrl: string | null }> = await tx
         .select({ a: appointments, meetingState: appointmentCalendarEvents.meetingState, meetingUrl: appointmentCalendarEvents.meetingUrl })
@@ -530,7 +530,7 @@ export class AppointmentsService {
       for (const { a, meetingState, meetingUrl } of due) {
         await tx.execute(sql`SAVEPOINT confirmation_one`);
         try {
-          const out = await this.confirm(tx, a, { state: meetingState ?? 'none', url: meetUrlOf(meetingUrl) }, now, timeZone, orgName, names.get(a.ownerId)?.name ?? 'tu asesor');
+          const out = await this.confirm(tx, a, { state: meetingState ?? 'none', url: meetUrlOf(meetingUrl) }, now, timeZone, orgName, (a.ownerId ? names.get(a.ownerId)?.name : undefined) ?? 'tu asesor');
           if (out === 'wait') {
             await tx.execute(sql`RELEASE SAVEPOINT confirmation_one`);
             continue;

@@ -75,6 +75,8 @@ export const PERMISSIONS = {
   'organization.read': 'tenant',
   'organization.manage': 'tenant',
   'library.manage': 'tenant',
+  // V28 (ADR-79): crear y editar agendas compartidas y tipos de cita (solo el administrador; ver las agendas y los tipos al agendar basta con appointments.read).
+  'agendas.manage': 'tenant',
   // F1 (ADR-57): ver los avisos PROPIOS (menciones; entra en el techo de solo lectura) y marcarlos como leídos (escritura).
   'notifications.read': 'tenant',
   'notifications.write': 'tenant',

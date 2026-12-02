@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, foreignKey, index, integer, jsonb, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
+import { agendas, appointmentTypes } from './agendas';
 import { conversations, messages } from './conversations';
 import { contacts } from './crm';
 import { tenantTable } from './helpers';
@@ -23,7 +24,8 @@ export const appointments = tenantTable(
     conversationId: uuid('conversation_id'),
     /** La oportunidad que se movió a la etapa de cita (si la había). */
     opportunityId: uuid('opportunity_id'),
-    ownerId: uuid('owner_id').notNull().references(() => users.id),
+    /** Quien atiende la cita. Nulo = sin asesor (una cita de una agenda compartida que nadie ha tomado, V28). */
+    ownerId: uuid('owner_id').references(() => users.id),
     startsAt: ts('starts_at').notNull(),
     durationMinutes: integer('duration_minutes').notNull().default(30),
     /** Tipo de cita en texto libre («Corte», «Consulta»…). */
@@ -39,7 +41,8 @@ export const appointments = tenantTable(
     reminderParams: jsonb('reminder_params').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
     /** `Idempotency-Key` de la petición que la creó: repetirla devuelve la misma cita. */
     idempotencyKey: text('idempotency_key').notNull(),
-    createdBy: uuid('created_by').notNull().references(() => users.id),
+    /** Quien la creó: una persona; nulo cuando la creó la IA, una automatización o un formulario (`created_via`). */
+    createdBy: uuid('created_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
     completedAt: ts('completed_at'),
@@ -55,6 +58,16 @@ export const appointments = tenantTable(
     /** Por qué no salió (código; la interfaz lo redacta). */
     confirmationReason: text('confirmation_reason'),
     confirmationMessageId: uuid('confirmation_message_id'),
+    /** La agenda compartida donde está la cita; nulo = la agenda personal de su asesor (V28, ADR-79). */
+    agendaId: uuid('agenda_id'),
+    /** El tipo de cita (nulo si el texto de `kind` no corresponde a ningún tipo). */
+    typeId: uuid('type_id'),
+    /** Quién la creó: manual (una persona), ai, automation o form. */
+    createdVia: text('created_via').notNull().default('manual'),
+    /** Cuántas veces se reprogramó (la IA tiene un máximo por tipo). */
+    rescheduleCount: integer('reschedule_count').notNull().default(0),
+    /** El texto del recordatorio, con sus variables sin resolver, congelado al agendar (D17). Nulo = el texto fijo de siempre. */
+    reminderText: text('reminder_text'),
   },
   (t) => [
     foreignKey({ name: 'appointments_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
@@ -63,19 +76,25 @@ export const appointments = tenantTable(
     foreignKey({ name: 'appointments_confirmation_message_fk', columns: [t['organizationId']!, t['confirmationMessageId']!], foreignColumns: [messages.organizationId, messages.id] }),
     check('appointments_confirmation_shape', sql`(${t['confirmationText']!} IS NULL) = (${t['confirmationState']!} IS NULL) AND (${t['confirmationText']!} IS NULL OR length(btrim(${t['confirmationText']!})) BETWEEN 1 AND 1000) AND (${t['confirmationState']!} IS NULL OR ${t['confirmationState']!} IN ('pending', 'sent', 'sent_awaiting_link', 'skipped')) AND (${t['confirmationReason']!} IS NULL OR length(${t['confirmationReason']!}) <= 60)`),
     index('appointments_confirmation_due_idx').on(t['organizationId']!, t['createdAt']!).where(sql`${t['confirmationState']!} IN ('pending', 'sent_awaiting_link')`),
+    foreignKey({ name: 'appointments_agenda_fk', columns: [t['organizationId']!, t['agendaId']!], foreignColumns: [agendas.organizationId, agendas.id] }),
+    foreignKey({ name: 'appointments_type_fk', columns: [t['organizationId']!, t['typeId']!], foreignColumns: [appointmentTypes.organizationId, appointmentTypes.id] }),
+    check('appointments_created_via_valid', sql`${t['createdVia']!} IN ('manual', 'ai', 'automation', 'form')`),
+    check('appointments_reschedule_count_valid', sql`${t['rescheduleCount']!} >= 0`),
+    check('appointments_reminder_text_len', sql`${t['reminderText']!} IS NULL OR length(btrim(${t['reminderText']!})) BETWEEN 1 AND 1000`),
     foreignKey({ name: 'appointments_template_fk', columns: [t['organizationId']!, t['reminderTemplateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
     check('appointments_status_valid', sql`${t['status']!} IN ('scheduled', 'completed', 'cancelled')`),
     check('appointments_duration_valid', sql`${t['durationMinutes']!} BETWEEN 5 AND 1440`),
     check('appointments_kind_shape', sql`length(btrim(${t['kind']!})) BETWEEN 1 AND 60`),
     check('appointments_notes_len', sql`${t['notes']!} IS NULL OR length(${t['notes']!}) BETWEEN 1 AND 1000`),
     check('appointments_key_shape', sql`length(${t['idempotencyKey']!}) BETWEEN 8 AND 100`),
-    // Cancelada ⇔ con fecha, autor y motivo; completada ⇔ con fecha
-    check('appointments_cancel_consistent', sql`(${t['status']!} = 'cancelled') = (${t['cancelledAt']!} IS NOT NULL AND ${t['cancelledBy']!} IS NOT NULL AND ${t['cancelReason']!} IS NOT NULL)`),
+    // Cancelada ⇔ con fecha y motivo (el autor puede faltar: la IA y las automatizaciones no son usuarios); completada ⇔ con fecha
+    check('appointments_cancel_consistent', sql`(${t['status']!} = 'cancelled') = (${t['cancelledAt']!} IS NOT NULL AND ${t['cancelReason']!} IS NOT NULL)`),
     check('appointments_cancel_reason_len', sql`${t['cancelReason']!} IS NULL OR length(btrim(${t['cancelReason']!})) BETWEEN 1 AND 500`),
     check('appointments_complete_consistent', sql`(${t['status']!} = 'completed') = (${t['completedAt']!} IS NOT NULL)`),
     uniqueIndex('appointments_org_key_uq').on(t['organizationId']!, t['idempotencyKey']!),
     index('appointments_owner_idx').on(t['organizationId']!, t['ownerId']!, t['startsAt']!),
     index('appointments_starts_idx').on(t['organizationId']!, t['startsAt']!),
+    index('appointments_agenda_idx').on(t['organizationId']!, t['agendaId']!, t['startsAt']!).where(sql`${t['agendaId']!} IS NOT NULL`),
     index('appointments_contact_idx').on(t['organizationId']!, t['contactId']!, t['startsAt']!),
   ],
 );
