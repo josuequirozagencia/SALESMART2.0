@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import { agentChannels, agentDocuments, agents, channelAccounts, Database, knowledgeDocuments, queues, type TenantTx } from '../../../db';
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../../../errors';
 import { TenantContext } from '../../../tenant';
@@ -313,10 +313,15 @@ export class AgentsService {
 
   /** Reemplaza las conexiones del agente. **Una conexión usa como máximo UN agente**: si ya la tiene otro, 409 con su nombre. */
   async setChannels(id: string, channelIds: readonly string[]): Promise<AgentDetail> {
-    const ids = [...new Set(channelIds)];
     await this.db
       .withTenant(async (tx) => {
         await this.byId(tx, id, true);
+        // Una conexión que se eliminó mientras el agente la tenía NO debe impedir guardar (V29): si el cuerpo la trae se ignora, y al guardar el vínculo se limpia. Solo cuenta lo que ESTE agente ya tenía vinculado:
+        // un id que nunca existió o es de otra empresa sigue dando el mismo error.
+        const gone = new Set(
+          (await tx.select({ id: channelAccounts.id }).from(agentChannels).innerJoin(channelAccounts, and(eq(channelAccounts.id, agentChannels.channelId), eq(channelAccounts.organizationId, agentChannels.organizationId))).where(and(eq(agentChannels.agentId, id), isNotNull(channelAccounts.deletedAt)))).map((r) => r.id),
+        );
+        const ids = [...new Set(channelIds)].filter((c) => !gone.has(c));
         const found = ids.length === 0 ? [] : await tx.select({ id: channelAccounts.id }).from(channelAccounts).where(and(inArray(channelAccounts.id, ids), isNull(channelAccounts.deletedAt)));
         if (found.length !== ids.length) throw new ValidationError([{ path: 'channel_ids', code: 'not_found', message: 'Alguna de las conexiones no existe' }]);
         if (ids.length > 0) {
@@ -439,7 +444,7 @@ export class AgentsService {
   }
 
   private async relations(tx: TenantTx, id: string): Promise<{ channels: Array<{ id: string; name: string }>; documentIds: string[]; chunks: number }> {
-    const ch = await tx.select({ id: channelAccounts.id, name: channelAccounts.name }).from(agentChannels).innerJoin(channelAccounts, and(eq(channelAccounts.id, agentChannels.channelId), eq(channelAccounts.organizationId, agentChannels.organizationId))).where(eq(agentChannels.agentId, id)).orderBy(asc(channelAccounts.name));
+    const ch = await tx.select({ id: channelAccounts.id, name: channelAccounts.name }).from(agentChannels).innerJoin(channelAccounts, and(eq(channelAccounts.id, agentChannels.channelId), eq(channelAccounts.organizationId, agentChannels.organizationId))).where(and(eq(agentChannels.agentId, id), isNull(channelAccounts.deletedAt))).orderBy(asc(channelAccounts.name)); // sin conexiones eliminadas (V29)
     const docs = await tx.select({ id: knowledgeDocuments.id, chunks: knowledgeDocuments.chunkCount }).from(agentDocuments).innerJoin(knowledgeDocuments, and(eq(knowledgeDocuments.id, agentDocuments.documentId), eq(knowledgeDocuments.organizationId, agentDocuments.organizationId))).where(eq(agentDocuments.agentId, id));
     return { channels: ch, documentIds: docs.map((d) => d.id), chunks: docs.reduce((n, d) => n + d.chunks, 0) };
   }

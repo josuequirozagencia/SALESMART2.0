@@ -458,6 +458,32 @@ describe('Agentes IA · Comportamiento', () => {
     await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ transfer_enabled: false, transfer_queue_id: null }));
     expect(await d.findByText(/ya la atiende el agente «Marcos»/)).toBeInTheDocument();
   });
+
+  it('V29: un agente con una conexión eliminada en channel_ids guarda sin mandarla (solo viajan las vivas)', async () => {
+    const w = world({ agents: [agent({ channel_ids: ['c1', 'fantasma'], channels: [{ id: 'c1', name: 'WhatsApp Norte' }] })] });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.calls['channels']![0]!.body).toEqual({ channel_ids: ['c1'] }));
+    expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
+  });
+
+  it('V29: un VALIDATION_ERROR con un motivo redactado por el servidor lo muestra; el genérico automático sigue siendo «Revisa los datos ingresados»', async () => {
+    const w = world({ agents: [agent()] });
+    const routes = server(w);
+    routes['PUT /agents/a1/channels'] = () => ({ status: 400, body: { error: { code: 'VALIDATION_ERROR', message: 'x', request_id: 'req_1', details: [{ path: 'channel_ids', code: 'not_found', message: 'Alguna de las conexiones ya no existe' }] } } });
+    mockApi(routes);
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    expect(await d.findByText('Alguna de las conexiones ya no existe')).toBeInTheDocument();
+    routes['PUT /agents/a1/channels'] = () => ({ status: 400, body: { error: { code: 'VALIDATION_ERROR', message: 'x', request_id: 'req_1', details: [{ path: 'channel_ids', code: 'invalid_type', message: 'Invalid input: expected array' }] } } });
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    expect(await d.findByText('Revisa los datos ingresados.')).toBeInTheDocument();
+  });
 });
 
 describe('Agentes IA · fotos de productos (V26)', () => {

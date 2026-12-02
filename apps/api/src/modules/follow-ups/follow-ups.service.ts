@@ -203,7 +203,7 @@ export class FollowUpsService {
       .select({ provider: channelAccounts.provider })
       .from(agentChannels)
       .innerJoin(channelAccounts, and(eq(channelAccounts.id, agentChannels.channelId), eq(channelAccounts.organizationId, agentChannels.organizationId)))
-      .where(eq(agentChannels.agentId, agentId));
+      .where(and(eq(agentChannels.agentId, agentId), isNull(channelAccounts.deletedAt))); // sin conexiones eliminadas (V29)
     const providers = new Set(rows.map((r) => r.provider));
     return { official: providers.has('meta_cloud'), qr: providers.has('evolution'), ghl: providers.has('ghl') };
   }
