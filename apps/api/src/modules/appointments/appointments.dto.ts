@@ -17,6 +17,10 @@ export const createAppointmentSchema = z
     starts_at: instant,
     duration_minutes: z.number().int().min(5).max(1440).optional(),
     kind: text(60).optional(),
+    /** Tipo de cita de la empresa (V28): fija el nombre, la duración por omisión y los textos de los mensajes; gana a `kind`. */
+    type_id: z.uuid().optional(),
+    /** Agenda compartida donde queda la cita; ausente = la del tipo o, sin ella, la personal de quien atiende; nulo = la agenda personal aunque el tipo tenga una por omisión. */
+    agenda_id: z.uuid().nullable().optional(),
     notes: text(1000).optional(),
     /** Recordatorios: minutos antes de la cita. */
     reminders: offsets.optional(),

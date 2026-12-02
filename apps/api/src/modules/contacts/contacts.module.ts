@@ -5,6 +5,7 @@ import { OrganizationsModule } from '../organizations';
 import { TagsModule } from '../tags';
 import { TaskNoticesModule } from '../task-notices';
 import { CompaniesService } from './companies.service';
+import { ContactOwnerChangedBus } from './contact-owner-changed.bus';
 import { CompaniesController, ContactCompaniesController, NotesController, TasksController } from './crm-extras.controller';
 import { ContactExportController } from './contact-export.controller';
 import { ContactExportService } from './contact-export.service';
@@ -22,5 +23,5 @@ import { NotesService } from './notes.service';
 import { TasksService } from './tasks.service';
 
 /** Contactos del CRM (M3.1, ADR-43) con sus campos personalizados (M3.2, ADR-44). Usa `OrgMembersService` (organizations) para las personas: las membresías son de identidad (ADR-25). */
-@Module({ imports: [EventsModule, OrganizationsModule, CustomFieldsModule, TagsModule, TaskNoticesModule], controllers: [ContactsController, ContactListsController, ContactImportsController, ContactExportController, CompaniesController, ContactCompaniesController, NotesController, TasksController], providers: [ContactsRepository, ContactsService, ContactTouchesService, ContactListsRepository, ContactListsService, ContactImportsRepository, ContactImportsService, ContactExportService, CompaniesService, NotesService, TasksService], exports: [ContactsService, ContactTouchesService] })
+@Module({ imports: [EventsModule, OrganizationsModule, CustomFieldsModule, TagsModule, TaskNoticesModule], controllers: [ContactsController, ContactListsController, ContactImportsController, ContactExportController, CompaniesController, ContactCompaniesController, NotesController, TasksController], providers: [ContactOwnerChangedBus, ContactsRepository, ContactsService, ContactTouchesService, ContactListsRepository, ContactListsService, ContactImportsRepository, ContactImportsService, ContactExportService, CompaniesService, NotesService, TasksService], exports: [ContactsService, ContactTouchesService, ContactOwnerChangedBus] })
 export class ContactsModule {}

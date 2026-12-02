@@ -23,8 +23,8 @@ export class AppointmentRemindersJob implements ScheduledJob {
     let touched = 0;
     for (const organizationId of await this.routes.organizationIds()) {
       // La zona horaria (identidad) se lee ANTES de la transacción de negocio
-      const dir = await TenantContext.run({ organizationId }, () => this.directory.current());
-      touched += await TenantContext.run({ organizationId }, () => this.appointments.runDue(now, dir.timeZone));
+      const dir = await TenantContext.run({ organizationId }, async () => ({ tz: (await this.directory.current()).timeZone, name: await this.directory.organizationName() }));
+      touched += await TenantContext.run({ organizationId }, () => this.appointments.runDue(now, dir.tz, undefined, dir.name));
     }
     return touched;
   }

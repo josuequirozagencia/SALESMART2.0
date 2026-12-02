@@ -109,7 +109,7 @@ function AppointmentDetail({ id, tz, onClose }: { id: string; tz: string; onClos
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <b className="text-[15px]">{a.contact.name}</b>
-              <p className="text-[12.5px] text-muted">{a.kind} · {dateTimeIn(a.starts_at, tz)} · {a.duration_minutes} min · {a.owner?.name ?? '—'}</p>
+              <p className="text-[12.5px] text-muted">{a.kind}{a.agenda ? ` · ${a.agenda.name}` : ''} · {dateTimeIn(a.starts_at, tz)} · {a.duration_minutes} min · {a.owner?.name ?? '—'}</p>
             </div>
             <span className="flex flex-wrap items-center gap-1.5">{a.status === 'scheduled' || a.status === 'completed' ? <CalendarMark calendar={a.calendar} /> : null}<Pill kind={STATUS[a.status].kind}>{STATUS[a.status].label}</Pill></span>
           </div>
@@ -260,7 +260,7 @@ export function AgendaPage() {
                   <b className="text-[14px]"><span className="font-mono">{timeIn(a.starts_at, tz)}</span> · {a.contact.name}</b>
                   <Pill kind={STATUS[a.status].kind}>{STATUS[a.status].label}</Pill>
                 </span>
-                <span className="text-[12.5px] text-muted">{a.kind} · {a.duration_minutes} min{showOwner && a.owner ? ` · ${a.owner.name}` : ''}{a.reminders.length > 0 ? ` · ${a.reminders.filter((r) => r.status === 'sent').length}/${a.reminders.length} recordatorios enviados` : ''}</span>
+                <span className="text-[12.5px] text-muted">{a.kind}{a.agenda ? ` · ${a.agenda.name}` : ''} · {a.duration_minutes} min{showOwner && a.owner ? ` · ${a.owner.name}` : ''}{a.reminders.length > 0 ? ` · ${a.reminders.filter((r) => r.status === 'sent').length}/${a.reminders.length} recordatorios enviados` : ''}</span>
               </button>
             </li>
           ))}

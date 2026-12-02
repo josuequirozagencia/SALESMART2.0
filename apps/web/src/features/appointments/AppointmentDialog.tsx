@@ -9,12 +9,15 @@ import { Modal } from '../../ui/Modal';
 import { KindField } from './AppointmentKind';
 import { CalendarToggle } from './CalendarToggle';
 import { ConfirmationSection, VideoCallToggle } from './VideoCallSection';
-import { offsetLabel, REMINDER_CHOICES, useAppointmentOptions, useCreateAppointment } from './useAppointments';
+import { offsetLabel, REMINDER_CHOICES, useAppointmentOptions, useCreateAppointment, type AppointmentOptions } from './useAppointments';
+
+type TypeOption = NonNullable<AppointmentOptions['types']>[number];
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
 /** Margen antes de que cierre la ventana de 24 h en que todavía se confía en poder escribir con texto libre (igual que el servidor). */
 const WINDOW_MARGIN_MS = 60_000;
 const DURATIONS = [15, 30, 45, 60, 90, 120];
+const MODALITY_HINT: Record<string, string> = { in_person: 'Presencial', video: 'Videollamada', phone: 'Llamada telefónica', link: 'Con enlace propio' };
 const BLOCKED: Record<NonNullable<ReturnType<typeof useAppointmentOptions>['data']>['blocked'] & string, string> = {
   unassigned: 'La conversación aún no tiene asesor: asígnala o tómala antes de agendar.',
   not_owner: 'Solo quien tiene asignada la conversación, o un administrador, puede agendar la cita.',
@@ -36,6 +39,10 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
   const [time, setTime] = useState('');
   const [duration, setDuration] = useState(30);
   const [kind, setKind] = useState('Cita');
+  // Con tipos de cita en la empresa (V28) el tipo y la agenda se eligen de sus listas; sin tipos sigue la lista fija de siempre
+  const [typeId, setTypeId] = useState('');
+  const [agendaId, setAgendaId] = useState('');
+  const [seeded, setSeeded] = useState(false);
   const [notes, setNotes] = useState('');
   const [calendarEvent, setCalendarEvent] = useState(true);
   const [videoCall, setVideoCall] = useState(false);
@@ -58,6 +65,28 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
   const template = data?.templates.find((t) => t.id === templateId);
   const toggle = (m: number): void => setOffsets((cur) => (cur.includes(m) ? cur.filter((x) => x !== m) : cur.length >= (data?.max_reminders ?? 3) ? cur : [...cur, m].sort((a, b) => b - a)));
 
+  const types = data?.types ?? [];
+  const agendas = data?.agendas ?? [];
+  const chosen = types.find((t) => t.id === typeId);
+  const durations = DURATIONS.includes(duration) ? DURATIONS : [...DURATIONS, duration].sort((a, b) => a - b);
+
+  /** Elegir un tipo propone lo que ese tipo dice: duración, agenda, recordatorios, confirmación y videollamada. La persona lo puede cambiar todo. */
+  const applyType = (t: TypeOption): void => {
+    setTypeId(t.id);
+    setDuration(t.duration_minutes);
+    setAgendaId(t.default_agenda_id ?? '');
+    setOffsets(t.reminder_offsets.length > 0 ? t.reminder_offsets.slice(0, data?.max_reminders ?? 3) : [60]);
+    setVideoCall(t.modality === 'video' && (data?.video?.available ?? false));
+    setConfirmOn(t.confirmation_enabled);
+    setConfirmText(t.confirmation_text ?? undefined);
+  };
+  // Al abrir, el primer tipo viene elegido (una sola vez, cuando llegan las opciones)
+  if (data && !seeded) {
+    setSeeded(true);
+    const first = data.types?.[0];
+    if (first) applyType(first);
+  }
+
   const video = videoCall && (data?.video?.available ?? false);
   const confirmShown = confirmText ?? (video ? data?.confirmation?.default_text_video : data?.confirmation?.default_text) ?? '';
 
@@ -65,7 +94,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
     const e: typeof errors = {};
     if (!startsAt) e.when = 'Elige el día y la hora';
     else if (Date.parse(startsAt) < now - 60_000) e.when = 'La cita debe ser en el futuro';
-    if (kind.trim() === '') e.kind = 'Escribe el tipo de cita';
+    if (types.length === 0 && kind.trim() === '') e.kind = 'Escribe el tipo de cita';
     if (needsTemplate && !template) e.template = 'Elige una plantilla aprobada para los recordatorios que saldrían con la ventana de 24 h cerrada';
     else if (needsTemplate && template?.variables.some((v) => (params[v.id] ?? '').trim() === '')) e.template = 'Llena todos los valores de la plantilla';
     if (confirmOn && confirmShown.trim() === '') e.confirmation = 'Escribe el mensaje de confirmación';
@@ -77,7 +106,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
       conversation_id: c.id,
       starts_at: startsAt,
       duration_minutes: duration,
-      kind: kind.trim(),
+      ...(types.length > 0 ? { type_id: typeId, agenda_id: agendaId === '' ? null : agendaId } : { kind: kind.trim() }),
       reminders: offsets,
       ...(data?.calendar.state === 'connected' ? { calendar_event: video ? true : calendarEvent } : {}),
       ...(video ? { video_call: true } : {}),
@@ -112,12 +141,34 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
             <Field label="Duración">
               {(f) => (
                 <select {...f} value={duration} onChange={(e) => setDuration(Number(e.target.value))} className={selectCls}>
-                  {DURATIONS.map((d) => <option key={d} value={d}>{d} min</option>)}
+                  {durations.map((d) => <option key={d} value={d}>{d} min</option>)}
                 </select>
               )}
             </Field>
           </div>
-          <KindField value={kind} onChange={setKind} error={errors.kind} />
+          {types.length > 0 ? (
+            <div className="grid items-start gap-3 sm:grid-cols-2">
+              <Field label="Tipo de cita" hint={chosen ? MODALITY_HINT[chosen.modality] : undefined}>
+                {(f) => (
+                  <select {...f} value={typeId} onChange={(e) => { const t = types.find((x) => x.id === e.target.value); if (t) applyType(t); }} className={selectCls}>
+                    {types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </select>
+                )}
+              </Field>
+              {agendas.length > 0 ? (
+                <Field label="Agenda" hint="Sin agenda compartida queda en la agenda personal de quien atiende.">
+                  {(f) => (
+                    <select {...f} value={agendaId} onChange={(e) => setAgendaId(e.target.value)} className={selectCls}>
+                      <option value="">Agenda personal</option>
+                      {agendas.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                    </select>
+                  )}
+                </Field>
+              ) : null}
+            </div>
+          ) : (
+            <KindField value={kind} onChange={setKind} error={errors.kind} />
+          )}
           <Field label="Notas (opcional)">{(f) => <Input {...f} value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />}</Field>
 
           <fieldset className="grid gap-2">
