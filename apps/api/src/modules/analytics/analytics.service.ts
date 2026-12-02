@@ -396,7 +396,7 @@ export class AnalyticsService {
         const res = await tx.execute<{ user_id: string; leads: number; appointments: number; sales: number; revenue: string; avg_response: string }>(sql`
           WITH people AS (
             SELECT owner_id AS user_id FROM contacts WHERE owner_id IS NOT NULL AND deleted_at IS NULL AND created_at >= ${from}::timestamptz AND created_at < ${to}::timestamptz
-            UNION SELECT owner_id FROM appointments WHERE starts_at >= ${from}::timestamptz AND starts_at < ${to}::timestamptz
+            UNION SELECT owner_id FROM appointments WHERE owner_id IS NOT NULL AND starts_at >= ${from}::timestamptz AND starts_at < ${to}::timestamptz
             UNION SELECT seller_id FROM sales WHERE created_at >= ${from}::timestamptz AND created_at < ${to}::timestamptz
             UNION SELECT owner_id FROM response_timers WHERE kind = 'first' AND stop_reason = 'human_reply' AND stopped_at >= ${from}::timestamptz AND stopped_at < ${to}::timestamptz AND owner_id IS NOT NULL
           )
