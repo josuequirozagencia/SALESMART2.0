@@ -9,8 +9,9 @@ import { Modal } from '../../ui/Modal';
 import { Pill, type PillKind } from '../../ui/Pill';
 import { useCalendarConnection } from '../calendar/useCalendar';
 import { CalendarMark } from './CalendarToggle';
+import { ConfirmationNote, VideoCallBlock } from './VideoCallSection';
 import { AgendaCalendar, periodLabel, shiftMonth, visibleDays, type AgendaView } from './AgendaCalendar';
-import { offsetLabel, useAgenda, useAppointment, useCancelAppointment, useCompleteAppointment, useUpdateAppointment, type AgendaFilters, type Appointment, type Reminder } from './useAppointments';
+import { offsetLabel, useAgenda, useAppointment, useCancelAppointment, useCompleteAppointment, useRetryVideo, useUpdateAppointment, type AgendaFilters, type Appointment, type Reminder } from './useAppointments';
 import { PAGE_TITLE } from '../../ui/PageHeader';
 
 const SMALL = '!px-3 !py-1.5 !text-[12.5px]';
@@ -67,6 +68,7 @@ function AppointmentDetail({ id, tz, onClose }: { id: string; tz: string; onClos
   const update = useUpdateAppointment(id);
   const cancel = useCancelAppointment(id);
   const complete = useCompleteAppointment(id);
+  const retryVideo = useRetryVideo(id);
   const [panel, setPanel] = useState<'' | 'reschedule' | 'cancel'>('');
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
@@ -113,6 +115,8 @@ function AppointmentDetail({ id, tz, onClose }: { id: string; tz: string; onClos
           </div>
           {a.notes ? <p className="text-[13px]">Notas: {a.notes}</p> : null}
           {a.status === 'cancelled' ? <Alert>Cancelada: {a.cancel_reason}</Alert> : null}
+          <VideoCallBlock appointment={a} canEdit={a.can.edit} retrying={retryVideo.isPending} onRetry={() => retryVideo.mutate(undefined, { onError: fail })} />
+          <ConfirmationNote appointment={a} />
 
           <section aria-label="Recordatorios" className="grid gap-1">
             <span className="text-[13px] font-semibold">Recordatorios</span>

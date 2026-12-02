@@ -81,6 +81,15 @@ export async function calendarProviderContract(make: () => Promise<ContractHarne
   expect(dup).toMatchObject({ kind: 'exists', credentials: false, retryable: false });
   const moved = await provider.updateEvent({ accessToken: access.accessToken, calendarId, eventId: event.id, event: { ...event, summary: 'Corte · Ana · Eva', startsAt: new Date('2030-01-10T16:00:00Z'), endsAt: new Date('2030-01-10T16:30:00Z') } });
   expect(moved.eventId).toBe(event.id);
+  // 6c) reunión de Meet (V28): se pide al crear; el enlace es de Meet; actualizar (un parche) NO la pierde ni cambia el enlace
+  const meetEvent = { ...event, id: 'c'.repeat(32), meeting: { requestId: 'contrato-1' } };
+  let meet = (await provider.createEvent({ accessToken: access.accessToken, calendarId, event: meetEvent })).meeting;
+  expect(meet).toBeDefined();
+  for (let i = 0; i < 5 && meet?.state === 'pending'; i++) meet = (await provider.updateEvent({ accessToken: access.accessToken, calendarId, eventId: meetEvent.id, event: { ...event, id: meetEvent.id } })).meeting;
+  expect(meet?.state).toBe('ready');
+  expect(meet?.url).toMatch(/^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/);
+  const stillMeet = await provider.updateEvent({ accessToken: access.accessToken, calendarId, eventId: meetEvent.id, event: { ...event, id: meetEvent.id, summary: 'Corte · Ana · Eva' } });
+  expect(stillMeet.meeting).toEqual(meet);
   await provider.deleteEvent({ accessToken: access.accessToken, calendarId, eventId: event.id });
   await provider.deleteEvent({ accessToken: access.accessToken, calendarId, eventId: event.id }); // ya no existía: sigue sin fallar
   const gone = await provider.updateEvent({ accessToken: access.accessToken, calendarId, eventId: event.id, event }).catch((e: unknown) => e);

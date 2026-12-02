@@ -465,3 +465,123 @@ describe('Agenda · marca y cambio de Google Calendar por cita (67c)', () => {
     expect(d.queryByRole('button', { name: 'Quitar de Google Calendar' })).not.toBeInTheDocument();
   });
 });
+
+describe('Agendar · videollamada de Google Meet y confirmación (V28)', () => {
+  const open60 = { window: { open: true, expires_at: new Date(Date.now() + 60 * HOUR).toISOString() } };
+  const VIDEO_OPTIONS: AppointmentOptions = {
+    ...OPTIONS,
+    ...open60,
+    calendar: { state: 'connected' },
+    video: { available: true },
+    confirmation: {
+      default_text: 'Tu cita quedó agendada para {{fecha}} a las {{hora}}.',
+      default_text_video: 'Tu cita quedó agendada para {{fecha}} a las {{hora}}.\nAquí está el enlace de la videollamada: {{enlace_videollamada}}',
+      variables: ['primer_nombre', 'nombre', 'fecha', 'hora', 'tipo', 'asesor', 'enlace_videollamada'],
+    },
+  };
+
+  it('sin videollamada ni confirmación no manda esos campos', async () => {
+    const w = world({ options: VIDEO_OPTIONS });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    expect(d.getByRole('switch', { name: /Videollamada \(Google Meet\)/ })).not.toBeChecked();
+    expect(d.getByRole('switch', { name: /Enviar mensaje de confirmación/ })).not.toBeChecked();
+    await fillWhen(d, tomorrow(), '10:30');
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+    expect(w.posts[0]!.body).not.toHaveProperty('video_call');
+    expect(w.posts[0]!.body).not.toHaveProperty('confirmation_text');
+  });
+
+  it('con videollamada fuerza el evento en Google y manda video_call; la confirmación propone el texto con el enlace', async () => {
+    const w = world({ options: VIDEO_OPTIONS });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    await userEvent.click(d.getByRole('switch', { name: /Crear evento en Google Calendar/ }));
+    await userEvent.click(d.getByRole('switch', { name: /Videollamada \(Google Meet\)/ }));
+    const ev = d.getByRole('switch', { name: /Crear evento en Google Calendar/ });
+    expect(ev).toBeChecked();
+    expect(ev).toBeDisabled();
+    await userEvent.click(d.getByRole('switch', { name: /Enviar mensaje de confirmación/ }));
+    expect((d.getByLabelText('Mensaje') as HTMLTextAreaElement).value).toContain('{{enlace_videollamada}}');
+    await fillWhen(d, tomorrow(), '10:30');
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+    const body = w.posts[0]!.body as { calendar_event?: boolean; video_call?: boolean; confirmation_text?: string };
+    expect(body.video_call).toBe(true);
+    expect(body.calendar_event).toBe(true);
+    expect(body.confirmation_text).toContain('{{enlace_videollamada}}');
+  });
+
+  it('una confirmación sin videollamada propone el texto corto, y el enlace en ella se rechaza antes de enviar', async () => {
+    const w = world({ options: VIDEO_OPTIONS });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    await userEvent.click(d.getByRole('switch', { name: /Enviar mensaje de confirmación/ }));
+    const box = d.getByLabelText('Mensaje') as HTMLTextAreaElement;
+    expect(box.value).not.toContain('enlace_videollamada');
+    await userEvent.clear(box);
+    await userEvent.type(box, 'Mira: {{{{enlace_videollamada}}');
+    await fillWhen(d, tomorrow(), '10:30');
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    expect(await d.findByText(/no es una videollamada/)).toBeInTheDocument();
+    expect(w.posts).toHaveLength(0);
+  });
+
+  it('con el calendario sin conectar la videollamada queda bloqueada y explica por qué', async () => {
+    const w = world({ options: { ...VIDEO_OPTIONS, calendar: { state: 'none' }, video: { available: false } } });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    const sw = d.getByRole('switch', { name: /Videollamada \(Google Meet\)/ });
+    expect(sw).toBeDisabled();
+    expect(d.getByText(/Disponible cuando el calendario de Google/)).toBeInTheDocument();
+    await fillWhen(d, tomorrow(), '10:30');
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+    expect(w.posts[0]!.body).not.toHaveProperty('video_call');
+  });
+});
+
+describe('Agenda · detalle de la videollamada (V28)', () => {
+  const video = (over: Partial<NonNullable<Appointment['video']>> = {}): NonNullable<Appointment['video']> => ({ enabled: true, state: 'ready', url: 'https://meet.google.com/abc-defg-hij', error: null, ...over });
+  const open = async (a: Appointment, extra: Record<string, Handler> = {}) => {
+    mockApi({ ...server(world({ appt: a })), ...extra });
+    renderApp('/agenda');
+    await openAna();
+    return within(await screen.findByRole('dialog', { name: 'Cita' }));
+  };
+
+  it('con el enlace listo lo muestra con «Abrir» como enlace seguro y «Copiar»', async () => {
+    const d = await open(appt({ video: video(), confirmation: { state: 'sent', reason: null } }));
+    const link = await d.findByRole('link', { name: 'https://meet.google.com/abc-defg-hij' });
+    expect(link).toHaveAttribute('href', 'https://meet.google.com/abc-defg-hij');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(d.getByRole('button', { name: 'Copiar' })).toBeInTheDocument();
+    expect(d.getByText(/Confirmación enviada/)).toBeInTheDocument();
+  });
+
+  it('mientras Google prepara el enlace lo dice y no muestra enlace', async () => {
+    const d = await open(appt({ video: video({ state: 'pending', url: null }) }));
+    expect(await d.findByText(/Google está preparando el enlace/)).toBeInTheDocument();
+    expect(d.queryByRole('link', { name: /meet\.google\.com/ })).toBeNull();
+  });
+
+  it('si falló, «Reintentar» llama a la ruta del servidor', async () => {
+    const calls: string[] = [];
+    const d = await open(appt({ video: video({ state: 'failed', url: null, error: 'Google no entregó el enlace' }) }), {
+      'POST /appointments/a1/video/retry': () => { calls.push('retry'); return { body: appt({ video: video({ state: 'pending', url: null }) }) }; },
+    });
+    await userEvent.click(await d.findByRole('button', { name: 'Reintentar' }));
+    await waitFor(() => expect(calls).toEqual(['retry']));
+  });
+
+  it('una cita sin videollamada no muestra el bloque, y quien no puede editar no ve «Reintentar»', async () => {
+    const d = await open(appt({ video: video({ state: 'failed', url: null, error: 'x' }), can: { edit: false, cancel: false, complete: false } }));
+    expect(await d.findByText('x')).toBeInTheDocument();
+    expect(d.queryByRole('button', { name: 'Reintentar' })).toBeNull();
+  });
+});

@@ -4,7 +4,9 @@ import { appointmentCalendarEvents, appointmentReminders, appointments, calendar
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { AttributionService } from '../attribution';
 import { writeAudit } from '../audit';
-import { CalendarSyncService } from '../calendar';
+import { CalendarSyncService, meetUrlOf } from '../calendar';
+import { CustomValuesService } from '../custom-fields';
+import { BUILT_IN_VARIABLES, customKeysIn, resolveQuickReply, variablesIn } from '../quick-replies';
 import { hasWindow, loadConversation, scopeOf, WINDOW_MS, type InboxAccess } from '../inbox';
 import { OpportunitiesService } from '../opportunities';
 import { OrgDirectoryService, OrgMembersService, pendingPerson } from '../organizations';
@@ -23,6 +25,19 @@ export const REMINDER_MAX_LATE_MS = 30 * 60_000;
 export const REMINDER_BATCH = 50;
 /** Las citas no se agendan en el pasado: se deja un minuto de tolerancia para el reloj del navegador. */
 const PAST_TOLERANCE_MS = 60_000;
+
+/** Variables propias de una cita en los mensajes de confirmación (además de las del contacto y `{{contact.<campo>}}`). */
+export const APPOINTMENT_VARIABLES = ['fecha', 'hora', 'tipo', 'asesor', 'enlace_videollamada'] as const;
+/** Textos de confirmación por omisión: la persona los edita en el formulario «Agendar». */
+export const CONFIRMATION_DEFAULT = 'Tu cita quedó agendada para {{fecha}} a las {{hora}}.';
+export const CONFIRMATION_DEFAULT_VIDEO = `${CONFIRMATION_DEFAULT}\nAquí está el enlace de la videollamada: {{enlace_videollamada}}`;
+/** El mensaje corto que lleva solo el enlace cuando este llegó después de enviar la confirmación. */
+export const CONFIRMATION_LINK_FOLLOWUP = 'Aquí está el enlace de tu videollamada: {{enlace_videollamada}}';
+/** Cuánto se espera el enlace de Meta antes de enviar la confirmación sin él (llega aparte cuando esté listo). */
+export const CONFIRMATION_WAIT_MS = 2 * 60_000;
+/** Pasado este tiempo desde que se agendó, el enlace que llegue tarde ya no se manda aparte. */
+export const CONFIRMATION_FOLLOWUP_MAX_MS = 30 * 60_000;
+export const CONFIRMATION_BATCH = 20;
 
 export interface ReminderView {
   id: string;
@@ -54,6 +69,10 @@ export interface AppointmentView {
   can: { edit: boolean; cancel: boolean; complete: boolean };
   /** Google Calendar (67c): si esta cita se envía y cómo va. `state` null = todavía sin sincronizar (p. ej. no había calendario conectado). */
   calendar: { enabled: boolean; state: 'off' | 'pending' | 'synced' | 'failed' | 'gone' | null };
+  /** Videollamada con Google Meet (V28): `state` `pending` mientras Google prepara el enlace, `ready` con la dirección, `failed` con el motivo (se puede reintentar). */
+  video: { enabled: boolean; state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null; error: string | null };
+  /** Cómo va el mensaje de confirmación al cliente; null si no se pidió. */
+  confirmation: { state: 'pending' | 'sent' | 'sent_awaiting_link' | 'skipped'; reason: string | null } | null;
 }
 export interface AppointmentOptions {
   timezone: string;
@@ -65,6 +84,10 @@ export interface AppointmentOptions {
   blocked: 'unassigned' | 'not_owner' | 'channel_off' | null;
   /** Estado del calendario de Google de la empresa, para el interruptor «Crear evento en Google Calendar». */
   calendar: { state: 'connected' | 'needs_reconnect' | 'pending_calendar' | 'none' };
+  /** ¿Se puede ofrecer la videollamada de Google Meet? (calendario conectado). */
+  video: { available: boolean };
+  /** Textos de confirmación por omisión y las variables que admiten. */
+  confirmation: { default_text: string; default_text_video: string; variables: string[] };
 }
 export interface AppointmentList {
   items: AppointmentView[];
@@ -84,9 +107,15 @@ type Created = { appointment: AppointmentView; created: boolean };
 
 /** Fecha y hora de la cita como la lee el cliente, en la zona horaria de la empresa («martes 24 de octubre a las 15:30»). */
 export function formatWhen(at: Date, timeZone: string): string {
-  const day = new Intl.DateTimeFormat('es-EC', { timeZone, weekday: 'long', day: 'numeric', month: 'long' }).format(at);
-  const time = new Intl.DateTimeFormat('es-EC', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at);
-  return `${day} a las ${time}`;
+  const { fecha, hora } = whenParts(at, timeZone);
+  return `${fecha} a las ${hora}`;
+}
+/** El día («martes 24 de octubre») y la hora («15:30») de una cita en la zona de la empresa. */
+export function whenParts(at: Date, timeZone: string): { fecha: string; hora: string } {
+  return {
+    fecha: new Intl.DateTimeFormat('es-EC', { timeZone, weekday: 'long', day: 'numeric', month: 'long' }).format(at),
+    hora: new Intl.DateTimeFormat('es-EC', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at),
+  };
 }
 export const reminderText = (kind: string, at: Date, timeZone: string): string => `Recordatorio: tienes una cita (${kind}) el ${formatWhen(at, timeZone)}. Si no puedes asistir, avísanos por aquí.`;
 
@@ -105,6 +134,7 @@ export class AppointmentsService {
     @Inject(TemplatesService) private readonly templates: TemplatesService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
+    @Inject(CustomValuesService) private readonly custom: CustomValuesService,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
     /** Google Calendar (67b, ADR-67): cada cambio de una cita se anota para reconciliarla con el calendario conectado. Opcional: sin el módulo de calendario no pasa nada. */
     @Optional() @Inject(CalendarSyncService) private readonly calendar?: CalendarSyncService,
@@ -139,6 +169,8 @@ export class AppointmentsService {
       templates: list.items.filter((t) => t.sendable).map((t) => ({ id: t.id, name: t.name, language: t.language, category: t.category, body: t.body, variables: t.variables })),
       blocked: base.blocked,
       calendar: { state: base.calendar },
+      video: { available: base.calendar === 'connected' },
+      confirmation: { default_text: CONFIRMATION_DEFAULT, default_text_video: CONFIRMATION_DEFAULT_VIDEO, variables: [...BUILT_IN_VARIABLES, ...APPOINTMENT_VARIABLES] },
     };
   }
 
@@ -181,6 +213,11 @@ export class AppointmentsService {
     const offsets = [...(input.reminders ?? [])].sort((a, b) => b - a);
     const tpl = await this.checkReminders(tx, { offsets, startsAt, now, channelId: c.channelAccountId, lastInboundAt: c.lastInboundAt, noWindow: contactSource.provider !== null && !hasWindow(contactSource.provider), limit: this.limitFor(contactSource.provider, contactSource.source), templateId: input.reminder_template_id ?? null, params: input.reminder_params ?? {} });
 
+    const video = input.video_call === true;
+    if (video) await this.assertVideoAvailable(tx, input.calendar_event);
+    const confirmation = input.confirmation_text ?? null;
+    if (confirmation !== null) this.assertConfirmationText(confirmation, video);
+
     const [a] = await tx
       .insert(appointments)
       .values({
@@ -194,14 +231,17 @@ export class AppointmentsService {
         reminderOffsets: offsets,
         reminderTemplateId: tpl ? input.reminder_template_id! : null,
         reminderParams: tpl ? (input.reminder_params ?? {}) : {},
-        calendarSync: input.calendar_event !== false,
+        calendarSync: video || input.calendar_event !== false,
+        videoCall: video,
+        confirmationText: confirmation,
+        confirmationState: confirmation !== null ? 'pending' : null,
         idempotencyKey: key,
         createdBy: scope.userId,
       })
       .returning();
     const appt = a!;
     await this.insertReminders(tx, appt.id, offsets, startsAt, now);
-    await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, owner_id: appt.ownerId, reminders: offsets }, source: 'manual' });
+    await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null }, source: 'manual' });
 
     // Efectos de agendar (F13): etiqueta + Schedule a Meta por la CITA, y la oportunidad pasa a la etapa de cita
     await this.attribution.onAppointmentCreated(tx, { contactId: appt.contactId, appointmentId: appt.id, startsAt }, now);
@@ -224,6 +264,12 @@ export class AppointmentsService {
         const startsAt = input.starts_at ? new Date(input.starts_at) : cur.startsAt;
         if (input.starts_at) this.assertFuture(startsAt, now);
         const offsets = input.reminders ? [...input.reminders].sort((a, b) => b - a) : cur.reminderOffsets;
+        // Videollamada: solo se puede AÑADIR; y mientras la tenga, el evento en Google no se puede apagar
+        if (input.video_call === false && cur.videoCall) throw new ValidationError([{ path: 'video_call', code: 'cannot_remove', message: 'No se puede quitar la videollamada: cancela la cita y vuelve a agendarla' }]);
+        const addVideo = input.video_call === true && !cur.videoCall;
+        if (input.calendar_event === false && (cur.videoCall || addVideo)) throw new ValidationError([{ path: 'calendar_event', code: 'required_for_video', message: 'La videollamada necesita el evento en Google Calendar' }]);
+        if (addVideo) await this.assertVideoAvailable(tx, input.calendar_event);
+        const calendarNext = addVideo ? true : input.calendar_event;
         const rebuild = input.starts_at !== undefined || input.reminders !== undefined || input.reminder_template_id !== undefined || input.reminder_params !== undefined;
         const set: Partial<typeof appointments.$inferInsert> = {};
         const audits: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
@@ -239,7 +285,8 @@ export class AppointmentsService {
         change('duration_minutes', 'durationMinutes', cur.durationMinutes, input.duration_minutes);
         change('kind', 'kind', cur.kind, input.kind);
         change('notes', 'notes', cur.notes, input.notes);
-        change('calendar_sync', 'calendarSync', cur.calendarSync, input.calendar_event);
+        change('calendar_sync', 'calendarSync', cur.calendarSync, calendarNext);
+        if (addVideo) change('video_call', 'videoCall', false, true);
         if (rebuild) {
           const conv = cur.conversationId ? await this.conversationFacts(tx, cur.conversationId) : null;
           if (offsets.length > 0 && !conv) throw new ConflictError('APPOINTMENT_NO_CONVERSATION', 'La cita no tiene conversación: no se pueden programar recordatorios');
@@ -257,7 +304,7 @@ export class AppointmentsService {
           await this.insertReminders(tx, id, offsets, startsAt, now);
         }
         for (const a of audits) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: a.field, oldValue: a.oldValue, newValue: a.newValue, source: 'manual' });
-        await this.calendar?.markDirty(tx, id, input.calendar_event ?? cur.calendarSync);
+        await this.calendar?.markDirty(tx, id, calendarNext ?? cur.calendarSync);
         if (cur.conversationId) this.realtime?.touchHere(cur.conversationId);
         return (await this.viewMany(tx, [id], scope))[0]!;
       }),
@@ -273,6 +320,7 @@ export class AppointmentsService {
         const now = new Date();
         await tx.update(appointments).set({ status: 'cancelled', cancelledAt: now, cancelledBy: scope.userId, cancelReason: input.reason, updatedAt: now }).where(eq(appointments.id, id));
         await this.cancelPending(tx, id, 'appointment_cancelled', now);
+        await this.closeConfirmation(tx, id, 'appointment_cancelled');
         await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'status', oldValue: 'scheduled', newValue: 'cancelled', source: 'manual' });
         await this.calendar?.markDirty(tx, id, cur.calendarSync);
         if (cur.conversationId) this.realtime?.touchHere(cur.conversationId);
@@ -289,6 +337,7 @@ export class AppointmentsService {
         const now = new Date();
         await tx.update(appointments).set({ status: 'completed', completedAt: now, updatedAt: now }).where(eq(appointments.id, id));
         await this.cancelPending(tx, id, 'appointment_completed', now);
+        await this.closeConfirmation(tx, id, 'appointment_completed');
         await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'status', oldValue: 'scheduled', newValue: 'completed', source: 'manual' });
         await this.calendar?.markDirty(tx, id, cur.calendarSync);
         return (await this.viewMany(tx, [id], scope))[0]!;
@@ -377,6 +426,8 @@ export class AppointmentsService {
     if (!a.conversationId) return { status: 'skipped', reason: 'no_conversation' };
     const conv = await this.conversationFacts(tx, a.conversationId);
     if (!conv || conv.channelState !== 'active') return { status: 'skipped', reason: 'channel_off' };
+    // Un contacto que pidió no recibir mensajes no recibe recordatorios (V28, decisión 16)
+    if (conv.consent === 'revoked') return { status: 'skipped', reason: 'consent_revoked' };
 
     const windowOpen = !hasWindow(conv.provider) || (conv.lastInboundAt !== null && conv.lastInboundAt.getTime() + WINDOW_MS - WINDOW_MARGIN_MS > now.getTime());
     let kind: 'text' | 'template';
@@ -384,7 +435,7 @@ export class AppointmentsService {
     let meta: Record<string, unknown> = {};
     if (windowOpen) {
       kind = 'text';
-      body = reminderText(a.kind, a.startsAt, tz);
+      body = reminderText(a.kind, a.startsAt, tz) + (await this.meetingLine(tx, a));
     } else if (a.reminderTemplateId) {
       try {
         const row = await this.templates.getSendable(tx, conv.channelId, a.reminderTemplateId);
@@ -403,6 +454,167 @@ export class AppointmentsService {
       .values({ conversationId: a.conversationId, channelAccountId: conv.channelId, direction: 'out', senderType: 'automation', kind, body, meta, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now })
       .returning({ id: messages.id });
     return { status: 'sent', via: kind, messageId: m!.id };
+  }
+
+  // ------------------------------------------------------------------ videollamada (Google Meet) y confirmación
+
+  /** La videollamada necesita el evento en Google y el calendario conectado. */
+  private async assertVideoAvailable(tx: TenantTx, calendarEvent: boolean | undefined): Promise<void> {
+    if (calendarEvent === false) throw new ValidationError([{ path: 'calendar_event', code: 'required_for_video', message: 'La videollamada necesita crear el evento en Google Calendar' }]);
+    const [cal] = await tx.select({ status: calendarConnections.status }).from(calendarConnections).limit(1);
+    if (!cal || cal.status !== 'connected') throw new ConflictError('VIDEO_CALL_UNAVAILABLE', 'La videollamada necesita el calendario de Google conectado: conéctalo en Configuración › Google Calendar');
+  }
+
+  /** El texto de confirmación solo usa variables que existen; el enlace solo tiene sentido en una videollamada. */
+  private assertConfirmationText(text: string, video: boolean): void {
+    const allowed = new Set<string>([...BUILT_IN_VARIABLES, ...APPOINTMENT_VARIABLES]);
+    const used = variablesIn(text);
+    for (const v of used) {
+      if (!allowed.has(v) && !v.startsWith('contact.')) throw new ValidationError([{ path: 'confirmation_text', code: 'unknown_variable', message: `La variable {{${v}}} no existe` }]);
+    }
+    if (!video && used.includes('enlace_videollamada')) throw new ValidationError([{ path: 'confirmation_text', code: 'no_video', message: 'El mensaje usa el enlace de la videollamada, pero la cita no es una videollamada' }]);
+  }
+
+  /** «Reintentar» la videollamada de una cita cuando Google no entregó el enlace. */
+  async retryVideo(scope: AppointmentScope, id: string): Promise<AppointmentView> {
+    return this.hydrate(
+      await this.db.withTenant(async (tx) => {
+        const cur = await this.lock(tx, scope, id);
+        if (!cur.videoCall) throw new ConflictError('VIDEO_CALL_NOT_ENABLED', 'Esta cita no es una videollamada');
+        if (cur.status !== 'scheduled') throw new ConflictError('APPOINTMENT_CLOSED', 'La cita ya está cerrada');
+        const again = (await this.calendar?.retryMeeting(tx, id)) ?? false;
+        if (!again) throw new ConflictError('VIDEO_RETRY_NOT_NEEDED', 'La videollamada no necesita reintentarse');
+        await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'video_call', newValue: 'retry', source: 'manual' });
+        if (cur.conversationId) this.realtime?.touchHere(cur.conversationId);
+        return (await this.viewMany(tx, [id], scope))[0]!;
+      }),
+    );
+  }
+
+  /** Al cerrarse la cita (cancelada o completada) lo que seguía por enviarse de su confirmación ya no sale. */
+  private async closeConfirmation(tx: TenantTx, appointmentId: string, reason: string): Promise<void> {
+    await tx
+      .update(appointments)
+      .set({ confirmationState: sql`CASE WHEN ${appointments.confirmationState} = 'sent_awaiting_link' THEN 'sent' ELSE 'skipped' END`, confirmationReason: reason })
+      .where(and(eq(appointments.id, appointmentId), inArray(appointments.confirmationState, ['pending', 'sent_awaiting_link'])));
+  }
+
+  /** Una línea de recordatorio con el enlace de la videollamada, si la cita lo tiene listo. */
+  private async meetingLine(tx: TenantTx, a: Row): Promise<string> {
+    if (!a.videoCall) return '';
+    const [l] = await tx.select({ url: appointmentCalendarEvents.meetingUrl }).from(appointmentCalendarEvents).where(eq(appointmentCalendarEvents.appointmentId, a.id)).limit(1);
+    const url = meetUrlOf(l?.url);
+    return url ? `\nEnlace de la videollamada: ${url}` : '';
+  }
+
+  /**
+   * Una pasada de la tarea de confirmaciones (bajo el TenantContext de la empresa): envía la confirmación de las citas recién agendadas. Con videollamada espera el enlace de Meta (hasta 2 minutos); si no llega,
+   * sale sin esa línea y el enlace va aparte cuando esté listo. Cada cita va en su `SAVEPOINT`. `orgName` (identidad) se lee antes de la transacción, como la zona horaria.
+   */
+  async runConfirmations(now: Date, timeZone: string, orgName: string, batch = CONFIRMATION_BATCH): Promise<number> {
+    const candidates = await this.db.withTenant(async (tx) =>
+      tx.select({ id: appointments.id, ownerId: appointments.ownerId }).from(appointments).where(inArray(appointments.confirmationState, ['pending', 'sent_awaiting_link'])).orderBy(asc(appointments.createdAt)).limit(batch),
+    );
+    if (candidates.length === 0) return 0;
+    // Los nombres son de identidad: se leen ANTES de la transacción de negocio
+    const names = await this.members.labels([...new Set(candidates.map((c) => c.ownerId))]);
+    return this.db.withTenant(async (tx) => {
+      const due: Array<{ a: Row; meetingState: string | null; meetingUrl: string | null }> = await tx
+        .select({ a: appointments, meetingState: appointmentCalendarEvents.meetingState, meetingUrl: appointmentCalendarEvents.meetingUrl })
+        .from(appointments)
+        .leftJoin(appointmentCalendarEvents, and(eq(appointmentCalendarEvents.organizationId, appointments.organizationId), eq(appointmentCalendarEvents.appointmentId, appointments.id)))
+        .where(and(inArray(appointments.id, candidates.map((c) => c.id)), inArray(appointments.confirmationState, ['pending', 'sent_awaiting_link'])))
+        .orderBy(asc(appointments.createdAt), asc(appointments.id))
+        .for('update', { skipLocked: true, of: appointments });
+      let n = 0;
+      for (const { a, meetingState, meetingUrl } of due) {
+        await tx.execute(sql`SAVEPOINT confirmation_one`);
+        try {
+          const out = await this.confirm(tx, a, { state: meetingState ?? 'none', url: meetUrlOf(meetingUrl) }, now, timeZone, orgName, names.get(a.ownerId)?.name ?? 'tu asesor');
+          if (out === 'wait') {
+            await tx.execute(sql`RELEASE SAVEPOINT confirmation_one`);
+            continue;
+          }
+          await tx.update(appointments).set({ confirmationState: out.state, confirmationReason: out.reason ?? null, ...(out.messageId ? { confirmationMessageId: out.messageId } : {}) }).where(eq(appointments.id, a.id));
+          await tx.execute(sql`RELEASE SAVEPOINT confirmation_one`);
+          if (a.conversationId) this.realtime?.touchHere(a.conversationId);
+          n += 1;
+        } catch {
+          await tx.execute(sql`ROLLBACK TO SAVEPOINT confirmation_one`);
+          // Un fallo inesperado no se reintenta sin fin: la confirmación queda omitida y la persona lo ve
+          await tx.update(appointments).set({ confirmationState: 'skipped', confirmationReason: 'error' }).where(eq(appointments.id, a.id));
+          n += 1;
+        }
+      }
+      return n;
+    });
+  }
+
+  /** Decide qué hacer con la confirmación de UNA cita: esperar, enviarla (con o sin el enlace) u omitirla con su motivo. */
+  private async confirm(
+    tx: TenantTx,
+    a: Row,
+    meeting: { state: string; url: string | null },
+    now: Date,
+    tz: string,
+    orgName: string,
+    advisor: string,
+  ): Promise<'wait' | { state: 'sent' | 'sent_awaiting_link' | 'skipped'; reason?: string; messageId?: string }> {
+    const awaitingLink = a.confirmationState === 'sent_awaiting_link';
+    if (a.status !== 'scheduled') return { state: awaitingLink ? 'sent' : 'skipped', reason: 'appointment_closed' };
+    const url = a.videoCall && meeting.state === 'ready' ? meeting.url : null;
+    const conv = a.conversationId ? await this.conversationFacts(tx, a.conversationId) : null;
+    const contact = a.conversationId ? await this.contactFacts(tx, a.contactId) : null;
+    const skip = async (reason: string, why: string): Promise<{ state: 'skipped' | 'sent'; reason: string }> => {
+      if (conv && a.conversationId) await this.note(tx, a.conversationId, conv.channelId, `La confirmación de la cita no salió: ${why}.`, now);
+      return { state: awaitingLink ? 'sent' : 'skipped', reason };
+    };
+    if (!conv || conv.channelState !== 'active') return { state: awaitingLink ? 'sent' : 'skipped', reason: 'channel_off' };
+    if (conv.consent === 'revoked') return skip('consent_revoked', 'el contacto pidió no recibir mensajes');
+    const windowOpen = !hasWindow(conv.provider) || (conv.lastInboundAt !== null && conv.lastInboundAt.getTime() + WINDOW_MS - WINDOW_MARGIN_MS > now.getTime());
+
+    const extras = { fecha: whenParts(a.startsAt, tz).fecha, hora: whenParts(a.startsAt, tz).hora, tipo: a.kind, asesor: advisor, enlace_videollamada: url } as const;
+    const base = { contactName: contact?.name ?? '', contactPhone: null, agentName: advisor, orgName, extras };
+
+    if (awaitingLink) {
+      // Ya salió la confirmación sin el enlace: cuando está listo va aparte; si falló o pasó mucho tiempo, se da por terminada
+      if (!url) return meeting.state === 'failed' || now.getTime() - a.createdAt.getTime() > CONFIRMATION_FOLLOWUP_MAX_MS ? { state: 'sent', reason: 'link_unavailable' } : 'wait';
+      if (!windowOpen) return skip('window_closed', 'la ventana de 24 h de WhatsApp está cerrada');
+      return { state: 'sent', messageId: await this.queueText(tx, a, conv, resolveQuickReply(CONFIRMATION_LINK_FOLLOWUP, { ...base, custom: {} }).text, now) };
+    }
+
+    const waitingForLink = a.videoCall && !url && meeting.state !== 'failed';
+    if (waitingForLink && now.getTime() - a.createdAt.getTime() < CONFIRMATION_WAIT_MS) return 'wait';
+    if (!windowOpen) return skip('window_closed', 'la ventana de 24 h de WhatsApp está cerrada');
+
+    // Sin enlace, la línea que lo lleva no sale (el enlace llega aparte si Google todavía lo prepara)
+    let text = a.confirmationText ?? CONFIRMATION_DEFAULT;
+    if (!url) text = text.split('\n').filter((l) => !/\{\{\s*enlace_videollamada\s*\}\}/i.test(l)).join('\n').trim() || CONFIRMATION_DEFAULT;
+    const keys = customKeysIn(text);
+    const custom = keys.length === 0 ? {} : Object.fromEntries(Object.entries((await this.custom.valuesFor(tx, 'contact', [a.contactId])).get(a.contactId) ?? {}).filter(([k]) => keys.includes(k)));
+    const out = resolveQuickReply(text, { ...base, custom });
+    if (out.missing.length > 0) return skip('missing_variable', `falta el dato de ${out.missing.map((m) => `{{${m}}}`).join(', ')}`);
+    const messageId = await this.queueText(tx, a, conv, out.text, now);
+    return { state: a.videoCall && !url && meeting.state !== 'failed' ? 'sent_awaiting_link' : 'sent', messageId };
+  }
+
+  private async contactFacts(tx: TenantTx, contactId: string): Promise<{ name: string } | null> {
+    const [c] = await tx.select({ name: contacts.name }).from(contacts).where(eq(contacts.id, contactId)).limit(1);
+    return c ? { name: c.name } : null;
+  }
+
+  /** El mensaje automático de una confirmación, en cola: lo envía el despachador de siempre (no es una respuesta humana: no detiene el SLA ni mueve la conversación). */
+  private async queueText(tx: TenantTx, a: Row, conv: { channelId: string }, body: string, now: Date): Promise<string> {
+    const [m] = await tx
+      .insert(messages)
+      .values({ conversationId: a.conversationId!, channelAccountId: conv.channelId, direction: 'out', senderType: 'automation', kind: 'text', body: body.slice(0, 2000), meta: { auto: 'appointment_confirmation' }, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now })
+      .returning({ id: messages.id });
+    return m!.id;
+  }
+
+  /** Una nota interna del sistema en la conversación (la ve el equipo; nunca sale al cliente). */
+  private async note(tx: TenantTx, conversationId: string, channelId: string, body: string, now: Date): Promise<void> {
+    await tx.insert(messages).values({ conversationId, channelAccountId: channelId, direction: 'out', senderType: 'system', kind: 'note', body: body.slice(0, 2000), status: 'internal', sentAt: now });
   }
 
   // ------------------------------------------------------------------ internos
@@ -444,9 +656,9 @@ export class AppointmentsService {
     await tx.update(appointmentReminders).set({ status: 'cancelled', reason, resolvedAt: now }).where(and(eq(appointmentReminders.appointmentId, appointmentId), eq(appointmentReminders.status, 'scheduled')));
   }
 
-  private async conversationFacts(tx: TenantTx, conversationId: string): Promise<{ channelId: string; channelState: 'active' | 'disabled' | 'removed'; provider: string; source: string | null; lastInboundAt: Date | null } | null> {
+  private async conversationFacts(tx: TenantTx, conversationId: string): Promise<{ channelId: string; channelState: 'active' | 'disabled' | 'removed'; provider: string; source: string | null; lastInboundAt: Date | null; consent: string } | null> {
     const [row] = await tx
-      .select({ channelId: conversations.channelAccountId, lastInboundAt: conversations.lastInboundAt, status: channelAccounts.status, deletedAt: channelAccounts.deletedAt, provider: channelAccounts.provider, source: contacts.source })
+      .select({ channelId: conversations.channelAccountId, lastInboundAt: conversations.lastInboundAt, status: channelAccounts.status, deletedAt: channelAccounts.deletedAt, provider: channelAccounts.provider, source: contacts.source, consent: contacts.consent })
       .from(conversations)
       .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, conversations.organizationId), eq(channelAccounts.id, conversations.channelAccountId)))
       .innerJoin(contacts, and(eq(contacts.organizationId, conversations.organizationId), eq(contacts.id, conversations.contactId)))
@@ -454,7 +666,7 @@ export class AppointmentsService {
       .limit(1);
     if (!row) return null;
     const channelState = row.deletedAt !== null ? 'removed' : row.status === 'active' ? 'active' : 'disabled';
-    return { channelId: row.channelId, channelState, provider: row.provider, source: row.source, lastInboundAt: row.lastInboundAt };
+    return { channelId: row.channelId, channelState, provider: row.provider, source: row.source, lastInboundAt: row.lastInboundAt, consent: row.consent };
   }
 
   /** La conversación visible para esta persona, con el canal y la fuente del contacto (para el tope de recordatorios). */
@@ -514,7 +726,11 @@ export class AppointmentsService {
       for (const t of await tx.select({ id: messageTemplates.id, name: messageTemplates.name }).from(messageTemplates).where(inArray(messageTemplates.id, templateIds))) names.set(t.id, t.name);
     }
     const links = new Map<string, string>();
-    for (const l of await tx.select({ appointmentId: appointmentCalendarEvents.appointmentId, state: appointmentCalendarEvents.syncState }).from(appointmentCalendarEvents).where(inArray(appointmentCalendarEvents.appointmentId, [...ids]))) links.set(l.appointmentId, l.state);
+    const meetings = new Map<string, { state: string; url: string | null; error: string | null; sync: string; lastError: string | null }>();
+    for (const l of await tx.select({ appointmentId: appointmentCalendarEvents.appointmentId, state: appointmentCalendarEvents.syncState, meetingState: appointmentCalendarEvents.meetingState, meetingUrl: appointmentCalendarEvents.meetingUrl, meetingError: appointmentCalendarEvents.meetingError, lastError: appointmentCalendarEvents.lastError }).from(appointmentCalendarEvents).where(inArray(appointmentCalendarEvents.appointmentId, [...ids]))) {
+      links.set(l.appointmentId, l.state);
+      meetings.set(l.appointmentId, { state: l.meetingState, url: l.meetingUrl, error: l.meetingError, sync: l.state, lastError: l.lastError });
+    }
     const order = new Map(ids.map((id, i) => [id, i]));
     return rows
       .map((r): AppointmentView => {
@@ -539,9 +755,21 @@ export class AppointmentsService {
           reminder_template: a.reminderTemplateId ? { id: a.reminderTemplateId, name: names.get(a.reminderTemplateId) ?? '' } : null,
           can: { edit: open && mine, cancel: open && mine, complete: open && mine },
           calendar: { enabled: a.calendarSync, state: !a.calendarSync ? 'off' : ((links.get(a.id) as AppointmentView['calendar']['state'] | undefined) ?? null) },
+          video: a.status === 'cancelled' ? { enabled: a.videoCall, state: 'none', url: null, error: null } : this.videoView(a.videoCall, meetings.get(a.id)),
+          confirmation: a.confirmationState ? { state: a.confirmationState as NonNullable<AppointmentView['confirmation']>['state'], reason: a.confirmationReason } : null,
         };
       })
       .sort((x, y) => (order.get(x.id) ?? 0) - (order.get(y.id) ?? 0));
+  }
+
+  /** La videollamada de una cita para la pantalla. Sin enlace todavía = «preparando»; si el envío del evento falló, el motivo es ese. El enlace solo sale cuando es un enlace de Meta válido. */
+  private videoView(enabled: boolean, m: { state: string; url: string | null; error: string | null; sync: string; lastError: string | null } | undefined): AppointmentView['video'] {
+    if (!enabled) return { enabled: false, state: 'none', url: null, error: null };
+    const url = meetUrlOf(m?.url);
+    if (m?.state === 'ready' && url) return { enabled: true, state: 'ready', url, error: null };
+    if (m?.state === 'failed') return { enabled: true, state: 'failed', url: null, error: m.error };
+    if (m?.sync === 'failed') return { enabled: true, state: 'failed', url: null, error: m.lastError ?? 'No se pudo enviar el evento a Google' };
+    return { enabled: true, state: 'pending', url: null, error: null };
   }
 
   private hydrate<T>(value: T): Promise<T> {

@@ -80,6 +80,11 @@ export const appointmentCalendarEvents = tenantTable(
     /** Último fallo, en texto seguro (nunca un token ni datos de la cita). */
     lastError: text('last_error'),
     syncedAt: ts('synced_at'),
+    /** Videollamada (V28): el enlace de Google Meet del evento. Se valida (https://meet.google.com/xxx-xxxx-xxx) antes de guardarse y NUNCA va a registros ni a la auditoría. */
+    meetingUrl: text('meeting_url'),
+    /** none (sin pedir) · pending (Google la está preparando) · ready (hay enlace) · failed (Google no la entregó; se puede reintentar). */
+    meetingState: text('meeting_state').notNull().default('none'),
+    meetingError: text('meeting_error'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
@@ -90,5 +95,6 @@ export const appointmentCalendarEvents = tenantTable(
     check('appointment_calendar_events_state_valid', sql`${t['syncState']!} IN ('pending', 'synced', 'failed', 'gone')`),
     check('appointment_calendar_events_error_len', sql`${t['lastError']!} IS NULL OR length(${t['lastError']!}) <= 300`),
     check('appointment_calendar_events_attempts_valid', sql`${t['attempts']!} >= 0`),
+    check('appointment_calendar_events_meeting_valid', sql`${t['meetingState']!} IN ('none', 'pending', 'ready', 'failed') AND ((${t['meetingState']!} = 'ready') = (${t['meetingUrl']!} IS NOT NULL)) AND (${t['meetingUrl']!} IS NULL OR ${t['meetingUrl']!} ~ '^https://meet[.]google[.]com/[a-z]{3}-[a-z]{4}-[a-z]{3}$') AND (${t['meetingError']!} IS NULL OR length(${t['meetingError']!}) <= 300)`),
   ],
 );

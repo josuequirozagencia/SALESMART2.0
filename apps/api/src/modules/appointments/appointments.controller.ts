@@ -90,6 +90,15 @@ export class AppointmentsController {
     return this.appointments.cancel(scopeOf(req), id, b);
   }
 
+  /** Reintentar la videollamada de una cita cuando Google no entregó el enlace. */
+  @RequirePermission('appointments.write')
+  @Post(':id/video/retry')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  retryVideo(@Req() req: AuthedRequest, @Param('id', idParam) id: string) {
+    return this.appointments.retryVideo(scopeOf(req), id);
+  }
+
   @RequirePermission('appointments.write')
   @Post(':id/complete')
   @HttpCode(200)

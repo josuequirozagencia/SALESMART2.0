@@ -1,5 +1,6 @@
 // v11 Pista G · 67b — Citas ↔ Google Calendar (ADR-67). Rutas cubiertas (el registro de endpoints exige que este archivo escriba cada una tal cual):
 //   POST /v1/calendar/sync/retry
+//   POST /v1/appointments/:id/video/retry
 import 'reflect-metadata';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
@@ -10,7 +11,7 @@ import { CoreModule } from '../../src/core.module';
 import { MAIL_PROVIDER, MemoryMailProvider } from '../../src/mail';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
-import { AppointmentsModule } from '../../src/modules/appointments';
+import { AppointmentsModule, AppointmentsService, whenParts } from '../../src/modules/appointments';
 import { AttributionModule } from '../../src/modules/attribution';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { CalendarError, CalendarModule, CalendarSyncService, eventIdOf, FakeCalendarProvider, SYNC_BACKOFF_MS } from '../../src/modules/calendar';
@@ -551,5 +552,286 @@ describe('Citas → Google Calendar · aviso al administrador cuando requiere re
   it('la base rechaza un aviso de calendario con referencias a otra cosa', async () => {
     await connect(T.alice);
     await expect(admin.query(`INSERT INTO notifications(id, organization_id, user_id, type, actor_id) VALUES (gen_random_uuid(), $1, $2, 'calendar_reconnect', $2)`, [ORG_A, IDS.alice])).rejects.toThrow(/notifications_calendar_shape/);
+  });
+});
+
+// ═════════════════════════════════════════════════════════════════════════════
+// V28 · Parte 0 — Videollamada con Google Meet (ADR-67, enmienda). Rutas cubiertas:
+//   POST /v1/appointments/:id/video/retry
+describe('Videollamada con Google Meet (V28 · Parte 0)', () => {
+  interface Appt { id: string; video: { enabled: boolean; state: string; url: string | null; error: string | null }; confirmation: { state: string; reason: string | null } | null }
+  const MEET = /^https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/;
+  const view = async (id: string, token = T.carol): Promise<Appt> => json<Appt>(await call('GET', `/appointments/${id}`, token));
+  const row = async (id: string) => (await admin.query(`SELECT video_call, calendar_sync, confirmation_state, confirmation_reason, confirmation_message_id, starts_at FROM appointments WHERE id = $1`, [id])).rows[0] as { video_call: boolean; calendar_sync: boolean; confirmation_state: string | null; confirmation_reason: string | null; confirmation_message_id: string | null; starts_at: Date };
+  const meetingRow = async (id: string) => (await admin.query(`SELECT meeting_state, meeting_url, meeting_error, sync_state, attempts FROM appointment_calendar_events WHERE appointment_id = $1`, [id])).rows[0] as { meeting_state: string; meeting_url: string | null; meeting_error: string | null; sync_state: string; attempts: number };
+  const confirmAt = (at = new Date(), org = ORG_A): Promise<number> => TenantContext.run({ organizationId: org }, () => app.get(AppointmentsService).runConfirmations(at, TZ, 'Barbería Norte'));
+  const remindersAt = (at: Date, org = ORG_A): Promise<number> => TenantContext.run({ organizationId: org }, () => app.get(AppointmentsService).runDue(at, TZ));
+  const autos = async (conv: string) => (await admin.query(`SELECT body, status FROM messages WHERE conversation_id = $1 AND sender_type = 'automation' AND kind = 'text' ORDER BY sent_at, id`, [conv])).rows as Array<{ body: string; status: string }>;
+  const notesOf = async (conv: string): Promise<string[]> => (await admin.query(`SELECT body FROM messages WHERE conversation_id = $1 AND kind = 'note' ORDER BY sent_at, id`, [conv])).rows.map((r: { body: string }) => r.body);
+  const code = async (r: Response): Promise<string> => (await json<{ error: { code: string } }>(r)).error.code;
+  beforeEach(() => {
+    gcal.meet = 'ready';
+    gcal.slowPolls = 2;
+  });
+
+  it('sin el calendario conectado no se puede pedir videollamada (409), la cita no se crea y el formulario lo sabe', async () => {
+    const { conv } = await mkConv();
+    const r = await call('POST', '/appointments', T.carol, { conversation_id: conv, starts_at: inH(3), video_call: true }, idem());
+    expect(r.status).toBe(409);
+    expect(await code(r)).toBe('VIDEO_CALL_UNAVAILABLE');
+    expect((await admin.query(`SELECT count(*)::int AS n FROM appointments`)).rows[0].n).toBe(0);
+    expect((await json<{ video: { available: boolean } }>(await call('GET', `/appointments/options?conversation_id=${conv}`, T.carol))).video.available).toBe(false);
+  });
+
+  it('con el calendario conectado pide la reunión al crear el evento, guarda el enlace validado y la vista pasa de «preparando» a «lista»; el enlace no queda en la auditoría', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    expect((await json<{ video: { available: boolean }; confirmation: { default_text_video: string } }>(await call('GET', `/appointments/options?conversation_id=${conv}`, T.carol))).video.available).toBe(true);
+    const a = await mk(conv, { video_call: true });
+    expect((await view(a.id)).video).toEqual({ enabled: true, state: 'pending', url: null, error: null });
+    expect(await row(a.id)).toMatchObject({ video_call: true, calendar_sync: true });
+    expect(await runSync()).toBe(1);
+    const create = kinds('createEvent')[0]!;
+    if (create.kind !== 'createEvent') throw new Error('x');
+    expect(create.event.meeting?.requestId).toMatch(/^[0-9a-f]{32}m\d+$/);
+    const m = await meetingRow(a.id);
+    expect(m).toMatchObject({ meeting_state: 'ready', sync_state: 'synced', meeting_error: null });
+    expect(m.meeting_url).toMatch(MEET);
+    expect((await view(a.id)).video).toEqual({ enabled: true, state: 'ready', url: m.meeting_url, error: null });
+    expect((await admin.query(`SELECT count(*)::int AS n FROM audit_logs WHERE new_value::text LIKE '%meet.google.com%' OR old_value::text LIKE '%meet.google.com%'`)).rows[0].n).toBe(0);
+  });
+
+  it('exige el evento en Google, no se puede quitar después y el campo se valida', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    expect((await call('POST', '/appointments', T.carol, { conversation_id: conv, starts_at: inH(3), video_call: true, calendar_event: false }, idem())).status).toBe(400);
+    const a = await mk(conv, { video_call: true });
+    expect((await call('PATCH', `/appointments/${a.id}`, T.carol, { video_call: false })).status).toBe(400);
+    expect((await call('PATCH', `/appointments/${a.id}`, T.carol, { calendar_event: false })).status).toBe(400);
+    expect((await call('PATCH', `/appointments/${a.id}`, T.carol, { video_call: 'sí' })).status).toBe(400);
+    expect(await row(a.id)).toMatchObject({ video_call: true, calendar_sync: true });
+  });
+
+  it('si Google tarda, sigue «preparando», se consulta sin volver a pedir la reunión y queda lista', async () => {
+    gcal.meet = 'slow';
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true });
+    await runSync();
+    expect(await meetingRow(a.id)).toMatchObject({ meeting_state: 'pending', sync_state: 'pending', attempts: 1 });
+    expect((await view(a.id)).video.state).toBe('pending');
+    await runSync(new Date(Date.now() + 6_000));
+    expect(await meetingRow(a.id)).toMatchObject({ meeting_state: 'pending', attempts: 2 });
+    await runSync(new Date(Date.now() + 12_000));
+    const m = await meetingRow(a.id);
+    expect(m).toMatchObject({ meeting_state: 'ready', sync_state: 'synced', attempts: 0 });
+    expect(m.meeting_url).toMatch(MEET);
+    expect(kinds('createEvent')).toHaveLength(1);
+    for (const c of kinds('updateEvent')) if (c.kind === 'updateEvent') expect(c.event.meeting).toBeUndefined(); // las consultas no vuelven a pedir la reunión
+  });
+
+  it('si Google nunca la entrega, tras un minuto de consultas queda «failed» con el motivo', async () => {
+    gcal.meet = 'slow';
+    gcal.slowPolls = 1000;
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true });
+    for (let i = 0; i < 12; i++) await runSync(new Date(Date.now() + i * 6_000));
+    expect(await meetingRow(a.id)).toMatchObject({ meeting_state: 'failed', meeting_error: 'Google no entregó el enlace a tiempo', sync_state: 'synced' });
+    expect((await view(a.id)).video).toMatchObject({ state: 'failed', error: 'Google no entregó el enlace a tiempo' });
+  });
+
+  it('si Google no la crea queda «failed»; «reintentar» la vuelve a pedir; no hay nada que reintentar si ya está lista ni en una cita sin videollamada; otra empresa no la ve (404)', async () => {
+    gcal.meet = 'fail';
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true });
+    await runSync();
+    expect(await meetingRow(a.id)).toMatchObject({ meeting_state: 'failed', sync_state: 'synced', meeting_url: null });
+    expect((await view(a.id)).video).toMatchObject({ enabled: true, state: 'failed', error: expect.stringContaining('Meet') });
+
+    gcal.meet = 'ready';
+    expect((await call('POST', `/appointments/${a.id}/video/retry`, T.bob)).status).toBe(404);
+    expect((await call('POST', `/appointments/${a.id}/video/retry`, T.carol)).status).toBe(200);
+    await runSync();
+    expect((await meetingRow(a.id)).meeting_state).toBe('ready');
+    expect(kinds('updateEvent').some((c) => c.kind === 'updateEvent' && c.event.meeting !== undefined)).toBe(true);
+    expect(kinds('createEvent')).toHaveLength(1);
+
+    const again = await call('POST', `/appointments/${a.id}/video/retry`, T.carol);
+    expect(again.status).toBe(409);
+    expect(await code(again)).toBe('VIDEO_RETRY_NOT_NEEDED');
+    const plain = await mk(conv);
+    const none = await call('POST', `/appointments/${plain.id}/video/retry`, T.carol);
+    expect(none.status).toBe(409);
+    expect(await code(none)).toBe('VIDEO_CALL_NOT_ENABLED');
+  });
+
+  it('reprogramar conserva la reunión y el enlace: el parche no vuelve a pedirla', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true });
+    await runSync();
+    const before = (await meetingRow(a.id)).meeting_url;
+    expect((await call('PATCH', `/appointments/${a.id}`, T.carol, { starts_at: inH(10) })).status).toBe(200);
+    await runSync();
+    const upd = kinds('updateEvent')[0]!;
+    if (upd.kind !== 'updateEvent') throw new Error('x');
+    expect(upd.event.meeting).toBeUndefined();
+    expect((await meetingRow(a.id)).meeting_url).toBe(before);
+    expect((await view(a.id)).video.url).toBe(before);
+  });
+
+  it('se puede AÑADIR la videollamada a una cita que ya está en Google', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv);
+    await runSync();
+    expect((await view(a.id)).video).toEqual({ enabled: false, state: 'none', url: null, error: null });
+    expect((await call('PATCH', `/appointments/${a.id}`, T.carol, { video_call: true })).status).toBe(200);
+    await runSync();
+    const upd = kinds('updateEvent')[0]!;
+    expect(upd.kind === 'updateEvent' && upd.event.meeting).toBeDefined();
+    expect((await meetingRow(a.id)).meeting_state).toBe('ready');
+    expect((await view(a.id)).video.state).toBe('ready');
+  });
+
+  it('cancelar la cita borra el evento y la reunión: el enlace deja de mostrarse', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true });
+    await runSync();
+    expect((await call('POST', `/appointments/${a.id}/cancel`, T.carol, { reason: 'No puede' })).status).toBe(200);
+    await runSync();
+    expect(await meetingRow(a.id)).toMatchObject({ meeting_state: 'none', meeting_url: null });
+    expect((await view(a.id)).video).toEqual({ enabled: true, state: 'none', url: null, error: null });
+    expect(gcal.events.size).toBe(0);
+  });
+
+  it('la base rechaza un enlace que no es de Meta y un estado «lista» sin enlace', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true });
+    await runSync();
+    await expect(admin.query(`UPDATE appointment_calendar_events SET meeting_url = 'https://evil.example/abc-defg-hij' WHERE appointment_id = $1`, [a.id])).rejects.toThrow(/meeting_valid/);
+    await expect(admin.query(`UPDATE appointment_calendar_events SET meeting_url = NULL WHERE appointment_id = $1`, [a.id])).rejects.toThrow(/meeting_valid/);
+    await expect(admin.query(`UPDATE appointments SET confirmation_text = 'x' WHERE id = $1`, [a.id])).rejects.toThrow(/confirmation_shape/);
+  });
+
+  it('A↔B: otra empresa sin calendario no puede pedirla y no ve la reunión de A', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true });
+    await runSync();
+    const b = await mkConv(ORG_B, IDS.bob);
+    const r = await call('POST', '/appointments', T.bob, { conversation_id: b.conv, starts_at: inH(3), video_call: true }, idem());
+    expect(r.status).toBe(409);
+    expect((await call('GET', `/appointments/${a.id}`, T.bob)).status).toBe(404);
+  });
+
+  // ── confirmación al cliente ────────────────────────────────────────────────
+  it('la confirmación sin videollamada resuelve las variables y sale como mensaje automático en cola; no se repite', async () => {
+    const { conv } = await mkConv();
+    const when = inH(5);
+    const a = await mk(conv, { starts_at: when, confirmation_text: 'Hola {{primer_nombre}}: {{fecha}} a las {{hora}} con {{asesor}} ({{tipo}}).' });
+    expect((await view(a.id)).confirmation).toEqual({ state: 'pending', reason: null });
+    expect(await confirmAt()).toBe(1);
+    const parts = whenParts(new Date(when), TZ);
+    expect(await autos(conv)).toEqual([{ body: `Hola Cliente: ${parts.fecha} a las ${parts.hora} con Carolina Vera (Corte).`, status: 'queued' }]);
+    expect(await row(a.id)).toMatchObject({ confirmation_state: 'sent' });
+    expect((await row(a.id)).confirmation_message_id).not.toBeNull();
+    expect(await confirmAt()).toBe(0);
+  });
+
+  it('con videollamada la confirmación espera el enlace y sale con él', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true, confirmation_text: 'Tu cita: {{fecha}}.\nEnlace: {{enlace_videollamada}}' });
+    expect(await confirmAt()).toBe(0);
+    expect(await autos(conv)).toHaveLength(0);
+    await runSync();
+    expect(await confirmAt()).toBe(1);
+    const [m] = await autos(conv);
+    expect(m!.body).toMatch(/\nEnlace: https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/);
+    expect(await row(a.id)).toMatchObject({ confirmation_state: 'sent' });
+  });
+
+  it('si el enlace tarda más de 2 minutos sale sin él y el enlace va aparte, una sola vez, cuando llega', async () => {
+    gcal.meet = 'slow';
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true, confirmation_text: 'Tu cita: {{fecha}}.\nEnlace: {{enlace_videollamada}}' });
+    await runSync();
+    expect(await confirmAt(new Date(Date.now() + 60_000))).toBe(0); // a un minuto sigue esperando
+    expect(await confirmAt(new Date(Date.now() + 125_000))).toBe(1);
+    let msgs = await autos(conv);
+    expect(msgs).toHaveLength(1);
+    expect(msgs[0]!.body).not.toMatch(/meet\.google\.com|Enlace/);
+    expect((await row(a.id)).confirmation_state).toBe('sent_awaiting_link');
+    expect(await confirmAt(new Date(Date.now() + 130_000))).toBe(0); // todavía sin enlace: no repite
+    await runSync(new Date(Date.now() + 6_000));
+    await runSync(new Date(Date.now() + 12_000));
+    expect(await confirmAt(new Date(Date.now() + 140_000))).toBe(1);
+    msgs = await autos(conv);
+    expect(msgs).toHaveLength(2);
+    expect(msgs[1]!.body).toMatch(/^Aquí está el enlace de tu videollamada: https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/);
+    expect((await row(a.id)).confirmation_state).toBe('sent');
+    expect(await confirmAt(new Date(Date.now() + 150_000))).toBe(0);
+  });
+
+  it('si Google no crea la reunión, la confirmación sale sin la línea del enlace y termina', async () => {
+    gcal.meet = 'fail';
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true, confirmation_text: 'Tu cita.\nEnlace: {{enlace_videollamada}}' });
+    await runSync();
+    expect(await confirmAt()).toBe(1);
+    expect((await autos(conv)).map((m) => m.body)).toEqual(['Tu cita.']);
+    expect((await row(a.id)).confirmation_state).toBe('sent');
+  });
+
+  it('un contacto con el consentimiento revocado no recibe confirmación ni recordatorios: se omiten con nota', async () => {
+    const { conv, contact } = await mkConv();
+    await admin.query(`UPDATE contacts SET consent = 'revoked' WHERE id = $1`, [contact]);
+    const a = await mk(conv, { reminders: [60], confirmation_text: 'Hola {{nombre}}' });
+    expect(await confirmAt()).toBe(1);
+    expect(await autos(conv)).toHaveLength(0);
+    expect(await row(a.id)).toMatchObject({ confirmation_state: 'skipped', confirmation_reason: 'consent_revoked' });
+    expect((await notesOf(conv)).join(' ')).toMatch(/confirmación de la cita no salió/);
+    const at = new Date((await row(a.id)).starts_at.getTime() - 60 * 60_000 + 1_000);
+    expect(await remindersAt(at)).toBe(1);
+    expect((await admin.query(`SELECT status, reason FROM appointment_reminders WHERE appointment_id = $1`, [a.id])).rows[0]).toEqual({ status: 'skipped', reason: 'consent_revoked' });
+    expect(await autos(conv)).toHaveLength(0);
+  });
+
+  it('el texto se valida: variable desconocida o enlace sin videollamada = 400; un dato que falta omite la confirmación con nota; cancelar antes la deja omitida', async () => {
+    const { conv } = await mkConv();
+    const post = (text: string) => call('POST', '/appointments', T.carol, { conversation_id: conv, starts_at: inH(3), confirmation_text: text }, idem());
+    expect((await post('Hola {{nada}}')).status).toBe(400);
+    expect((await post('Entra: {{enlace_videollamada}}')).status).toBe(400);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM appointments`)).rows[0].n).toBe(0);
+
+    const missing = await mk(conv, { confirmation_text: 'Dato: {{contact.no_existe}}' });
+    await confirmAt();
+    expect(await row(missing.id)).toMatchObject({ confirmation_state: 'skipped', confirmation_reason: 'missing_variable' });
+    expect((await notesOf(conv)).join(' ')).toContain('{{contact.no_existe}}');
+
+    const other = await mkConv();
+    const gone = await mk(other.conv, { confirmation_text: 'Hola' });
+    expect((await call('POST', `/appointments/${gone.id}/cancel`, T.carol, { reason: 'No puede' })).status).toBe(200);
+    expect(await row(gone.id)).toMatchObject({ confirmation_state: 'skipped', confirmation_reason: 'appointment_cancelled' });
+    expect(await confirmAt()).toBe(0);
+    expect(await autos(other.conv)).toHaveLength(0);
+  });
+
+  it('el recordatorio de una videollamada lleva el enlace', async () => {
+    await connect(T.alice);
+    const { conv } = await mkConv();
+    const a = await mk(conv, { video_call: true, reminders: [60] });
+    await runSync();
+    const at = new Date((await row(a.id)).starts_at.getTime() - 60 * 60_000 + 1_000);
+    expect(await remindersAt(at)).toBe(1);
+    const [m] = await autos(conv);
+    expect(m!.body).toMatch(/^Recordatorio: tienes una cita \(Corte\) el .*\nEnlace de la videollamada: https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/s);
   });
 });

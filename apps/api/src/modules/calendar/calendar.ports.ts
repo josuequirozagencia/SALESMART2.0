@@ -27,11 +27,34 @@ export interface CalendarEventInput {
   endsAt: Date;
   /** Zona horaria de la empresa (IANA). */
   timeZone: string;
+  /** Pide una reunión de Google Meet para el evento (V28). `requestId` es único por petición: reintentar con el mismo no crea otra. Sin esto, el evento queda como está (conserva la reunión que ya tuviera). */
+  meeting?: { requestId: string } | undefined;
+}
+
+/** Cómo va la reunión de Meet de un evento: `none` no tiene; `pending` Google la está preparando; `ready` ya hay enlace (validado); `failed` Google no la entregó. */
+export interface MeetingInfo {
+  state: 'none' | 'pending' | 'ready' | 'failed';
+  url: string | null;
+}
+
+/** Un enlace de Google Meet válido (`https://meet.google.com/abc-defg-hij`), sin parámetros; cualquier otra cosa se descarta. Es lo único que se guarda y se manda al cliente. */
+export function meetUrlOf(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.hostname !== 'meet.google.com' || u.username !== '' || u.password !== '' || u.port !== '') return null;
+  return /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}$/.test(u.pathname) ? `https://meet.google.com${u.pathname}` : null;
 }
 
 export interface CalendarEventRef {
   eventId: string;
   etag: string | null;
+  /** La reunión de Meet del evento tal como la devolvió Google (V28); ausente si el adaptador no la informa. */
+  meeting?: MeetingInfo;
 }
 
 export interface CalendarInfo {
@@ -74,7 +97,7 @@ export interface CalendarProvider {
   listCalendars(i: { accessToken: string }): Promise<CalendarInfo[]>;
   /** Crea un evento con el id indicado (determinista: reintentar no duplica). Si ya existe, `CalendarError.kind === 'exists'`. */
   createEvent(i: { accessToken: string; calendarId: string; event: CalendarEventInput }): Promise<CalendarEventRef>;
-  /** Reemplaza los datos del evento. Si Google ya no lo tiene (o lo canceló), `CalendarError.kind === 'gone'`. */
+  /** Cambia los datos del evento SIN tocar lo demás (conserva, entre otras cosas, la reunión de Meet; es un parche, no un reemplazo). Si Google ya no lo tiene (o lo canceló), `CalendarError.kind === 'gone'`. */
   updateEvent(i: { accessToken: string; calendarId: string; eventId: string; event: CalendarEventInput }): Promise<CalendarEventRef>;
   /** Borra el evento. Que ya no exista cuenta como borrado (idempotente). */
   deleteEvent(i: { accessToken: string; calendarId: string; eventId: string }): Promise<void>;

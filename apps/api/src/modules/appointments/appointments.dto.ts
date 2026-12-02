@@ -25,6 +25,10 @@ export const createAppointmentSchema = z
     reminder_params: params.optional(),
     /** ¿Crear la cita como evento en el Google Calendar de la empresa? Por omisión sí (si hay calendario conectado). */
     calendar_event: z.boolean().optional(),
+    /** Videollamada con Google Meet (V28): exige el calendario conectado y el evento encendido. */
+    video_call: z.boolean().optional(),
+    /** Mensaje de confirmación al cliente, con variables ({{fecha}}, {{hora}}, {{enlace_videollamada}}…). Ausente o nulo = no se envía confirmación. */
+    confirmation_text: z.string().trim().min(1).max(1000).refine((v) => !/\p{Cc}/u.test(v.replace(/[\n\t]/g, '')), 'caracteres no permitidos').nullable().optional(),
   })
   .strict();
 export type CreateAppointmentDto = z.infer<typeof createAppointmentSchema>;
@@ -39,6 +43,8 @@ export const updateAppointmentSchema = z
     reminder_template_id: z.uuid().nullable().optional(),
     reminder_params: params.optional(),
     calendar_event: z.boolean().optional(),
+    /** Solo se puede AÑADIR la videollamada (`true`); para quitarla se cancela la cita y se vuelve a agendar. */
+    video_call: z.boolean().optional(),
   })
   .strict()
   .refine((b) => Object.keys(b).length > 0, { message: 'no hay nada que cambiar' });
