@@ -31,6 +31,10 @@ export interface Appointment {
   can: { edit: boolean; cancel: boolean; complete: boolean };
   /** Google Calendar (67c): si esta cita se envía y cómo va (`null` = todavía sin sincronizar). */
   calendar?: { enabled: boolean; state: 'off' | 'pending' | 'synced' | 'failed' | 'gone' | null };
+  /** Videollamada de Google Meet (V28): el enlace llega de Google, a veces unos segundos después de agendar. */
+  video?: { enabled: boolean; state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null; error: string | null };
+  /** Mensaje de confirmación que se envió al agendar (`null` = no se pidió). */
+  confirmation?: { state: 'pending' | 'sent' | 'sent_awaiting_link' | 'skipped'; reason: string | null } | null;
 }
 export interface TemplateVariable { id: string; part: string; key: string }
 export interface AppointmentOptions {
@@ -41,6 +45,10 @@ export interface AppointmentOptions {
   blocked: 'unassigned' | 'not_owner' | 'channel_off' | null;
   /** Estado del calendario de Google de la empresa (para el interruptor «Crear evento en Google Calendar»). */
   calendar: { state: 'connected' | 'needs_reconnect' | 'pending_calendar' | 'none' };
+  /** ¿Se puede ofrecer la videollamada de Google Meet? (calendario conectado). */
+  video?: { available: boolean };
+  /** Textos de confirmación por omisión y las variables que admiten. */
+  confirmation?: { default_text: string; default_text_video: string; variables: string[] };
 }
 export interface AppointmentList { items: Appointment[]; timezone: string }
 export interface AgendaFilters { from: string; to: string }
@@ -56,6 +64,10 @@ export interface CreateAppointmentInput {
   reminder_params?: Record<string, string>;
   /** ¿Crear la cita como evento en Google Calendar? (solo se manda con el calendario conectado). */
   calendar_event?: boolean;
+  /** ¿Crear un enlace de Google Meet con la cita? (exige el evento en Google). */
+  video_call?: boolean;
+  /** Texto del mensaje de confirmación; sin él no se envía ninguno. */
+  confirmation_text?: string;
 }
 
 export function useAppointmentOptions(conversationId: string) {
@@ -87,7 +99,13 @@ export function useCreateAppointment() {
 
 export function useUpdateAppointment(id: string) {
   const done = useDone();
-  return useMutation({ mutationFn: (input: { starts_at?: string; duration_minutes?: number; kind?: string; notes?: string | null; reminders?: number[]; calendar_event?: boolean }) => api<Appointment>(`/appointments/${id}`, { method: 'PATCH', body: input }), onSettled: done });
+  return useMutation({ mutationFn: (input: { starts_at?: string; duration_minutes?: number; kind?: string; notes?: string | null; reminders?: number[]; calendar_event?: boolean; video_call?: boolean }) => api<Appointment>(`/appointments/${id}`, { method: 'PATCH', body: input }), onSettled: done });
+}
+
+/** «Reintentar» el enlace de la videollamada cuando Google no lo entregó. */
+export function useRetryVideo(id: string) {
+  const done = useDone();
+  return useMutation({ mutationFn: () => api<Appointment>(`/appointments/${id}/video/retry`, { method: 'POST' }), onSettled: done });
 }
 
 export function useCancelAppointment(id: string) {

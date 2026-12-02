@@ -1,0 +1,14 @@
+-- V28 · Parte 0 (ADR-67, enmienda): videollamada con Google Meet. Columnas nuevas en tablas de negocio que ya tienen su política de RLS y sus permisos; no cambian roles ni grants.
+-- El enlace de Meet solo se acepta con la forma de un código de Meet (la comprueba la aplicación y esta restricción).
+ALTER TABLE "appointment_calendar_events" ADD COLUMN "meeting_url" text;--> statement-breakpoint
+ALTER TABLE "appointment_calendar_events" ADD COLUMN "meeting_state" text DEFAULT 'none' NOT NULL;--> statement-breakpoint
+ALTER TABLE "appointment_calendar_events" ADD COLUMN "meeting_error" text;--> statement-breakpoint
+ALTER TABLE "appointments" ADD COLUMN "video_call" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+ALTER TABLE "appointments" ADD COLUMN "confirmation_text" text;--> statement-breakpoint
+ALTER TABLE "appointments" ADD COLUMN "confirmation_state" text;--> statement-breakpoint
+ALTER TABLE "appointments" ADD COLUMN "confirmation_reason" text;--> statement-breakpoint
+ALTER TABLE "appointments" ADD COLUMN "confirmation_message_id" uuid;--> statement-breakpoint
+ALTER TABLE "appointments" ADD CONSTRAINT "appointments_confirmation_message_fk" FOREIGN KEY ("organization_id","confirmation_message_id") REFERENCES "public"."messages"("organization_id","id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "appointments_confirmation_due_idx" ON "appointments" USING btree ("organization_id","created_at") WHERE "appointments"."confirmation_state" IN ('pending', 'sent_awaiting_link');--> statement-breakpoint
+ALTER TABLE "appointment_calendar_events" ADD CONSTRAINT "appointment_calendar_events_meeting_valid" CHECK ("appointment_calendar_events"."meeting_state" IN ('none', 'pending', 'ready', 'failed') AND (("appointment_calendar_events"."meeting_state" = 'ready') = ("appointment_calendar_events"."meeting_url" IS NOT NULL)) AND ("appointment_calendar_events"."meeting_url" IS NULL OR "appointment_calendar_events"."meeting_url" ~ '^https://meet[.]google[.]com/[a-z]{3}-[a-z]{4}-[a-z]{3}$') AND ("appointment_calendar_events"."meeting_error" IS NULL OR length("appointment_calendar_events"."meeting_error") <= 300));--> statement-breakpoint
+ALTER TABLE "appointments" ADD CONSTRAINT "appointments_confirmation_shape" CHECK (("appointments"."confirmation_text" IS NULL) = ("appointments"."confirmation_state" IS NULL) AND ("appointments"."confirmation_text" IS NULL OR length(btrim("appointments"."confirmation_text")) BETWEEN 1 AND 1000) AND ("appointments"."confirmation_state" IS NULL OR "appointments"."confirmation_state" IN ('pending', 'sent', 'sent_awaiting_link', 'skipped')) AND ("appointments"."confirmation_reason" IS NULL OR length("appointments"."confirmation_reason") <= 60));

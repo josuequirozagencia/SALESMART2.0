@@ -49,6 +49,8 @@ export interface ResolveContext {
   orgName: string;
   /** Valores no vacíos de campos personalizados NO archivados, por variable. */
   custom: Readonly<Record<string, CustomValue>>;
+  /** Variables propias de quien llama (p. ej. las de una cita: `fecha`, `hora`, `enlace_videollamada`), en minúsculas. Un valor nulo cuenta como «falta». Se resuelven en la misma pasada que las demás. */
+  extras?: Readonly<Record<string, string | null>>;
 }
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -67,6 +69,7 @@ function valueOf(variable: string, ctx: ResolveContext): string | null {
     const t = (s ?? '').trim();
     return t === '' ? null : t;
   };
+  if (ctx.extras && Object.prototype.hasOwnProperty.call(ctx.extras, variable)) return clean(ctx.extras[variable]);
   if (isBuiltIn(variable)) {
     switch (variable) {
       case 'primer_nombre':

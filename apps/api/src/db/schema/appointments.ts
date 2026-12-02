@@ -46,11 +46,23 @@ export const appointments = tenantTable(
     cancelledAt: ts('cancelled_at'),
     cancelledBy: uuid('cancelled_by').references(() => users.id),
     cancelReason: text('cancel_reason'),
+    /** Videollamada con Google Meet (V28, ADR-67): el enlace se pide a Google al sincronizar el evento y se guarda junto al vínculo (`appointment_calendar_events.meeting_url`). Exige el evento en Google. */
+    videoCall: boolean('video_call').notNull().default(false),
+    /** Mensaje de confirmación al cliente (texto con variables). Nulo = no se envía. Lo envía una tarea cuando el enlace de la videollamada está listo (o vence la espera). */
+    confirmationText: text('confirmation_text'),
+    /** pending → sent | sent_awaiting_link (salió sin el enlace; falta mandarlo aparte) | skipped. Nulo si no hay confirmación. */
+    confirmationState: text('confirmation_state'),
+    /** Por qué no salió (código; la interfaz lo redacta). */
+    confirmationReason: text('confirmation_reason'),
+    confirmationMessageId: uuid('confirmation_message_id'),
   },
   (t) => [
     foreignKey({ name: 'appointments_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
     foreignKey({ name: 'appointments_conversation_fk', columns: [t['organizationId']!, t['conversationId']!], foreignColumns: [conversations.organizationId, conversations.id] }),
     foreignKey({ name: 'appointments_opportunity_fk', columns: [t['organizationId']!, t['opportunityId']!], foreignColumns: [opportunities.organizationId, opportunities.id] }),
+    foreignKey({ name: 'appointments_confirmation_message_fk', columns: [t['organizationId']!, t['confirmationMessageId']!], foreignColumns: [messages.organizationId, messages.id] }),
+    check('appointments_confirmation_shape', sql`(${t['confirmationText']!} IS NULL) = (${t['confirmationState']!} IS NULL) AND (${t['confirmationText']!} IS NULL OR length(btrim(${t['confirmationText']!})) BETWEEN 1 AND 1000) AND (${t['confirmationState']!} IS NULL OR ${t['confirmationState']!} IN ('pending', 'sent', 'sent_awaiting_link', 'skipped')) AND (${t['confirmationReason']!} IS NULL OR length(${t['confirmationReason']!}) <= 60)`),
+    index('appointments_confirmation_due_idx').on(t['organizationId']!, t['createdAt']!).where(sql`${t['confirmationState']!} IN ('pending', 'sent_awaiting_link')`),
     foreignKey({ name: 'appointments_template_fk', columns: [t['organizationId']!, t['reminderTemplateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
     check('appointments_status_valid', sql`${t['status']!} IN ('scheduled', 'completed', 'cancelled')`),
     check('appointments_duration_valid', sql`${t['durationMinutes']!} BETWEEN 5 AND 1440`),

@@ -2,7 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { CalendarError, GoogleCalendarProvider } from '../../src/modules/calendar';
+import { CalendarError, GoogleCalendarProvider, meetUrlOf } from '../../src/modules/calendar';
+import { meetingOf } from '../../src/modules/calendar/google-calendar.provider';
 import { calendarProviderContract, CLIENT, REDIRECT } from './calendar.contract';
 
 /**
@@ -14,9 +15,11 @@ class SimGoogle {
   readonly codes = new Map<string, Issued>();
   readonly refresh = new Set<string>();
   readonly calendars: Array<{ id: string; summary: string; primary?: boolean; accessRole: string }> = [{ id: 'primary@example.com', summary: 'ana@example.com', primary: true, accessRole: 'owner' }];
-  readonly seen: Array<{ method: string; path: string; auth: string | undefined; body: string }> = [];
+  readonly seen: Array<{ method: string; path: string; query: string; auth: string | undefined; body: string }> = [];
+  /** Qué pasa cuando se pide una reunión de Meta: entrega el enlace (`ready`), queda en preparación hasta la siguiente consulta (`pending`) o falla (`failure`). */
+  meetMode: 'ready' | 'pending' | 'failure' = 'ready';
   /** Eventos por calendario e id (`cancelled` imita un evento que la persona borró en Google). */
-  readonly events = new Map<string, { body: Record<string, unknown>; cancelled: boolean }>();
+  readonly events = new Map<string, { body: Record<string, unknown>; cancelled: boolean; meet?: 'ready' | 'pending' | 'failure' }>();
   /** Para forzar un estado en la próxima respuesta de la ruta indicada. */
   forced: Array<{ path: string; status: number; body?: unknown }> = [];
   server!: Server;
@@ -31,6 +34,14 @@ class SimGoogle {
     await new Promise<void>((r) => this.server.close(() => r()));
   }
 
+  /** La parte de la respuesta de Google que habla de la reunión de Meet. */
+  private conference(ev: { meet?: 'ready' | 'pending' | 'failure' }): Record<string, unknown> {
+    if (ev.meet === 'ready') return { hangoutLink: 'https://meet.google.com/abc-defg-hij', conferenceData: { createRequest: { status: { statusCode: 'success' } }, entryPoints: [{ entryPointType: 'video', uri: 'https://meet.google.com/abc-defg-hij' }, { entryPointType: 'phone', uri: 'tel:+1-555-0100' }] } };
+    if (ev.meet === 'pending') return { conferenceData: { createRequest: { status: { statusCode: 'pending' } } } };
+    if (ev.meet === 'failure') return { conferenceData: { createRequest: { status: { statusCode: 'failure' } } } };
+    return {};
+  }
+
   private send(res: ServerResponse, status: number, body: unknown): void {
     res.writeHead(status, { 'content-type': 'application/json' });
     res.end(JSON.stringify(body));
@@ -41,7 +52,7 @@ class SimGoogle {
     for await (const c of req) chunks.push(c as Buffer);
     const body = Buffer.concat(chunks).toString('utf8');
     const u = new URL(req.url ?? '/', this.url);
-    this.seen.push({ method: req.method ?? '', path: u.pathname, auth: req.headers.authorization, body });
+    this.seen.push({ method: req.method ?? '', path: u.pathname, query: u.search, auth: req.headers.authorization, body });
     const f = this.forced.findIndex((x) => x.path === u.pathname);
     if (f >= 0) {
       const forced = this.forced.splice(f, 1)[0]!;
@@ -96,15 +107,21 @@ class SimGoogle {
       if (req.method === 'POST' && !id) {
         const j = JSON.parse(body) as { id: string };
         if (this.events.has(`${cal}/${j.id}`)) return this.send(res, 409, { error: { code: 409, message: 'The requested identifier already exists.' } });
-        this.events.set(`${cal}/${j.id}`, { body: j as unknown as Record<string, unknown>, cancelled: false });
-        return this.send(res, 200, { id: j.id, etag: `"e-${j.id}"`, status: 'confirmed' });
+        const ev: { body: Record<string, unknown>; cancelled: boolean; meet?: 'ready' | 'pending' | 'failure' } = { body: j as unknown as Record<string, unknown>, cancelled: false };
+        if ((j as { conferenceData?: { createRequest?: unknown } }).conferenceData?.createRequest) ev.meet = this.meetMode;
+        this.events.set(`${cal}/${j.id}`, ev);
+        return this.send(res, 200, { id: j.id, etag: `"e-${j.id}"`, status: 'confirmed', ...this.conference(ev) });
       }
       const cur = id ? this.events.get(`${cal}/${id}`) : undefined;
-      if (req.method === 'PUT' && id) {
+      // Un parche: lo que no se manda se conserva (también la reunión de Meet). Una reunión en preparación pasa a lista en la siguiente consulta.
+      if (req.method === 'PATCH' && id) {
         if (!cur) return this.send(res, 404, { error: { code: 404 } });
         if (cur.cancelled) return this.send(res, 200, { id, etag: '"x"', status: 'cancelled' });
-        cur.body = { ...JSON.parse(body), id };
-        return this.send(res, 200, { id, etag: `"e2-${id}"`, status: 'confirmed' });
+        const patch = JSON.parse(body) as { conferenceData?: { createRequest?: unknown } };
+        cur.body = { ...cur.body, ...patch, id };
+        if (cur.meet === 'pending') cur.meet = 'ready';
+        else if (patch.conferenceData?.createRequest && (cur.meet === undefined || cur.meet === 'failure')) cur.meet = this.meetMode;
+        return this.send(res, 200, { id, etag: `"e2-${id}"`, status: 'confirmed', ...this.conference(cur) });
       }
       if (req.method === 'DELETE' && id) {
         if (!cur) return this.send(res, 404, { error: { code: 404 } });
@@ -199,11 +216,60 @@ describe('GoogleCalendarProvider · errores', () => {
     const sent = sim.seen.find((x) => x.method === 'POST' && x.path.endsWith('/events'))!;
     const j = JSON.parse(sent.body) as Record<string, unknown>;
     expect(j).toMatchObject({ id: event.id, summary: 'Cita · Ana · Carla', start: { dateTime: '2030-02-01T15:00:00.000Z', timeZone: 'America/Guayaquil' }, end: { dateTime: '2030-02-01T15:30:00.000Z' } });
-    expect(Object.keys(j).sort()).toEqual(['description', 'end', 'extendedProperties', 'id', 'start', 'summary']);
+    expect(Object.keys(j).sort()).toEqual(['description', 'end', 'extendedProperties', 'id', 'start', 'summary']); // sin reunión pedida, nada de `conferenceData`
     expect(sent.auth).toBe(`Bearer ${t.accessToken}`);
     // la persona lo borró en Google: Google responde 200 con status «cancelled» al actualizar
     sim.events.get(`cal@group.calendar.google.com/${event.id}`)!.cancelled = true;
     expect(await p.updateEvent({ accessToken: t.accessToken, calendarId: 'cal@group.calendar.google.com', eventId: event.id, event }).catch((x: unknown) => x)).toMatchObject({ kind: 'gone' });
+  });
+
+  it('Meet: pide la reunión con conferenceDataVersion=1 y un requestId; actualizar es un PARCHE que no la manda ni la pierde; lee el enlace y descarta lo que no es de Meet', async () => {
+    const p = make();
+    const t = await tokens(p);
+    const cal = 'cal@group.calendar.google.com';
+    const event = { id: 'c'.repeat(32), summary: 'Cita · Ana · Carla', description: 'x', startsAt: new Date('2030-03-01T15:00:00Z'), endsAt: new Date('2030-03-01T15:30:00Z'), timeZone: 'America/Guayaquil' };
+    sim.meetMode = 'ready';
+    sim.seen.length = 0;
+    const created = await p.createEvent({ accessToken: t.accessToken, calendarId: cal, event: { ...event, meeting: { requestId: 'req-1' } } });
+    const post = sim.seen.find((x) => x.method === 'POST' && x.path.endsWith('/events'))!;
+    expect(post.query).toBe('?conferenceDataVersion=1');
+    expect(JSON.parse(post.body)).toMatchObject({ conferenceData: { createRequest: { requestId: 'req-1', conferenceSolutionKey: { type: 'hangoutsMeet' } } } });
+    expect(created.meeting).toEqual({ state: 'ready', url: 'https://meet.google.com/abc-defg-hij' });
+
+    // actualizar sin pedir reunión: PATCH, sin conferenceData, y la reunión sigue
+    sim.seen.length = 0;
+    const moved = await p.updateEvent({ accessToken: t.accessToken, calendarId: cal, eventId: event.id, event: { ...event, summary: 'Cita · Ana · Eva' } });
+    const patch = sim.seen.find((x) => x.path.endsWith(`/events/${event.id}`))!;
+    expect(patch.method).toBe('PATCH');
+    expect(patch.query).toBe('?conferenceDataVersion=1');
+    expect(JSON.parse(patch.body)).not.toHaveProperty('conferenceData');
+    expect(moved.meeting).toEqual({ state: 'ready', url: 'https://meet.google.com/abc-defg-hij' });
+
+    // sin reunión pedida, el evento no la tiene
+    const plain = await p.createEvent({ accessToken: t.accessToken, calendarId: cal, event: { ...event, id: 'd'.repeat(32) } });
+    expect(plain.meeting).toEqual({ state: 'none', url: null });
+  });
+
+  it('Meet: una reunión en preparación se consulta con otro parche; si Google falla queda «failed»; un enlace que no es de Meta se descarta', async () => {
+    const p = make();
+    const t = await tokens(p);
+    const cal = 'cal@group.calendar.google.com';
+    const event = { id: 'e'.repeat(32), summary: 'Cita', description: 'x', startsAt: new Date('2030-03-02T15:00:00Z'), endsAt: new Date('2030-03-02T15:30:00Z'), timeZone: 'America/Guayaquil' };
+    sim.meetMode = 'pending';
+    const first = await p.createEvent({ accessToken: t.accessToken, calendarId: cal, event: { ...event, meeting: { requestId: 'req-2' } } });
+    expect(first.meeting).toEqual({ state: 'pending', url: null });
+    const second = await p.updateEvent({ accessToken: t.accessToken, calendarId: cal, eventId: event.id, event });
+    expect(second.meeting).toEqual({ state: 'ready', url: 'https://meet.google.com/abc-defg-hij' });
+
+    sim.meetMode = 'failure';
+    const failed = await p.createEvent({ accessToken: t.accessToken, calendarId: cal, event: { ...event, id: 'f'.repeat(32), meeting: { requestId: 'req-3' } } });
+    expect(failed.meeting).toEqual({ state: 'failed', url: null });
+    sim.meetMode = 'ready';
+
+    expect(meetingOf({ hangoutLink: 'https://evil.example/abc-defg-hij' })).toEqual({ state: 'none', url: null });
+    expect(meetingOf({ conferenceData: { createRequest: { status: { statusCode: 'success' } }, entryPoints: [{ entryPointType: 'video', uri: 'https://meet.google.com.evil.test/abc-defg-hij' }] } })).toEqual({ state: 'failed', url: null });
+    expect(meetUrlOf('https://meet.google.com/abc-defg-hij?authuser=1')).toBe('https://meet.google.com/abc-defg-hij');
+    for (const bad of ['http://meet.google.com/abc-defg-hij', 'https://meet.google.com/abc-defg-hij/extra', 'https://user@meet.google.com/abc-defg-hij', 'https://meet.google.com:8443/abc-defg-hij', 'javascript:alert(1)', '', null, 42]) expect(meetUrlOf(bad)).toBeNull();
   });
 
   it('403 porque la API no está habilitada en el proyecto (accessNotConfigured / SERVICE_DISABLED) ≠ falta un permiso: es de la plataforma', async () => {

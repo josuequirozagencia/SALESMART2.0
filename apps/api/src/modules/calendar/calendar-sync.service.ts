@@ -7,7 +7,7 @@ import { APP_CONFIG, APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
 import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { CalendarConnectionService } from './calendar-connection.service';
-import { CalendarError, type CalendarEventInput } from './calendar.ports';
+import { CalendarError, meetUrlOf, type CalendarEventInput, type MeetingInfo } from './calendar.ports';
 import { CALENDAR_PROVIDER, type CalendarProvider } from './calendar.ports';
 
 /** Cuántas citas se reconcilian por pasada y empresa. */
@@ -17,6 +17,16 @@ export const SYNC_LEASE_MS = 3 * 60_000;
 /** Intentos pasajeros antes de dar la cita por fallida (se puede reintentar a mano). */
 export const SYNC_MAX_ATTEMPTS = 8;
 /** Espera creciente entre intentos (ms). */
+/** La reunión de Meet puede tardar unos segundos en estar lista: se vuelve a consultar cada 5 s, hasta 12 veces (un minuto), sin gastar intentos de reintento. */
+export const MEETING_POLL_MS = 5_000;
+export const MEETING_POLL_MAX = 12;
+/** Lo que se anota de la reunión de una cita al terminar una pasada. */
+export interface MeetingResult {
+  state: 'none' | 'pending' | 'ready' | 'failed';
+  url: string | null;
+  error: string | null;
+}
+
 export const SYNC_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000, 2_400_000, 3_600_000] as const;
 
 /**
@@ -36,7 +46,7 @@ export interface SyncStats {
 type Link = typeof appointmentCalendarEvents.$inferSelect;
 interface Loaded {
   link: Link;
-  appt: { id: string; status: string; calendarSync: boolean; startsAt: Date; durationMinutes: number; kind: string; ownerId: string; conversationId: string | null; contactName: string } | null;
+  appt: { id: string; status: string; calendarSync: boolean; startsAt: Date; durationMinutes: number; kind: string; ownerId: string; conversationId: string | null; contactName: string; videoCall: boolean } | null;
 }
 
 /**
@@ -142,32 +152,34 @@ export class CalendarSyncService {
     const { link, appt } = loaded;
     const calendarId = link.calendarId ?? auth.calendarId;
     try {
-      let result: { eventId: string | null; etag: string | null; state: 'synced' | 'gone'; calendarId: string | null; note: string | null; generation: number };
+      let result: { eventId: string | null; etag: string | null; state: 'synced' | 'gone'; calendarId: string | null; note: string | null; generation: number; meeting?: MeetingResult };
       if (!appt || appt.status === 'cancelled' || !appt.calendarSync) {
         // Borrar es idempotente: también cubre el caso de una tarea que murió justo después de crear el evento
         await this.provider.deleteEvent({ accessToken: auth.accessToken, calendarId, eventId: link.eventId ?? eventIdOf(link.appointmentId, link.generation) });
-        result = { eventId: null, etag: null, state: 'synced', calendarId: link.calendarId, note: null, generation: link.generation + 1 };
+        result = { eventId: null, etag: null, state: 'synced', calendarId: link.calendarId, note: null, generation: link.generation + 1, meeting: { state: 'none', url: null, error: null } }; // sin evento no hay reunión
       } else if (appt.status === 'completed') {
         result = { eventId: link.eventId, etag: link.etag, state: 'synced', calendarId: link.calendarId, note: null, generation: link.generation }; // una cita realizada se deja en el calendario como historia
       } else {
         const owner = (await this.members.labels([appt.ownerId])).get(appt.ownerId)?.name ?? 'Asesor';
-        const event = this.eventOf(appt, owner, timeZone, link.appointmentId, link.generation);
+        // La reunión se pide una sola vez (con un id de petición propio de esta pasada: reintentarla no crea otra); mientras Google la prepara solo se vuelve a consultar el evento
+        const meetingRequest = appt.videoCall && (link.meetingState === 'none' || link.meetingState === 'failed') ? { requestId: `${eventIdOf(link.appointmentId, link.generation)}m${link.seq}` } : undefined;
+        const event = this.eventOf(appt, owner, timeZone, link.appointmentId, link.generation, meetingRequest);
         try {
           if (link.eventId) {
             const ref = await this.provider.updateEvent({ accessToken: auth.accessToken, calendarId, eventId: link.eventId, event });
-            result = { eventId: ref.eventId, etag: ref.etag, state: 'synced', calendarId, note: null, generation: link.generation };
+            result = { eventId: ref.eventId, etag: ref.etag, state: 'synced', calendarId, note: null, generation: link.generation, meeting: this.meetingOf(appt.videoCall, link, ref.meeting) };
           } else {
             try {
               const ref = await this.provider.createEvent({ accessToken: auth.accessToken, calendarId, event });
-              result = { eventId: ref.eventId, etag: ref.etag, state: 'synced', calendarId, note: null, generation: link.generation };
+              result = { eventId: ref.eventId, etag: ref.etag, state: 'synced', calendarId, note: null, generation: link.generation, meeting: this.meetingOf(appt.videoCall, link, ref.meeting) };
             } catch (e) {
               if (!(e instanceof CalendarError) || e.kind !== 'exists') throw e;
               const ref = await this.provider.updateEvent({ accessToken: auth.accessToken, calendarId, eventId: event.id, event }); // ya estaba (una pasada anterior murió antes de anotarlo)
-              result = { eventId: ref.eventId, etag: ref.etag, state: 'synced', calendarId, note: null, generation: link.generation };
+              result = { eventId: ref.eventId, etag: ref.etag, state: 'synced', calendarId, note: null, generation: link.generation, meeting: this.meetingOf(appt.videoCall, link, ref.meeting) };
             }
           }
         } catch (e) {
-          if (e instanceof CalendarError && e.kind === 'gone') result = { eventId: link.eventId, etag: link.etag, state: 'gone', calendarId, note: 'El evento se borró en Google: no se vuelve a crear', generation: link.generation };
+          if (e instanceof CalendarError && e.kind === 'gone') result = { eventId: link.eventId, etag: link.etag, state: 'gone', calendarId, note: 'El evento se borró en Google: no se vuelve a crear', generation: link.generation, meeting: { state: 'none', url: null, error: null } };
           else throw e;
         }
       }
@@ -177,7 +189,20 @@ export class CalendarSyncService {
     }
   }
 
-  private eventOf(a: NonNullable<Loaded['appt']>, owner: string, timeZone: string, appointmentId: string, generation: number): CalendarEventInput {
+  /**
+   * Lo que Google dice de la reunión del evento → lo que se anota. Sin videollamada en la cita no hay nada que anotar. El enlace SIEMPRE se vuelve a validar (solo se acepta el de Meet); si Google dijo «lista» sin un enlace
+   * válido, cuenta como fallida. Si el adaptador no informa de la reunión, se conserva lo que ya había.
+   */
+  private meetingOf(wanted: boolean, link: Link, got: MeetingInfo | undefined): MeetingResult {
+    if (!wanted) return { state: 'none', url: null, error: null };
+    if (!got) return { state: link.meetingState as MeetingResult['state'], url: link.meetingUrl, error: link.meetingError };
+    const url = meetUrlOf(got.url);
+    if (got.state === 'ready') return url ? { state: 'ready', url, error: null } : { state: 'failed', url: null, error: 'Google devolvió un enlace de reunión que no es de Meet' };
+    if (got.state === 'failed') return { state: 'failed', url: null, error: 'Google no pudo crear la reunión de Meet (¿la cuenta de Google permite Meet?)' };
+    return { state: got.state, url: null, error: null };
+  }
+
+  private eventOf(a: NonNullable<Loaded['appt']>, owner: string, timeZone: string, appointmentId: string, generation: number, meeting?: { requestId: string }): CalendarEventInput {
     const link = this.baseUrl && a.conversationId ? `\n${this.baseUrl}/inbox/${a.conversationId}` : '';
     return {
       id: eventIdOf(appointmentId, generation),
@@ -186,6 +211,7 @@ export class CalendarSyncService {
       startsAt: a.startsAt,
       endsAt: new Date(a.startsAt.getTime() + a.durationMinutes * 60_000),
       timeZone,
+      ...(meeting ? { meeting } : {}),
     };
   }
 
@@ -194,7 +220,7 @@ export class CalendarSyncService {
       const [link] = await tx.select().from(appointmentCalendarEvents).where(eq(appointmentCalendarEvents.id, id)).limit(1);
       if (!link) return null;
       const [a] = await tx
-        .select({ id: appointments.id, status: appointments.status, calendarSync: appointments.calendarSync, startsAt: appointments.startsAt, durationMinutes: appointments.durationMinutes, kind: appointments.kind, ownerId: appointments.ownerId, conversationId: appointments.conversationId, contactName: contacts.name })
+        .select({ id: appointments.id, status: appointments.status, calendarSync: appointments.calendarSync, videoCall: appointments.videoCall, startsAt: appointments.startsAt, durationMinutes: appointments.durationMinutes, kind: appointments.kind, ownerId: appointments.ownerId, conversationId: appointments.conversationId, contactName: contacts.name })
         .from(appointments)
         .innerJoin(contacts, and(eq(contacts.organizationId, appointments.organizationId), eq(contacts.id, appointments.contactId)))
         .where(eq(appointments.id, link.appointmentId))
@@ -204,12 +230,18 @@ export class CalendarSyncService {
   }
 
   /** Anota el resultado SOLO si la cita no cambió mientras se hablaba con Google; si cambió, queda pendiente para otra pasada. */
-  private async finish(link: Link, now: Date, r: { eventId: string | null; etag: string | null; state: 'synced' | 'gone'; calendarId: string | null; note: string | null; generation: number }): Promise<boolean> {
+  private async finish(link: Link, now: Date, r: { eventId: string | null; etag: string | null; state: 'synced' | 'gone'; calendarId: string | null; note: string | null; generation: number; meeting?: MeetingResult }): Promise<boolean> {
+    // Mientras Google prepara la reunión la cita sigue «pendiente» y se vuelve a consultar en unos segundos; agotadas las consultas, la reunión queda fallida
+    let meeting = r.meeting;
+    const polls = link.attempts + 1;
+    if (meeting?.state === 'pending' && polls >= MEETING_POLL_MAX) meeting = { state: 'failed', url: null, error: 'Google no entregó el enlace a tiempo' };
+    const polling = meeting?.state === 'pending';
+    const meetingCols = meeting ? { meetingState: meeting.state, meetingUrl: meeting.url, meetingError: meeting.error } : {};
     return this.db.withTenant(async (tx) => {
-      const [cur] = await tx.update(appointmentCalendarEvents).set({ syncState: r.state, eventId: r.eventId, etag: r.etag, calendarId: r.calendarId, generation: r.generation, attempts: 0, lastError: r.note, syncedAt: now, processingStartedAt: null, updatedAt: now }).where(and(eq(appointmentCalendarEvents.id, link.id), eq(appointmentCalendarEvents.seq, link.seq))).returning({ id: appointmentCalendarEvents.id });
+      const [cur] = await tx.update(appointmentCalendarEvents).set({ syncState: polling ? 'pending' : r.state, eventId: r.eventId, etag: r.etag, calendarId: r.calendarId, generation: r.generation, attempts: polling ? polls : 0, ...(polling ? { nextAttemptAt: new Date(now.getTime() + MEETING_POLL_MS) } : {}), lastError: r.note, syncedAt: now, processingStartedAt: null, updatedAt: now, ...meetingCols }).where(and(eq(appointmentCalendarEvents.id, link.id), eq(appointmentCalendarEvents.seq, link.seq))).returning({ id: appointmentCalendarEvents.id });
       if (!cur) {
         // La cita volvió a cambiar: lo que se envió ya quedó viejo; se vuelve a reconciliar enseguida (el evento ya existe, así que ahora solo se actualiza)
-        await tx.update(appointmentCalendarEvents).set({ eventId: r.eventId, etag: r.etag, calendarId: r.calendarId, generation: r.generation, processingStartedAt: null, nextAttemptAt: now, updatedAt: now }).where(eq(appointmentCalendarEvents.id, link.id));
+        await tx.update(appointmentCalendarEvents).set({ eventId: r.eventId, etag: r.etag, calendarId: r.calendarId, generation: r.generation, processingStartedAt: null, nextAttemptAt: now, updatedAt: now, ...meetingCols }).where(eq(appointmentCalendarEvents.id, link.id));
         return false;
       }
       if (r.state === 'gone') await writeAudit(tx, { entityType: 'calendar_event', entityId: link.appointmentId, field: 'sync_state', newValue: 'gone', source: 'automation' });
@@ -257,6 +289,19 @@ export class CalendarSyncService {
       const [last] = await tx.select({ at: appointmentCalendarEvents.syncedAt }).from(appointmentCalendarEvents).orderBy(desc(appointmentCalendarEvents.syncedAt)).limit(1);
       return { pending: by.get('pending') ?? 0, failed: by.get('failed') ?? 0, gone: by.get('gone') ?? 0, synced: by.get('synced') ?? 0, last_synced_at: last?.at?.toISOString() ?? null };
     });
+  }
+
+  /**
+   * «Reintentar» la videollamada de UNA cita (V28): si Google no entregó el enlace (o el envío del evento falló), se vuelve a pedir. Dentro de la transacción de quien llama. Devuelve si había algo que reintentar.
+   */
+  async retryMeeting(tx: TenantTx, appointmentId: string): Promise<boolean> {
+    const now = new Date();
+    const rows = await tx
+      .update(appointmentCalendarEvents)
+      .set({ meetingState: 'none', meetingUrl: null, meetingError: null, syncState: sql`CASE WHEN ${appointmentCalendarEvents.syncState} = 'gone' THEN 'gone' ELSE 'pending' END`, seq: sql`${appointmentCalendarEvents.seq} + 1`, attempts: 0, nextAttemptAt: now, processingStartedAt: null, lastError: null, updatedAt: now })
+      .where(and(eq(appointmentCalendarEvents.appointmentId, appointmentId), or(eq(appointmentCalendarEvents.meetingState, 'failed'), eq(appointmentCalendarEvents.syncState, 'failed'))))
+      .returning({ id: appointmentCalendarEvents.id });
+    return rows.length > 0;
   }
 
   /** Vuelve a poner en cola las citas que fallaron (por ejemplo, tras arreglar la API en Google Cloud). */

@@ -8,6 +8,7 @@ import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
 import { KindField } from './AppointmentKind';
 import { CalendarToggle } from './CalendarToggle';
+import { ConfirmationSection, VideoCallToggle } from './VideoCallSection';
 import { offsetLabel, REMINDER_CHOICES, useAppointmentOptions, useCreateAppointment } from './useAppointments';
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
@@ -37,10 +38,14 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
   const [kind, setKind] = useState('Cita');
   const [notes, setNotes] = useState('');
   const [calendarEvent, setCalendarEvent] = useState(true);
+  const [videoCall, setVideoCall] = useState(false);
+  const [confirmOn, setConfirmOn] = useState(false);
+  // El texto de la confirmación propone uno según haya o no videollamada, hasta que la persona lo edita
+  const [confirmText, setConfirmText] = useState<string>();
   const [offsets, setOffsets] = useState<number[]>([60]);
   const [templateId, setTemplateId] = useState('');
   const [params, setParams] = useState<Record<string, string>>({});
-  const [errors, setErrors] = useState<Partial<Record<'when' | 'kind' | 'reminders' | 'template', string>>>({});
+  const [errors, setErrors] = useState<Partial<Record<'when' | 'kind' | 'reminders' | 'template' | 'confirmation', string>>>({});
   const [error, setError] = useState<string>();
   const [done, setDone] = useState<{ when: string; reminders: number }>();
 
@@ -53,6 +58,9 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
   const template = data?.templates.find((t) => t.id === templateId);
   const toggle = (m: number): void => setOffsets((cur) => (cur.includes(m) ? cur.filter((x) => x !== m) : cur.length >= (data?.max_reminders ?? 3) ? cur : [...cur, m].sort((a, b) => b - a)));
 
+  const video = videoCall && (data?.video?.available ?? false);
+  const confirmShown = confirmText ?? (video ? data?.confirmation?.default_text_video : data?.confirmation?.default_text) ?? '';
+
   const submit = (): void => {
     const e: typeof errors = {};
     if (!startsAt) e.when = 'Elige el día y la hora';
@@ -60,6 +68,8 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
     if (kind.trim() === '') e.kind = 'Escribe el tipo de cita';
     if (needsTemplate && !template) e.template = 'Elige una plantilla aprobada para los recordatorios que saldrían con la ventana de 24 h cerrada';
     else if (needsTemplate && template?.variables.some((v) => (params[v.id] ?? '').trim() === '')) e.template = 'Llena todos los valores de la plantilla';
+    if (confirmOn && confirmShown.trim() === '') e.confirmation = 'Escribe el mensaje de confirmación';
+    else if (confirmOn && !video && /\{\{\s*enlace_videollamada\s*\}\}/i.test(confirmShown)) e.confirmation = 'El mensaje usa el enlace de la videollamada, pero esta cita no es una videollamada';
     setErrors(e);
     setError(undefined);
     if (Object.keys(e).length > 0 || !startsAt) return;
@@ -69,7 +79,9 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
       duration_minutes: duration,
       kind: kind.trim(),
       reminders: offsets,
-      ...(data?.calendar.state === 'connected' ? { calendar_event: calendarEvent } : {}),
+      ...(data?.calendar.state === 'connected' ? { calendar_event: video ? true : calendarEvent } : {}),
+      ...(video ? { video_call: true } : {}),
+      ...(confirmOn ? { confirmation_text: confirmShown.trim() } : {}),
       ...(notes.trim() ? { notes: notes.trim() } : {}),
       ...(needsTemplate && template ? { reminder_template_id: template.id, reminder_params: Object.fromEntries(template.variables.map((v) => [v.id, (params[v.id] ?? '').trim()])) } : {}),
     };
@@ -124,7 +136,9 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
             <p className="text-[12px] text-muted" aria-live="polite">{offsets.length === 0 ? 'Sin recordatorios.' : `Elegidos: ${offsets.map(offsetLabel).join(', ')}.`}</p>
           </fieldset>
 
-          <CalendarToggle state={data.calendar.state} value={calendarEvent} onChange={setCalendarEvent} />
+          <CalendarToggle state={data.calendar.state} value={video ? true : calendarEvent} onChange={setCalendarEvent} locked={video} />
+          <VideoCallToggle available={data.video?.available ?? false} value={videoCall} onChange={setVideoCall} />
+          <ConfirmationSection enabled={confirmOn} onEnabled={setConfirmOn} text={confirmShown} onText={setConfirmText} video={video} variables={data.confirmation?.variables ?? []} error={errors.confirmation} />
 
           {needsTemplate ? (
             <section aria-label="Plantilla para los recordatorios" className="grid gap-2 rounded-xl border border-line p-3">

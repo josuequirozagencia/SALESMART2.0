@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CalendarError, type CalendarEventInput, type CalendarEventRef, type CalendarInfo, type CalendarProvider, type OAuthClient, type TokenSet } from './calendar.ports';
+import { CalendarError, type CalendarEventInput, type CalendarEventRef, type CalendarInfo, type CalendarProvider, type MeetingInfo, type OAuthClient, type TokenSet } from './calendar.ports';
 
 /** Lo que el fake «hizo» en Google, en orden (las pruebas lo leen). */
 export type FakeCalendarCall =
@@ -28,8 +28,11 @@ export class FakeCalendarProvider implements CalendarProvider {
     { id: 'primary-cal', name: 'ana.perez@example.com', primary: true, writable: true },
     { id: 'ventas-cal', name: 'Ventas', primary: false, writable: true },
   ];
-  /** Los eventos que «tiene Google», por calendario e id (las pruebas los leen y los borran para simular que la persona los quitó). */
-  readonly events = new Map<string, CalendarEventInput & { calendarId: string; etag: string }>();
+  /** Los eventos que «tiene Google», por calendario e id (las pruebas los leen y los borran para simular que la persona los quitó). `meeting`: la reunión de Meet del evento, si la tiene. */
+  readonly events = new Map<string, CalendarEventInput & { calendarId: string; etag: string; meetingInfo?: MeetingInfo; pendingPolls?: number }>();
+  /** Qué pasa cuando se pide una reunión de Meet: `ready` (entrega el enlace al instante), `slow` (queda `pending` durante `slowPolls` consultas), `fail` (Google no la entrega). */
+  meet: 'ready' | 'slow' | 'fail' = 'ready';
+  slowPolls = 2;
   /** Los refresh tokens que «siguen vigentes». */
   readonly liveRefreshTokens = new Set<string>();
   /** Si es true, Google «no entrega» refresh token. */
@@ -139,8 +142,9 @@ export class FakeCalendarProvider implements CalendarProvider {
     if (this.events.has(key)) throw new CalendarError('Ya existe un evento con ese id', false, false, 'exists');
     this.n += 1;
     const etag = `"etag-${this.n}"`;
-    this.events.set(key, { ...i.event, calendarId: i.calendarId, etag });
-    return { eventId: i.event.id, etag };
+    const meeting = i.event.meeting ? this.requestMeeting() : undefined;
+    this.events.set(key, { ...i.event, calendarId: i.calendarId, etag, ...(meeting ? { meetingInfo: meeting.info, pendingPolls: meeting.polls } : {}) });
+    return { eventId: i.event.id, etag, meeting: meeting?.info ?? { state: 'none', url: null } };
   }
 
   async updateEvent(i: { accessToken: string; calendarId: string; eventId: string; event: CalendarEventInput }): Promise<CalendarEventRef> {
@@ -148,11 +152,37 @@ export class FakeCalendarProvider implements CalendarProvider {
     this.calls.push({ kind: 'updateEvent', calendarId: i.calendarId, eventId: i.eventId, event: i.event });
     this.maybeFail('updateEvent');
     const key = `${i.calendarId}/${i.eventId}`;
-    if (!this.events.has(key)) throw new CalendarError('El evento ya no existe en Google', false, false, 'gone');
+    const prev = this.events.get(key);
+    if (!prev) throw new CalendarError('El evento ya no existe en Google', false, false, 'gone');
     this.n += 1;
     const etag = `"etag-${this.n}"`;
-    this.events.set(key, { ...i.event, calendarId: i.calendarId, etag });
-    return { eventId: i.eventId, etag };
+    // Es un PARCHE: lo que no se manda se conserva; la reunión solo cambia si se pide una nueva y no hay una lista o en preparación
+    let meeting = prev.meetingInfo;
+    let pendingPolls = prev.pendingPolls;
+    if (meeting?.state === 'pending') {
+      pendingPolls = Math.max(0, (pendingPolls ?? 0) - 1);
+      if (pendingPolls === 0) meeting = { state: 'ready', url: this.nextMeetUrl() };
+    } else if (i.event.meeting && (!meeting || meeting.state === 'none' || meeting.state === 'failed')) {
+      const m = this.requestMeeting();
+      meeting = m.info;
+      pendingPolls = m.polls;
+    }
+    this.events.set(key, { ...i.event, meetingInfo: meeting, pendingPolls, calendarId: i.calendarId, etag });
+    return { eventId: i.eventId, etag, meeting: meeting ?? { state: 'none', url: null } };
+  }
+
+  /** Un enlace de Meet de mentira con la forma real (abc-defg-hij). */
+  private nextMeetUrl(): string {
+    this.n += 1;
+    const letters = 'abcdefghijklmnopqrstuvwxyz';
+    const pick = (k: number, len: number): string => Array.from({ length: len }, (_, j) => letters[(this.n * 7 + k * 5 + j * 3) % 26]).join('');
+    return `https://meet.google.com/${pick(1, 3)}-${pick(2, 4)}-${pick(3, 3)}`;
+  }
+
+  private requestMeeting(): { info: MeetingInfo; polls: number } {
+    if (this.meet === 'fail') return { info: { state: 'failed', url: null }, polls: 0 };
+    if (this.meet === 'slow') return { info: { state: 'pending', url: null }, polls: this.slowPolls };
+    return { info: { state: 'ready', url: this.nextMeetUrl() }, polls: 0 };
   }
 
   async deleteEvent(i: { accessToken: string; calendarId: string; eventId: string }): Promise<void> {

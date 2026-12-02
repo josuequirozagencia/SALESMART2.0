@@ -1,4 +1,4 @@
-import { CalendarError, type CalendarEventInput, type CalendarEventRef, type CalendarInfo, type CalendarProvider, type OAuthClient, type TokenSet } from './calendar.ports';
+import { CalendarError, meetUrlOf, type CalendarEventInput, type CalendarEventRef, type CalendarInfo, type CalendarProvider, type MeetingInfo, type OAuthClient, type TokenSet } from './calendar.ports';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 
@@ -115,21 +115,21 @@ export class GoogleCalendarProvider implements CalendarProvider {
   }
 
   async createEvent(i: { accessToken: string; calendarId: string; event: CalendarEventInput }): Promise<CalendarEventRef> {
-    const res = await this.call(`${this.ep.apiBase}/calendars/${encodeURIComponent(i.calendarId)}/events`, { method: 'POST', headers: this.json(i.accessToken), body: JSON.stringify(this.eventBody(i.event, true)) });
+    const res = await this.call(`${this.ep.apiBase}/calendars/${encodeURIComponent(i.calendarId)}/events?conferenceDataVersion=1`, { method: 'POST', headers: this.json(i.accessToken), body: JSON.stringify(this.eventBody(i.event, true)) });
     if (res.status === 409) throw new CalendarError('Ya existe un evento con ese id', false, false, 'exists');
     await this.assertOk(res);
     const ref = await this.ref(res, i.event.id);
-    return { eventId: ref.eventId, etag: ref.etag };
+    return { eventId: ref.eventId, etag: ref.etag, meeting: ref.meeting };
   }
 
   async updateEvent(i: { accessToken: string; calendarId: string; eventId: string; event: CalendarEventInput }): Promise<CalendarEventRef> {
-    const res = await this.call(`${this.ep.apiBase}/calendars/${encodeURIComponent(i.calendarId)}/events/${encodeURIComponent(i.eventId)}`, { method: 'PUT', headers: this.json(i.accessToken), body: JSON.stringify(this.eventBody(i.event, false)) });
+    const res = await this.call(`${this.ep.apiBase}/calendars/${encodeURIComponent(i.calendarId)}/events/${encodeURIComponent(i.eventId)}?conferenceDataVersion=1`, { method: 'PATCH', headers: this.json(i.accessToken), body: JSON.stringify(this.eventBody(i.event, false)) });
     if (res.status === 404 || res.status === 410) throw new CalendarError('El evento ya no existe en Google', false, false, 'gone');
     await this.assertOk(res);
     const ref = await this.ref(res, i.eventId);
     // Un evento que la persona canceló en Google sigue respondiendo 200 con «cancelled»: para nosotros es borrado
     if (ref.cancelled) throw new CalendarError('El evento ya no existe en Google', false, false, 'gone');
-    return { eventId: ref.eventId, etag: ref.etag };
+    return { eventId: ref.eventId, etag: ref.etag, meeting: ref.meeting };
   }
 
   async deleteEvent(i: { accessToken: string; calendarId: string; eventId: string }): Promise<void> {
@@ -154,7 +154,7 @@ export class GoogleCalendarProvider implements CalendarProvider {
     return { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' };
   }
 
-  /** El cuerpo del evento: título, descripción y horas. Sin invitados ni teléfonos. */
+  /** El cuerpo del evento: título, descripción y horas (y, si se pide, una reunión de Meet). Sin invitados ni teléfonos. */
   private eventBody(e: CalendarEventInput, withId: boolean): Record<string, unknown> {
     return {
       ...(withId ? { id: e.id } : {}),
@@ -163,12 +163,13 @@ export class GoogleCalendarProvider implements CalendarProvider {
       start: { dateTime: e.startsAt.toISOString(), timeZone: e.timeZone },
       end: { dateTime: e.endsAt.toISOString(), timeZone: e.timeZone },
       extendedProperties: { private: { sales_smart: '1' } },
+      ...(e.meeting ? { conferenceData: { createRequest: { requestId: e.meeting.requestId, conferenceSolutionKey: { type: 'hangoutsMeet' } } } } : {}),
     };
   }
 
-  private async ref(res: Response, fallbackId: string): Promise<CalendarEventRef & { cancelled: boolean }> {
-    const j = (await res.json().catch(() => ({}))) as { id?: unknown; etag?: unknown; status?: unknown };
-    return { eventId: typeof j.id === 'string' && j.id ? j.id : fallbackId, etag: typeof j.etag === 'string' ? j.etag : null, cancelled: j.status === 'cancelled' };
+  private async ref(res: Response, fallbackId: string): Promise<CalendarEventRef & { meeting: MeetingInfo; cancelled: boolean }> {
+    const j = (await res.json().catch(() => ({}))) as { id?: unknown; etag?: unknown; status?: unknown; hangoutLink?: unknown; conferenceData?: unknown };
+    return { eventId: typeof j.id === 'string' && j.id ? j.id : fallbackId, etag: typeof j.etag === 'string' ? j.etag : null, meeting: meetingOf(j), cancelled: j.status === 'cancelled' };
   }
 
   private async call(url: string, init: RequestInit): Promise<Response> {
@@ -193,4 +194,19 @@ export class GoogleCalendarProvider implements CalendarProvider {
     if (res.status === 429 || res.status >= 500) throw new CalendarError('Google no respondió bien. Inténtalo de nuevo en unos minutos', true);
     throw new CalendarError('Google rechazó la solicitud', false);
   }
+}
+
+/**
+ * La reunión de Meet de un evento según Google (`conferenceDataVersion=1`): con un punto de entrada de video (o `hangoutLink`) que sea un enlace de Meet válido está lista; con una petición `success` pero sin enlace
+ * válido, o con `failure`, falló; con una petición `pending`, Google todavía la prepara; sin nada, no hay reunión.
+ */
+export function meetingOf(event: { hangoutLink?: unknown; conferenceData?: unknown }): MeetingInfo {
+  const c = typeof event.conferenceData === 'object' && event.conferenceData !== null ? (event.conferenceData as { entryPoints?: unknown; createRequest?: { status?: { statusCode?: unknown } } }) : null;
+  const entries = Array.isArray(c?.entryPoints) ? (c.entryPoints as Array<{ entryPointType?: unknown; uri?: unknown }>) : [];
+  const url = meetUrlOf(entries.find((e) => e.entryPointType === 'video')?.uri) ?? meetUrlOf(event.hangoutLink);
+  if (url) return { state: 'ready', url };
+  const status = c?.createRequest?.status?.statusCode;
+  if (status === 'failure' || status === 'success') return { state: 'failed', url: null };
+  if (c?.createRequest) return { state: 'pending', url: null };
+  return { state: 'none', url: null };
 }

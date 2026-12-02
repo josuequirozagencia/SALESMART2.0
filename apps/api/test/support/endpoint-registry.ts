@@ -206,6 +206,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'PATCH /v1/appointments/:id', kind: 'tenant', isolationTest: '../../appointments/appointments.test.ts' },
   { route: 'POST /v1/appointments/:id/cancel', kind: 'tenant', isolationTest: '../../appointments/appointments.test.ts' },
   { route: 'POST /v1/appointments/:id/complete', kind: 'tenant', isolationTest: '../../appointments/appointments.test.ts' },
+  { route: 'POST /v1/appointments/:id/video/retry', kind: 'tenant', isolationTest: '../../calendar/calendar-sync.test.ts' },
   // Conexión con la API de Conversiones de Meta y panel de eventos (M6.4, ADR-45/51). Pruebas: test/attribution/meta.test.ts (A↔B, permisos, token jamás devuelto, envío por empresa)
   { route: 'GET /v1/meta/settings', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
   { route: 'PUT /v1/meta/settings', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
