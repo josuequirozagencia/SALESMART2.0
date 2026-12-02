@@ -554,3 +554,29 @@ describe('base de datos', () => {
     await expect(admin.query(`INSERT INTO appointment_reminders(organization_id, id, appointment_id, offset_minutes, send_at) VALUES ($1, gen_random_uuid(), $2, 30, now())`, [ORG_A, a.id])).rejects.toThrow(/appointment_reminders_pending_uq/);
   });
 });
+
+// ═════════════════════════════════════════════════════════════════════════════
+// V28 · Fase A — caracterización. Documenta el hueco de HOY (ADR-79 lo cierra): `createIn` no comprueba choques. Cuando llegue la reserva atómica (V28, PR 5) estas dos pruebas se
+// REEMPLAZAN por las del comportamiento nuevo; no son una regla de producto.
+describe('choques de citas hoy (V28 · Fase A, caracterización)', () => {
+  it('dos reservas SIMULTÁNEAS del mismo asesor a la misma hora se cuelan: quedan las dos', async () => {
+    const one = await mkConv();
+    const two = await mkConv();
+    const at = inH(5);
+    const [a, b] = await Promise.all([
+      call('POST', '/appointments', T.carol, { conversation_id: one.conv, starts_at: at }, idem()),
+      call('POST', '/appointments', T.carol, { conversation_id: two.conv, starts_at: at }, idem()),
+    ]);
+    expect([a.status, b.status]).toEqual([201, 201]);
+    expect(await count(`SELECT count(*)::int AS n FROM appointments WHERE owner_id = '${IDS.carol}' AND status = 'scheduled'`)).toBe(2);
+  });
+
+  it('una reserva posterior a la misma hora tampoco se rechaza (no hay ninguna comprobación)', async () => {
+    const one = await mkConv();
+    const two = await mkConv();
+    const at = inH(6);
+    await mk(one.conv, { starts_at: at, duration_minutes: 60 });
+    await mk(two.conv, { starts_at: new Date(new Date(at).getTime() + 15 * MIN).toISOString(), duration_minutes: 30 });
+    expect(await count(`SELECT count(*)::int AS n FROM appointments a JOIN appointments b ON b.owner_id = a.owner_id AND b.id > a.id AND tstzrange(a.starts_at, a.starts_at + make_interval(mins => a.duration_minutes)) && tstzrange(b.starts_at, b.starts_at + make_interval(mins => b.duration_minutes))`)).toBe(1);
+  });
+});
