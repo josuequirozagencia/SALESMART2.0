@@ -49,8 +49,8 @@ export class TooManyAttemptsError extends AppError {
   }
 }
 export class ConflictError extends AppError {
-  constructor(code = 'CONFLICT', message = 'La operación entra en conflicto con el estado actual') {
-    super(409, code, message);
+  constructor(code = 'CONFLICT', message = 'La operación entra en conflicto con el estado actual', details: readonly ErrorDetail[] = []) {
+    super(409, code, message, details);
   }
 }
 /** 503: funcionalidad sin proveedor configurado (p. ej. registro sin servicio de correo). */

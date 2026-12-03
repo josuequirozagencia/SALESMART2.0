@@ -13,7 +13,8 @@ import { OpportunitiesService } from '../opportunities';
 import { OrgDirectoryService, OrgMembersService, pendingPerson } from '../organizations';
 import { RealtimeService } from '../realtime';
 import { renderedText, TemplatesService, type TemplateView } from '../templates';
-import { MAX_AGENDA_DAYS, type CancelAppointmentDto, type CreateAppointmentDto, type ListAppointmentsQuery, type UpdateAppointmentDto } from './appointments.dto';
+import { MAX_AGENDA_DAYS, type AvailabilityQuery, type CancelAppointmentDto, type CreateAppointmentDto, type ListAppointmentsQuery, type UpdateAppointmentDto } from './appointments.dto';
+import { BookingService, isBookingBusy, parseDay, type DayAvailability } from './booking.service';
 
 /** Tope de recordatorios por cita (ADR-13): 3; 5 si la fuente es WhatsApp QR, Messenger o Instagram. Hoy solo existe WhatsApp oficial, pero la regla ya queda aplicada. */
 export const REMINDER_LIMIT = 3;
@@ -143,6 +144,7 @@ export class AppointmentsService implements OnModuleInit {
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
     @Inject(CustomValuesService) private readonly custom: CustomValuesService,
+    @Inject(BookingService) private readonly booking: BookingService,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
     /** Google Calendar (67b, ADR-67): cada cambio de una cita se anota para reconciliarla con el calendario conectado. Opcional: sin el módulo de calendario no pasa nada. */
     @Optional() @Inject(CalendarSyncService) private readonly calendar?: CalendarSyncService,
@@ -227,15 +229,50 @@ export class AppointmentsService implements OnModuleInit {
 
   // ------------------------------------------------------------------ crear
 
-  async create(access: InboxAccess, key: string, input: CreateAppointmentDto): Promise<Created> {
-    const run = (): Promise<Created> => this.db.withTenant((tx) => this.createIn(tx, access, key, input));
+  async create(access: InboxAccess, key: string, input: CreateAppointmentDto, canForce = false): Promise<Created> {
+    // La zona horaria es de identidad: se lee ANTES de la transacción de negocio
+    const timeZone = (await this.directory.current()).timeZone;
+    const run = (): Promise<Created> => this.db.withTenant((tx) => this.createIn(tx, access, key, input, { timeZone, canForce }));
     try {
       return await this.hydrate(await run());
     } catch (e) {
       // Dos peticiones con la misma llave a la vez: gana una y la otra devuelve lo mismo
       if (this.isKeyClash(e)) return this.hydrate(await this.db.withTenant((tx) => this.replay(tx, scopeOf(access), key, input)));
-      throw e;
+      throw this.bookingError(e);
     }
+  }
+
+  /** La espera del bloqueo de una reserva que venció se dice como lo que es: «hay otra reserva en curso». */
+  private bookingError(e: unknown): unknown {
+    return isBookingBusy(e) ? new ConflictError('AGENDA_BUSY', 'Hay otra reserva en curso en esa agenda: vuelve a intentarlo') : e;
+  }
+
+  // ------------------------------------------------------------------ horas libres
+
+  /**
+   * Las horas libres de un día para una cita nueva (de una conversación) o para reprogramar una que ya existe (no se pisa a sí misma). Solo dice libre u ocupado: nada de las citas ajenas.
+   */
+  async availability(access: InboxAccess, scope: AppointmentScope, q: AvailabilityQuery): Promise<DayAvailability & { timezone: string }> {
+    const timeZone = (await this.directory.current()).timeZone;
+    const date = parseDay(q.date);
+    return this.db.withTenant(async (tx) => {
+      let target: { agendaId: string | null; ownerId: string | null; conversationId: string | null; queueId: string | null };
+      let excludeId: string | undefined;
+      if (q.appointment_id) {
+        const a = await this.visible(tx, scope, q.appointment_id);
+        const conv = a.conversationId ? await this.conversationFacts(tx, a.conversationId) : null;
+        target = { agendaId: a.agendaId, ownerId: a.ownerId, conversationId: a.conversationId, queueId: conv?.queueId ?? null };
+        excludeId = a.id;
+      } else {
+        const { c } = await this.loadWithSource(tx, scopeOf(access), q.conversation_id!);
+        if (c.ownerId === null) throw new ConflictError('CONVERSATION_UNASSIGNED', 'La conversación aún no tiene asesor: asígnala o tómala antes de agendar');
+        if (c.ownerId !== scope.userId && !access.viewAll) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación, o un administrador, puede agendar la cita');
+        const { agendaId } = await this.resolveBooking(tx, undefined, q.agenda_id ?? null);
+        target = { agendaId, ownerId: c.ownerId, conversationId: c.id, queueId: c.queueId };
+      }
+      const day = await this.booking.day(tx, { agendaId: target.agendaId, ownerId: target.ownerId, queueId: target.queueId, timeZone }, date, q.duration_minutes, new Date(), excludeId);
+      return { timezone: timeZone, ...day };
+    });
   }
 
   private async replay(tx: TenantTx, scope: { userId: string; viewAll: boolean }, key: string, input: CreateAppointmentDto): Promise<Created> {
@@ -245,7 +282,7 @@ export class AppointmentsService implements OnModuleInit {
     return { appointment: (await this.viewMany(tx, [found.id], scope))[0]!, created: false };
   }
 
-  private async createIn(tx: TenantTx, access: InboxAccess, key: string, input: CreateAppointmentDto): Promise<Created> {
+  private async createIn(tx: TenantTx, access: InboxAccess, key: string, input: CreateAppointmentDto, o: { timeZone: string; canForce: boolean }): Promise<Created> {
     const scope = scopeOf(access);
     const [prior] = await tx.select().from(appointments).where(eq(appointments.idempotencyKey, key)).limit(1);
     if (prior) {
@@ -270,6 +307,18 @@ export class AppointmentsService implements OnModuleInit {
     const confirmation = input.confirmation_text ?? null;
     if (confirmation !== null) this.assertConfirmationText(confirmation, video);
 
+    const durationMinutes = input.duration_minutes ?? type?.durationMinutes ?? 30;
+    // La reserva es atómica (V28, D11/D14): se toman los bloqueos y solo entonces se mira si cabe. Mientras se esperaba, otra petición con la MISMA llave pudo crear la cita
+    let twin: Row | undefined;
+    const forced = await this.booking.reserve(tx, { agendaId, ownerId: c.ownerId, queueId: c.queueId, timeZone: o.timeZone, startsAt, durationMinutes, force: input.force === true, canForce: o.canForce }, async () => {
+      [twin] = await tx.select().from(appointments).where(eq(appointments.idempotencyKey, key)).limit(1);
+      return twin !== undefined;
+    });
+    if (twin) {
+      this.assertSameRequest(twin, scope.userId, input);
+      return { appointment: (await this.viewMany(tx, [twin.id], scope))[0]!, created: false };
+    }
+
     const [a] = await tx
       .insert(appointments)
       .values({
@@ -277,7 +326,7 @@ export class AppointmentsService implements OnModuleInit {
         conversationId: c.id,
         ownerId: c.ownerId,
         startsAt,
-        durationMinutes: input.duration_minutes ?? type?.durationMinutes ?? 30,
+        durationMinutes,
         // El tipo de la empresa manda sobre el texto libre; sus mensajes se COPIAN a la cita (D17): editar el tipo después no cambia lo ya programado
         kind: type?.name ?? input.kind ?? 'Cita',
         typeId: type?.id ?? null,
@@ -298,6 +347,7 @@ export class AppointmentsService implements OnModuleInit {
     const appt = a!;
     await this.insertReminders(tx, appt.id, offsets, startsAt, now);
     await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, type_id: appt.typeId, agenda_id: appt.agendaId, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null }, source: 'manual' });
+    if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, field: 'forced', newValue: forced, source: 'manual' });
 
     // Efectos de agendar (F13): etiqueta + Schedule a Meta por la CITA, y la oportunidad pasa a la etapa de cita
     await this.attribution.onAppointmentCreated(tx, { contactId: appt.contactId, appointmentId: appt.id, startsAt }, now);
@@ -329,7 +379,8 @@ export class AppointmentsService implements OnModuleInit {
   // ------------------------------------------------------------------ editar / reprogramar / cancelar / completar
 
   /** Cambia la cita. Si cambia la hora, los recordatorios o la plantilla, los pendientes se cancelan y se rehacen con la hora nueva. */
-  async update(scope: AppointmentScope, id: string, input: UpdateAppointmentDto): Promise<AppointmentView> {
+  async update(scope: AppointmentScope, id: string, input: UpdateAppointmentDto, canForce = false): Promise<AppointmentView> {
+    const timeZone = (await this.directory.current()).timeZone;
     return this.hydrate(
       await this.db.withTenant(async (tx) => {
         const cur = await this.lock(tx, scope, id);
@@ -344,6 +395,14 @@ export class AppointmentsService implements OnModuleInit {
         if (input.calendar_event === false && (cur.videoCall || addVideo)) throw new ValidationError([{ path: 'calendar_event', code: 'required_for_video', message: 'La videollamada necesita el evento en Google Calendar' }]);
         if (addVideo) await this.assertVideoAvailable(tx, input.calendar_event);
         const calendarNext = addVideo ? true : input.calendar_event;
+        // Solo se exige cupo cuando la cita pasa a ocupar un tiempo que antes no ocupaba (moverla o alargarla): lo ya agendado no se toca
+        const durationMinutes = input.duration_minutes ?? cur.durationMinutes;
+        const grows = startsAt.getTime() < cur.startsAt.getTime() || startsAt.getTime() + durationMinutes * 60_000 > cur.startsAt.getTime() + cur.durationMinutes * 60_000;
+        let forced: 'full' | 'person_busy' | null = null;
+        if (grows) {
+          const conv = cur.conversationId ? await this.conversationFacts(tx, cur.conversationId) : null;
+          forced = await this.booking.reserve(tx, { agendaId: cur.agendaId, ownerId: cur.ownerId, queueId: conv?.queueId ?? null, timeZone, startsAt, durationMinutes, excludeId: id, force: input.force === true, canForce });
+        }
         const rebuild = input.starts_at !== undefined || input.reminders !== undefined || input.reminder_template_id !== undefined || input.reminder_params !== undefined;
         const set: Partial<typeof appointments.$inferInsert> = {};
         const audits: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
@@ -378,10 +437,11 @@ export class AppointmentsService implements OnModuleInit {
           await this.insertReminders(tx, id, offsets, startsAt, now);
         }
         for (const a of audits) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: a.field, oldValue: a.oldValue, newValue: a.newValue, source: 'manual' });
+        if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'forced', newValue: forced, source: 'manual' });
         await this.calendar?.markDirty(tx, id, calendarNext ?? cur.calendarSync);
         if (cur.conversationId) this.realtime?.touchHere(cur.conversationId);
         return (await this.viewMany(tx, [id], scope))[0]!;
-      }),
+      }).catch((e: unknown) => { throw this.bookingError(e); }),
     );
   }
 
@@ -768,9 +828,9 @@ export class AppointmentsService implements OnModuleInit {
     await tx.update(appointmentReminders).set({ status: 'cancelled', reason, resolvedAt: now }).where(and(eq(appointmentReminders.appointmentId, appointmentId), eq(appointmentReminders.status, 'scheduled')));
   }
 
-  private async conversationFacts(tx: TenantTx, conversationId: string): Promise<{ channelId: string; channelState: 'active' | 'disabled' | 'removed'; provider: string; source: string | null; lastInboundAt: Date | null; consent: string } | null> {
+  private async conversationFacts(tx: TenantTx, conversationId: string): Promise<{ channelId: string; queueId: string | null; channelState: 'active' | 'disabled' | 'removed'; provider: string; source: string | null; lastInboundAt: Date | null; consent: string } | null> {
     const [row] = await tx
-      .select({ channelId: conversations.channelAccountId, lastInboundAt: conversations.lastInboundAt, status: channelAccounts.status, deletedAt: channelAccounts.deletedAt, provider: channelAccounts.provider, source: contacts.source, consent: contacts.consent })
+      .select({ channelId: conversations.channelAccountId, queueId: conversations.queueId, lastInboundAt: conversations.lastInboundAt, status: channelAccounts.status, deletedAt: channelAccounts.deletedAt, provider: channelAccounts.provider, source: contacts.source, consent: contacts.consent })
       .from(conversations)
       .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, conversations.organizationId), eq(channelAccounts.id, conversations.channelAccountId)))
       .innerJoin(contacts, and(eq(contacts.organizationId, conversations.organizationId), eq(contacts.id, conversations.contactId)))
@@ -778,7 +838,7 @@ export class AppointmentsService implements OnModuleInit {
       .limit(1);
     if (!row) return null;
     const channelState = row.deletedAt !== null ? 'removed' : row.status === 'active' ? 'active' : 'disabled';
-    return { channelId: row.channelId, channelState, provider: row.provider, source: row.source, lastInboundAt: row.lastInboundAt, consent: row.consent };
+    return { channelId: row.channelId, queueId: row.queueId, channelState, provider: row.provider, source: row.source, lastInboundAt: row.lastInboundAt, consent: row.consent };
   }
 
   /** La conversación visible para esta persona, con el canal y la fuente del contacto (para el tope de recordatorios). */

@@ -185,7 +185,7 @@ describe('tipo y agenda al agendar (V28, ADR-79)', () => {
     expect((await call('PATCH', `/appointment-types/${t.id}`, T.alice, { reminder_text: 'Texto nuevo {{fecha}}', name: 'Cuota' })).status).toBe(200);
     expect((await admin.query(`SELECT reminder_text FROM appointments WHERE id = $1`, [a.id])).rows[0].reminder_text).toBe('Hola {{primer_nombre}}, tu {{hecho}} es el {{fecha}}');
     // la duración enviada gana a la del tipo
-    const b = await mk((await mkConv()).conv, { type_id: t.id, duration_minutes: 50 });
+    const b = await mk((await mkConv()).conv, { type_id: t.id, duration_minutes: 50, starts_at: inH(5) });
     expect(new Date(b.ends_at).getTime() - new Date(b.starts_at).getTime()).toBe(50 * MIN);
   });
 
@@ -248,7 +248,7 @@ describe('traspaso de citas al cambiar el responsable del contacto (V28, D15)', 
     expect((await call('POST', `/appointments/${done.id}/complete`, T.carol)).status).toBe(200);
     expect((await call('POST', `/appointments/${cancelled.id}/cancel`, T.carol, { reason: 'No puede' })).status).toBe(200);
     const other = await mkConv({ owner: IDS.carol });
-    const untouched = await mk(other.conv);
+    const untouched = await mk(other.conv, { starts_at: inH(9) }); // a otra hora: la misma asesora no puede tener dos citas a la vez
 
     expect((await call('POST', `/conversations/${conv}/transfer`, T.alice, { to_user_id: IDS.eve })).status).toBe(200);
 

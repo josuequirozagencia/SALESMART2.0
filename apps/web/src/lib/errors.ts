@@ -41,6 +41,8 @@ export function friendlyError(e: unknown, fallback = 'No pudimos completar la ac
     case 'AGENCY_NOT_FOUND': case 'AGENCY_SUSPENDED': case 'NO_AGENCY': return e.message;
     // Proveedores (ADR-42): el servidor ya redacta el motivo para el Súper Admin (sin datos secretos)
     case 'PROVIDER_NOT_CONFIGURED': case 'PROVIDER_ACTIVE': case 'PROVIDER_VAULT_UNAVAILABLE': case 'PROVIDER_VAULT_MISMATCH': case 'SERVICE_NOT_CONFIGURABLE': return e.message;
+    // Reservas con disponibilidad (V28): el servidor redacta el motivo (ocupada, llena, otra reserva en curso, sin permiso para forzar)
+    case 'PERSON_BUSY': case 'AGENDA_FULL': case 'AGENDA_BUSY': case 'FORCE_NOT_ALLOWED': return e.message;
     // Agendas y tipos de cita (V28): el servidor redacta el motivo (nombre repetido, tope, agenda en uso…)
     case 'AGENDA_EXISTS': case 'TYPE_EXISTS': case 'AGENDA_LIMIT': case 'TYPE_LIMIT': case 'AGENDA_IN_USE': case 'AGENDA_HAS_APPOINTMENTS': return e.message;
     // Modelos de IA de la plataforma (v11 S4): el servidor ya redacta el motivo

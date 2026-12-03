@@ -1,4 +1,4 @@
-import { openWindows, type Calendar } from '../sla/calendar';
+import { openWindows, type Calendar } from '../sla';
 
 /**
  * Disponibilidad de una agenda (V28, parte 1; ADR-79): núcleo PURO, sin base de datos ni reloj propio. Dado el horario laboral (el calendario de `modules/sla`), las citas ya
@@ -90,12 +90,27 @@ export function fits(input: AvailabilityInput, startsAt: Date, opts: { requireGr
   const open = openWindows(input.calendar, new Date(start), new Date(end));
   // Entera dentro de UN tramo abierto: un solo tramo que cubre [start, end)
   if (!(open.length === 1 && open[0]![0].getTime() <= start && open[0]![1].getTime() >= end)) return { ok: false, reason: 'closed' };
+  const taken = occupancy(input, start, end);
+  if (taken.clash) return { ok: false, reason: taken.clash };
+  return { ok: true, remaining: input.capacity - taken.peak };
+}
+
+/** Cupo de la agenda y disponibilidad de la persona para [start, end). */
+function occupancy(input: Pick<AvailabilityInput, 'booked' | 'personBusy' | 'capacity' | 'bufferMinutes'>, start: number, end: number): { peak: number; clash: 'full' | 'person_busy' | null } {
   const buffer = input.bufferMinutes * MIN;
   // La cita nueva también ocupa su relleno: se mide contra [start, end + relleno)
   const peak = peakOverlap(input.booked, buffer, start, end + buffer);
-  if (peak >= input.capacity) return { ok: false, reason: 'full' };
-  if (input.personBusy && peakOverlap(input.personBusy, 0, start, end) >= 1) return { ok: false, reason: 'person_busy' };
-  return { ok: true, remaining: input.capacity - peak };
+  if (peak >= input.capacity) return { peak, clash: 'full' };
+  if (input.personBusy && peakOverlap(input.personBusy, 0, start, end) >= 1) return { peak, clash: 'person_busy' };
+  return { peak, clash: null };
+}
+
+/**
+ * Solo los CHOQUES (cupo y persona), sin horario, anticipación ni horizonte: lo que se le exige a una persona que agenda a mano (D14).
+ */
+export function clashOf(input: Pick<AvailabilityInput, 'booked' | 'personBusy' | 'capacity' | 'bufferMinutes' | 'durationMinutes'>, startsAt: Date): 'full' | 'person_busy' | null {
+  const start = startsAt.getTime();
+  return occupancy(input, start, start + input.durationMinutes * MIN).clash;
 }
 
 /** Los instantes de la rejilla dentro de [from, to), alineados con el reloj. */
@@ -136,8 +151,8 @@ export function freeSlots(input: AvailabilityInput, opts: { from?: Date; until?:
  * Las `count` horas libres más cercanas a la pedida (antes o después), de menor a mayor distancia; a igual distancia, la más temprana. Es lo que se ofrece cuando la hora
  * pedida está ocupada.
  */
-export function nearestSlots(input: AvailabilityInput, target: Date, count = 3): Slot[] {
-  const all = freeSlots(input);
+export function nearestSlots(input: AvailabilityInput, target: Date, count = 3, range: { from?: Date; until?: Date } = {}): Slot[] {
+  const all = freeSlots(input, range);
   const t = target.getTime();
   return all
     .map((s) => ({ s, d: Math.abs(s.startsAt.getTime() - t) }))

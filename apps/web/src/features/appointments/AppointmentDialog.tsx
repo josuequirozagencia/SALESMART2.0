@@ -6,6 +6,8 @@ import type { Conversation } from '../../lib/types';
 import { todayIn, zonedToIso, dateTimeIn } from '../../lib/zone';
 import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
+import type { ApiError } from '../../lib/api';
+import { ClashNotice, FreeSlots, isClash } from './Availability';
 import { KindField } from './AppointmentKind';
 import { CalendarToggle } from './CalendarToggle';
 import { ConfirmationSection, VideoCallToggle } from './VideoCallSection';
@@ -54,6 +56,8 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
   const [params, setParams] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Partial<Record<'when' | 'kind' | 'reminders' | 'template' | 'confirmation', string>>>({});
   const [error, setError] = useState<string>();
+  // «Ocupada»: vale solo para lo que se pidió; cambiar el día, la hora, la duración o la agenda la borra
+  const [clash, setClash] = useState<{ error: ApiError; for: string }>();
   const [done, setDone] = useState<{ when: string; reminders: number }>();
 
   const startsAt = date && time ? zonedToIso(date, time, tz) : null;
@@ -87,10 +91,11 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
     if (first) applyType(first);
   }
 
+  const asked = `${date}|${time}|${duration}|${agendaId}`;
   const video = videoCall && (data?.video?.available ?? false);
   const confirmShown = confirmText ?? (video ? data?.confirmation?.default_text_video : data?.confirmation?.default_text) ?? '';
 
-  const submit = (): void => {
+  const submit = (force = false): void => {
     const e: typeof errors = {};
     if (!startsAt) e.when = 'Elige el día y la hora';
     else if (Date.parse(startsAt) < now - 60_000) e.when = 'La cita debe ser en el futuro';
@@ -101,6 +106,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
     else if (confirmOn && !video && /\{\{\s*enlace_videollamada\s*\}\}/i.test(confirmShown)) e.confirmation = 'El mensaje usa el enlace de la videollamada, pero esta cita no es una videollamada';
     setErrors(e);
     setError(undefined);
+    setClash(undefined);
     if (Object.keys(e).length > 0 || !startsAt) return;
     const input = {
       conversation_id: c.id,
@@ -113,8 +119,9 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
       ...(confirmOn ? { confirmation_text: confirmShown.trim() } : {}),
       ...(notes.trim() ? { notes: notes.trim() } : {}),
       ...(needsTemplate && template ? { reminder_template_id: template.id, reminder_params: Object.fromEntries(template.variables.map((v) => [v.id, (params[v.id] ?? '').trim()])) } : {}),
+      ...(force ? { force: true } : {}),
     };
-    create.mutate({ key: idem.keyFor(input), input }, { onSuccess: (a) => setDone({ when: dateTimeIn(a.starts_at, tz), reminders: a.reminders.length }), onError: (err) => setError(friendlyError(err, 'No se pudo agendar la cita')) });
+    create.mutate({ key: idem.keyFor(input), input }, { onSuccess: (a) => setDone({ when: dateTimeIn(a.starts_at, tz), reminders: a.reminders.length }), onError: (err) => (isClash(err) ? setClash({ error: err, for: asked }) : setError(friendlyError(err, 'No se pudo agendar la cita'))) });
   };
 
   if (done) {
@@ -146,6 +153,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
               )}
             </Field>
           </div>
+          <FreeSlots params={date ? { conversationId: c.id, date, durationMinutes: duration, ...(agendaId ? { agendaId } : {}) } : null} tz={tz} time={time} onPick={setTime} />
           {types.length > 0 ? (
             <div className="grid items-start gap-3 sm:grid-cols-2">
               <Field label="Tipo de cita" hint={chosen ? MODALITY_HINT[chosen.modality] : undefined}>
@@ -215,10 +223,11 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
           ) : null}
         </div>
       ) : null}
+      {clash && clash.for === asked ? <ClashNotice error={clash.error} tz={tz} busy={create.isPending} forceLabel="Agendar de todos modos" onPick={(d, t) => { setDate(d); setTime(t); }} onForce={() => submit(true)} /> : null}
       {error ? <Alert>{error}</Alert> : null}
       <div className="flex justify-end gap-2">
         <Button onClick={onClose}>Cancelar</Button>
-        {data && !data.blocked ? <Button variant="primary" loading={create.isPending} onClick={submit}>Agendar</Button> : null}
+        {data && !data.blocked ? <Button variant="primary" loading={create.isPending} onClick={() => submit()}>Agendar</Button> : null}
       </div>
     </Modal>
   );

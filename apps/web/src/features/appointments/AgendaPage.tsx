@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import type { ApiError } from '../../lib/api';
+import { ClashNotice, FreeSlots, isClash } from './Availability';
 import { friendlyError } from '../../lib/errors';
 import { useSession } from '../../lib/session';
 import { useNow } from '../../lib/useNow';
@@ -75,6 +77,8 @@ function AppointmentDetail({ id, tz, onClose }: { id: string; tz: string; onClos
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  const [clash, setClash] = useState<{ error: ApiError; for: string }>();
+  const asked = `${date}|${time}`;
   const a = q.data;
   const fail = (e: unknown) => setError(friendlyError(e, 'No se pudo completar la acción'));
 
@@ -87,12 +91,13 @@ function AppointmentDetail({ id, tz, onClose }: { id: string; tz: string; onClos
     setError(undefined);
     setNotice(undefined);
   };
-  const saveReschedule = (): void => {
+  const saveReschedule = (force = false): void => {
     const iso = date && time ? zonedToIso(date, time, tz) : null;
     if (!iso) return setError('Elige el día y la hora');
     if (Date.parse(iso) < now - 60_000) return setError('La cita debe ser en el futuro');
     setError(undefined);
-    update.mutate({ starts_at: iso }, { onSuccess: () => { setPanel(''); setNotice('Cita reprogramada: los recordatorios se rehicieron con la hora nueva'); }, onError: fail });
+    setClash(undefined);
+    update.mutate({ starts_at: iso, ...(force ? { force: true } : {}) }, { onSuccess: () => { setPanel(''); setNotice('Cita reprogramada: los recordatorios se rehicieron con la hora nueva'); }, onError: (e) => (isClash(e) ? setClash({ error: e, for: asked }) : fail(e)) });
   };
   const saveCancel = (): void => {
     if (reason.trim() === '') return setError('Escribe el motivo');
@@ -153,9 +158,11 @@ function AppointmentDetail({ id, tz, onClose }: { id: string; tz: string; onClos
                 <Field label="Día">{(f) => <Input {...f} type="date" value={date} onChange={(e) => setDate(e.target.value)} />}</Field>
                 <Field label="Hora">{(f) => <Input {...f} type="time" value={time} onChange={(e) => setTime(e.target.value)} />}</Field>
               </div>
+              <FreeSlots params={date ? { appointmentId: a.id, date, durationMinutes: a.duration_minutes } : null} tz={tz} time={time} onPick={setTime} />
+              {clash && clash.for === asked ? <ClashNotice error={clash.error} tz={tz} busy={update.isPending} forceLabel="Reprogramar de todos modos" onPick={(d, t) => { setDate(d); setTime(t); }} onForce={() => saveReschedule(true)} /> : null}
               <div className="flex justify-end gap-2">
                 <Button className={SMALL} onClick={() => { setPanel(''); setError(undefined); }}>Cancelar</Button>
-                <Button variant="primary" className={SMALL} loading={update.isPending} onClick={saveReschedule}>Guardar nueva hora</Button>
+                <Button variant="primary" className={SMALL} loading={update.isPending} onClick={() => saveReschedule()}>Guardar nueva hora</Button>
               </div>
             </section>
           ) : null}

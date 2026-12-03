@@ -206,7 +206,7 @@ describe('Citas → Google Calendar · crear, mover, cancelar, completar', () =>
     await connect(T.alice);
     expect(await runSync()).toBe(0);
     expect(gcal.events.size).toBe(0);
-    const b = await mk(conv);
+    const b = await mk(conv, { starts_at: inH(5) }); // a otra hora: la asesora no puede tener dos citas a la vez
     await runSync();
     expect(gcal.events.size).toBe(1);
     expect((await links())[0]!.appointment_id).toBe(b.id);
@@ -503,7 +503,7 @@ describe('Citas → Google Calendar · aviso al administrador cuando requiere re
     const first = (await notices(T.alice)).items[0]!;
     expect((await call('POST', `/notifications/${first.id}/read`, T.alice)).status).toBe(200);
     await connect(T.alice);
-    await mk(conv);
+    await mk(conv, { starts_at: inH(5) });
     gcal.liveRefreshTokens.clear();
     await runSync();
     const list = await notices(T.alice);
@@ -525,7 +525,7 @@ describe('Citas → Google Calendar · aviso al administrador cuando requiere re
     // reconectar y que se caiga otra vez: nueva caída, nuevo aviso
     await connect(T.alice);
     expect(mailbox().calendarReconnectOutbox).toHaveLength(1); // reconectar no manda nada
-    await mk(conv);
+    await mk(conv, { starts_at: inH(5) });
     gcal.liveRefreshTokens.clear();
     await runSync();
     expect(mailbox().calendarReconnectOutbox).toHaveLength(2);
@@ -543,7 +543,7 @@ describe('Citas → Google Calendar · aviso al administrador cuando requiere re
     expect((await notices(T.alice)).items).toHaveLength(1); // la campana sí avisó
     expect((await call('GET', '/calendar/connection', T.alice).then((r) => json<{ status: string }>(r))).status).toBe('needs_reconnect');
     await connect(T.alice);
-    await mk(conv);
+    await mk(conv, { starts_at: inH(5) });
     gcal.liveRefreshTokens.clear();
     await runSync();
     expect(mailbox().calendarReconnectOutbox).toHaveLength(1);
@@ -661,7 +661,7 @@ describe('Videollamada con Google Meet (V28 · Parte 0)', () => {
     const again = await call('POST', `/appointments/${a.id}/video/retry`, T.carol);
     expect(again.status).toBe(409);
     expect(await code(again)).toBe('VIDEO_RETRY_NOT_NEEDED');
-    const plain = await mk(conv);
+    const plain = await mk(conv, { starts_at: inH(5) });
     const none = await call('POST', `/appointments/${plain.id}/video/retry`, T.carol);
     expect(none.status).toBe(409);
     expect(await code(none)).toBe('VIDEO_CALL_NOT_ENABLED');
@@ -817,7 +817,7 @@ describe('Videollamada con Google Meet (V28 · Parte 0)', () => {
     expect((await notesOf(conv)).join(' ')).toContain('{{contact.no_existe}}');
 
     const other = await mkConv();
-    const gone = await mk(other.conv, { confirmation_text: 'Hola' });
+    const gone = await mk(other.conv, { starts_at: inH(5), confirmation_text: 'Hola' });
     expect((await call('POST', `/appointments/${gone.id}/cancel`, T.carol, { reason: 'No puede' })).status).toBe(200);
     expect(await row(gone.id)).toMatchObject({ confirmation_state: 'skipped', confirmation_reason: 'appointment_cancelled' });
     expect(await confirmAt()).toBe(0);

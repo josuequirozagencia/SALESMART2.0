@@ -1,10 +1,10 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Appointment, AppointmentOptions } from '../src/features/appointments/useAppointments';
-import { addDays, isoToZoned, todayIn, zonedToIso } from '../src/lib/zone';
+import type { Appointment, AppointmentOptions, DayAvailability } from '../src/features/appointments/useAppointments';
+import { addDays, dateTimeIn, isoToZoned, todayIn, zonedToIso } from '../src/lib/zone';
 import type { ChatMessage, Conversation, ConversationList } from '../src/lib/types';
-import { authed, err, ME_ADMIN, ME_ADVISOR, mockApi, renderApp, resetWorld, type Call, type Handler } from './helpers';
+import { authed, err, ME_ADMIN, ME_ADVISOR, mockApi, renderApp, resetWorld, type Call, type Handler, type Reply } from './helpers';
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
@@ -43,9 +43,26 @@ interface World {
   appt: Appointment;
   posts: Array<{ path: string; body: unknown; key: string | undefined }>;
   agendaQueries: string[];
+  /** Consultas de horas libres que hizo la pantalla (el texto de la consulta). */
+  dayQueries: string[];
+  day?: (date: string) => DayAvailability;
+  /** Respuesta de «ocupada»: sin `force` en el cuerpo, la reserva se rechaza con esto. */
+  clash?: Reply;
   failFirst?: boolean;
 }
-const world = (over: Partial<World> = {}): World => ({ options: OPTIONS, appt: appt(), posts: [], agendaQueries: [], ...over });
+const world = (over: Partial<World> = {}): World => ({ options: OPTIONS, appt: appt(), posts: [], agendaQueries: [], dayQueries: [], ...over });
+
+/** Un día que atiende de 09:00 a 18:00 con dos horas libres. */
+const openDay = (date: string, over: Partial<DayAvailability> = {}): DayAvailability => ({
+  timezone: TZ,
+  date,
+  windows: [{ from: zonedToIso(date, '09:00', TZ)!, to: zonedToIso(date, '18:00', TZ)! }],
+  slots: [{ starts_at: zonedToIso(date, '09:15', TZ)!, remaining: 1 }, { starts_at: zonedToIso(date, '11:00', TZ)!, remaining: 1 }],
+  ...over,
+});
+/** Lo que responde el servidor cuando quien atiende ya tiene otra cita a esa hora. */
+const busy = (alternative: string): Reply => ({ status: 409, body: { error: { code: 'PERSON_BUSY', message: 'Esa persona ya tiene otra cita a esa hora', request_id: 'req_1', details: [{ path: 'starts_at', code: 'person_busy', message: 'ocupada' }, { path: 'alternatives', code: 'free', message: alternative }] } } });
+const forced = (c: Call): boolean => (c.body as { force?: boolean }).force === true;
 
 function server(w: World, me = ME_ADVISOR): Record<string, Handler> {
   const record = (c: Call) => w.posts.push({ path: c.path, body: c.body, key: c.headers['idempotency-key'] });
@@ -57,14 +74,20 @@ function server(w: World, me = ME_ADVISOR): Record<string, Handler> {
     'GET /conversations/c1/messages': () => ({ body: { items: [] as ChatMessage[], next_cursor: null } }),
     'GET /conversations/c1/scheduled': () => ({ body: { items: [] } }),
     'GET /appointments/options': () => ({ body: w.options }),
+    'GET /appointments/availability': (c) => {
+      w.dayQueries.push(c.query.toString());
+      const date = c.query.get('date')!;
+      return { body: w.day ? w.day(date) : openDay(date) };
+    },
     'POST /appointments': (c) => {
       record(c);
+      if (w.clash && !forced(c)) return w.clash;
       if (w.failFirst && w.posts.length === 1) return err(500, 'INTERNAL_ERROR', 'Error interno');
       return { status: 201, body: w.appt };
     },
     'GET /appointments': (c) => { w.agendaQueries.push(`${c.query.get('from')}|${c.query.get('to')}`); return { body: { items: [w.appt], timezone: TZ } }; },
     'GET /appointments/a1': () => ({ body: w.appt }),
-    'PATCH /appointments/a1': (c) => { record(c); const b = c.body as { starts_at?: string; calendar_event?: boolean }; w.appt = appt({ ...(b.starts_at ? { starts_at: b.starts_at } : {}), ...(b.calendar_event !== undefined ? { calendar: { enabled: b.calendar_event, state: b.calendar_event ? 'pending' : 'off' } } : {}) }); return { body: w.appt }; },
+    'PATCH /appointments/a1': (c) => { record(c); if (w.clash && !forced(c)) return w.clash; const b = c.body as { starts_at?: string; calendar_event?: boolean }; w.appt = appt({ ...(b.starts_at ? { starts_at: b.starts_at } : {}), ...(b.calendar_event !== undefined ? { calendar: { enabled: b.calendar_event, state: b.calendar_event ? 'pending' : 'off' } } : {}) }); return { body: w.appt }; },
     'POST /appointments/a1/cancel': (c) => { record(c); w.appt = appt({ status: 'cancelled', cancel_reason: (c.body as { reason: string }).reason, can: { edit: false, cancel: false, complete: false } }); return { body: w.appt }; },
     'POST /appointments/a1/complete': (c) => { record(c); w.appt = appt({ status: 'completed', can: { edit: false, cancel: false, complete: false } }); return { body: w.appt }; },
   };
@@ -583,5 +606,89 @@ describe('Agenda · detalle de la videollamada (V28)', () => {
     const d = await open(appt({ video: video({ state: 'failed', url: null, error: 'x' }), can: { edit: false, cancel: false, complete: false } }));
     expect(await d.findByText('x')).toBeInTheDocument();
     expect(d.queryByRole('button', { name: 'Reintentar' })).toBeNull();
+  });
+});
+
+describe('Agendar · horas libres y cupo (V28)', () => {
+  const open60 = { window: { open: true, expires_at: new Date(Date.now() + 60 * HOUR).toISOString() } };
+  const startChat = async (w: World, me = ME_ADVISOR) => {
+    mockApi(server(w, me));
+    renderApp('/inbox/c1');
+    return openDialog();
+  };
+
+  it('muestra las horas libres del día elegido; tocar una la pone en «Hora» y cambiar la duración las vuelve a pedir', async () => {
+    const w = world({ options: { ...OPTIONS, ...open60 } });
+    const d = await startChat(w);
+    await fillWhen(d, tomorrow(), '09:15');
+    const free = within(await d.findByRole('region', { name: 'Horas libres' }));
+    await userEvent.click(await free.findByRole('button', { name: '11:00' }));
+    expect((d.getByLabelText('Hora') as HTMLInputElement).value).toBe('11:00');
+    expect(free.getByRole('button', { name: '11:00' })).toHaveAttribute('aria-pressed', 'true');
+    expect(w.dayQueries.at(-1)).toBe(`date=${tomorrow()}&duration_minutes=30&conversation_id=c1`);
+    await userEvent.selectOptions(d.getByLabelText('Duración'), '45');
+    await waitFor(() => expect(w.dayQueries.at(-1)).toContain('duration_minutes=45'));
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+    expect(w.posts[0]!.body).toMatchObject({ starts_at: zonedToIso(tomorrow(), '11:00', TZ) });
+    expect(w.posts[0]!.body).not.toHaveProperty('force');
+  });
+
+  it('una hora fuera del horario solo avisa: se puede agendar igual', async () => {
+    const w = world({ options: { ...OPTIONS, ...open60 } });
+    const d = await startChat(w);
+    await fillWhen(d, tomorrow(), '20:00');
+    expect(await d.findByText(/fuera del horario de atención/)).toBeInTheDocument();
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+  });
+
+  it('un día sin atención lo dice', async () => {
+    const w = world({ options: { ...OPTIONS, ...open60 }, day: (date) => openDay(date, { windows: [], slots: [] }) });
+    const d = await startChat(w);
+    await fillWhen(d, tomorrow(), '10:00');
+    expect(await d.findByText('Ese día no se atiende.')).toBeInTheDocument();
+  });
+
+  it('ocupada: el asesor ve el motivo y las horas más cercanas, puede tomar una, y no puede forzar', async () => {
+    const other = zonedToIso(tomorrow(), '12:30', TZ)!;
+    const w = world({ options: { ...OPTIONS, ...open60 }, clash: busy(other) });
+    const d = await startChat(w);
+    await fillWhen(d, tomorrow(), '10:00');
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    expect(await d.findByText('Esa persona ya tiene otra cita a esa hora.')).toBeInTheDocument();
+    expect(d.getByText('Solo un administrador puede agendar sin cupo.')).toBeInTheDocument();
+    expect(d.queryByRole('button', { name: 'Agendar de todos modos' })).toBeNull();
+    await userEvent.click(d.getByRole('button', { name: dateTimeIn(other, TZ) }));
+    expect((d.getByLabelText('Hora') as HTMLInputElement).value).toBe('12:30');
+    expect(d.queryByText('Esa persona ya tiene otra cita a esa hora.')).toBeNull(); // el aviso era de la hora anterior
+  });
+
+  it('ocupada: quien administra puede agendar de todos modos, y solo entonces viaja «force»', async () => {
+    const w = world({ options: { ...OPTIONS, ...open60 }, clash: busy(zonedToIso(tomorrow(), '12:30', TZ)!) });
+    const d = await startChat(w, ME_ADMIN);
+    await fillWhen(d, tomorrow(), '10:00');
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    await userEvent.click(await d.findByRole('button', { name: 'Agendar de todos modos' }));
+    await waitFor(() => expect(w.posts).toHaveLength(2));
+    expect(w.posts[0]!.body).not.toHaveProperty('force');
+    expect(w.posts[1]!.body).toMatchObject({ force: true, starts_at: zonedToIso(tomorrow(), '10:00', TZ) });
+    expect(await screen.findByText(/Cita agendada para/)).toBeInTheDocument();
+  });
+
+  it('al reprogramar pide las horas libres de ESA cita y, si está ocupada, el administrador puede forzar', async () => {
+    const w = world({ clash: busy(zonedToIso(tomorrow(), '17:00', TZ)!) });
+    mockApi(server(w, ME_ADMIN));
+    renderApp('/agenda');
+    await openAna();
+    const d = within(await screen.findByRole('dialog', { name: 'Cita' }));
+    await userEvent.click(await d.findByRole('button', { name: 'Reprogramar' }));
+    await fillWhen(d, tomorrow(), '16:45');
+    await d.findByRole('region', { name: 'Horas libres' });
+    await waitFor(() => expect(w.dayQueries.at(-1)).toBe(`date=${tomorrow()}&duration_minutes=30&appointment_id=a1`));
+    await userEvent.click(d.getByRole('button', { name: 'Guardar nueva hora' }));
+    await userEvent.click(await d.findByRole('button', { name: 'Reprogramar de todos modos' }));
+    await waitFor(() => expect(w.posts.at(-1)).toMatchObject({ path: '/appointments/a1', body: { force: true, starts_at: zonedToIso(tomorrow(), '16:45', TZ) } }));
+    expect(await d.findByText(/Cita reprogramada/)).toBeInTheDocument();
   });
 });

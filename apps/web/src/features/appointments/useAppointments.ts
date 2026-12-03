@@ -79,6 +79,39 @@ export interface CreateAppointmentInput {
   video_call?: boolean;
   /** Texto del mensaje de confirmación; sin él no se envía ninguno. */
   confirmation_text?: string;
+  /** Agendar aunque no haya cupo (solo un administrador). */
+  force?: boolean;
+}
+
+/** Para qué se piden las horas libres: una cita nueva de una conversación, o reprogramar una que ya existe. */
+export interface AvailabilityParams {
+  conversationId?: string;
+  appointmentId?: string;
+  agendaId?: string;
+  date: string;
+  durationMinutes: number;
+}
+export interface DayAvailability {
+  timezone: string;
+  date: string;
+  windows: Array<{ from: string; to: string }>;
+  slots: Array<{ starts_at: string; remaining: number }>;
+}
+
+export function useAvailability(p: AvailabilityParams | null) {
+  return useQuery({
+    queryKey: ['availability', p],
+    enabled: p !== null,
+    staleTime: 0,
+    retry: false,
+    queryFn: () => {
+      const q = new URLSearchParams({ date: p!.date, duration_minutes: String(p!.durationMinutes) });
+      if (p!.appointmentId) q.set('appointment_id', p!.appointmentId);
+      else q.set('conversation_id', p!.conversationId ?? '');
+      if (!p!.appointmentId && p!.agendaId) q.set('agenda_id', p!.agendaId);
+      return api<DayAvailability>(`/appointments/availability?${q.toString()}`);
+    },
+  });
 }
 
 export function useAppointmentOptions(conversationId: string) {
@@ -100,7 +133,7 @@ export function useAppointment(id: string | undefined) {
 function useDone() {
   const qc = useQueryClient();
   // Agendar mueve etiquetas, oportunidades y la conversación
-  return () => Promise.all(['appointments', 'appointment', 'conversation', 'conversations', 'opportunities', 'contacts'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  return () => Promise.all(['appointments', 'appointment', 'availability', 'conversation', 'conversations', 'opportunities', 'contacts'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
 }
 
 export function useCreateAppointment() {
@@ -110,7 +143,7 @@ export function useCreateAppointment() {
 
 export function useUpdateAppointment(id: string) {
   const done = useDone();
-  return useMutation({ mutationFn: (input: { starts_at?: string; duration_minutes?: number; kind?: string; notes?: string | null; reminders?: number[]; calendar_event?: boolean; video_call?: boolean }) => api<Appointment>(`/appointments/${id}`, { method: 'PATCH', body: input }), onSettled: done });
+  return useMutation({ mutationFn: (input: { starts_at?: string; duration_minutes?: number; kind?: string; notes?: string | null; reminders?: number[]; calendar_event?: boolean; video_call?: boolean; force?: boolean }) => api<Appointment>(`/appointments/${id}`, { method: 'PATCH', body: input }), onSettled: done });
 }
 
 /** «Reintentar» el enlace de la videollamada cuando Google no lo entregó. */
