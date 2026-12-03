@@ -84,6 +84,9 @@ function cfCondition(tx: TenantTx, r: ResolvedCf): SQL {
 }
 
 /** Consultas de contactos. TODAS pasan por `withTenant` (el llamador abre la transacción): sin TenantContext no hay conexión. */
+/** `wa_lid`: código de WhatsApp por QR (ADR-73). `wa_bsuid`: identificador de la persona para el negocio en WhatsApp oficial (ADR-81). */
+export type IdentityKind = 'wa_lid' | 'wa_bsuid';
+
 @Injectable()
 export class ContactsRepository {
   /** Contactos vigentes y visibles para este alcance. */
@@ -162,8 +165,8 @@ export class ContactsRepository {
     return tx.select().from(contacts).where(and(inArray(contacts.id, [...ids]), isNull(contacts.deletedAt))).orderBy(sql`${contacts.createdAt} DESC`, sql`${contacts.id} DESC`);
   }
 
-  /** Contacto (vigente) de la empresa activa que tiene esa identidad (ADR-73: hoy solo `wa_lid`). Para los canales de entrada, que no tienen alcance por persona. */
-  async idByIdentity(tx: TenantTx, kind: 'wa_lid', value: string): Promise<string | undefined> {
+  /** Contacto (vigente) de la empresa activa que tiene esa identidad (ADR-73 y ADR-81). Para los canales de entrada, que no tienen alcance por persona. */
+  async idByIdentity(tx: TenantTx, kind: IdentityKind, value: string): Promise<string | undefined> {
     const [r] = await tx
       .select({ id: contacts.id })
       .from(contactIdentities)
@@ -173,9 +176,20 @@ export class ContactsRepository {
     return r?.id;
   }
 
-  /** Guarda la identidad de un contacto; si la empresa ya la tenía registrada (de este u otro contacto) no hace nada. Devuelve si la guardó. */
-  async addIdentity(tx: TenantTx, contactId: string, kind: 'wa_lid', value: string): Promise<boolean> {
-    const r = await tx.insert(contactIdentities).values({ contactId, kind, value }).onConflictDoNothing({ target: [contactIdentities.organizationId, contactIdentities.kind, contactIdentities.value] }).returning({ id: contactIdentities.id });
+  /**
+   * Guarda la identidad de un contacto. Si la empresa ya la tenía registrada en un contacto VIGENTE (este u otro) no hace nada; si era de un contacto borrado, pasa al nuevo (si no, cada mensaje de esa persona
+   * crearía otro contacto). Devuelve si la guardó.
+   */
+  async addIdentity(tx: TenantTx, contactId: string, kind: IdentityKind, value: string): Promise<boolean> {
+    const r = await tx
+      .insert(contactIdentities)
+      .values({ contactId, kind, value })
+      .onConflictDoUpdate({
+        target: [contactIdentities.organizationId, contactIdentities.kind, contactIdentities.value],
+        set: { contactId },
+        setWhere: sql`EXISTS (SELECT 1 FROM contacts c WHERE c.organization_id = ${contactIdentities.organizationId} AND c.id = ${contactIdentities.contactId} AND c.deleted_at IS NOT NULL)`,
+      })
+      .returning({ id: contactIdentities.id });
     return r.length > 0;
   }
 

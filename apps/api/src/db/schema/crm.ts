@@ -89,7 +89,7 @@ export const contactPhones = tenantTable(
 );
 
 /**
- * Identidades de un contacto fuera de su teléfono (ADR-73, v19): hoy solo `wa_lid`, el código interno `…@lid` con el que WhatsApp identifica a un contacto cuando NO entrega su teléfono. Sirve para reconocer al
+ * Identidades de un contacto fuera de su teléfono: `wa_lid` (ADR-73, v19), el código interno `…@lid` de WhatsApp por QR, y `wa_bsuid` (ADR-81), el identificador de la persona para el negocio en WhatsApp oficial. Sirven para reconocer al
  * mismo contacto en el siguiente mensaje y para saber a qué contacto aplicar el teléfono cuando por fin llega. Único por empresa (el mismo código en otra empresa es otro contacto). Sin DELETE para `app_rw`.
  */
 export const contactIdentities = tenantTable(
@@ -103,8 +103,9 @@ export const contactIdentities = tenantTable(
   },
   (t) => [
     foreignKey({ name: 'contact_identities_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
-    check('contact_identities_kind_valid', sql`${t['kind']!} IN ('wa_lid')`),
+    check('contact_identities_kind_valid', sql`${t['kind']!} IN ('wa_lid', 'wa_bsuid')`),
     check('contact_identities_lid_shape', sql`${t['kind']!} <> 'wa_lid' OR ${t['value']!} ~ '^[0-9]{5,30}@lid$'`),
+    check('contact_identities_bsuid_shape', sql`${t['kind']!} <> 'wa_bsuid' OR ${t['value']!} ~ '^[A-Z]{2}[.](ENT[.])?[A-Za-z0-9]{1,128}$'`),
     uniqueIndex('contact_identities_org_kind_value_uq').on(t['organizationId']!, t['kind']!, t['value']!),
     index('contact_identities_contact_idx').on(t['organizationId']!, t['contactId']!),
   ],

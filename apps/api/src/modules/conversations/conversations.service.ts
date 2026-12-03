@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, eq, gt, isNull, ne, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { conversations, messageAttachments, messages, type TenantTx } from '../../db';
 import { writeAudit, type AuditSource } from '../audit';
 import { DomainEventBus } from '../events';
@@ -9,7 +9,7 @@ import { AssignmentService, type AssignmentContext } from '../queues';
 import { RealtimeService } from '../realtime';
 import { SlaService } from '../sla';
 import { AutoMessagesService } from './auto-messages.service';
-import type { NormalizedEdit, NormalizedMessage, NormalizedReaction, NormalizedStatus } from './normalized';
+import type { NormalizedEdit, NormalizedIdentityChange, NormalizedMessage, NormalizedReaction, NormalizedStatus } from './normalized';
 
 /** Tipos de mensaje entrante que traen un archivo para descargar (M5.6d). Vive aquí y no en `attachments`: ese módulo depende de `channels`, que depende de este (sería un ciclo). */
 const FILE_KINDS: ReadonlySet<string> = new Set(['image', 'video', 'audio', 'document', 'sticker']);
@@ -75,7 +75,7 @@ export class ConversationsService {
     const [seen] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.channelAccountId, channelAccountId), eq(messages.externalId, m.externalId))).limit(1);
     if (seen) return { duplicate: true, conversationId: null, contactCreated: false, conversationCreated: false };
 
-    const contact = opts ? { id: opts.contactId, created: opts.contactCreated ?? false } : await this.contacts.resolveWhatsapp(tx, { phone: m.from, lid: m.lid ?? null, name: m.profileName });
+    const contact = opts ? { id: opts.contactId, created: opts.contactCreated ?? false } : await this.contacts.resolveWhatsapp(tx, { phone: m.from, lid: m.lid, bsuid: m.bsuid, name: m.profileName });
     // La etiqueta `Lead` ya no se pone sola al llegar alguien nuevo (2026-11-23): la coloca el asesor (`LeadMarkService`) y entonces sale el evento a Meta
     // Clic a un anuncio (M6.6): Meta trae el anuncio en el primer mensaje. Se graba el toque (primero y último, historial); un mensaje común de alguien nuevo deja solo su toque «primer mensaje»
     const clid = m.referral?.ctwaClid ?? null;
@@ -207,7 +207,7 @@ export class ConversationsService {
         .limit(1);
       if (inFlight) return 'wait';
     }
-    const contact = await this.contacts.resolveWhatsapp(tx, { phone: m.from, lid: m.lid ?? null, name: null, audit: 'meta' });
+    const contact = await this.contacts.resolveWhatsapp(tx, { phone: m.from, lid: m.lid, bsuid: m.bsuid, name: null, audit: 'meta' });
     const conv = await this.openConversation(tx, contact.id, channelAccountId, m.fromRaw, 'meta');
     const inserted = await tx
       .insert(messages)
@@ -250,6 +250,11 @@ export class ConversationsService {
       .for('update')
       .limit(1);
     if (!row) return 'unknown';
+    // El estado dice quién lo recibió (ADR-81): ese identificador se guarda en el contacto para reconocerlo si algún día escribe sin teléfono
+    if (s.recipientBsuid) {
+      const [c] = await tx.select({ contactId: conversations.contactId }).from(conversations).where(eq(conversations.id, row.conversationId)).limit(1);
+      if (c) await this.contacts.learnBsuid(tx, c.contactId, s.recipientBsuid);
+    }
 
     const cur = RANK[row.status];
     const set: Partial<typeof messages.$inferInsert> = {};
@@ -327,6 +332,36 @@ export class ConversationsService {
       .set({ ...(text !== null ? { body: text } : {}), meta: sql`${messages.meta} || ${JSON.stringify({ edited })}::jsonb` })
       .where(eq(messages.id, row.id));
     this.realtime?.touchHere(row.conversationId, { message: { id: row.id, kind: 'updated' } });
+    return 'updated';
+  }
+
+  /**
+   * WhatsApp avisa que una persona cambió de número o de identificador (ADR-81): su contacto aprende el BSUID nuevo y sus conversaciones abiertas de esa conexión pasan a escribirle ahí. El teléfono de la ficha no
+   * cambia solo: en un cambio de número queda una nota interna con el nuevo para que una persona lo revise. Idempotente. Un aviso de alguien que no conocemos no hace nada.
+   */
+  async applyIdentityChange(tx: TenantTx, channelAccountId: string, change: NormalizedIdentityChange): Promise<'updated' | 'unchanged'> {
+    const contact = await this.contacts.applyWhatsappChange(tx, change);
+    if (!contact) return 'unchanged';
+    const digits = (e164: string): string => e164.slice(1);
+    const before = [change.previousBsuid, change.previousPhone ? digits(change.previousPhone) : null].filter((v): v is string => v !== null);
+    const after = change.phone ? digits(change.phone) : change.bsuid;
+    const moved =
+      after && before.length > 0
+        ? await tx
+            .update(conversations)
+            .set({ peerId: after, updatedAt: new Date() })
+            .where(and(eq(conversations.contactId, contact.id), eq(conversations.channelAccountId, channelAccountId), ne(conversations.status, 'closed'), inArray(conversations.peerId, before.filter((v) => v !== after))))
+            .returning({ id: conversations.id })
+        : [];
+    if (!contact.learned && moved.length === 0) return 'unchanged';
+    await writeAudit(tx, { entityType: 'contact', entityId: contact.id, field: 'wa_identity_changed', newValue: { change: change.kind }, source: 'meta' });
+    for (const c of moved) {
+      if (change.kind === 'number') {
+        const body = change.phone ? `WhatsApp avisa que el cliente cambió de número. El nuevo es ${change.phone}. Revisa el teléfono de su ficha.` : 'WhatsApp avisa que el cliente cambió de número. Revisa el teléfono de su ficha.';
+        await tx.insert(messages).values({ conversationId: c.id, channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body, status: 'internal', sentAt: change.at });
+      }
+      this.realtime?.touchHere(c.id, {});
+    }
     return 'updated';
   }
 

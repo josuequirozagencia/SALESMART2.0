@@ -5,6 +5,8 @@ import { ConversationsModule } from '../conversations';
 import { ConnectionQueueModule } from '../connection-queue';
 import { OrganizationsModule } from '../organizations';
 import { PlatformModule } from '../platform';
+import { BsuidRecoveryJob } from './bsuid-recovery.job';
+import { BsuidRecoveryService } from './bsuid-recovery.service';
 import { ChannelVault } from './channel-vault.service';
 import { ChannelsController } from './channels.controller';
 import { ConnectionsService } from './connections.service';
@@ -32,8 +34,10 @@ import { WHATSAPP_PROVIDER } from './whatsapp.port';
     MetaWebhookService,
     WebhookEventsService,
     WebhookEventsJob,
+    BsuidRecoveryService,
+    BsuidRecoveryJob,
     { provide: WHATSAPP_PROVIDER, useFactory: (cfg: AppConfig) => (cfg.channels.whatsappProvider === 'fake' ? new FakeWhatsAppProvider() : new MetaCloudProvider()), inject: [APP_CONFIG] },
   ],
-  exports: [WHATSAPP_PROVIDER, ChannelVault, WebhookEventsService, WebhookEventsJob],
+  exports: [WHATSAPP_PROVIDER, ChannelVault, WebhookEventsService, WebhookEventsJob, BsuidRecoveryService, BsuidRecoveryJob],
 })
 export class ChannelsModule {}

@@ -4,10 +4,11 @@ import { channelAccounts, contactPhones, Database, messages, whatsappAccounts } 
 import { ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
-import { ChannelVault, isRetryableError, WHATSAPP_PROVIDER, WhatsAppProviderError, type WhatsAppProvider } from '../channels';
+import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type WhatsAppProvider } from '../channels';
 import { RealtimeService } from '../realtime';
 import { assertCanReply, assertWindowOpen, hasWindow, loadConversation, scopeOf, type InboxAccess } from './inbox.access';
 import type { ReactionDto } from './inbox.dto';
+import { BSUID_NO_PHONE_TEXT } from './outbound-dispatcher.service';
 
 /** Lo que se le muestra a la persona cuando la reacción no salió (sin datos del cliente ni del proveedor). */
 const ERROR_TEXT: Readonly<Record<string, string>> = {
@@ -65,12 +66,12 @@ export class ReactionsService {
       if (!ctx || !ctx.numberActive || ctx.phoneNumberId === null) throw new ConflictError('CHANNEL_DISABLED', 'La conexión de WhatsApp está desactivada o desconectada');
       const accessToken = ctx.sealed ? this.vault.open(c.channelAccountId, ctx.sealed)?.['access_token'] : undefined;
       if (!accessToken) throw new ConflictError('CHANNEL_CREDENTIALS', 'No se pueden leer las credenciales de la conexión: el administrador debe volver a pegar el token');
-      let to: string | null = c.peerId;
+      let to: string | null = phonePeer(c.peerId);
       if (!to) {
         const [p] = await tx.select({ e164: contactPhones.e164 }).from(contactPhones).where(and(eq(contactPhones.contactId, c.contactId), isNull(contactPhones.deletedAt), eq(contactPhones.isPrimary, true))).limit(1);
         to = p ? p.e164.replace(/^\+/, '') : null;
       }
-      if (!to) throw new ConflictError('NO_RECIPIENT', 'El contacto no tiene un teléfono al cual escribir');
+      if (!to) throw new ConflictError('NO_RECIPIENT', bsuidOf(c.peerId) ? BSUID_NO_PHONE_TEXT : 'El contacto no tiene un teléfono al cual escribir');
       return { externalId: m.externalId, phoneNumberId: ctx.phoneNumberId, accessToken, to };
     });
 

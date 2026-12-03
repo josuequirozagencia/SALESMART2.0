@@ -114,6 +114,8 @@ export class WebhookEventsService {
       // Un aviso sin contenido (ya vaciado) no tiene nada que procesar
       if (ev.payload) {
         for (const { event } of this.parsedEvents(ev)) {
+          // Primero los cambios de número o de identificador (ADR-81): así un mensaje del mismo aviso con el identificador nuevo cae en el contacto de siempre
+          for (const c of event.identityChanges ?? []) await this.conversations.applyIdentityChange(tx, ev.channelAccountId, c);
           for (const m of event.messages) {
             if (m.origin === 'device') {
               // Lo que se escribió desde el teléfono (o el eco de un envío nuestro). `wait` = hay un envío en vuelo: el aviso espera como un estado que llega antes que su mensaje

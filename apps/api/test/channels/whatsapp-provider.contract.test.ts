@@ -194,6 +194,43 @@ function contract(name: string, make: () => Subject): void {
       expect(r.ignored).toBe(0);
     });
 
+    it('identificadores de persona (ADR-81): un mensaje sin teléfono entra con su BSUID, los estados dicen quién recibió y los cambios de número o de identificador viajan aparte', () => {
+      const { provider } = make();
+      const ts = '1760000000';
+      const at = new Date(1760000000 * 1000);
+      const value = {
+        metadata: { phone_number_id: '1090123456789' },
+        contacts: [{ profile: { name: 'Sin Número', username: 'sn' }, user_id: 'EC.13491208655302741918' }, { profile: { name: 'Con Número' }, wa_id: '593984217730', user_id: 'EC.555' }],
+        messages: [
+          { id: 'u1', from_user_id: 'EC.13491208655302741918', from_parent_user_id: 'EC.ENT.999', timestamp: ts, type: 'text', text: { body: 'hola' } },
+          { id: 'p1', from: '593984217730', timestamp: ts, type: 'text', text: { body: 'hola' } }, // el BSUID sale de `contacts`
+          { id: 'x1', from_user_id: 'no-es-un-bsuid', timestamp: ts, type: 'text', text: { body: 'x' } },
+          { id: 's1', from: '593984217730', timestamp: ts, type: 'system', system: { type: 'user_changed_number', wa_id: '593987776655', user_id: 'EC.777', previous_user_id: 'EC.555' } },
+          { id: 's2', timestamp: ts, type: 'system', system: { type: 'user_changed_user_id', user_id: 'EC.888', previous_user_id: 'EC.13491208655302741918' } },
+          { id: 's3', timestamp: ts, type: 'system', system: { type: 'user_changed_user_id', user_id: 'EC.888' } }, // sin a quién referirse
+          { id: 's4', from: '593984217730', timestamp: ts, type: 'system', system: { type: 'otro_aviso' } },
+        ],
+        statuses: [
+          { id: 'o1', status: 'sent', timestamp: ts, recipient_id: '593984217730' }, // por `contacts`
+          { id: 'o2', status: 'failed', timestamp: ts, recipient_user_id: 'EC.13491208655302741918' },
+          { id: 'o3', status: 'read', timestamp: ts, recipient_user_id: 'basura' },
+        ],
+      };
+      const r = provider.parseWebhook(entryValue(value));
+      const e = r.events[0]!.event;
+      expect(r.ignored).toBe(1); // solo el mensaje sin teléfono ni identificador válido
+      expect(e.messages).toEqual([
+        expect.objectContaining({ externalId: 'u1', from: null, fromRaw: 'EC.13491208655302741918', bsuid: 'EC.13491208655302741918', profileName: 'Sin Número' }),
+        expect.objectContaining({ externalId: 'p1', from: '+593984217730', fromRaw: '593984217730', bsuid: 'EC.555', profileName: 'Con Número' }),
+      ]);
+      expect(e.statuses.map((s) => s.recipientBsuid)).toEqual(['EC.555', 'EC.13491208655302741918', undefined]);
+      expect(e.identityChanges).toEqual([
+        { kind: 'number', previousBsuid: 'EC.555', bsuid: 'EC.777', previousPhone: '+593984217730', phone: '+593987776655', at },
+        { kind: 'user_id', previousBsuid: 'EC.13491208655302741918', bsuid: 'EC.888', previousPhone: null, phone: null, at },
+      ]);
+      expect(provider.parseStored(r.events[0]!.raw).events[0]!.event).toEqual(e);
+    });
+
     it('un estado fallido trae el código y el título del error; sin error, valores por omisión', () => {
       const { provider } = make();
       const statuses = [{ id: 'a', status: 'failed', timestamp: '1760000000', errors: [{ code: 131047, title: 'Re-engagement message' }] }, { id: 'b', status: 'failed' }, { id: 'c', status: 'read', timestamp: 1760000001 }];

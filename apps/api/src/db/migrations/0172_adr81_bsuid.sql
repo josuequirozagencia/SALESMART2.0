@@ -1,0 +1,3 @@
+ALTER TABLE "contact_identities" DROP CONSTRAINT "contact_identities_kind_valid";--> statement-breakpoint
+ALTER TABLE "contact_identities" ADD CONSTRAINT "contact_identities_bsuid_shape" CHECK ("contact_identities"."kind" <> 'wa_bsuid' OR "contact_identities"."value" ~ '^[A-Z]{2}[.](ENT[.])?[A-Za-z0-9]{1,128}$');--> statement-breakpoint
+ALTER TABLE "contact_identities" ADD CONSTRAINT "contact_identities_kind_valid" CHECK ("contact_identities"."kind" IN ('wa_lid', 'wa_bsuid'));
