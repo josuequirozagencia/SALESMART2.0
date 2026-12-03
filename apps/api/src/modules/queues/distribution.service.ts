@@ -48,7 +48,7 @@ export class DistributionService {
       .sort((a, b) => (order.get(a.userId) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.userId) ?? Number.MAX_SAFE_INTEGER) || a.userId.localeCompare(b.userId));
     if (people.length === 0) return [];
     // Quien tiene horario propio y ahora está fuera de él no recibe asignaciones nuevas (M10.4); la simulación con `members` también lo respeta
-    const closed = await this.sla.closedUsers(tx, people.map((p) => p.userId), { now: ctx.now, timeZone: ctx.timeZone });
+    const closed = await this.sla.closedUsers(tx, people.map((p) => p.userId), { now: ctx.hoursAt ?? ctx.now, timeZone: ctx.timeZone });
     const available = closed.size === 0 ? people : people.filter((p) => !closed.has(p.userId));
     if (available.length === 0) return [];
     const ids = available.map((p) => p.userId);
@@ -85,19 +85,29 @@ export class DistributionService {
    *  - `exclude`: personas a las que no se les asigna (la reasignación por falta de respuesta no vuelve a quien ya tuvo la conversación).
    */
   async assignFor(tx: TenantTx, queueId: string, ctx: AssignmentContext, opts: { contactOwnerId: string | null; exclude?: ReadonlySet<string> }): Promise<Assignment> {
+    return this.choose(tx, queueId, ctx, opts, true);
+  }
+
+  /** Lo que haría {@link assignFor}, sin escribir ni gastar el turno (prueba en seco de una automatización). */
+  async peekFor(tx: TenantTx, queueId: string, ctx: AssignmentContext, opts: { contactOwnerId: string | null; exclude?: ReadonlySet<string> }): Promise<Assignment> {
+    return this.choose(tx, queueId, ctx, opts, false);
+  }
+
+  private async choose(tx: TenantTx, queueId: string, ctx: AssignmentContext, opts: { contactOwnerId: string | null; exclude?: ReadonlySet<string> }, commit: boolean): Promise<Assignment> {
     const [queue] = await tx.select().from(queues).where(and(eq(queues.id, queueId), isNull(queues.deletedAt))).limit(1);
     if (!queue || !queue.distributionOn) return { ownerId: null, reason: 'off' };
-    if (queue.respectHours && !(await this.sla.isOpen(tx, queueId, ctx))) return { ownerId: null, reason: 'closed' };
+    if (queue.respectHours && !(await this.sla.isOpen(tx, queueId, { now: ctx.hoursAt ?? ctx.now, timeZone: ctx.timeZone }))) return { ownerId: null, reason: 'closed' };
     if (queue.onlyUnassigned && opts.contactOwnerId !== null && ctx.assignable.has(opts.contactOwnerId) && !opts.exclude?.has(opts.contactOwnerId)) return { ownerId: opts.contactOwnerId, reason: 'cartera' };
 
     // El candado de la fila de estado serializa los repartos de ESTA cola
-    await tx.insert(queueDistributionState).values({ queueId }).onConflictDoNothing();
-    const [row] = await tx.select().from(queueDistributionState).where(eq(queueDistributionState.queueId, queueId)).for('update').limit(1);
+    if (commit) await tx.insert(queueDistributionState).values({ queueId }).onConflictDoNothing();
+    const state = tx.select().from(queueDistributionState).where(eq(queueDistributionState.queueId, queueId)).limit(1);
+    const [row] = commit ? await state.for('update') : await state;
     const rules = this.rulesOf(queue);
     const candidates = await this.candidates(tx, queueId, ctx, rules, undefined, opts.exclude);
     const pick = pickNext(candidates, rules, parseState(row?.state));
     if (pick.userId === null) return { ownerId: null, reason: 'none_available' };
-    await tx.update(queueDistributionState).set({ state: { last: pick.state.last, streak: pick.state.streak, current: pick.state.current }, updatedAt: ctx.now }).where(eq(queueDistributionState.queueId, queueId));
+    if (commit) await tx.update(queueDistributionState).set({ state: { last: pick.state.last, streak: pick.state.streak, current: pick.state.current }, updatedAt: ctx.now }).where(eq(queueDistributionState.queueId, queueId));
     return { ownerId: pick.userId, reason: 'distributed' };
   }
 }

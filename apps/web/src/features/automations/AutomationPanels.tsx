@@ -5,14 +5,18 @@ import { friendlyError } from '../../lib/errors';
 import type { ContactList } from '../../lib/types';
 import { Alert, Button, Input, Spinner } from '../../ui/controls';
 import { Pill } from '../../ui/Pill';
-import { OP_LABEL, RUN_KIND, RUN_LABEL, STEP_KIND, STEP_LABEL, TRIGGER_LABEL, WOULD_KIND, WOULD_LABEL } from './labels';
+import { APPOINTMENT_FIELD_LABEL, APPOINTMENT_STATUS_LABEL, CREATED_VIA_LABEL, isAppointmentField, opLabel, RUN_KIND, RUN_LABEL, STEP_KIND, STEP_LABEL, TRIGGER_LABEL, WOULD_KIND, WOULD_LABEL } from './labels';
 import { useAutomationMutations, useAutomationRuns, type Automation, type Condition, type DryRun } from './useAutomations';
 
 /** Describe una condición en una frase (para decir cuál no se cumplió). */
-function conditionText(c: Condition, names: { tag: (id: string) => string; field: (key: string) => string }): string {
+function conditionText(c: Condition, names: { tag: (id: string) => string; field: (key: string) => string; ref: (id: string) => string }): string {
+  if (isAppointmentField(c.field)) {
+    const shown = !c.value ? '' : c.field === 'appointment_created_by' ? (CREATED_VIA_LABEL[c.value] ?? c.value) : c.field === 'appointment_status' ? (APPOINTMENT_STATUS_LABEL[c.value] ?? c.value) : names.ref(c.value);
+    return `${APPOINTMENT_FIELD_LABEL[c.field]} ${opLabel(c.field, c.op)}${shown ? ` «${shown}»` : ''}`;
+  }
   const what = c.field.startsWith('custom:') ? names.field(c.field.slice(7)) : { tag: 'Etiquetas', source: 'Origen', owner: 'Responsable', consent: 'Consentimiento' }[c.field] ?? c.field;
   const value = c.field === 'tag' && c.value ? names.tag(c.value) : (c.value ?? '');
-  return `${what} ${OP_LABEL[c.op] ?? c.op}${value ? ` «${value}»` : ''}`;
+  return `${what} ${opLabel(c.field, c.op)}${value ? ` «${value}»` : ''}`;
 }
 
 function useContactSearch(q: string) {
@@ -25,7 +29,7 @@ function useContactSearch(q: string) {
 }
 
 /** Prueba en seco: eliges un contacto y la regla dice qué haría con él, sin escribir ni enviar nada. */
-export function TestPanel({ rule, dirty, fieldName, tagName }: { rule: Automation; dirty: boolean; fieldName: (key: string) => string; tagName: (id: string) => string }) {
+export function TestPanel({ rule, dirty, fieldName, tagName, refName }: { rule: Automation; dirty: boolean; fieldName: (key: string) => string; tagName: (id: string) => string; refName: (id: string) => string }) {
   const { test } = useAutomationMutations();
   const [term, setTerm] = useState('');
   const [debounced, setDebounced] = useState('');
@@ -69,7 +73,7 @@ export function TestPanel({ rule, dirty, fieldName, tagName }: { rule: Automatio
               {out.conditions.map((c) => (
                 <li key={c.index} className="flex flex-wrap items-center gap-2">
                   <Pill kind={c.met ? 'ok' : 'crit'}>{c.met ? 'Cumple' : 'No cumple'}</Pill>
-                  <span>{conditionText(rule.conditions[c.index]!, { tag: tagName, field: fieldName })}</span>
+                  <span>{conditionText(rule.conditions[c.index]!, { tag: tagName, field: fieldName, ref: refName })}</span>
                 </li>
               ))}
             </ul>

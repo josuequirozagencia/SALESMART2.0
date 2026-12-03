@@ -16,8 +16,19 @@ const CONNECTION_TEXT = {
   backlog: 'los avisos se están procesando con retraso.',
 } as const;
 
+/** Qué dice un aviso de una cita (V28): sin asesor y choque van a la administración; asignada y cambiada, a quien la atiende. */
+function appointmentText(n: AppNotification): string {
+  const a = n.appointment;
+  const what = a ? `con ${a.contact.name} · ${a.kind} · ${shortDateTime(a.starts_at)}` : '';
+  if (n.type === 'appointment_unassigned') return `Cita sin asesor ${what}`.trim();
+  if (n.type === 'appointment_assigned') return `${n.actor ? `${n.actor.name} te asignó una cita` : 'Te asignaron una cita'} ${what}`.trim();
+  if (n.type === 'appointment_changed') return `Cambió una de tus citas ${what}`.trim();
+  return `Dos citas a la misma hora: revisa la cita ${what}`.trim();
+}
+
 /** Qué dice un aviso: una mención en una nota, «te asignaron una tarea» o «tu tarea vence / venció» (F1 y F2, ADR-57 y ADR-58). */
 function textOf(n: AppNotification): string {
+  if (n.type.startsWith('appointment_')) return appointmentText(n);
   // v13 S4.2: «Nueva venta: {vendedor} · {monto} · {contacto}»
   if (n.type === 'sale_created') {
     const s = n.sale;
@@ -35,8 +46,8 @@ function textOf(n: AppNotification): string {
   return `${n.actor?.name ?? 'Alguien'} te mencionó en una nota de la conversación con ${n.conversation?.contact.name ?? 'un contacto'}`;
 }
 
-/** A dónde lleva un aviso: la conversación de una mención o la tarea (se abre en «Tareas»). */
-const hrefOf = (n: AppNotification): string => (n.type === 'mention' ? `/inbox/${n.conversation?.id ?? ''}` : n.type === 'calendar_reconnect' ? '/settings/calendar' : n.type === 'connection_health' ? '/settings/connections' : n.type === 'sale_created' ? '/sales' : `/tasks?task=${n.task?.id ?? ''}`);
+/** A dónde lleva un aviso: la conversación de una mención, la cita (se abre en la «Agenda») o la tarea (se abre en «Tareas»). */
+const hrefOf = (n: AppNotification): string => (n.type.startsWith('appointment_') ? `/agenda?appointment=${n.appointment?.id ?? ''}` : n.type === 'mention' ? `/inbox/${n.conversation?.id ?? ''}` : n.type === 'calendar_reconnect' ? '/settings/calendar' : n.type === 'connection_health' ? '/settings/connections' : n.type === 'sale_created' ? '/sales' : `/tasks?task=${n.task?.id ?? ''}`);
 
 function Item({ n, canMark, onOpen }: { n: AppNotification; canMark: boolean; onOpen: () => void }) {
   const mark = useMarkNotificationRead();
@@ -73,7 +84,7 @@ function Panel({ canMark, onClose }: { canMark: boolean; onClose: () => void }) 
       {all.isError ? <Alert>{friendlyError(all.error, 'No pudimos marcar los avisos como leídos.')}</Alert> : null}
       {q.isPending ? <div className="grid place-items-center py-8 text-muted"><Spinner label="Cargando avisos" /></div> : null}
       {q.isError ? <Alert>{friendlyError(q.error, 'No pudimos cargar los avisos.')} <Button variant="link" onClick={() => void q.refetch()}>Reintentar</Button></Alert> : null}
-      {q.isSuccess && items.length === 0 ? <p className="rounded-xl border border-dashed border-line px-4 py-8 text-center text-[13px] text-muted">Todavía no tienes avisos. Aquí aparecerá cuando alguien te mencione con «@» en una nota, te asignen una tarea, una tarea tuya esté por vencer o —si administras la empresa— alguien registre una venta.</p> : null}
+      {q.isSuccess && items.length === 0 ? <p className="rounded-xl border border-dashed border-line px-4 py-8 text-center text-[13px] text-muted">Todavía no tienes avisos. Aquí aparecerá cuando alguien te mencione con «@» en una nota, te asignen una tarea o una cita, una tarea tuya esté por vencer o —si administras la empresa— alguien registre una venta.</p> : null}
       {items.length > 0 ? <ul aria-label="Avisos" className="grid max-h-[55vh] gap-1.5 overflow-y-auto">{items.map((n) => <Item key={n.id} n={n} canMark={canMark} onOpen={onClose} />)}</ul> : null}
       {q.hasNextPage ? <div className="grid place-items-center"><Button loading={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>Cargar más</Button></div> : null}
       <div className="flex justify-end"><Button onClick={onClose}>Cerrar</Button></div>

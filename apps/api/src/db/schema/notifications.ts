@@ -4,6 +4,7 @@ import { uuidv7 } from '@sales-smart/shared';
 import { channelAccounts } from './channels';
 import { conversations, messages } from './conversations';
 import { tasks } from './crm';
+import { appointments } from './appointments';
 import { tenantTable } from './helpers';
 import { sales } from './sales';
 import { users } from './identity';
@@ -49,6 +50,8 @@ export const notifications = tenantTable(
     taskId: uuid('task_id'),
     /** Avisos de una venta nueva (v13 S4.2). */
     saleId: uuid('sale_id'),
+    /** Avisos de una cita (V28, ADR-79): sin asesor, asignada, cambiada por la IA o con un choque al traspasarla. */
+    appointmentId: uuid('appointment_id'),
     /** Alertas de salud de una conexión (v19 B1): cuál conexión y por qué (`lag`, `silent`, `failed`, `backlog`). */
     channelAccountId: uuid('channel_account_id'),
     alertReason: text('alert_reason'),
@@ -60,8 +63,14 @@ export const notifications = tenantTable(
     foreignKey({ name: 'notifications_message_fk', columns: [t['organizationId']!, t['messageId']!], foreignColumns: [messages.organizationId, messages.id] }),
     foreignKey({ name: 'notifications_channel_fk', columns: [t['organizationId']!, t['channelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
     foreignKey({ name: 'notifications_sale_fk', columns: [t['organizationId']!, t['saleId']!], foreignColumns: [sales.organizationId, sales.id] }),
+    foreignKey({ name: 'notifications_appointment_fk', columns: [t['organizationId']!, t['appointmentId']!], foreignColumns: [appointments.organizationId, appointments.id] }),
     foreignKey({ name: 'notifications_task_fk', columns: [t['organizationId']!, t['taskId']!], foreignColumns: [tasks.organizationId, tasks.id] }),
-    check('notifications_type_valid', sql`${t['type']!} IN ('mention', 'task_assigned', 'task_due', 'calendar_reconnect', 'sale_created', 'connection_health')`),
+    check('notifications_type_valid', sql`${t['type']!} IN ('mention', 'task_assigned', 'task_due', 'calendar_reconnect', 'sale_created', 'connection_health', 'appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash')`),
+    // Un aviso de cita lleva su cita y nada más; ningún otro tipo lleva cita
+    check('notifications_appointment_shape', sql`(${t['type']!} IN ('appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash') AND ${t['appointmentId']!} IS NOT NULL AND ${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL) OR (${t['type']!} NOT IN ('appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash') AND ${t['appointmentId']!} IS NULL)`),
+    // «Cita sin asesor»: un solo aviso por persona y cita, para siempre (D, V28 3.4). Los demás de citas: uno SIN LEER por persona, cita y tipo
+    uniqueIndex('notifications_appointment_unassigned_uq').on(t['organizationId']!, t['userId']!, t['appointmentId']!).where(sql`${t['type']!} = 'appointment_unassigned'`),
+    uniqueIndex('notifications_appointment_uq').on(t['organizationId']!, t['userId']!, t['appointmentId']!, t['type']!).where(sql`${t['type']!} IN ('appointment_assigned', 'appointment_changed', 'appointment_clash') AND ${t['readAt']!} IS NULL`),
     // Una alerta de conexión lleva su conexión y su motivo, y nada más; ningún otro tipo lleva conexión ni motivo
     check('notifications_connection_shape', sql`(${t['type']!} = 'connection_health' AND ${t['channelAccountId']!} IS NOT NULL AND ${t['alertReason']!} IN ('lag', 'silent', 'failed', 'backlog') AND ${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL AND ${t['actorId']!} IS NULL) OR (${t['type']!} <> 'connection_health' AND ${t['channelAccountId']!} IS NULL AND ${t['alertReason']!} IS NULL)`),
     // Una sola alerta SIN LEER por persona, conexión y motivo (si el problema sigue no se acumulan)

@@ -6,6 +6,7 @@ import { automations, automationSettings, contactPhones, contacts, conversations
 import { AppError } from '../../errors';
 import { writeAudit } from '../audit';
 import { AgentRuntimeService } from '../ai';
+import { AppointmentAssignmentService, type AssignRefusal } from '../appointments';
 import { ContactsService } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
 import { currentAutomationOrigin } from '../events';
@@ -28,6 +29,8 @@ export interface ActionContext {
   readonly dir: OrgDirectory;
   /** Posición de la acción en la ejecución (para la llave de idempotencia de una llamada HTTP). */
   readonly step: number;
+  /** La cita del hecho que disparó la regla (V28); null si la regla no nació de una cita. */
+  readonly appointmentId: string | null;
 }
 
 export interface StepOutcome {
@@ -42,6 +45,21 @@ export class ActionSkipped extends Error {}
 export class ActionFailed extends Error {}
 
 const done = (detail: string): StepOutcome => ({ outcome: 'done', detail });
+
+/** Por qué no se asignó el asesor de una cita (compartido con la prueba en seco). `failed`: algo que la regla nombra ya no sirve; lo demás es que ahora no se puede. */
+export const APPOINTMENT_REFUSAL: Record<AssignRefusal, { failed: boolean; text: string }> = {
+  no_appointment: { failed: false, text: 'El contacto no tiene una cita agendada' },
+  closed: { failed: false, text: 'La cita ya está cerrada' },
+  not_assignable: { failed: true, text: 'Esa persona ya no puede recibir trabajo en la empresa' },
+  no_conversation_owner: { failed: false, text: 'La conversación de la cita no tiene responsable' },
+  same: { failed: false, text: 'La cita ya era de esa persona' },
+  busy: { failed: false, text: 'Esa persona ya tiene otra cita a esa hora' },
+  off_hours: { failed: false, text: 'Esa persona no atiende a la hora de la cita' },
+  queue_missing: { failed: true, text: 'El departamento ya no existe' },
+  queue_off: { failed: false, text: 'El departamento tiene el reparto apagado' },
+  queue_closed: { failed: false, text: 'El departamento no atiende a la hora de la cita' },
+  none_available: { failed: false, text: 'Nadie del departamento puede atender a la hora de la cita' },
+};
 
 /** Por qué no se le puede escribir al contacto ahora (compartido con la prueba en seco). */
 export const NO_TARGET = {
@@ -76,6 +94,7 @@ export class AutomationActionsService {
     @Inject(AgentRuntimeService) private readonly agents: AgentRuntimeService,
     @Inject(LibraryService) private readonly library: LibraryService,
     @Inject(OUTBOUND_HTTP) private readonly outbound: OutboundHttp,
+    @Inject(AppointmentAssignmentService) private readonly appointmentOwner: AppointmentAssignmentService,
   ) {}
 
   async execute(tx: TenantTx, a: ActionDef, ctx: ActionContext): Promise<StepOutcome> {
@@ -104,6 +123,8 @@ export class AutomationActionsService {
           return await this.startAgent(tx, ctx);
         case 'http_request':
           return await this.httpRequest(tx, a, ctx);
+        case 'assign_appointment_owner':
+          return await this.assignAppointmentOwner(tx, a, ctx);
         case 'wait':
           throw new ActionFailed('La espera la maneja el motor, no una acción'); // no debería llegar: el motor corta aquí la ejecución
       }
@@ -121,6 +142,19 @@ export class AutomationActionsService {
     const moved = await this.opportunities.reassignOpenOwner(tx, ctx.contactId, before, userId, 'automation');
     if (!changed && moved === 0) throw new ActionSkipped('El contacto ya era de esa persona');
     return done(moved > 0 ? `Responsable cambiado (y ${moved} ${moved === 1 ? 'oportunidad' : 'oportunidades'})` : 'Responsable cambiado');
+  }
+
+  /** El asesor de la cita (V28 §3.8): no es el responsable del contacto ni el de la conversación, que solo se tocan si no tienen a nadie y la regla lo pide. */
+  private async assignAppointmentOwner(tx: TenantTx, a: Extract<ActionDef, { type: 'assign_appointment_owner' }>, ctx: ActionContext): Promise<StepOutcome> {
+    const target = a.mode === 'user' ? ({ mode: 'user', userId: a.user_id! } as const) : a.mode === 'queue' ? ({ mode: 'queue', queueId: a.queue_id! } as const) : ({ mode: 'conversation_owner' } as const);
+    const r = await this.appointmentOwner.assign(tx, { contactId: ctx.contactId, appointmentId: ctx.appointmentId, target, alsoOwner: a.also_owner, ctx: { now: ctx.now, timeZone: ctx.dir.timeZone, assignable: ctx.dir.assignable } });
+    if (!r.ok) {
+      const why = APPOINTMENT_REFUSAL[r.reason];
+      if (why.failed) throw new ActionFailed(why.text);
+      throw new ActionSkipped(why.text);
+    }
+    const also = [r.conversationAssigned ? 'la conversación' : null, r.contactAssigned ? 'el contacto' : null].filter((x) => x !== null);
+    return done(also.length > 0 ? `Asesor asignado a la cita (y a ${also.join(' y ')})` : 'Asesor asignado a la cita');
   }
 
   private async assignQueue(tx: TenantTx, queueId: string, ctx: ActionContext): Promise<StepOutcome> {
@@ -222,7 +256,7 @@ export class AutomationActionsService {
     if (!target) throw new ActionFailed('La automatización que debía ejecutar ya no existe');
     if (target.status !== 'active') throw new ActionSkipped(`«${target.name}» no está activa`);
     const origin = currentAutomationOrigin();
-    const r = await this.enqueue.callRule(tx, target, ctx.contactId, origin, `call:${origin?.runId ?? 'sin-origen'}:${target.id}`);
+    const r = await this.enqueue.callRule(tx, target, ctx.contactId, origin, `call:${origin?.runId ?? 'sin-origen'}:${target.id}`, ctx.appointmentId);
     if (r === 'queued') return done(`Se ejecutará «${target.name}»`);
     if (r === 'no_match') throw new ActionSkipped(`El contacto no cumple las condiciones de «${target.name}»`);
     if (r === 'duplicate') throw new ActionSkipped(`Ya se había pedido ejecutar «${target.name}» desde esta ejecución`);

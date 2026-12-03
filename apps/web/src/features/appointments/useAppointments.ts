@@ -47,6 +47,8 @@ export interface AppointmentOptions {
   window: { open: boolean; expires_at: string | null };
   templates: Array<{ id: string; name: string; language: string; category: string; body: string; variables: TemplateVariable[] }>;
   blocked: 'unassigned' | 'not_owner' | 'channel_off' | null;
+  /** La conversación no tiene asesor: solo se puede agendar en una agenda compartida y la cita queda sin responsable (V28, PR 5b). */
+  needs_agenda?: boolean;
   /** Estado del calendario de Google de la empresa (para el interruptor «Crear evento en Google Calendar»). */
   calendar: { state: 'connected' | 'needs_reconnect' | 'pending_calendar' | 'none' };
   /** ¿Se puede ofrecer la videollamada de Google Meet? (calendario conectado). */

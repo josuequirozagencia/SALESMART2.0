@@ -11,12 +11,17 @@ export const TRIGGER_LABEL: Record<TriggerType, string> = {
   stage_changed: 'Una oportunidad cambia de etapa',
   field_changed: 'Cambia un campo del contacto',
   sale_created: 'Se registra una venta',
+  appointment_scheduled: 'Se agenda una cita',
+  appointment_rescheduled: 'Se reprograma una cita',
+  appointment_cancelled: 'Se cancela una cita',
+  appointment_completed: 'Se completa una cita',
 };
 export const TRIGGERS = Object.keys(TRIGGER_LABEL) as TriggerType[];
 
 export const ACTION_LABEL: Record<ActionType, string> = {
   assign_user: 'Asignar a una persona',
   assign_queue: 'Asignar con el reparto de un departamento',
+  assign_appointment_owner: 'Asignar asesor a la cita',
   move_stage: 'Mover la oportunidad de etapa',
   set_field: 'Cambiar un campo del contacto',
   add_tag: 'Poner una etiqueta',
@@ -35,6 +40,7 @@ export const ACTIONS = Object.keys(ACTION_LABEL) as ActionType[];
 export const ACTION_HINT: Record<ActionType, string> = {
   assign_user: 'Cambia el responsable del contacto y de sus oportunidades abiertas. No toca las conversaciones.',
   assign_queue: 'Reparte la conversación «sin asignar» del contacto con las reglas de ese departamento.',
+  assign_appointment_owner: 'Actúa sobre la cita que disparó la regla; con otro disparador, sobre la próxima cita agendada del contacto. La persona tiene que atender a esa hora y no tener otra cita: si no, se anota y no se asigna.',
   move_stage: 'Mueve la oportunidad abierta del contacto en el pipeline de esa etapa. Ganar y perder no se hacen aquí.',
   set_field: 'Escribe un valor en un campo personalizado del contacto.',
   add_tag: 'Solo etiquetas personalizadas: las del sistema las pone el sistema.',
@@ -81,12 +87,38 @@ export const OP_LABEL: Record<string, string> = {
 };
 export const NO_VALUE_OPS = ['is_empty', 'not_empty', 'is_set', 'is_unset'];
 
+/** Condiciones sobre la cita (V28): solo con un disparador de citas. */
+export const APPOINTMENT_FIELD_LABEL = {
+  appointment_type: 'Tipo de cita',
+  appointment_agenda: 'Agenda de la cita',
+  appointment_owner: 'Asesor de la cita',
+  appointment_created_by: 'Quién creó la cita',
+  appointment_status: 'Estado de la cita',
+} as const;
+export const isAppointmentField = (f: string): f is keyof typeof APPOINTMENT_FIELD_LABEL => f in APPOINTMENT_FIELD_LABEL;
+export const CREATED_VIA_LABEL: Record<string, string> = { manual: 'Una persona', ai: 'La IA', automation: 'Una automatización', form: 'Un formulario' };
+export const APPOINTMENT_STATUS_LABEL: Record<string, string> = { scheduled: 'Agendada', completed: 'Completada', cancelled: 'Cancelada' };
+
+/** Cómo se dice cada comparación según el campo («tiene responsable» no sirve para una agenda). */
+export function opLabel(field: string, op: string): string {
+  if (isAppointmentField(field)) {
+    if (op === 'eq') return 'es';
+    if (op === 'neq') return 'no es';
+    if (field === 'appointment_agenda') return op === 'is_set' ? 'es una agenda compartida' : 'es la agenda personal';
+    return op === 'is_set' ? 'tiene asesor' : 'sin asesor';
+  }
+  return OP_LABEL[op] ?? op;
+}
+
 /** Los operadores que el servidor acepta según el campo de la condición. */
 export function opsFor(field: string): string[] {
   if (field.startsWith('custom:')) return ['eq', 'neq', 'contains', 'gt', 'lt', 'is_empty', 'not_empty'];
   if (field === 'tag') return ['has', 'not_has'];
   if (field === 'source') return ['eq', 'neq'];
   if (field === 'owner') return ['is_set', 'is_unset', 'eq', 'neq'];
+  if (field === 'appointment_owner') return ['is_unset', 'is_set', 'eq', 'neq'];
+  if (field === 'appointment_agenda') return ['eq', 'neq', 'is_set', 'is_unset'];
+  if (isAppointmentField(field)) return ['eq', 'neq'];
   return ['eq']; // consentimiento
 }
 

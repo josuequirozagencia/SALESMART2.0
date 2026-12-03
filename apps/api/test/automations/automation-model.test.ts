@@ -160,3 +160,44 @@ describe('variables de texto', () => {
     expect(renderParam('x'.repeat(300), { name: 'Ana' })).toHaveLength(200);
   });
 });
+
+describe('citas (V28, PR 5b)', () => {
+  const appt = { typeId: U1, agendaId: null, ownerId: null, createdVia: 'manual' as const, status: 'scheduled' as const };
+  const facts: ContactFacts = { customs: {}, tagIds: new Set(), source: 'manual', ownerId: null, consent: 'unknown', appointment: appt };
+  const cond = (field: string, op: string, value?: string): ConditionDef => conditionSchema.parse({ field, op, ...(value ? { value } : {}) });
+
+  it('los cuatro disparadores no llevan filtro y dejan la cita en el contexto', () => {
+    for (const type of ['appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed'] as const) {
+      expect(triggerSchema.safeParse({ type, filter: {} }).success).toBe(true);
+      expect(triggerSchema.safeParse({ type, filter: { agenda_id: U1 } }).success).toBe(false);
+      const event = { type, contactId: U1, key: 'k', appointmentId: U2, ...appt } as DomainEvent;
+      expect(matchesTrigger(type, {}, event)).toBe(true);
+      expect(contextOf(event)).toEqual({ appointment_id: U2 });
+    }
+  });
+
+  it('las condiciones miran el tipo, la agenda, el asesor, quién la creó y el estado; sin cita no se cumplen', () => {
+    expect(meetsConditions([cond('appointment_type', 'eq', U1)], facts)).toBe(true);
+    expect(meetsConditions([cond('appointment_type', 'neq', U1)], facts)).toBe(false);
+    expect(meetsConditions([cond('appointment_agenda', 'is_unset')], facts)).toBe(true);
+    expect(meetsConditions([cond('appointment_agenda', 'is_set')], facts)).toBe(false);
+    expect(meetsConditions([cond('appointment_owner', 'is_unset')], facts)).toBe(true);
+    expect(meetsConditions([cond('appointment_owner', 'eq', U2)], { ...facts, appointment: { ...appt, ownerId: U2 } })).toBe(true);
+    expect(meetsConditions([cond('appointment_created_by', 'eq', 'ai')], facts)).toBe(false);
+    expect(meetsConditions([cond('appointment_status', 'eq', 'scheduled')], facts)).toBe(true);
+    expect(meetsConditions([cond('appointment_agenda', 'is_unset')], { ...facts, appointment: null })).toBe(false);
+  });
+
+  it('la acción exige justo lo de su modo, y las condiciones de cita, un disparador de citas', () => {
+    const a = (x: Record<string, unknown>) => actionSchema.safeParse({ type: 'assign_appointment_owner', ...x }).success;
+    expect(a({ mode: 'user', user_id: U1 })).toBe(true);
+    expect(a({ mode: 'queue', queue_id: U1, also_owner: true })).toBe(true);
+    expect(a({ mode: 'conversation_owner' })).toBe(true);
+    expect(a({ mode: 'user' })).toBe(false);
+    expect(a({ mode: 'queue', user_id: U1 })).toBe(false);
+    expect(a({ mode: 'conversation_owner', queue_id: U1 })).toBe(false);
+    const def = (type: string) => definitionSchema.safeParse({ trigger: { type, filter: {} }, conditions: [{ field: 'appointment_status', op: 'eq', value: 'scheduled' }], actions: [] }).success;
+    expect(def('appointment_scheduled')).toBe(true);
+    expect(def('contact_created')).toBe(false);
+  });
+});

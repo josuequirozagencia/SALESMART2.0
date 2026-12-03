@@ -8,6 +8,8 @@ export interface AssignmentContext {
   readonly timeZone: string;
   /** Personas de la empresa que pueden recibir trabajo (administradores y asesores vigentes). */
   readonly assignable: ReadonlySet<string>;
+  /** Cuándo tiene que atender quien reciba el trabajo, si no es «ahora»: la hora de una cita (V28). Con ella se miran los horarios; el tope diario sigue contando desde `now`. */
+  readonly hoursAt?: Date;
 }
 
 /** `closed`: la cola respeta el horario y ahora está cerrada (fuera de horario o feriado): el lead espera y se reparte al abrir. */

@@ -123,12 +123,14 @@ function QuickActions({ c, onEdit, onGoto, canEdit, lead, extraTiles }: { c: Con
   const [appointment, setAppointment] = useState(false);
   const [flows, setFlows] = useState(false);
   const can = c.owner !== null && (c.my_access === 'owner' || c.my_access === 'supervisor');
+  // Sin asesor, quien ve todo puede agendar en una agenda compartida (V28, PR 5b)
+  const schedules = can || (c.owner === null && c.my_access === 'supervisor');
   return (
     <div className="grid gap-2 border-b border-line px-4 py-3">
       {lead}
       {can ? <Button variant="primary" className="w-full justify-center" onClick={() => setSale(true)}>Registrar venta</Button> : null}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {can ? <Tile icon="calendar" label="Agendar" onClick={() => setAppointment(true)} /> : null}
+        {schedules ? <Tile icon="calendar" label="Agendar" onClick={() => setAppointment(true)} /> : null}
         {canEdit ? <Tile icon="pen" label="Editar" onClick={onEdit} /> : null}
         <Tile icon="list" label="Ir a notas" onClick={() => onGoto('notes')} />
         <Tile icon="check" label="Ir a tareas" onClick={() => onGoto('tasks')} />

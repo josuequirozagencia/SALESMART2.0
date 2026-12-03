@@ -109,7 +109,10 @@ function Header({ c, meId, onBackError, layout }: { c: Conversation; meId: strin
   // «Registrar venta», «Agendar» y el flujo de GoHighLevel los pide quien atiende la conversación (su dueño o quien ve todo), igual que en la ficha del contacto; el servidor vuelve a verificarlo
   const attends = c.owner !== null && (c.my_access === 'owner' || c.my_access === 'supervisor');
   const actions: HeaderAction[] = [];
-  if (attends) actions.push({ id: 'sale', label: 'Registrar venta', icon: 'dollar', group: 1, onSelect: () => setSale(true) }, { id: 'appointment', label: 'Agendar', icon: 'calendar', group: 1, onSelect: () => setAppointment(true) });
+  // «Agendar» lo ofrece además a quien ve todo en una conversación sin asesor: la cita puede ir a una agenda compartida (V28, PR 5b)
+  const schedules = attends || (c.owner === null && c.my_access === 'supervisor');
+  if (attends) actions.push({ id: 'sale', label: 'Registrar venta', icon: 'dollar', group: 1, onSelect: () => setSale(true) });
+  if (schedules) actions.push({ id: 'appointment', label: 'Agendar', icon: 'calendar', group: 1, onSelect: () => setAppointment(true) });
   if (c.can.transfer || c.can.share) actions.push({ id: 'transfer', label: 'Transferir o compartir', icon: 'swap', group: 1, onSelect: () => setDialog(true) });
   if (c.can.close) actions.push({ id: 'close', label: 'Finalizar', icon: 'check', group: 1, danger: true, onSelect: () => setConfirm(true) });
   if (attends && c.channel.kind === 'ghl') actions.push({ id: 'flows', label: 'Inscribir en un flujo', icon: 'bolt', group: 2, onSelect: () => setFlows(true) });

@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { conversationParticipants, conversations, Database, messages, queueMembers, queues, type TenantTx } from '../../db';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
@@ -6,6 +6,7 @@ import { writeAudit } from '../audit';
 import { ContactsService } from '../contacts';
 import { OpportunitiesService } from '../opportunities';
 import { OrgDirectoryService, OrgMembersService, type OrgPerson } from '../organizations';
+import { ConversationOwnerBus } from '../queues';
 import { SlaService } from '../sla';
 import { abilities, loadConversation, scopeOf, type ConversationRow, type InboxAccess, type InboxScope } from './inbox.access';
 import { InboxService } from './inbox.service';
@@ -67,6 +68,7 @@ export class SharingService {
     @Inject(InboxService) private readonly inbox: InboxService,
     @Inject(SlaService) private readonly sla: SlaService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
+    @Optional() @Inject(ConversationOwnerBus) private readonly owned?: ConversationOwnerBus,
   ) {}
 
   /** A quién se puede transferir o compartir, con su carga y si está en la cola. Solo para quien puede hacer alguna de las dos cosas con esta conversación. */
@@ -134,6 +136,8 @@ export class SharingService {
       if (keep && before) await this.setParticipant(tx, id, before, keep, scope.userId, now);
       // El lead se mueve con la conversación
       await this.contacts.reassignOwner(tx, c.contactId, target.id);
+      // Si el contacto ya era de esa persona, una cita sin asesor no se habría movido con el traspaso
+      await this.owned?.publish(tx, { conversationId: id, contactId: c.contactId, userId: target.id, how: 'transferred', queueId: c.queueId, timeZone });
       await this.opportunities.reassignOpenOwner(tx, c.contactId, before, target.id);
       const actor = nameOf(scope.userId);
       let text = before === null ? `${actor} asignó la conversación a ${target.name}.` : before === scope.userId ? `${actor} transfirió la conversación a ${target.name}.` : `${actor} transfirió la conversación de ${nameOf(before)} a ${target.name}.`;

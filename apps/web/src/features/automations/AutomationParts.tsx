@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { Button, Field, Input } from '../../ui/controls';
+import { useAgendaList, useTypeList } from '../appointments/useAgendas';
 import { useChannels } from '../channels/useChannels';
 import { AttachmentField } from './AttachmentField';
 import { useOwners } from '../contacts/useContacts';
@@ -8,7 +9,7 @@ import { useFollowUpTemplates } from '../forms/useForms';
 import { usePipelines } from '../pipelines/usePipelines';
 import { useQueues } from '../queues/useQueues';
 import { useTags } from '../tags/useTags';
-import { ACTION_HINT, ACTION_LABEL, ACTIONS, CONSENT_LABEL, HTTP_VARIABLE_HELP, hostCovered, NO_VALUE_OPS, OP_LABEL, opsFor, SOURCE_SUGGESTIONS, TRIGGER_LABEL, TRIGGERS, UNIT_LABEL } from './labels';
+import { ACTION_HINT, ACTION_LABEL, ACTIONS, APPOINTMENT_FIELD_LABEL, APPOINTMENT_STATUS_LABEL, CONSENT_LABEL, CREATED_VIA_LABEL, HTTP_VARIABLE_HELP, hostCovered, NO_VALUE_OPS, opLabel, opsFor, SOURCE_SUGGESTIONS, TRIGGER_LABEL, TRIGGERS, UNIT_LABEL } from './labels';
 import { useAutomations, useAutomationSettings, type Action, type ActionType, type Condition, type Trigger, type TriggerType, type WaitUnit } from './useAutomations';
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
@@ -24,7 +25,9 @@ export function useRuleOptions() {
   const people = useOwners(true).data ?? [];
   const rules = useAutomations().data?.items ?? [];
   const allowedHosts = useAutomationSettings().data?.http_allowed_hosts ?? [];
-  return { allowedHosts, rules, fields, tags, customTags: tags.filter((t) => !t.is_system), pipelines, queues, channels, official: channels.filter((c) => c.is_official && c.status === 'active'), people };
+  const appointmentTypes = useTypeList(false).data?.items ?? [];
+  const agendas = useAgendaList(false).data?.items ?? [];
+  return { appointmentTypes, agendas, allowedHosts, rules, fields, tags, customTags: tags.filter((t) => !t.is_system), pipelines, queues, channels, official: channels.filter((c) => c.is_official && c.status === 'active'), people };
 }
 type Options = ReturnType<typeof useRuleOptions>;
 
@@ -128,13 +131,16 @@ export function TriggerEditor({ trigger, onChange, o }: { trigger: Trigger; onCh
 
 // ------------------------------------------------------------------------------------------------ condiciones
 
-export function ConditionRow({ c, index, onChange, onRemove, o }: { c: Condition; index: number; onChange: (c: Condition) => void; onRemove: () => void; o: Options }) {
+/** Con qué valor nace cada condición. */
+const firstValue = (field: string): string => (field === 'consent' ? 'unknown' : field === 'appointment_created_by' ? 'manual' : field === 'appointment_status' ? 'scheduled' : '');
+
+export function ConditionRow({ c, index, onChange, onRemove, o, appointment }: { c: Condition; index: number; onChange: (c: Condition) => void; onRemove: () => void; o: Options; appointment: boolean }) {
   const n = index + 1;
   const retarget = (field: string): void => {
     const op = opsFor(field)[0]!;
-    onChange({ field, op, ...(NO_VALUE_OPS.includes(op) ? {} : { value: field === 'consent' ? 'unknown' : '' }) });
+    onChange({ field, op, ...(NO_VALUE_OPS.includes(op) ? {} : { value: firstValue(field) }) });
   };
-  const setOp = (op: string): void => onChange({ field: c.field, op, ...(NO_VALUE_OPS.includes(op) ? {} : { value: c.value ?? '' }) });
+  const setOp = (op: string): void => onChange({ field: c.field, op, ...(NO_VALUE_OPS.includes(op) ? {} : { value: c.value ?? firstValue(c.field) }) });
   const def = c.field.startsWith('custom:') ? o.fields.find((f) => f.key === c.field.slice(7)) : undefined;
   const needsValue = !NO_VALUE_OPS.includes(c.op);
   const label = (what: string): string => `Condición ${n}: ${what}`;
@@ -153,6 +159,21 @@ export function ConditionRow({ c, index, onChange, onRemove, o }: { c: Condition
         <Select aria-label={label('persona')} value={c.value ?? ''} onChange={set}>
           <option value="">Elige una persona</option>
           {o.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </Select>
+      );
+    } else if (c.field === 'appointment_type' || c.field === 'appointment_agenda' || c.field === 'appointment_owner') {
+      const [what, empty, items] = c.field === 'appointment_type' ? (['tipo de cita', 'Elige un tipo de cita', o.appointmentTypes] as const) : c.field === 'appointment_agenda' ? (['agenda', 'Elige una agenda', o.agendas] as const) : (['persona', 'Elige una persona', o.people] as const);
+      value = (
+        <Select aria-label={label(what)} value={c.value ?? ''} onChange={set}>
+          <option value="">{empty}</option>
+          {items.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+        </Select>
+      );
+    } else if (c.field === 'appointment_created_by' || c.field === 'appointment_status') {
+      const names = c.field === 'appointment_created_by' ? CREATED_VIA_LABEL : APPOINTMENT_STATUS_LABEL;
+      value = (
+        <Select aria-label={label('valor')} value={c.value ?? ''} onChange={set}>
+          {Object.entries(names).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </Select>
       );
     } else if (c.field === 'consent') {
@@ -188,9 +209,10 @@ export function ConditionRow({ c, index, onChange, onRemove, o }: { c: Condition
         <option value="source">Origen</option>
         <option value="owner">Responsable</option>
         <option value="consent">Consentimiento</option>
+        {appointment ? Object.entries(APPOINTMENT_FIELD_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>) : null}
       </Select>
       <Select aria-label={label('comparación')} value={c.op} onChange={setOp}>
-        {opsFor(c.field).map((op) => <option key={op} value={op}>{OP_LABEL[op] ?? op}</option>)}
+        {opsFor(c.field).map((op) => <option key={op} value={op}>{opLabel(c.field, op)}</option>)}
       </Select>
       <div>{value}</div>
       <Button variant="danger" className={small} aria-label={`Quitar la condición ${n}`} onClick={onRemove}>Quitar</Button>
@@ -209,7 +231,7 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
     const t = templates.find((x) => x.id === id);
     onChange({ ...a, template_id: id, params: t ? Object.fromEntries(t.variables.map((v, i) => [v.id, a.params?.[v.id] ?? (i === 0 ? '{{primer_nombre}}' : '')])) : {} });
   };
-  const retype = (type: ActionType): void => onChange(type === 'create_task' ? { type, assignee: 'owner' } : type === 'send_template' ? { type, params: {} } : type === 'wait' ? { type, amount: 1, unit: 'hours' } : type === 'http_request' ? { type, method: 'POST', url: '', body: '' } : { type });
+  const retype = (type: ActionType): void => onChange(type === 'create_task' ? { type, assignee: 'owner' } : type === 'assign_appointment_owner' ? { type, mode: 'user', also_owner: false } : type === 'send_template' ? { type, params: {} } : type === 'wait' ? { type, amount: 1, unit: 'hours' } : type === 'http_request' ? { type, method: 'POST', url: '', body: '' } : { type });
   const openStages = o.pipelines.flatMap((p) => p.stages.filter((s) => s.kind === 'open' && !s.is_hidden).map((s) => ({ id: s.id, label: o.pipelines.length > 1 ? `${p.name} · ${s.name}` : s.name })));
   const aria = (what: string): string => `Acción ${n}: ${what}`;
   return (
@@ -232,6 +254,7 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
           {o.queues.map((q) => <option key={q.id} value={q.id}>{q.name}</option>)}
         </Select>
       ) : null}
+      {a.type === 'assign_appointment_owner' ? <AppointmentOwnerFields a={a} aria={aria} set={set} onChange={onChange} o={o} /> : null}
       {a.type === 'move_stage' ? (
         <Select aria-label={aria('etapa')} value={a.stage_id ?? ''} onChange={(v) => set({ stage_id: v })}>
           <option value="">Elige una etapa</option>
@@ -315,6 +338,36 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
         <Button variant="danger" className={small} aria-label={`Quitar la acción ${n}`} onClick={onRemove}>Quitar</Button>
       </div>
     </li>
+  );
+}
+
+/** A quién se asigna la cita: una persona, el reparto de un departamento o quien ya atiende la conversación. */
+function AppointmentOwnerFields({ a, aria, set, onChange, o }: { a: Action; aria: (what: string) => string; set: (p: Partial<Action>) => void; onChange: (a: Action) => void; o: Options }) {
+  const mode = a.mode ?? 'user';
+  return (
+    <div className="grid gap-2">
+      <Select aria-label={aria('a quién')} value={mode} onChange={(v) => onChange({ type: 'assign_appointment_owner', mode: v as NonNullable<Action['mode']>, also_owner: a.also_owner ?? false })}>
+        <option value="user">Una persona</option>
+        <option value="queue">Repartir en un departamento</option>
+        <option value="conversation_owner">El responsable de la conversación</option>
+      </Select>
+      {mode === 'user' ? (
+        <Select aria-label={aria('persona')} value={a.user_id ?? ''} onChange={(v) => set({ user_id: v })}>
+          <option value="">Elige una persona</option>
+          {o.people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </Select>
+      ) : null}
+      {mode === 'queue' ? (
+        <Select aria-label={aria('departamento')} value={a.queue_id ?? ''} onChange={(v) => set({ queue_id: v })}>
+          <option value="">Elige un departamento</option>
+          {o.queues.map((q) => <option key={q.id} value={q.id}>{q.name}</option>)}
+        </Select>
+      ) : null}
+      <label className="flex items-start gap-2 text-[13px]">
+        <input type="checkbox" className="mt-0.5" checked={a.also_owner ?? false} onChange={(e) => set({ also_owner: e.target.checked })} />
+        Dejarla también como responsable de la conversación y del contacto, si no tienen
+      </label>
+    </div>
   );
 }
 
