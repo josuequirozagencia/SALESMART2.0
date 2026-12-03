@@ -1062,7 +1062,7 @@ M4.1: migraciones `pipelines`, `pipeline_stages`, `opportunities`, `stage_histor
 
 ### Decisión
 1. **Siete rebanadas, en este orden:** M5.1 Conexiones · M5.2 Entrada de mensajes · M5.3 Colas y reparto · M5.4 Bandeja y respuesta de texto · M5.5 Transferir/compartir y SLA · M5.6 Composer completo · M5.7 Tiempo real y móvil. Cada una cierra con pruebas y una parada para tu revisión.
-2. **Un solo webhook de la aplicación de Meta para todas las empresas.** `GET|POST /v1/channels/meta/webhook`. La empresa **no** sale de la URL ni del cuerpo en bruto: sale del `phone_number_id` del evento, que se busca en una tabla de **identidad** `channel_routes(phone_number_id → organization_id, channel_account_id)` (única en toda la plataforma; solo `app_identity` la lee, igual que `attribution_endpoints`). Un número desconocido responde igual que uno válido (200 sin efecto) para no revelar qué números existen. La autenticidad la da la **firma `X-Hub-Signature-256`** calculada con el secreto de la aplicación de la plataforma (el que el Súper Admin guarda en *Proveedores › WhatsApp oficial*); la verificación inicial usa el `verify_token` de ese mismo proveedor. Sin esas credenciales cargadas el webhook responde 503. Límite de peticiones, esquema estricto y cuerpo crudo conservado para la firma.
+2. **Un solo webhook de la aplicación de Meta para todas las empresas.** *(Enmienda ADR-80, APROBADA el 2026-12-03: app propia por empresa.)* `GET|POST /v1/channels/meta/webhook`. La empresa **no** sale de la URL ni del cuerpo en bruto: sale del `phone_number_id` del evento, que se busca en una tabla de **identidad** `channel_routes(phone_number_id → organization_id, channel_account_id)` (única en toda la plataforma; solo `app_identity` la lee, igual que `attribution_endpoints`). Un número desconocido responde igual que uno válido (200 sin efecto) para no revelar qué números existen. La autenticidad la da la **firma `X-Hub-Signature-256`** calculada con el secreto de la aplicación de la plataforma (el que el Súper Admin guarda en *Proveedores › WhatsApp oficial*); la verificación inicial usa el `verify_token` de ese mismo proveedor. Sin esas credenciales cargadas el webhook responde 503. Límite de peticiones, esquema estricto y cuerpo crudo conservado para la firma.
 3. **Credenciales por número, pegadas por el administrador de la empresa** (token permanente de usuario del sistema), **cifradas con la bóveda de ADR-42** con su propio AAD (`channel/<id>`), **nunca devueltas** (solo los últimos 4) y legibles únicamente dentro del adaptador. Sin `PROVIDER_CREDENTIALS_KEY` no se pueden guardar (503, como en proveedores). *Embedded Signup* (alta guiada por Meta) queda para cuando la plataforma sea Tech Provider; no es necesario para operar.
 4. **Procesamiento asíncrono en PostgreSQL, sin Redis** (ADR-33): el webhook valida, guarda el evento crudo en `webhook_events` (ya con su empresa) y responde 200; una tarea periódica con `FOR UPDATE SKIP LOCKED` lo procesa con reintentos y espera creciente, y lo marca `done` o `failed` tras el máximo de intentos. La tabla guarda el payload 30 días (provisional) y después se purga. El mismo mecanismo servirá al SLA, a los mensajes programados y a los recordatorios.
 5. **Conversación y mensajes.** Una conversación **abierta** por contacto y canal (índice único parcial + candado por teléfono, como en `findOrCreateByPhone`). Estados: `unassigned` (sin asesor), `pending` (asignada, sin aceptar), `working`, `waiting` (esperando al cliente) y `closed` (con motivo). Mensajes únicos por `(channel_account_id, external_id)`; dirección entrante/saliente; `sender_type` (humano, IA, campaña, automatización, sistema); estado de envío (`queued|sent|delivered|read|failed`) con el error; las **notas internas** son mensajes de tipo `note` que **ningún camino de envío** acepta (el adaptador rechaza una nota por diseño y hay prueba). Quien escribe primero se registra como contacto nuevo con consentimiento «sin definir» y origen del canal; responderle manualmente dentro de las 24 h no exige consentimiento (es una respuesta), pero las plantillas fuera de la ventana sí cuentan como contacto activo y quedan para M5.6.
@@ -3412,3 +3412,103 @@ Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nu
 - **En la web:** disparadores, condiciones y acción en el editor (al cambiar a un disparador que no es de citas, las condiciones de cita se quitan); «Agendar» aparece para quien ve todo en una conversación sin asesor; los avisos enlazan a `/agenda?appointment=<id>` y la Agenda dice «Sin asesor».
 - **Sin validar:** volumen y concurrencia reales, push y Google Calendar reales con el cambio de asesor, navegador real y lector de pantalla (hay pruebas de API y de componentes, sin E2E propio).
 
+
+## ADR-80 — WhatsApp oficial con app de Meta propia por empresa (enmienda a ADR-50 #2) — APROBADO (2026-12-03)
+**Estado: APROBADO por el responsable de producto el 2026-12-03 «con las recomendaciones» (DECIDE 1–6). Se construye en las tres rebanadas de «Impacto».**
+
+### Contexto
+ADR-50 #2 decidió **una sola app de Meta para toda la plataforma**: su secreto y su token de verificación son credenciales de plataforma (`whatsapp_official/meta_cloud`) que solo carga el Súper Admin, y hay un solo webhook. En la práctica cada empresa cliente usa **su propia app** (p. ej. Jakilu Academy), así que al conectarla Meta no puede verificar el webhook (403) y la empresa ni siquiera ve el token que tendría que pegar. Cambiar las credenciales de plataforma a las de esa app rompería la firma de las conexiones que ya funcionan (Growth Consulting).
+
+Comprobado en el código (2026-12-03):
+- La app solo interviene en la **entrada** (verificación GET y firma POST). El envío, las plantillas y los archivos usan el token del número, sea cual sea la app que lo generó. El `app_id` guardado hoy no lo lee nadie.
+- El lector del webhook solo procesa el campo `messages`. `message_template_status_update` se ignora: las plantillas se sincronizan preguntando a Meta (cada 30 min y al abrir el selector). Además ese aviso no trae `phone_number_id`.
+- El límite de fallos del webhook es **por IP** (30 por minuto). Si, como es de esperar, Meta entrega los avisos de todas las apps desde las mismas direcciones (inferencia, no comprobada), con secretos que cargan los clientes, **un secreto mal pegado en una empresa podría bloquear la entrada de todas**.
+
+Comprobado en la documentación de Meta (2026-12-03): la firma `X-Hub-Signature-256` usa el secreto de la app que envía; cada app tiene **una sola** dirección de devolución (con «overrides» opcionales por cuenta o por número, siempre dentro de la misma app); y **cada cuenta de WhatsApp Business se suscribe a la app una por una** (`POST /{WABA-ID}/subscribed_apps`): configurar la dirección y los campos en el panel de la app no basta.
+
+### Decisión
+1. **Una app de Meta propia por empresa** (opcional), usada por todas sus conexiones oficiales. Tabla de negocio `meta_apps` (RLS forzada, una vigente por empresa, sin DELETE: quitarla la marca): `app_id`, nombre de la app, `app_secret` y `verify_token` cifrados con la bóveda de ADR-42 (AAD `wa-app/<empresa>`), últimos 4 del secreto y «Meta verificó la dirección el…».
+2. **Ruta opaca por empresa:** `GET|POST /v1/channels/meta/webhook/:routeId`, con la tabla de identidad `meta_app_routes` (UUID v4 → empresa; solo `app_identity`; sin DELETE). La ruta no guarda ningún secreto: el token y el secreto se leen de `meta_apps` ya bajo el contexto de esa empresa. Ruta desconocida o app quitada: 404 uniforme. GET: `hub.mode = subscribe` y el token de **esa** empresa en tiempo constante. POST: cuerpo crudo (tope de 1 MB), firma con el secreto de **esa** empresa antes de mirar el contenido, 200 inmediato y el mismo motor de avisos.
+3. **Aislamiento:** por la ruta de una empresa solo se aceptan avisos cuyo `phone_number_id` esté activo en `channel_routes` **para esa empresa**; los demás se cuentan y no se guardan. El secreto de una empresa solo sirve en su ruta.
+4. **Compatibilidad:** `/v1/channels/meta/webhook` y las credenciales de plataforma quedan como están y siguen siendo el valor por omisión. Que una empresa tenga app propia no cierra la ruta de plataforma (su secreto solo lo tiene la plataforma), así que se puede cambiar de una a otra sin corte; si una cuenta estuviera suscrita a las dos apps, la idempotencia de avisos y mensajes ya evita duplicados. La ruta propia no depende de que la plataforma tenga su app cargada.
+5. **Límite de fallos separado:** la ruta nueva cuenta los fallos por **ruta e IP** (30 por minuto) y las rutas desconocidas en un cubo aparte por IP; nada de eso afecta a la ruta de plataforma ni a otras empresas.
+6. **Token de verificación generado por Sales Smart** (32 bytes aleatorios), regenerable; regenerarlo no cambia la dirección y avisa que hay que actualizarlo en Meta. **Se muestra copiable** a quien tiene `channels.manage` (solo permite a Meta verificar la dirección; no permite falsificar avisos). El **secreto de la app no se devuelve nunca** (solo últimos 4). Ninguno de los dos va a registros ni auditoría; sí quién cambió qué.
+7. **Comprobar la app al guardar:** el servidor pregunta a Meta con App ID + secreto antes de guardar (método nuevo del puerto `WhatsAppProvider`, con fake y contract test), igual que hoy se comprueba el token del número. Un secreto mal pegado se ve al instante y no como 403 silenciosos.
+8. **Quién:** `channels.manage` (administrador del cliente; la agencia con nivel administrador). API: `GET|PUT|DELETE /v1/channels/meta/app` y `POST /v1/channels/meta/app/verify-token`. Sin clave maestra en el servidor: 503, como las conexiones.
+9. **Pantalla** (Configuración › Conexiones › WhatsApp oficial): «App de Meta de tu empresa» con App ID, App Secret, dirección y token copiables y la guía: (a) pegar dirección y token en la configuración del webhook; (b) suscribir el campo `messages`; (c) **suscribir la cuenta de WhatsApp a la app** con `POST /{WABA-ID}/subscribed_apps` desde el Explorador de la API Graph (hacerlo desde Sales Smart queda fuera de este alcance). «Último aviso de Meta» se mantiene.
+
+### Alternativas
+Seguir con una sola app (las empresas tendrían que ser clientes de la app de la plataforma, con revisión de Meta como proveedor o Embedded Signup: es el destino «de producto», pero no resuelve hoy a quien ya tiene su app); app por **conexión** (permite dos apps en una empresa, pero repite credenciales por número y complica la pantalla y la ruta); reconocer la app probando todos los secretos contra una sola dirección (coste que crece con las empresas y mezcla secretos); usar «overrides» de Meta sobre una sola app (no resuelve apps distintas, porque la firma es de la app).
+
+### Ventajas / desventajas
++ La empresa conecta su WhatsApp sin pedir nada al Súper Admin; un secreto filtrado o mal pegado solo afecta a esa empresa; nada cambia para las conexiones actuales.
+− Cada cliente administra una app de Meta (permisos, revisión, secreto que puede restablecer) y debe suscribir su cuenta a mano; **una app no puede servir a dos empresas** (tiene una sola dirección: una agencia con una app compartida seguiría en la ruta de plataforma o necesitaría «overrides», que no se construyen); hay dos caminos de entrada que mantener y probar.
+
+### Motivo
+Es la forma de que las empresas con app propia reciban mensajes sin romper a las que usan la de la plataforma, reutilizando la bóveda, el patrón de rutas de identidad y el motor de avisos que ya existen.
+
+### Impacto
+Migración `0171` (tablas, permisos de tabla, RLS y la función de borrado definitivo de ADR-59, que debe incluir las tablas nuevas; «Descargar todo» no lleva las columnas cifradas). Módulo `channels` (servicio, controladores, lector crudo de la ruta nueva), `organizations` (rutas de identidad), puerto `WhatsAppProvider`, web (Conexiones), `docs/DESPLIEGUE_RAILWAY.md` §4b y `CLAUDE.md`. Variables de entorno nuevas: ninguna.
+
+**Rebanadas** (un PR cada una): 80.1 modelo y API de la app propia (migración, bóveda, comprobación con Meta simulada, permisos, A↔B) · 80.2 webhook por empresa (GET y POST, aislamiento por número, límites, duplicados y orden, regresión de la ruta de plataforma) · 80.3 pantalla, guía, documentación y E2E.
+
+### DECIDE (aprobado el 2026-12-03: en los seis puntos, lo recomendado)
+1. ¿Una app **por empresa** (recomendado) o por conexión?
+2. ¿La configura quien tenga `channels.manage` (recomendado) o solo agencia y Súper Admin?
+3. ¿La app de la plataforma sigue siendo el valor por omisión (recomendado: sí)?
+4. ¿Token de verificación visible siempre para `channels.manage` (recomendado) o mostrado una sola vez al generarlo (como el secreto de GoHighLevel; perderlo obliga a regenerar y actualizar Meta)?
+5. ¿Comprobar App ID y secreto contra Meta al guardar (recomendado: sí)?
+6. ¿La guía pide solo `messages` y dice que las plantillas se sincronizan solas (recomendado), o se amplía el alcance para procesar `message_template_status_update`?
+
+### Sin validar (hasta construir y probar con Meta real)
+La verificación y la firma con la app de Jakilu; la suscripción manual de su cuenta; la comprobación de App ID y secreto contra Meta; y que Growth Consulting siga recibiendo sin cambios.
+
+### Precisiones de la rebanada 80.1 (2026-12-03, PROPUESTAS)
+1. El secreto de la app y el token de verificación van en **un solo sobre** (`meta_apps.credentials_sealed`); quitar la app lo borra (una restricción de la base lo exige) y deja la fila.
+2. Guardar de nuevo **conserva el token** (el pegado en Meta sigue valiendo). La marca «verificada» se borra al cambiar de App ID o al regenerar el token, no al cambiar solo el secreto.
+3. La dirección propia se crea la primera vez y **no cambia nunca** para esa empresa, aunque quite y vuelva a poner la app (con token nuevo).
+4. La comprobación contra Meta es `GET /{app-id}?fields=id,name` con el token de aplicación `<id>|<secreto>` **en la cabecera** (nunca en la dirección); si Meta devuelve otra app, se rechaza. Sin validar contra Meta real.
+5. La API: `PUT` pide siempre App ID **y** secreto; el token de verificación no se puede elegir. Errores: 400 `META_APP_INVALID`, 503 `CHANNEL_PROVIDER_UNAVAILABLE` y `CHANNEL_VAULT_UNAVAILABLE`, 404 sin app, 409 `META_APP_BUSY` con dos altas a la vez.
+
+## ADR-81 — Que no se pierda el teléfono del cliente en WhatsApp oficial: nombres de usuario y BSUID — APROBADO (2026-12-03)
+**Estado: APROBADO por el responsable de producto el 2026-12-03 «con las recomendaciones» (DECIDE 1 y 2). Se construye DESPUÉS de completar ADR-80, en las rebanadas 81.1–81.3. Pedido por el responsable al aprobar ADR-80: «busquemos la manera que salga el número del cliente».**
+
+### Contexto
+Documentación de Meta («Business-scoped user IDs», leída el 2026-12-03; Meta avisa que puede cambiar):
+- WhatsApp está activando **nombres de usuario** gradualmente en 2026. A quien lo adopta, Meta **puede omitir el teléfono** (`from`, `wa_id`) en los avisos.
+- Meta **sí** incluye el teléfono si ese número del negocio le escribió o recibió algo de esa persona en los **últimos 30 días**, o si está en la **libreta de contactos** del negocio: la aloja Meta, es del portafolio comercial, no requiere integración, solo recoge interacciones posteriores a su lanzamiento y se puede apagar en Meta Business Suite › Configuración del negocio › Información del negocio (apagarla borra lo guardado).
+- Todo aviso trae un identificador de la persona para ese negocio, el **BSUID** (`from_user_id`, `user_id`, `recipient_user_id`), tenga o no nombre de usuario. Se puede **enviar** a un BSUID (campo `recipient`; no las plantillas de autenticación de un toque).
+- Existe el botón oficial **«Compartir contacto»** (`REQUEST_CONTACT_INFO`): como mensaje interactivo (`request_contact_info`) o como botón de una plantilla. Al tocarlo llega un mensaje `contacts` con el teléfono y `origin = contact_request`. Un contacto compartido a mano llega con `origin = other` y puede ser **de otra persona**.
+- Si la persona cambia de número, cambia su BSUID y llega un mensaje de sistema con el anterior y el nuevo.
+
+En el código: `parseMessage` (`channels/meta-webhook.ts`) **descarta** hoy cualquier mensaje sin `from`; el BSUID no se lee ni se guarda; se envía solo a teléfonos. El aviso crudo se guarda 30 días, así que lo descartado en ese plazo se puede volver a procesar.
+
+**Límite:** no se puede obligar a WhatsApp a entregar el teléfono de alguien nuevo con nombre de usuario que nunca interactuó. Lo posible es que ocurra poco, no perder el mensaje y pedírselo.
+
+### Decisión
+1. **Guardar el BSUID de todos desde ya** (`contact_identities`, tipo nuevo `wa_bsuid`, ADR-73) a partir de mensajes y estados: quien mañana llegue sin teléfono se reconoce como el mismo contacto, con el número que ya teníamos.
+2. **Libreta de contactos de Meta encendida** en cada empresa: va en la guía de Conexiones y en `docs/DESPLIEGUE_RAILWAY.md` §4b.
+3. **Ningún mensaje se descarta por no traer teléfono:** se identifica por BSUID; si no hay contacto conocido se crea «sin teléfono» (mismas reglas de ADR-73: nunca se fusiona solo). Los cambios de número actualizan el BSUID.
+4. **Responder por BSUID** cuando no hay teléfono (método del puerto `WhatsAppProvider`, con fake y contract test).
+5. **Pedir el teléfono con el botón oficial:** automáticamente una vez por conversación sin teléfono, dentro de las 24 h, con texto editable e interruptor por empresa, y con un botón «Pedir teléfono» en el chat. El mensaje automático no cuenta como respuesta humana ni detiene el SLA.
+6. **Aprender el teléfono** solo de un aviso `contacts` con `origin = contact_request` del propio remitente: se añade al contacto; si ya es de otro contacto, no se fusiona: queda nota interna y auditoría. Un contacto compartido a mano (`other`) se muestra como mensaje y no se toma como su número.
+7. **Recuperar lo descartado:** tarea de una sola vez que vuelve a pasar los avisos guardados (30 días) que traían mensajes sin teléfono.
+
+### Alternativas
+No hacer nada (se pierden mensajes de clientes sin que nadie lo vea); solo aceptar el mensaje sin pedir el número (no se pierde, pero el contacto queda sin teléfono para llamar, exportar o GoHighLevel); pedir el número solo a mano (menos mensajes automáticos, pero depende de que el asesor lo haga a tiempo); escribirlo en texto libre y leerlo (poco fiable y sin garantía de que sea suyo).
+
+### Ventajas / desventajas
++ La mayoría seguirá llegando con teléfono; ningún mensaje se pierde; el número que se aprende viene de WhatsApp. − La persona puede no compartirlo; el mensaje automático es un mensaje más hacia el cliente; el contacto «sin teléfono» no sirve para campañas por QR, llamadas ni cruces por teléfono; la forma real de estos avisos no está probada.
+
+### Motivo
+Meta lo exige a quien integra la API directamente y es la única vía oficial para conseguir el número.
+
+### Impacto
+Puerto y adaptador de WhatsApp, lector del webhook, `contacts`/`conversations`, envío (inbox, plantillas, campañas, automatizaciones: revisar quién asume teléfono), migración (tipo de identidad y ajustes de empresa), web (Inbox y Conexiones). Rebanadas: 81.1 guardar BSUID, no descartar y recuperar · 81.2 responder y pedir el teléfono, aprenderlo · 81.3 botón en plantillas y pantallas.
+
+### DECIDE (aprobado el 2026-12-03: en los dos puntos, lo recomendado)
+1. ¿Pedir el teléfono **automáticamente** una vez, encendido por omisión, y además a mano (recomendado), o solo a mano?
+2. ¿Se construye **después de ADR-80** (recomendado: Jakilu hoy no recibe nada, y lo que se descarte en 30 días es recuperable) o antes?
+
+### Sin validar
+Que los nombres de usuario ya estén activos en Ecuador; la forma real de los avisos (probarla con «webhook testing» del panel de Meta); que la libreta de contactos venga encendida en cada negocio; el botón en un teléfono real.

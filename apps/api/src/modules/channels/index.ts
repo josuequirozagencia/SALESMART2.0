@@ -1,8 +1,8 @@
 export { ChannelsModule } from './channels.module';
-export { WHATSAPP_PROVIDER, WhatsAppProviderError, isRetryableError, type WhatsAppProvider, type WhatsAppCredentials, type WhatsAppErrorCode, type NumberInfo, type ParsedWebhook, type SendTextInput, type QuotedMessage, type SendReactionInput, type SentMessage, type NormalizedTemplate, type TemplateButton, type TemplateCategory, type TemplateStatus, type TemplateHeaderFormat, type TemplateParameter, type TemplateSendComponent, type SendTemplateInput } from './whatsapp.port';
+export { WHATSAPP_PROVIDER, WhatsAppProviderError, isRetryableError, type WhatsAppProvider, type WhatsAppCredentials, type WhatsAppErrorCode, type NumberInfo, type MetaAppCredentials, type MetaAppInfo, type ParsedWebhook, type SendTextInput, type QuotedMessage, type SendReactionInput, type SentMessage, type NormalizedTemplate, type TemplateButton, type TemplateCategory, type TemplateStatus, type TemplateHeaderFormat, type TemplateParameter, type TemplateSendComponent, type SendTemplateInput } from './whatsapp.port';
 export type { DownloadedMedia, MediaKind, SendMediaInput } from './whatsapp.port';
 export { ChannelVault } from './channel-vault.service';
-export { FakeWhatsAppProvider, FAKE_WHATSAPP_TOKEN, FAKE_UNKNOWN_PREFIX, FAKE_UNAVAILABLE_ID, FAKE_TEMPLATES } from './whatsapp.fake';
+export { FakeWhatsAppProvider, FAKE_APP_SECRET, FAKE_WHATSAPP_TOKEN, FAKE_UNKNOWN_PREFIX, FAKE_UNAVAILABLE_ID, FAKE_TEMPLATES } from './whatsapp.fake';
 export { normalizeMetaTemplate } from './meta-templates';
 export { MetaCloudProvider, type MetaCloudOptions } from './meta-cloud.provider';
 export { WebhookEventsJob, MAX_BATCHES_PER_RUN } from './webhook-events.job';
@@ -10,4 +10,5 @@ export { WebhookEventsService, errorLabel, EVENT_BATCH, EVENT_MAX_ATTEMPTS, LATE
 export { MetaWebhookService, WHATSAPP_SERVICE, type ReceiveResult } from './meta-webhook.service';
 export { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-webhook';
 export type { ChannelView } from './connections.service';
+export { metaWebhookPath, type MetaAppView } from './meta-app.service';
 export { parseEvolutionWebhook, parseStoredEvolution, phoneFromJid, lidFromJid, adReferralOf, adThumbnailOf, MAX_AD_THUMBNAIL_BYTES, redactEvolutionPayload, verifyEvolutionToken, type EvolutionConnection, type EvolutionConnectionState, type IgnoredReason, type ParsedEvolution } from './evolution-webhook';

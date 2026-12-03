@@ -3,9 +3,9 @@ import { createHmac } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FAKE_UNAVAILABLE_ID, FAKE_UNKNOWN_PREFIX, FAKE_WHATSAPP_TOKEN, FakeWhatsAppProvider } from '../../src/modules/channels/whatsapp.fake';
+import { FAKE_APP_SECRET, FAKE_UNAVAILABLE_ID, FAKE_UNKNOWN_PREFIX, FAKE_WHATSAPP_TOKEN, FakeWhatsAppProvider } from '../../src/modules/channels/whatsapp.fake';
 import { MetaCloudProvider } from '../../src/modules/channels/meta-cloud.provider';
-import { isRetryableError, WhatsAppProviderError, type SendMediaInput, type SendTextInput, type WhatsAppErrorCode, type WhatsAppProvider } from '../../src/modules/channels/whatsapp.port';
+import { isRetryableError, WhatsAppProviderError, type MetaAppCredentials, type SendMediaInput, type SendTextInput, type WhatsAppErrorCode, type WhatsAppProvider } from '../../src/modules/channels/whatsapp.port';
 
 interface Subject {
   provider: WhatsAppProvider;
@@ -20,6 +20,8 @@ interface Subject {
   media: { ok: SendMediaInput; window: SendMediaInput; recipient: SendMediaInput; limit: SendMediaInput; down: SendMediaInput; rejected: SendMediaInput };
   /** Un archivo que el cliente mandó: `known` existe y pesa `bytes.length` (6) bytes; `unknown` ya no existe; con `down` el proveedor no responde. */
   dl: { known: string; bytes: Buffer; mime: string; unknown: string; down: string };
+  /** Una app de Meta (ADR-80): `ok` es una pareja válida, `bad` el mismo App ID con otro secreto y con `down` el proveedor no responde. */
+  app: { ok: MetaAppCredentials; bad: MetaAppCredentials; down: MetaAppCredentials };
 }
 
 const APP_SECRET = 'secreto-de-la-app-de-prueba-0123456789';
@@ -72,6 +74,15 @@ function contract(name: string, make: () => Subject): void {
       expect(typeof info.displayPhone).toBe('string');
       expect(info.displayPhone.length).toBeGreaterThan(0);
       expect(info.verifiedName === null || typeof info.verifiedName === 'string').toBe(true);
+    });
+
+    it('comprueba la pareja App ID y App Secret de una app: nombre, rechazo y caída', async () => {
+      const s = make();
+      const found = await s.provider.describeApp(s.app.ok);
+      expect(found.name === null || typeof found.name === 'string').toBe(true);
+      expect(await code(s.provider.describeApp(s.app.bad))).toBe('invalid_token');
+      expect(await code(s.provider.describeApp(s.app.down))).toBe('unavailable');
+      await expect(s.provider.describeApp(s.app.bad)).rejects.not.toHaveProperty('message', expect.stringContaining(s.app.bad.appSecret));
     });
 
     it('traduce un token rechazado, un número inexistente y una caída del proveedor a códigos propios', async () => {
@@ -368,11 +379,13 @@ contract('fake', () => ({
     rejected: img({ bytes: Buffer.from('FAKE-REJECTED-MEDIA') }),
   },
   dl: { known: 'known', bytes: MEDIA_BYTES, mime: 'image/jpeg', unknown: 'nope', down: 'down' },
+  app: { ok: { appId: '1860900395067844', appSecret: `${FAKE_APP_SECRET}-uno` }, bad: { appId: '1860900395067844', appSecret: 'secreto-equivocado-123456' }, down: { appId: FAKE_UNAVAILABLE_ID, appSecret: `${FAKE_APP_SECRET}-uno` } },
 }));
 
 // ── Meta Cloud contra un servidor simulado de la Graph API ───────────────────
 const VALID = 'EAAG-token-valido-de-prueba-1234567890';
 const BAD = 'EAAG-token-vencido-de-prueba-0987654321';
+const APP_VALID = '0123456789abcdef0123456789abcdef';
 let server: Server;
 let origin = '';
 const seen: Array<{ url: string; auth: string | undefined }> = [];
@@ -470,6 +483,13 @@ function handler(req: IncomingMessage, res: ServerResponse): void {
     });
     return;
   }
+  // La app de una empresa (ADR-80): se consulta con su token de aplicación «<id>|<secreto>»
+  const appId = /^\/v26.0\/(\d+)\?fields=id,name$/.exec(url)?.[1];
+  if (appId) {
+    if (appId === '99999999') return send(503, { error: { code: 2, message: 'servicio no disponible' } });
+    if (req.headers.authorization !== `Bearer ${appId}|${APP_VALID}`) return send(400, { error: { code: 190, message: `Invalid OAuth access token ${req.headers.authorization}` } });
+    return send(200, { id: appId, name: 'Jakilu Academy' });
+  }
   const id = /^\/v26.0\/(\d+)\?/.exec(url)?.[1];
   if (!id) return send(404, { error: { code: 100, message: 'ruta desconocida' } });
   if (id === '99999999') return send(503, { error: { code: 2, message: 'servicio no disponible' } });
@@ -514,10 +534,27 @@ contract('Meta Cloud (servidor simulado)', () => {
       rejected: img({ bytes: Buffer.from('FAKE-REJECTED-MEDIA') }),
     },
     dl: { known: '111222333', bytes: MEDIA_BYTES, mime: 'image/jpeg', unknown: '000999000', down: '700700700' },
+    app: { ok: { appId: '1860900395067844', appSecret: APP_VALID }, bad: { appId: '1860900395067844', appSecret: 'secreto-equivocado-123456' }, down: { appId: '99999999', appSecret: APP_VALID } },
   };
 });
 
 describe('MetaCloudProvider · detalles de la Graph API', () => {
+  it('la app se comprueba con GET /v26.0/<app id>: el secreto va en la cabecera, nunca en la dirección ni en el error', async () => {
+    mode = 'normal';
+    seen.length = 0;
+    const p = new MetaCloudProvider({ baseUrl: origin });
+    expect(await p.describeApp({ appId: '1860900395067844', appSecret: APP_VALID })).toEqual({ name: 'Jakilu Academy' });
+    expect(seen).toEqual([{ url: '/v26.0/1860900395067844?fields=id,name', auth: `Bearer 1860900395067844|${APP_VALID}` }]);
+    await expect(p.describeApp({ appId: '1860900395067844', appSecret: 'otro-secreto-de-prueba' })).rejects.toMatchObject({ code: 'invalid_token', message: expect.not.stringContaining('otro-secreto') });
+    seen.length = 0;
+    // Un id o un secreto con forma imposible ni siquiera salen a la red
+    for (const bad of [{ appId: '../me', appSecret: APP_VALID }, { appId: '1860900395067844', appSecret: 'con espacio dentro' }]) await expect(p.describeApp(bad)).rejects.toMatchObject({ code: 'invalid_token' });
+    expect(seen).toEqual([]);
+    // Si Meta devuelve OTRA app, la pareja no es la que se pidió
+    const other = (() => Promise.resolve(new Response(JSON.stringify({ id: '111', name: 'otra' }), { status: 200, headers: { 'content-type': 'application/json' } }))) as typeof fetch;
+    await expect(new MetaCloudProvider({ fetchFn: other }).describeApp({ appId: '1860900395067844', appSecret: APP_VALID })).rejects.toMatchObject({ code: 'invalid_token' });
+  });
+
   it('consulta GET /v26.0/<id> con los campos pedidos y el token como Bearer', async () => {
     mode = 'normal';
     seen.length = 0;

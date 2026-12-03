@@ -173,6 +173,11 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'PATCH /v1/channels/:id', kind: 'tenant', isolationTest: '../../channels/channels.test.ts' },
   { route: 'POST /v1/channels/:id/check', kind: 'tenant', isolationTest: '../../channels/channels.test.ts' },
   { route: 'DELETE /v1/channels/:id', kind: 'tenant', isolationTest: '../../channels/channels.test.ts' },
+  // App de Meta propia de cada empresa (ADR-80). Pruebas: test/channels/meta-app.test.ts
+  { route: 'GET /v1/channels/meta/app', kind: 'tenant', isolationTest: '../../channels/meta-app.test.ts' },
+  { route: 'PUT /v1/channels/meta/app', kind: 'tenant', isolationTest: '../../channels/meta-app.test.ts' },
+  { route: 'POST /v1/channels/meta/app/verify-token', kind: 'tenant', isolationTest: '../../channels/meta-app.test.ts' },
+  { route: 'DELETE /v1/channels/meta/app', kind: 'tenant', isolationTest: '../../channels/meta-app.test.ts' },
   // Webhook de Meta (M5.2, ADR-50): PÚBLICO; la credencial es la firma del aviso (HMAC con el secreto de la app de la plataforma), con límite de fallos por IP. Pruebas: test/channels/meta-webhook.test.ts
   { route: 'GET /v1/channels/meta/webhook', kind: 'public' },
   { route: 'POST /v1/channels/meta/webhook', kind: 'public' },

@@ -1,7 +1,7 @@
 import { GRAPH_VERSION } from '../../meta/graph-version';
 import { normalizeMetaTemplate } from './meta-templates';
 import { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-webhook';
-import { WhatsAppProviderError, type DownloadedMedia, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendMediaInput, type SendReactionInput, type SendTemplateInput, type SendTextInput, type SentMessage, type WhatsAppCredentials, type WhatsAppProvider } from './whatsapp.port';
+import { WhatsAppProviderError, type DownloadedMedia, type MetaAppCredentials, type MetaAppInfo, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendMediaInput, type SendReactionInput, type SendTemplateInput, type SendTextInput, type SentMessage, type WhatsAppCredentials, type WhatsAppProvider } from './whatsapp.port';
 
 export interface MetaCloudOptions {
   /** Origen de la Graph API (se cambia en las pruebas por un servidor simulado). */
@@ -92,6 +92,36 @@ export class MetaCloudProvider implements WhatsAppProvider {
 
   parseStored(raw: Record<string, unknown>, now?: Date): ParsedWebhook {
     return parseMetaWebhook(wrapMetaValue(raw), now);
+  }
+
+  /**
+   * Comprueba que el App ID y el App Secret sean pareja: consulta la app con su token de aplicación (`<id>|<secreto>`), que solo Meta acepta si el secreto es el vigente.
+   * El token va en la cabecera, nunca en la dirección. **Sin validar contra Meta real.**
+   */
+  async describeApp(app: MetaAppCredentials): Promise<MetaAppInfo> {
+    const refused = (): WhatsAppProviderError => new WhatsAppProviderError('invalid_token', 'Meta no aceptó el App ID con ese App Secret');
+    // El id va en la ruta (solo dígitos) y el secreto en una cabecera: sin espacios ni caracteres de control
+    if (!ID_RE.test(app.appId) || !/^[!-~]{8,200}$/.test(app.appSecret)) throw refused();
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${this.base}/${this.version}/${app.appId}?fields=id,name`, {
+        method: 'GET',
+        headers: { authorization: `Bearer ${app.appId}|${app.appSecret}`, accept: 'application/json' },
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch {
+      throw new WhatsAppProviderError('unavailable', 'No pudimos conectar con Meta');
+    }
+    const body = (await res.json().catch(() => null)) as { id?: unknown; name?: unknown; error?: { code?: unknown } } | null;
+    if (res.ok) {
+      if (typeof body?.id !== 'string') throw new WhatsAppProviderError('unavailable', 'Meta respondió con un formato inesperado');
+      if (body.id !== app.appId) throw refused();
+      return { name: typeof body.name === 'string' && body.name.trim() !== '' ? body.name.trim().slice(0, 120) : null };
+    }
+    const code = typeof body?.error?.code === 'number' ? body.error.code : null;
+    // 190/101 = token o secreto rechazado; 100/803 y 404 = ese objeto no existe para esa credencial
+    if (res.status === 401 || res.status === 404 || (code !== null && [100, 101, 190, 803].includes(code))) throw refused();
+    throw new WhatsAppProviderError('unavailable', 'Meta no pudo atender la consulta');
   }
 
   async describeNumber(credentials: WhatsAppCredentials, phoneNumberId: string): Promise<NumberInfo> {
