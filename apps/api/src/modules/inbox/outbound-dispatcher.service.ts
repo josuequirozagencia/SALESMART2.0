@@ -3,7 +3,7 @@ import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm';
 import { channelAccounts, contactPhones, conversations, Database, messageAttachments, messages, whatsappAccounts } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
-import { ChannelVault, isRetryableError, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
+import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
 import { AttachmentsService } from '../attachments';
 import { PREVIOUS_FAILED_TEXT, previousMessageFailed } from '../conversations';
 import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
@@ -20,6 +20,9 @@ export const SEND_BATCH = 20;
 
 /** Espera antes del intento siguiente tras fallar el número `attempts`: 15 s, 30 s, 1 min, 2 min… hasta 10 min. */
 export const backoffMs = (attempts: number): number => Math.min(15_000 * 2 ** Math.max(attempts - 1, 0), MAX_BACKOFF_MS);
+
+/** Una persona con nombre de usuario de la que no tenemos el número: se puede recibir de ella, aún no escribirle (ADR-81; el envío por identificador llega en 81.2). */
+export const BSUID_NO_PHONE_TEXT = 'WhatsApp no nos entregó el teléfono de este contacto, así que por ahora solo podemos recibir sus mensajes. Podrás responderle cuando tenga un teléfono en su ficha o cuando se habilite el envío a estos contactos';
 
 /** Lo que se le muestra a la persona cuando un mensaje no salió (sin datos del cliente ni del proveedor). */
 const ERROR_TEXT: Readonly<Record<string, string>> = {
@@ -38,6 +41,7 @@ const ERROR_TEXT: Readonly<Record<string, string>> = {
   previous_failed: PREVIOUS_FAILED_TEXT,
   credentials: 'No se pueden leer las credenciales de la conexión: el administrador debe volver a pegar el token',
   no_recipient: 'El contacto no tiene un teléfono al cual escribir',
+  bsuid_no_phone: BSUID_NO_PHONE_TEXT,
   template_data: 'Faltan los datos de la plantilla: vuelve a elegirla y enviarla',
   attachment_data: 'Faltan los datos del archivo: súbelo de nuevo e inténtalo',
   storage_unavailable: 'No pudimos leer el archivo del almacenamiento: inténtalo de nuevo en unos minutos',
@@ -254,7 +258,7 @@ export class OutboundDispatcher {
         .where(eq(conversations.id, m.conversationId))
         .limit(1);
 
-      const fail = async (code: 'previous_failed' | 'channel_off' | 'credentials' | 'no_recipient' | 'template_data' | 'attachment_data' | 'ghl_credentials' | 'ghl_no_contact' | 'ghl_type_unknown' | 'ghl_unsupported', text: string) => {
+      const fail = async (code: 'previous_failed' | 'channel_off' | 'credentials' | 'no_recipient' | 'bsuid_no_phone' | 'template_data' | 'attachment_data' | 'ghl_credentials' | 'ghl_no_contact' | 'ghl_type_unknown' | 'ghl_unsupported', text: string) => {
         await tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: text, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` }).where(eq(messages.id, m.id));
         return { kind: 'failed' as const, code };
       };
@@ -276,12 +280,13 @@ export class OutboundDispatcher {
       const accessToken = secrets?.['access_token'];
       if (!accessToken) return fail('credentials', CREDENTIALS_UNREADABLE);
 
-      let to: string | null = ctx.peerId;
+      let to: string | null = phonePeer(ctx.peerId);
       if (!to) {
         const [p] = await tx.select({ e164: contactPhones.e164 }).from(contactPhones).where(and(eq(contactPhones.contactId, ctx.contactId), isNull(contactPhones.deletedAt), eq(contactPhones.isPrimary, true))).limit(1);
         to = p ? p.e164.replace(/^\+/, '') : null;
       }
       const isMedia = m.kind === 'image' || m.kind === 'video' || m.kind === 'audio' || m.kind === 'document' || m.kind === 'sticker';
+      if (!to && bsuidOf(ctx.peerId)) return fail('bsuid_no_phone', BSUID_NO_PHONE_TEXT);
       if (!to || (!isMedia && m.body === null)) return fail('no_recipient', NO_RECIPIENT);
       // Una respuesta citada (v13 S3.3): se busca el id que el proveedor le dio al mensaje citado
       let replyTo: QuotedMessage | null = null;

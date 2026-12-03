@@ -3463,21 +3463,21 @@ Migración `0171` (tablas, permisos de tabla, RLS y la función de borrado defin
 ### Sin validar (hasta construir y probar con Meta real)
 La verificación y la firma con la app de Jakilu; la suscripción manual de su cuenta; la comprobación de App ID y secreto contra Meta; y que Growth Consulting siga recibiendo sin cambios.
 
-### Precisiones de la rebanada 80.1 (2026-12-03, PROPUESTAS)
+### Precisiones de la rebanada 80.1 (2026-12-03, APROBADAS el 2026-12-03)
 1. El secreto de la app y el token de verificación van en **un solo sobre** (`meta_apps.credentials_sealed`); quitar la app lo borra (una restricción de la base lo exige) y deja la fila.
 2. Guardar de nuevo **conserva el token** (el pegado en Meta sigue valiendo). La marca «verificada» se borra al cambiar de App ID o al regenerar el token, no al cambiar solo el secreto.
 3. La dirección propia se crea la primera vez y **no cambia nunca** para esa empresa, aunque quite y vuelva a poner la app (con token nuevo).
 4. La comprobación contra Meta es `GET /{app-id}?fields=id,name` con el token de aplicación `<id>|<secreto>` **en la cabecera** (nunca en la dirección); si Meta devuelve otra app, se rechaza. Sin validar contra Meta real.
 5. La API: `PUT` pide siempre App ID **y** secreto; el token de verificación no se puede elegir. Errores: 400 `META_APP_INVALID`, 503 `CHANNEL_PROVIDER_UNAVAILABLE` y `CHANNEL_VAULT_UNAVAILABLE`, 404 sin app, 409 `META_APP_BUSY` con dos altas a la vez.
 
-### Precisiones de la rebanada 80.2 (2026-12-03, PROPUESTAS)
+### Precisiones de la rebanada 80.2 (2026-12-03, APROBADAS el 2026-12-03)
 1. Una dirección inventada, una que no tiene forma de identificador y la de una app quitada responden **el mismo 404**. Un token, modo, desafío o firma incorrectos: 403 `WEBHOOK_REJECTED`, con una línea de aviso en el registro de esa empresa (sin secretos). Si el sobre guardado ya no se puede abrir: 503 `WEBHOOK_NOT_CONFIGURED` (Meta reintenta) y error en el registro; se arregla volviendo a pegar el App Secret.
 2. Verificar la dirección con el token vigente anota «verificada el…» (auditado solo la primera vez, origen `automation`, sin usuario) y cada aviso o verificación auténticos actualizan `last_used_at` de la ruta como mucho una vez por minuto.
 3. En un mismo aviso con varios números, entran los de la empresa dueña de la dirección y los demás (de otra empresa o desconocidos) se cuentan y no se guardan: 200.
 4. Límite de fallos: 30 por minuto por **dirección e IP**; las direcciones inexistentes van a un cubo aparte por IP (30 por minuto, luego 429). Ninguno de los dos afecta a la ruta de plataforma ni a las direcciones de otras empresas. Como en la ruta de plataforma, el límite vive en la memoria del proceso.
 5. Una empresa suspendida guarda sus avisos sin procesarlos, igual que por la ruta de plataforma (ADR-59); un mismo aviso que llegue por las dos puertas cuenta una vez.
 
-### Precisiones de la rebanada 80.3 (2026-12-03, PROPUESTAS)
+### Precisiones de la rebanada 80.3 (2026-12-03, APROBADAS el 2026-12-03)
 1. La pantalla es un diálogo que abre el botón **«App de Meta»** de la tarjeta «WhatsApp oficial» (no una pantalla aparte); la tarjeta dice si la empresa usa su propia app y avisa mientras Meta no la haya verificado. El botón solo aparece a quien el servidor deja ver la app (`channels.manage`).
 2. Guardar cambios exige pegar otra vez el App Secret (la API pide siempre los dos); «verificada» se ve al volver a abrir o recargar la pantalla.
 3. La guía muestra, por cada cuenta de WhatsApp conectada, la ruta `{WABA-ID}/subscribed_apps` lista para copiar en el Explorador de la API Graph.
@@ -3525,3 +3525,14 @@ Puerto y adaptador de WhatsApp, lector del webhook, `contacts`/`conversations`, 
 
 ### Sin validar
 Que los nombres de usuario ya estén activos en Ecuador; la forma real de los avisos (probarla con «webhook testing» del panel de Meta); que la libreta de contactos venga encendida en cada negocio; el botón en un teléfono real.
+
+### Precisiones de la rebanada 81.1 (2026-12-03, PROPUESTAS)
+1. El BSUID se guarda en `contact_identities` (tipo `wa_bsuid`, migración `0172`) desde los mensajes y desde los estados de lo que enviamos. El BSUID «padre» (portafolios vinculados) no se guarda.
+2. Un mensaje sin `from` entra si trae un BSUID con la forma documentada; si trae `from` y no es un teléfono, se sigue descartando.
+3. Cambio de número: el contacto aprende el BSUID nuevo, sus conversaciones abiertas de esa conexión pasan a escribir al número nuevo y queda una nota interna con él; **el teléfono de la ficha no cambia solo** (aprender teléfonos queda reservado a la decisión 6). Cambio solo de identificador: sin nota. Se audita (`wa_identity_changed`) sin teléfonos.
+4. **Hasta la 81.2 a un contacto sin teléfono no se le puede responder:** el mensaje queda «fallido» con la explicación (`bsuid_no_phone`) y las reacciones responden 409; si la ficha tiene un teléfono (aprendido o escrito por una persona), se envía a ese. Saludos, seguimientos y el agente de IA pueden intentar contestar y fallar igual (el agente gastaría créditos en esa respuesta).
+5. Dos fichas que parecen la misma persona (el teléfono es de una y el BSUID de otra) no se fusionan; la constancia en la auditoría queda **una vez por par** (también para `@lid`, ADR-73), no en cada aviso.
+6. Si la identidad era de un contacto borrado, pasa al contacto nuevo (antes cada mensaje habría creado otro; corrige también `@lid`).
+7. Recuperación: tarea `bsuid-recovery` (cada 10 minutos, por empresa que está operando) que devuelve a la cola los avisos ya procesados de los últimos 30 días con mensajes sin teléfono que no existan. Entran como históricos (sin push, reglas, saludos ni cronómetros), cada aviso una sola vez, y la tarea queda quieta tras tres vueltas sin nada (hasta el próximo arranque). No va en la migración porque la versión anterior los volvería a descartar. El contenido de esos avisos se conserva hasta 30 días más desde que se reprocesan.
+
+**Sin validar (81.1):** la forma real de los avisos sin teléfono, de los estados con `recipient_user_id` y de los avisos de cambio de número contra Meta; la recuperación sobre los avisos reales de staging.

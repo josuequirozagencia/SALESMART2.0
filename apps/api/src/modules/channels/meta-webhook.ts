@@ -1,6 +1,7 @@
 import { readLocation } from './location';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { InboundKind, NormalizedInboundEvent, NormalizedMedia, NormalizedMessage, NormalizedReaction, NormalizedReferral, NormalizedStatus } from '../conversations';
+import type { InboundKind, NormalizedIdentityChange, NormalizedInboundEvent, NormalizedMedia, NormalizedMessage, NormalizedReaction, NormalizedReferral, NormalizedStatus } from '../conversations';
+import { bsuidOf } from './bsuid';
 import type { ParsedWebhook } from './whatsapp.port';
 
 /** El `referral` que Meta agrega al primer mensaje tras un clic a un anuncio (M6.6). Solo se toma lo conocido y acotado; sin `ctwa_clid` igual se conserva lo demás. */
@@ -54,20 +55,44 @@ function toDate(v: unknown, fallback: Date): Date {
 
 const MEDIA_KINDS = ['image', 'audio', 'video', 'document', 'sticker'] as const;
 
-interface Parsed {
-  message: NormalizedMessage | null;
-  /** true = es un mensaje que no se guarda a propósito (avisos del sistema): no cuenta como descartado por error. */
-  skipped: boolean;
+/** Teléfono tal como lo informa Meta (dígitos) → E.164; null si no es un teléfono. */
+function e164(v: unknown): string | null {
+  const raw = str(v);
+  if (!raw) return null;
+  const phone = `+${raw.replace(/\D/g, '')}`;
+  return E164_RE.test(phone) ? phone : null;
 }
 
-function parseMessage(m: Record<string, unknown>, names: ReadonlyMap<string, string>, now: Date): Parsed {
+/** Lo que `contacts[]` dice de quien escribe, buscable por su teléfono (`wa_id`) o por su BSUID (`user_id`): WhatsApp omite el primero si la persona usa un nombre de usuario (ADR-81). */
+interface People {
+  names: ReadonlyMap<string, string>;
+  bsuids: ReadonlyMap<string, string>;
+}
+
+function peopleOf(contacts: unknown): People {
+  const names = new Map<string, string>();
+  const bsuids = new Map<string, string>();
+  for (const c of arr(contacts)) {
+    if (!isObj(c)) continue;
+    const waId = str(c['wa_id']);
+    const bsuid = bsuidOf(c['user_id']);
+    const name = isObj(c['profile']) ? str(c['profile']['name']) : null;
+    if (waId && bsuid) bsuids.set(waId, bsuid);
+    if (name) for (const key of [waId, bsuid]) if (key) names.set(key, name);
+  }
+  return { names, bsuids };
+}
+
+function parseMessage(m: Record<string, unknown>, people: People, now: Date): NormalizedMessage | null {
   const id = str(m['id']);
   const from = str(m['from']);
   const type = str(m['type']);
-  if (!id || !from || !type) return { message: null, skipped: false };
-  if (type === 'system') return { message: null, skipped: true };
-  const phone = `+${from.replace(/\D/g, '')}`;
-  if (!E164_RE.test(phone)) return { message: null, skipped: false };
+  if (!id || !type) return null;
+  // Con nombre de usuario Meta puede omitir el teléfono: basta con el BSUID para no perder el mensaje (ADR-81)
+  const bsuid = bsuidOf(m['from_user_id']) ?? (from ? (people.bsuids.get(from) ?? null) : null);
+  const phone = e164(from);
+  if (from ? !phone : !bsuid) return null;
+  const sender = from ?? bsuid!;
 
   let kind: InboundKind = 'unsupported';
   let text: string | null = null;
@@ -105,10 +130,8 @@ function parseMessage(m: Record<string, unknown>, names: ReadonlyMap<string, str
   // Si el cliente respondió citando un mensaje, Meta lo informa en `context.id` (v13 S3.3). `context.forwarded` y los datos de producto no son una cita
   const replyTo = isObj(m['context']) ? str(m['context']['id']) : null;
 
-  return {
-    skipped: false,
-    message: { externalId: id, from: phone, fromRaw: from, profileName: names.get(from) ?? null, kind, text, media, extra, sentAt: toDate(m['timestamp'], now), referral: referralOf(m['referral']), ...(replyTo ? { replyToExternalId: replyTo } : {}) },
-  };
+  const profileName = people.names.get(sender) ?? (bsuid ? (people.names.get(bsuid) ?? null) : null);
+  return { externalId: id, from: phone, fromRaw: sender, ...(bsuid ? { bsuid } : {}), profileName, kind, text, media, extra, sentAt: toDate(m['timestamp'], now), referral: referralOf(m['referral']), ...(replyTo ? { replyToExternalId: replyTo } : {}) };
 }
 
 /** Largo máximo de una reacción (una secuencia de emoji con varios modificadores llega a ~25 unidades). */
@@ -124,7 +147,26 @@ function parseReaction(m: Record<string, unknown>, now: Date): NormalizedReactio
   return { targetExternalId: target, emoji: raw === '' ? null : raw, at: toDate(m['timestamp'], now) };
 }
 
-function parseStatus(s: Record<string, unknown>, now: Date): NormalizedStatus | null {
+/**
+ * Aviso de sistema de que una persona cambió de número o de identificador (ADR-81; forma según la documentación de Meta, **sin validar con un aviso real**). Otros avisos de sistema, o uno sin con qué
+ * reconocer a la persona y sin identificador nuevo, se omiten.
+ */
+function parseIdentityChange(m: Record<string, unknown>, now: Date): NormalizedIdentityChange | null {
+  const s = isObj(m['system']) ? m['system'] : null;
+  const type = s ? str(s['type']) : null;
+  if (!s || (type !== 'user_changed_number' && type !== 'user_changed_user_id')) return null;
+  const kind = type === 'user_changed_number' ? 'number' : 'user_id';
+  const previousBsuid = bsuidOf(s['previous_user_id']);
+  const bsuid = bsuidOf(s['user_id']);
+  // Solo en un cambio de número `from` es el teléfono ANTERIOR; en un cambio de identificador, si viene, es el actual
+  const previousPhone = kind === 'number' ? e164(m['from']) : null;
+  const phone = e164(s['wa_id']);
+  const someoneToFind = previousBsuid !== null || previousPhone !== null;
+  const somethingNew = (bsuid !== null && bsuid !== previousBsuid) || (phone !== null && phone !== previousPhone);
+  return someoneToFind && somethingNew ? { kind, previousBsuid, bsuid, previousPhone, phone, at: toDate(m['timestamp'], now) } : null;
+}
+
+function parseStatus(s: Record<string, unknown>, people: People, now: Date): NormalizedStatus | null {
   const id = str(s['id']);
   const state = str(s['status']);
   if (!id || (state !== 'sent' && state !== 'delivered' && state !== 'read' && state !== 'failed')) return null;
@@ -134,7 +176,10 @@ function parseStatus(s: Record<string, unknown>, now: Date): NormalizedStatus | 
     const code = e ? (typeof e['code'] === 'number' || typeof e['code'] === 'string' ? String(e['code']) : null) : null;
     error = { code: code ?? 'unknown', title: ((e && str(e['title'])) ?? 'Error del proveedor').slice(0, 200) };
   }
-  return { externalId: id, state, at: toDate(s['timestamp'], now), error };
+  // El BSUID del destinatario (ADR-81): viene en el estado y, salvo en los fallidos, también en `contacts`
+  const recipient = str(s['recipient_id']);
+  const bsuid = bsuidOf(s['recipient_user_id']) ?? (recipient ? (people.bsuids.get(recipient) ?? null) : null);
+  return { externalId: id, state, at: toDate(s['timestamp'], now), error, ...(bsuid ? { recipientBsuid: bsuid } : {}) };
 }
 
 /**
@@ -152,30 +197,33 @@ export function parseMetaWebhook(body: unknown, now = new Date()): ParsedWebhook
       const value = change['value'];
       const phoneNumberId = isObj(value['metadata']) ? str(value['metadata']['phone_number_id']) : null;
       if (!phoneNumberId) continue;
-      const names = new Map<string, string>();
-      for (const c of arr(value['contacts'])) {
-        if (isObj(c) && str(c['wa_id']) && isObj(c['profile']) && str(c['profile']['name'])) names.set(str(c['wa_id'])!, str(c['profile']['name'])!);
-      }
+      const people = peopleOf(value['contacts']);
       const messages: NormalizedMessage[] = [];
       const reactions: NormalizedReaction[] = [];
+      const identityChanges: NormalizedIdentityChange[] = [];
       for (const m of arr(value['messages'])) {
+        if (isObj(m) && str(m['type']) === 'system') {
+          const c = parseIdentityChange(m, now);
+          if (c) identityChanges.push(c);
+          continue;
+        }
         if (isObj(m) && str(m['type']) === 'reaction') {
           const r = parseReaction(m, now);
           if (r) reactions.push(r);
           else ignored += 1;
           continue;
         }
-        const p = isObj(m) ? parseMessage(m, names, now) : { message: null, skipped: false };
-        if (p.message) messages.push(p.message);
-        else if (!p.skipped) ignored += 1;
+        const parsed = isObj(m) ? parseMessage(m, people, now) : null;
+        if (parsed) messages.push(parsed);
+        else ignored += 1;
       }
       const statuses: NormalizedStatus[] = [];
       for (const s of arr(value['statuses'])) {
-        const p = isObj(s) ? parseStatus(s, now) : null;
+        const p = isObj(s) ? parseStatus(s, people, now) : null;
         if (p) statuses.push(p);
         else ignored += 1;
       }
-      events.push({ event: { phoneNumberId, messages, statuses, reactions }, raw: value });
+      events.push({ event: { phoneNumberId, messages, statuses, reactions, ...(identityChanges.length > 0 ? { identityChanges } : {}) }, raw: value });
     }
   }
   return { events, ignored };

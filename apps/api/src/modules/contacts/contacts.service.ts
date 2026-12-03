@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { contactPhones, contacts, Database, opportunities, type TenantTx } from '../../db';
+import { auditLogs, contactPhones, contacts, Database, opportunities, type TenantTx } from '../../db';
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { ContactOwnerChangedBus } from './contact-owner-changed.bus';
@@ -16,7 +16,7 @@ import { savedFilters } from './contact-lists.service';
 import type { CreateContactDto, ListContactsQuery, UpdateContactDto } from './contacts.dto';
 import { CompaniesService } from './companies.service';
 import { channelOf, CONTACT_CHANNELS, type ContactChannel } from './contact-channel';
-import { ContactsRepository, type ContactRow, type PhoneRow, type Scope } from './contacts.repository';
+import { ContactsRepository, type ContactRow, type IdentityKind, type PhoneRow, type Scope } from './contacts.repository';
 
 export interface ContactView {
   id: string;
@@ -352,29 +352,30 @@ export class ContactsService {
   }
 
   /**
-   * Quién es la persona que escribió por WhatsApp (ADR-73, v19). Por WhatsApp oficial siempre hay teléfono. Por QR, WhatsApp a veces identifica al contacto solo con su código `…@lid`:
+   * Quién es la persona que escribió por WhatsApp (ADR-73 y ADR-81). Además del teléfono, WhatsApp la identifica con un código: `@lid` por QR y BSUID por WhatsApp oficial. A veces llega SOLO el código:
    *  - teléfono y código: el contacto del teléfono (o el que ya tenía ese código) y se guarda el par; si el código era de un contacto sin teléfono, aprende el teléfono; si el teléfono ya era de OTRO contacto
    *    NO se fusionan solos (queda constancia en la auditoría para que una persona decida);
    *  - solo teléfono: como siempre;
    *  - solo código: el contacto que ya tenía ese código o, si no hay, uno nuevo SIN teléfono con el nombre del perfil de WhatsApp.
    * Dentro de la transacción del que llama; serializado por teléfono y por código.
    */
-  async resolveWhatsapp(tx: TenantTx, input: { phone: string | null; lid: string | null; name?: string | null; audit?: AuditSource }): Promise<{ id: string; created: boolean }> {
-    const { phone, lid } = input;
+  async resolveWhatsapp(tx: TenantTx, input: { phone: string | null; lid?: string | null; bsuid?: string | null; name?: string | null; audit?: AuditSource }): Promise<{ id: string; created: boolean }> {
+    const { phone } = input;
     const audit = input.audit ?? 'meta';
-    if (!lid) {
+    const identity: { kind: IdentityKind; value: string } | null = input.lid ? { kind: 'wa_lid', value: input.lid } : input.bsuid ? { kind: 'wa_bsuid', value: input.bsuid } : null;
+    if (!identity) {
       if (!phone) throw new ValidationError([{ path: 'phone', code: 'required', message: 'Falta el teléfono del contacto' }]);
       return this.findOrCreateByPhone(tx, phone, 'whatsapp', input.name, audit);
     }
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended((${`contact_lid:${lid}`}::text || ':' || app_org()::text), 0))`);
-    const known = await this.repo.idByIdentity(tx, 'wa_lid', lid);
+    await this.lockIdentity(tx, identity.kind, identity.value);
+    const known = await this.repo.idByIdentity(tx, identity.kind, identity.value);
     if (!phone) {
       if (known) return { id: known, created: false };
       const profile = (input.name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
       const finalName = profile === '' ? 'Contacto sin teléfono' : profile;
       const [c] = await tx.insert(contacts).values({ name: finalName, source: 'whatsapp', channel: channelOf('whatsapp'), consent: 'unknown', createdBy: null }).returning();
-      await this.repo.addIdentity(tx, c!.id, 'wa_lid', lid);
-      await writeAudit(tx, { entityType: 'contact', entityId: c!.id, newValue: { name: finalName, source: 'whatsapp', consent: 'unknown', phones: [], identity: 'wa_lid' }, source: audit });
+      await this.repo.addIdentity(tx, c!.id, identity.kind, identity.value);
+      await writeAudit(tx, { entityType: 'contact', entityId: c!.id, newValue: { name: finalName, source: 'whatsapp', consent: 'unknown', phones: [], identity: identity.kind }, source: audit });
       await this.events?.emit(tx, { type: 'contact_created', contactId: c!.id, key: `contact_created:${c!.id}`, source: 'whatsapp' });
       return { id: c!.id, created: true };
     }
@@ -390,12 +391,56 @@ export class ContactsService {
       return { id: known, created: false };
     }
     if (known && byPhone && known !== byPhone) {
-      await writeAudit(tx, { entityType: 'contact', entityId: byPhone, field: 'wa_lid_conflict', newValue: { other_contact_id: known }, source: audit });
+      await this.noteIdentityConflict(tx, byPhone, known, identity.kind, audit);
       return { id: byPhone, created: false };
     }
     const c = byPhone ? { id: byPhone, created: false } : await this.findOrCreateByPhone(tx, phone, 'whatsapp', input.name, audit);
-    if (!known) await this.repo.addIdentity(tx, c.id, 'wa_lid', lid);
+    if (!known) await this.repo.addIdentity(tx, c.id, identity.kind, identity.value);
     return c;
+  }
+
+  /**
+   * Aprende el BSUID de un contacto ya conocido (ADR-81): Meta lo informa en los estados de lo que le enviamos, así que quien mañana escriba sin teléfono se reconoce como la misma persona. Si ese BSUID ya es de
+   * OTRO contacto vigente no se toca nada (queda constancia en la auditoría). Devuelve true si lo guardó. Dentro de la transacción del que llama.
+   */
+  async learnBsuid(tx: TenantTx, contactId: string, bsuid: string, audit: AuditSource = 'meta'): Promise<boolean> {
+    // La mayoría de los avisos repiten un identificador que ya está: sin bloqueo ni escritura
+    if ((await this.repo.idByIdentity(tx, 'wa_bsuid', bsuid)) === contactId) return false;
+    await this.lockIdentity(tx, 'wa_bsuid', bsuid);
+    const owner = await this.repo.idByIdentity(tx, 'wa_bsuid', bsuid);
+    if (owner) {
+      if (owner !== contactId) await this.noteIdentityConflict(tx, contactId, owner, 'wa_bsuid', audit);
+      return false;
+    }
+    return this.repo.addIdentity(tx, contactId, 'wa_bsuid', bsuid);
+  }
+
+  /**
+   * A quién se refiere un aviso de cambio de número o de identificador (ADR-81): por el BSUID anterior, por el nuevo si ya lo habíamos aplicado o, en un cambio de número, por el teléfono anterior. Guarda el
+   * BSUID nuevo en ese contacto. El teléfono de la ficha NO cambia solo. null si no es nadie conocido.
+   */
+  async applyWhatsappChange(tx: TenantTx, change: { previousBsuid: string | null; bsuid: string | null; previousPhone: string | null }): Promise<{ id: string; learned: boolean } | null> {
+    const id =
+      (change.previousBsuid ? await this.repo.idByIdentity(tx, 'wa_bsuid', change.previousBsuid) : undefined) ??
+      (change.previousPhone ? await this.repo.idByPhone(tx, change.previousPhone) : undefined) ??
+      (change.bsuid ? await this.repo.idByIdentity(tx, 'wa_bsuid', change.bsuid) : undefined);
+    if (!id) return null;
+    return { id, learned: change.bsuid ? await this.learnBsuid(tx, id, change.bsuid) : false };
+  }
+
+  private async lockIdentity(tx: TenantTx, kind: IdentityKind, value: string): Promise<void> {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended((${`contact_${kind === 'wa_lid' ? 'lid' : 'bsuid'}:${value}`}::text || ':' || app_org()::text), 0))`);
+  }
+
+  /** Dos contactos parecen la misma persona: se deja constancia UNA vez (el código llega en cada aviso) para que una persona decida; nunca se fusionan solos. */
+  private async noteIdentityConflict(tx: TenantTx, contactId: string, otherId: string, kind: IdentityKind, audit: AuditSource): Promise<void> {
+    const field = `${kind}_conflict`;
+    const [seen] = await tx
+      .select({ id: auditLogs.id })
+      .from(auditLogs)
+      .where(and(eq(auditLogs.entityType, 'contact'), eq(auditLogs.entityId, contactId), eq(auditLogs.field, field), sql`${auditLogs.newValue} ->> 'other_contact_id' = ${otherId}`))
+      .limit(1);
+    if (!seen) await writeAudit(tx, { entityType: 'contact', entityId: contactId, field, newValue: { other_contact_id: otherId }, source: audit });
   }
 
   /**

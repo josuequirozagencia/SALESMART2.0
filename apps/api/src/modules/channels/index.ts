@@ -6,6 +6,9 @@ export { FakeWhatsAppProvider, FAKE_APP_SECRET, FAKE_WHATSAPP_TOKEN, FAKE_UNKNOW
 export { normalizeMetaTemplate } from './meta-templates';
 export { MetaCloudProvider, type MetaCloudOptions } from './meta-cloud.provider';
 export { WebhookEventsJob, MAX_BATCHES_PER_RUN } from './webhook-events.job';
+export { BsuidRecoveryJob, BSUID_RECOVERY_QUIET_RUNS } from './bsuid-recovery.job';
+export { BsuidRecoveryService, BSUID_RECOVERY_BATCH } from './bsuid-recovery.service';
+export { BSUID_RE, bsuidOf, phonePeer } from './bsuid';
 export { WebhookEventsService, errorLabel, EVENT_BATCH, EVENT_MAX_ATTEMPTS, LATE_LOG_SECONDS, PAYLOAD_RETENTION_DAYS } from './webhook-events.service';
 export { MetaWebhookService, WHATSAPP_SERVICE, type ReceiveResult } from './meta-webhook.service';
 export { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-webhook';

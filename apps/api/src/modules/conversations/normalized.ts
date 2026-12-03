@@ -35,10 +35,15 @@ export interface NormalizedReferral {
 /** Mensaje que ENTRA: lo escribió un contacto. Un mismo `externalId` por canal identifica un mensaje (idempotencia). */
 export interface NormalizedMessage {
   readonly externalId: string;
-  /** Teléfono de quien escribe, en E.164 con «+». `null` solo en WhatsApp por QR cuando WhatsApp identifica al contacto con su código `@lid` y no entrega el teléfono (ADR-73): entonces `lid` va lleno. */
+  /**
+   * Teléfono de quien escribe, en E.164 con «+». `null` cuando WhatsApp no lo entrega: por QR, si identifica al contacto con su código `@lid` (ADR-73; entonces `lid` va lleno), y por WhatsApp oficial, si la
+   * persona usa un nombre de usuario (ADR-81; entonces `bsuid` va lleno).
+   */
   readonly from: string | null;
   /** El código `…@lid` con el que WhatsApp identifica a quien escribe (WhatsApp por QR), cuando lo informa. Sirve para reconocer al mismo contacto aunque no haya teléfono. */
   readonly lid?: string;
+  /** El identificador de la persona para ese negocio (BSUID, `EC.123…`) que WhatsApp oficial informa en todos los avisos, tenga o no teléfono (ADR-81). */
+  readonly bsuid?: string;
   /** Identificador de quien escribe tal como lo informó el proveedor (sin normalizar; para depurar). */
   readonly fromRaw: string;
   /** Nombre del perfil del contacto en el proveedor, si lo informa. */
@@ -71,6 +76,20 @@ export interface NormalizedStatus {
   readonly at: Date;
   /** Solo para `failed`: código y título del error del proveedor (sin datos del cliente). */
   readonly error: { readonly code: string; readonly title: string } | null;
+  /** El BSUID de quien recibió el mensaje, si el proveedor lo informa (ADR-81): sirve para reconocerlo cuando escriba sin teléfono. */
+  readonly recipientBsuid?: string;
+}
+
+/** WhatsApp avisa que una persona cambió de número o que su identificador cambió (ADR-81). No es un mensaje. */
+export interface NormalizedIdentityChange {
+  /** `number`: cambió de teléfono (y por eso de BSUID). `user_id`: cambió solo el BSUID, sin teléfono a la vista. */
+  readonly kind: 'number' | 'user_id';
+  readonly previousBsuid: string | null;
+  readonly bsuid: string | null;
+  /** Teléfono anterior y nuevo en E.164, si WhatsApp los informa. */
+  readonly previousPhone: string | null;
+  readonly phone: string | null;
+  readonly at: Date;
 }
 
 /** Reacción del cliente a un mensaje (nuestro o suyo). `emoji` null = quitó su reacción. Un cliente tiene una sola reacción por mensaje: la última reemplaza a la anterior. */
@@ -102,4 +121,5 @@ export interface NormalizedInboundEvent {
   readonly statuses: readonly NormalizedStatus[];
   readonly reactions: readonly NormalizedReaction[];
   readonly edits?: readonly NormalizedEdit[];
+  readonly identityChanges?: readonly NormalizedIdentityChange[];
 }
