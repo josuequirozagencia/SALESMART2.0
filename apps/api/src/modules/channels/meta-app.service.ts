@@ -30,6 +30,15 @@ export interface MetaAppView {
   updated_at: string;
 }
 
+/** Lo que el webhook propio necesita para comprobar un aviso. Nunca sale del servidor. */
+export interface OwnAppSecrets {
+  readonly id: string;
+  /** El sobre del que se leyeron: sirve para no marcar como verificada una app que cambió mientras tanto. */
+  readonly sealed: string;
+  readonly appSecret: string;
+  readonly verifyToken: string;
+}
+
 const AUDIT = 'meta_app';
 export const metaWebhookPath = (routeId: string): string => `/v1/channels/meta/webhook/${routeId}`;
 const newVerifyToken = (): string => `ssv_${randomBytes(32).toString('base64url')}`;
@@ -113,6 +122,28 @@ export class MetaAppService {
       await writeAudit(tx, { entityType: AUDIT, entityId: cur.id, field: 'removed', oldValue: false, newValue: true, source: 'manual' });
     });
     return { removed: true };
+  }
+
+  // ── webhook propio (sin sesión: el contexto de empresa lo pone quien resolvió la dirección) ──
+
+  /** Secretos de la app vigente de la empresa del contexto; null si no tiene; 'unreadable' si el sobre ya no se puede abrir (clave de la plataforma cambiada o dato alterado). */
+  async webhookSecrets(): Promise<OwnAppSecrets | 'unreadable' | null> {
+    const row = await this.db.withTenant((tx) => this.current(tx));
+    if (!row?.credentialsSealed) return null;
+    const secrets = this.secretsOf(row);
+    const appSecret = secrets?.['app_secret'];
+    const verifyToken = secrets?.['verify_token'];
+    return appSecret && verifyToken ? { id: row.id, sealed: row.credentialsSealed, appSecret, verifyToken } : 'unreadable';
+  }
+
+  /** Meta verificó la dirección con el token vigente. Solo si la app no cambió desde que se leyó; la primera vez queda en la auditoría. */
+  async markVerified(app: OwnAppSecrets, now = new Date()): Promise<void> {
+    await this.db.withTenant(async (tx) => {
+      const cur = await this.current(tx, true);
+      if (!cur || cur.id !== app.id || cur.credentialsSealed !== app.sealed) return;
+      await tx.update(metaApps).set({ verifiedAt: now }).where(eq(metaApps.id, cur.id));
+      if (!cur.verifiedAt) await writeAudit(tx, { entityType: AUDIT, entityId: cur.id, field: 'verified', oldValue: false, newValue: true, source: 'automation' });
+    });
   }
 
   // ── helpers ──────────────────────────────────────────────────────────────

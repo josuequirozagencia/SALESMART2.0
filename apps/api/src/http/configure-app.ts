@@ -10,7 +10,11 @@ export const API_PREFIX = 'v1';
 /** Sondeos de salud: sin versión (los usan balanceadores/orquestadores). Cualquier otra ruta DEBE ir bajo /v1. */
 export const UNVERSIONED_ROUTES: readonly string[] = ['health', 'health/ready'];
 /** Webhooks cuya firma se calcula sobre el cuerpo exacto: se leen crudos (Buffer) antes del lector JSON. Ruta completa, con prefijo. */
-export const RAW_BODY_ROUTES: readonly string[] = [`/${API_PREFIX}/channels/meta/webhook`];
+export const RAW_BODY_ROUTES: readonly (string | RegExp)[] = [
+  `/${API_PREFIX}/channels/meta/webhook`,
+  // La dirección propia de cada empresa (ADR-80): cualquier identificador se lee crudo, para que uno desconocido responda igual (404) venga como venga
+  new RegExp(`^/${API_PREFIX}/channels/meta/webhook/[^/]+/?$`, 'i'),
+];
 const RAW_BODY_LIMIT_BYTES = 1024 * 1024;
 /** Webhook de WhatsApp por QR (M9.6): Evolution manda los archivos en base64 dentro del aviso. Lector JSON propio de esa ruta; el resto de la API conserva el límite estándar. */
 export const QR_WEBHOOK_PATH = new RegExp('^/' + API_PREFIX + '/integrations/qr/webhook/[0-9a-f-]{36}' + String.fromCharCode(36), 'i');
