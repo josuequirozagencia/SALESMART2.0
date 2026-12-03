@@ -8,12 +8,14 @@ import { RequirePermission } from '../../rbac';
 import { TenantContext } from '../../tenant';
 import type { InboxAccess } from '../inbox';
 import {
+  availabilityQuerySchema,
   cancelAppointmentSchema,
   createAppointmentSchema,
   idempotencyKeySchema,
   listAppointmentsQuerySchema,
   optionsQuerySchema,
   updateAppointmentSchema,
+  type AvailabilityQuery,
   type CancelAppointmentDto,
   type CreateAppointmentDto,
   type ListAppointmentsQuery,
@@ -32,6 +34,9 @@ const inboxAccessOf = (req: AuthedRequest): InboxAccess => ({
 });
 /** Quién consulta: la persona sale de TenantContext; ver y gestionar las de toda la empresa depende de `appointments.view_all` (verificado por el guard). */
 const scopeOf = (req: AuthedRequest): AppointmentScope => ({ userId: TenantContext.current().userId ?? '', viewAll: req.principal?.permissions?.has('appointments.view_all') === true });
+
+/** Agendar sin cupo (D14) es de quien administra las agendas. */
+const canForce = (req: AuthedRequest): boolean => req.principal?.permissions?.has('agendas.manage') === true;
 
 function keyOf(raw: string | undefined): string {
   const r = idempotencyKeySchema.safeParse(raw);
@@ -52,11 +57,19 @@ export class AppointmentsController {
     return this.appointments.options(inboxAccessOf(req), q.conversation_id);
   }
 
+  /** Las horas libres de un día, para elegir al agendar o reprogramar (V28). */
+  @RequirePermission('appointments.write')
+  @Get('availability')
+  @Header('Cache-Control', 'no-store')
+  availability(@Req() req: AuthedRequest, @Query(new ZodValidationPipe(availabilityQuerySchema)) q: AvailabilityQuery) {
+    return this.appointments.availability(inboxAccessOf(req), scopeOf(req), q);
+  }
+
   @RequirePermission('appointments.write')
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response, @Headers('idempotency-key') key: string | undefined, @Body(new ZodValidationPipe(createAppointmentSchema)) b: CreateAppointmentDto) {
-    const r = await this.appointments.create(inboxAccessOf(req), keyOf(key), b);
+    const r = await this.appointments.create(inboxAccessOf(req), keyOf(key), b, canForce(req));
     res.status(r.created ? 201 : 200);
     return r.appointment;
   }
@@ -79,7 +92,7 @@ export class AppointmentsController {
   @Patch(':id')
   @Header('Cache-Control', 'no-store')
   update(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Body(new ZodValidationPipe(updateAppointmentSchema)) b: UpdateAppointmentDto) {
-    return this.appointments.update(scopeOf(req), id, b);
+    return this.appointments.update(scopeOf(req), id, b, canForce(req));
   }
 
   @RequirePermission('appointments.write')

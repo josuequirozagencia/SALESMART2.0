@@ -33,6 +33,8 @@ export const createAppointmentSchema = z
     video_call: z.boolean().optional(),
     /** Mensaje de confirmación al cliente, con variables ({{fecha}}, {{hora}}, {{enlace_videollamada}}…). Ausente o nulo = no se envía confirmación. */
     confirmation_text: z.string().trim().min(1).max(1000).refine((v) => !/\p{Cc}/u.test(v.replace(/[\n\t]/g, '')), 'caracteres no permitidos').nullable().optional(),
+    /** Agendar aunque no haya cupo o quien atiende ya tenga otra cita (D14): solo un administrador, y queda auditado. */
+    force: z.boolean().optional(),
   })
   .strict();
 export type CreateAppointmentDto = z.infer<typeof createAppointmentSchema>;
@@ -49,9 +51,11 @@ export const updateAppointmentSchema = z
     calendar_event: z.boolean().optional(),
     /** Solo se puede AÑADIR la videollamada (`true`); para quitarla se cancela la cita y se vuelve a agendar. */
     video_call: z.boolean().optional(),
+    /** Mover o alargar la cita aunque no haya cupo (D14): solo un administrador. */
+    force: z.boolean().optional(),
   })
   .strict()
-  .refine((b) => Object.keys(b).length > 0, { message: 'no hay nada que cambiar' });
+  .refine((b) => Object.keys(b).some((k) => k !== 'force'), { message: 'no hay nada que cambiar' });
 export type UpdateAppointmentDto = z.infer<typeof updateAppointmentSchema>;
 
 export const cancelAppointmentSchema = z.object({ reason: text(500) }).strict();
@@ -69,6 +73,22 @@ export const listAppointmentsQuerySchema = z
   })
   .strict();
 export type ListAppointmentsQuery = z.infer<typeof listAppointmentsQuerySchema>;
+
+/** Horas libres de un día: para una cita nueva de una conversación, o para reprogramar una existente (que no se pisa a sí misma y conserva su agenda). */
+export const availabilityQuerySchema = z
+  .object({
+    conversation_id: z.uuid().optional(),
+    appointment_id: z.uuid().optional(),
+    /** Agenda compartida (solo con `conversation_id`); sin ella, la agenda personal de quien atiende. */
+    agenda_id: z.uuid().optional(),
+    /** Día en la zona horaria de la empresa. */
+    date: z.iso.date(),
+    duration_minutes: z.coerce.number().int().min(5).max(1440),
+  })
+  .strict()
+  .refine((q) => (q.conversation_id === undefined) !== (q.appointment_id === undefined), { message: 'indica la conversación o la cita' })
+  .refine((q) => q.agenda_id === undefined || q.conversation_id !== undefined, { message: 'la agenda de una cita existente no se elige aquí', path: ['agenda_id'] });
+export type AvailabilityQuery = z.infer<typeof availabilityQuerySchema>;
 
 export const optionsQuerySchema = z.object({ conversation_id: z.uuid() }).strict();
 export type OptionsQuery = z.infer<typeof optionsQuerySchema>;

@@ -96,6 +96,17 @@ export class SlaService {
     return closed;
   }
 
+  /**
+   * El calendario de la agenda personal de alguien (V28, D10): su horario propio si lo tiene activo; si no, el del departamento (`queueId`) o el de la empresa. Los feriados siempre valen.
+   */
+  async personCalendar(tx: TenantTx, userId: string, queueId: string | null, timeZone: string): Promise<Calendar> {
+    const base = (await this.calendars(tx, timeZone)).forQueue(queueId);
+    const [own] = await tx.select({ days: userHours.days }).from(userHours).where(and(eq(userHours.userId, userId), eq(userHours.active, true))).limit(1);
+    if (!own) return base;
+    const week = weekFromJson(own.days);
+    return weekHasOpenTime(week) ? { ...base, week } : base;
+  }
+
   /** ¿La cola está abierta ahora (con su horario propio o el de la empresa)? */
   async isOpen(tx: TenantTx, queueId: string | null, ctx: TimerContext): Promise<boolean> {
     return isOpenAt((await this.calendars(tx, ctx.timeZone)).forQueue(queueId), ctx.now);

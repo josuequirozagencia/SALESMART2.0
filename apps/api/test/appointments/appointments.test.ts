@@ -181,7 +181,7 @@ describe('agendar una cita', () => {
     const a1 = await mk(withAd.conv);
     expect((await admin.query(`SELECT status FROM meta_events WHERE event_id = $1`, [`schedule:${a1.id}`])).rows[0].status).toBe('pending');
     const noAd = await mkConv({ ctwa: false });
-    const a2 = await mk(noAd.conv);
+    const a2 = await mk(noAd.conv, { starts_at: inH(5) }); // a otra hora: la misma asesora no puede tener dos citas a la vez
     expect((await admin.query(`SELECT status, last_error FROM meta_events WHERE event_id = $1`, [`schedule:${a2.id}`])).rows[0]).toMatchObject({ status: 'skipped' });
   });
 
@@ -223,7 +223,7 @@ describe('agendar una cita', () => {
     expect(past.status).toBe(400);
     expect(JSON.stringify(await past.json())).toContain('ya habría pasado');
     const qr = await mkConv({ source: 'whatsapp_qr' });
-    const r5 = await call('POST', '/appointments', T.carol, { conversation_id: qr.conv, starts_at: inH(5), reminders: [10, 20, 30, 40, 50] }, idem());
+    const r5 = await call('POST', '/appointments', T.carol, { conversation_id: qr.conv, starts_at: inH(7), reminders: [10, 20, 30, 40, 50] }, idem());
     expect(r5.status).toBe(201);
     expect((await call('POST', '/appointments', T.carol, { conversation_id: qr.conv, starts_at: inH(5), reminders: [1, 2, 3, 4, 5, 6] }, idem())).status).toBe(400);
   });
@@ -285,7 +285,7 @@ describe('ventana de 24 h de WhatsApp y plantilla', () => {
     const open = await mkConv();
     expect((await call('POST', '/appointments', T.carol, { conversation_id: open.conv, starts_at: inH(5), reminders: [180] }, idem())).status).toBe(201); // sale en ~2 h: dentro de las 24 h
     const closed = await mkConv({ lastInbound: null });
-    expect((await call('POST', '/appointments', T.carol, { conversation_id: closed.conv, starts_at: inH(5) }, idem())).status).toBe(201);
+    expect((await call('POST', '/appointments', T.carol, { conversation_id: closed.conv, starts_at: inH(7) }, idem())).status).toBe(201);
     const late = await mkConv();
     const r = await call('POST', '/appointments', T.carol, { conversation_id: late.conv, starts_at: inH(40), reminders: [60] }, idem()); // saldría a las 39 h: fuera de la ventana
     expect(r.status).toBe(400);
@@ -386,9 +386,9 @@ describe('envío de los recordatorios', () => {
     expect(fake().outbox.map((o) => o.template?.name)).toEqual(['recordatorio_cita']);
 
     const noTpl = await mkConv();
-    const b = await mk(noTpl.conv, { starts_at: startsAt.toISOString(), reminders: [60] });
+    const b = await mk(noTpl.conv, { starts_at: new Date(startsAt.getTime() + 2 * HOUR).toISOString(), reminders: [60] });
     await admin.query(`UPDATE conversations SET last_inbound_at = now() - interval '40 hours' WHERE id = $1`, [noTpl.conv]); // el cliente dejó de escribir: la ventana se cerró
-    expect(await runReminders(due)).toBe(1);
+    expect(await runReminders(new Date(due.getTime() + 2 * HOUR))).toBe(1);
     expect(await reminderRows(b.id)).toMatchObject([{ status: 'skipped', reason: 'window_closed' }]);
     expect(await count(`SELECT count(*)::int n FROM messages WHERE conversation_id = '${noTpl.conv}'`)).toBe(0);
   });
@@ -399,14 +399,14 @@ describe('envío de los recordatorios', () => {
     const late = await mk((await mkConv()).conv, { starts_at: startsAt.toISOString(), reminders: [60] });
     expect(await runReminders(new Date(sendAt.getTime() + REMINDER_MAX_LATE_MS + MIN))).toBe(1);
     expect(await reminderRows(late.id)).toMatchObject([{ status: 'skipped', reason: 'late' }]);
-    const started = await mk((await mkConv()).conv, { starts_at: startsAt.toISOString(), reminders: [60] });
+    const started = await mk((await mkConv()).conv, { starts_at: new Date(startsAt.getTime() + 2 * HOUR).toISOString(), reminders: [60] });
     await admin.query(`UPDATE appointments SET starts_at = now() - interval '1 minute' WHERE id = $1`, [started.id]);
     await admin.query(`UPDATE appointment_reminders SET send_at = now() - interval '5 minutes' WHERE appointment_id = $1`, [started.id]);
     expect(await runReminders(new Date())).toBe(1);
     expect(await reminderRows(started.id)).toMatchObject([{ status: 'skipped', reason: 'expired' }]);
-    const off = await mk((await mkConv()).conv, { starts_at: startsAt.toISOString(), reminders: [60] });
+    const off = await mk((await mkConv()).conv, { starts_at: new Date(startsAt.getTime() + 4 * HOUR).toISOString(), reminders: [60] });
     await admin.query(`UPDATE channel_accounts SET status = 'disabled' WHERE id = $1`, [channelA]);
-    expect(await runReminders(new Date(sendAt.getTime() + MIN))).toBe(1);
+    expect(await runReminders(new Date(sendAt.getTime() + 4 * HOUR + MIN))).toBe(1);
     expect(await reminderRows(off.id)).toMatchObject([{ status: 'skipped', reason: 'channel_off' }]);
     expect(await count(`SELECT count(*)::int n FROM messages WHERE sender_type = 'automation'`)).toBe(0);
   });
@@ -552,31 +552,5 @@ describe('base de datos', () => {
     await expect(admin.query(`UPDATE appointments SET duration_minutes = 2 WHERE id = $1`, [a.id])).rejects.toThrow(/appointments_duration_valid/);
     await expect(admin.query(`UPDATE appointment_reminders SET status = 'sent', resolved_at = now() WHERE appointment_id = $1`, [a.id])).rejects.toThrow(/appointment_reminders_sent_complete/);
     await expect(admin.query(`INSERT INTO appointment_reminders(organization_id, id, appointment_id, offset_minutes, send_at) VALUES ($1, gen_random_uuid(), $2, 30, now())`, [ORG_A, a.id])).rejects.toThrow(/appointment_reminders_pending_uq/);
-  });
-});
-
-// ═════════════════════════════════════════════════════════════════════════════
-// V28 · Fase A — caracterización. Documenta el hueco de HOY (ADR-79 lo cierra): `createIn` no comprueba choques. Cuando llegue la reserva atómica (V28, PR 5) estas dos pruebas se
-// REEMPLAZAN por las del comportamiento nuevo; no son una regla de producto.
-describe('choques de citas hoy (V28 · Fase A, caracterización)', () => {
-  it('dos reservas SIMULTÁNEAS del mismo asesor a la misma hora se cuelan: quedan las dos', async () => {
-    const one = await mkConv();
-    const two = await mkConv();
-    const at = inH(5);
-    const [a, b] = await Promise.all([
-      call('POST', '/appointments', T.carol, { conversation_id: one.conv, starts_at: at }, idem()),
-      call('POST', '/appointments', T.carol, { conversation_id: two.conv, starts_at: at }, idem()),
-    ]);
-    expect([a.status, b.status]).toEqual([201, 201]);
-    expect(await count(`SELECT count(*)::int AS n FROM appointments WHERE owner_id = '${IDS.carol}' AND status = 'scheduled'`)).toBe(2);
-  });
-
-  it('una reserva posterior a la misma hora tampoco se rechaza (no hay ninguna comprobación)', async () => {
-    const one = await mkConv();
-    const two = await mkConv();
-    const at = inH(6);
-    await mk(one.conv, { starts_at: at, duration_minutes: 60 });
-    await mk(two.conv, { starts_at: new Date(new Date(at).getTime() + 15 * MIN).toISOString(), duration_minutes: 30 });
-    expect(await count(`SELECT count(*)::int AS n FROM appointments a JOIN appointments b ON b.owner_id = a.owner_id AND b.id > a.id AND tstzrange(a.starts_at, a.starts_at + make_interval(mins => a.duration_minutes)) && tstzrange(b.starts_at, b.starts_at + make_interval(mins => b.duration_minutes))`)).toBe(1);
   });
 });

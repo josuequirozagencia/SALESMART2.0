@@ -200,6 +200,8 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/sales/:id/change-requests', kind: 'tenant', isolationTest: '../../sales/sales.test.ts' },
   // Citas y recordatorios (M6.3, ADR-13/51). Pruebas: test/appointments/appointments.test.ts (A↔B, permisos, topes, ventana de 24 h, recordatorios)
   { route: 'GET /v1/appointments/options', kind: 'tenant', isolationTest: '../../appointments/appointments.test.ts' },
+  // Horas libres (V28, PR 5). Pruebas: test/appointments/appointments-booking.test.ts (A↔B, permisos, validación, horarios)
+  { route: 'GET /v1/appointments/availability', kind: 'tenant', isolationTest: '../../appointments/appointments-booking.test.ts' },
   { route: 'POST /v1/appointments', kind: 'tenant', isolationTest: '../../appointments/appointments.test.ts' },
   { route: 'GET /v1/appointments', kind: 'tenant', isolationTest: '../../appointments/appointments.test.ts' },
   { route: 'GET /v1/appointments/:id', kind: 'tenant', isolationTest: '../../appointments/appointments.test.ts' },
