@@ -1,0 +1,98 @@
+import { createHash } from 'node:crypto';
+import { SocialError, type SocialAccountInfo, type SocialErrorCode, type SocialMessagingProvider, type SocialPlatform, type WhatsappOnboarding } from './social.ports';
+
+const FAKE_ORIGIN = 'https://fake.zernio.test';
+const hex = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 24);
+
+interface FakeAccount extends SocialAccountInfo {
+  readonly platform: SocialPlatform;
+}
+
+/**
+ * Proveedor social SIMULADO (desarrollo y pruebas; `fake` se rechaza en producción). Guarda perfiles y cuentas en memoria; `authorize` hace de «la persona autorizó en la pantalla de Meta»
+ * y devuelve la dirección a la que volvería su navegador.
+ */
+export class FakeSocialProvider implements SocialMessagingProvider {
+  readonly name = 'fake';
+  readonly profiles = new Map<string, { externalId: string; name: string }>();
+  accounts: FakeAccount[] = [];
+  /** Lo que se le pidió, para comprobarlo en las pruebas. */
+  readonly calls: Array<{ op: string; apiKey: string; detail: Record<string, string | undefined> }> = [];
+  /** Si se pone, la SIGUIENTE llamada falla con ese motivo. */
+  failNext: SocialErrorCode | null = null;
+  private seq = 0;
+
+  reset(): void {
+    this.profiles.clear();
+    this.accounts = [];
+    this.calls.length = 0;
+    this.failNext = null;
+    this.seq = 0;
+  }
+
+  private run<T>(op: string, apiKey: string, detail: Record<string, string | undefined>, fn: () => T): Promise<T> {
+    return Promise.resolve().then(() => {
+      this.calls.push({ op, apiKey, detail });
+      if (this.failNext) {
+        const code = this.failNext;
+        this.failNext = null;
+        throw new SocialError(code, code === 'rate_limited' ? 30 : undefined);
+      }
+      return fn();
+    });
+  }
+
+  createProfile(apiKey: string, input: { externalId: string; name: string }): Promise<{ profileId: string }> {
+    return this.run('createProfile', apiKey, { externalId: input.externalId, name: input.name }, () => {
+      const profileId = hex(`profile:${input.externalId}`);
+      this.profiles.set(profileId, { externalId: input.externalId, name: input.name });
+      return { profileId };
+    });
+  }
+
+  connectUrl(apiKey: string, input: { platform: SocialPlatform; profileId: string; redirectUrl: string; whatsappOnboarding?: WhatsappOnboarding | undefined; reconnectAccountId?: string | undefined }): Promise<{ url: string }> {
+    return this.run('connectUrl', apiKey, { platform: input.platform, profileId: input.profileId, whatsappOnboarding: input.whatsappOnboarding, reconnectAccountId: input.reconnectAccountId }, () => {
+      if (!this.profiles.has(input.profileId)) throw new SocialError('not_found');
+      const q = new URLSearchParams({ profileId: input.profileId, redirect_url: input.redirectUrl, ...(input.reconnectAccountId ? { reconnectAccountId: input.reconnectAccountId } : {}) });
+      return { url: `${FAKE_ORIGIN}/connect/${input.platform}?${q.toString()}` };
+    });
+  }
+
+  listAccounts(apiKey: string, profileId: string): Promise<readonly SocialAccountInfo[]> {
+    return this.run('listAccounts', apiKey, { profileId }, () => this.accounts.filter((a) => a.profileId === profileId));
+  }
+
+  disconnectAccount(apiKey: string, accountId: string): Promise<void> {
+    return this.run('disconnectAccount', apiKey, { accountId }, () => {
+      this.accounts = this.accounts.filter((a) => a.accountId !== accountId);
+    });
+  }
+
+  /** La persona autoriza: aparece la cuenta en el perfil (o se renueva la que se reconecta) y se arma el regreso del navegador. */
+  authorize(authUrl: string, who: { username?: string; displayName?: string; platformUserId?: string; accountId?: string } = {}): { accountId: string; redirect: URL } {
+    const url = new URL(authUrl);
+    const platform = url.pathname.split('/').pop() as SocialPlatform;
+    const profileId = url.searchParams.get('profileId')!;
+    const reconnect = url.searchParams.get('reconnectAccountId');
+    this.seq += 1;
+    const accountId = who.accountId ?? reconnect ?? hex(`account:${profileId}:${platform}:${this.seq}`);
+    const username = who.username ?? `cuenta-${this.seq}`;
+    const account: FakeAccount = { accountId, profileId, platform, platformUserId: who.platformUserId ?? `pu-${accountId}`, username, displayName: who.displayName ?? username, active: true, needsReconnect: false };
+    this.accounts = [...this.accounts.filter((a) => a.accountId !== accountId), account];
+    const redirect = new URL(url.searchParams.get('redirect_url')!);
+    redirect.searchParams.set('connected', platform);
+    redirect.searchParams.set('profileId', profileId);
+    redirect.searchParams.set('accountId', accountId);
+    redirect.searchParams.set('username', username);
+    return { accountId, redirect };
+  }
+
+  /** La persona cancela en la pantalla de Meta. */
+  deny(authUrl: string, error = 'oauth_denied'): URL {
+    const url = new URL(authUrl);
+    const redirect = new URL(url.searchParams.get('redirect_url')!);
+    redirect.searchParams.set('error', error);
+    redirect.searchParams.set('platform', url.pathname.split('/').pop()!);
+    return redirect;
+  }
+}

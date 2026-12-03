@@ -83,6 +83,13 @@ export class OrgDirectoryService {
     return row?.quota ?? 1_073_741_824;
   }
 
+  /** Cuántas cuentas de Facebook, Instagram y WhatsApp puede tener conectadas por Zernio la empresa del contexto (ADR-82 #11). Se lee ANTES de la transacción de negocio y sin caché. */
+  async socialAccountLimit(): Promise<number> {
+    const org = TenantContext.current().organizationId;
+    const [row] = await this.db.withIdentity((tx) => tx.select({ limit: organizations.socialAccountLimit }).from(organizations).where(eq(organizations.id, org)).limit(1));
+    return row?.limit ?? 3;
+  }
+
   /** Cambia la moneda de la empresa del contexto (la regla de cuándo se puede la aplica ventas). */
   async setCurrency(currency: string): Promise<void> {
     const org = TenantContext.current().organizationId;

@@ -92,6 +92,8 @@ export const organizations = identityTable(
     currency: text('currency').notNull().default('USD'),
     /** Tope de espacio de la biblioteca de archivos de la empresa, en bytes (V21, ADR-75): 1 GB por omisión. Es un tope, no un espacio reservado; solo el Súper Admin lo cambia. El uso se DERIVA de los archivos. */
     storageQuotaBytes: bigint('storage_quota_bytes', { mode: 'number' }).notNull().default(1_073_741_824),
+    /** Tope de cuentas de Facebook, Instagram y WhatsApp que la empresa puede tener conectadas por Zernio (ADR-82): cada una la paga la plataforma. Solo el Súper Admin lo cambia. */
+    socialAccountLimit: integer('social_account_limit').notNull().default(3),
     /** Cuándo se crearon los datos de ejemplo de la empresa (M10.6, ADR-56 B5); nulo = aún no. Evita recrear lo que el cliente borró. */
     sampleSeededAt: ts('sample_seeded_at'),
     /** El «dueño» de la empresa (F3, ADR-59 #7): quien aceptó la invitación del dueño o se registró. Solo el Súper Admin lo cambia. Es quien puede pedir la descarga de sus datos si la empresa se elimina. */
@@ -105,6 +107,7 @@ export const organizations = identityTable(
   (t) => [
     check('organizations_agency_access_level_valid', sql`${t.agencyAccessLevel} IN ('read', 'advisor', 'admin')`),
     check('organizations_currency_iso4217', sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    check('organizations_social_limit_valid', sql`${t.socialAccountLimit} BETWEEN 0 AND 50`),
     check('organizations_storage_quota_valid', sql`${t.storageQuotaBytes} BETWEEN 0 AND 10995116277760`),
     check('organizations_country_iso2', sql`${t.country} IS NULL OR ${t.country} ~ '^[A-Z]{2}$'`),
     check('organizations_kind_valid',sql`${t.kind} IN ('platform', 'agency', 'client')`),

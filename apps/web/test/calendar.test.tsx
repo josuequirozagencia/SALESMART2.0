@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CalendarChoice, CalendarConnection } from '../src/features/calendar/useCalendar';
-import { authed, err, ME_ADMIN, mockApi, renderApp, resetWorld, type Call, type Handler } from './helpers';
+import { authed, err, ME_ADMIN, mockApi, noSocial, renderApp, resetWorld, type Call, type Handler } from './helpers';
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
@@ -177,7 +177,7 @@ describe('Configuración › Google Calendar', () => {
   });
 
   it('la tarjeta de Conexiones enlaza a la configuración y muestra el estado', async () => {
-    mockApi({ ...server({ c: conn({ configured: true, status: 'connected', mode: 'own', calendar_name: 'X', account: 'a***@example.com' }), calls: {} }), 'GET /channels': () => ({ body: { items: [], vault: { available: true } } }) });
+    mockApi({ ...server({ c: conn({ configured: true, status: 'connected', mode: 'own', calendar_name: 'X', account: 'a***@example.com' }), calls: {} }), 'GET /channels': () => ({ body: { items: [], vault: { available: true } } }), ...noSocial() });
     renderApp('/settings/connections');
     const link = await screen.findByRole('link', { name: 'Configurar Google Calendar' });
     expect(link).toHaveAttribute('href', '/settings/calendar');

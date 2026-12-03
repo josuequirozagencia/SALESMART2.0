@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Channel, ChannelList, Queue, Template, TemplateList } from '../src/lib/types';
-import { authed, err, ME_ADMIN, mockApi, renderApp, resetWorld, type Handler } from './helpers';
+import { authed, err, ME_ADMIN, mockApi, noSocial, renderApp, resetWorld, type Handler } from './helpers';
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
@@ -21,6 +21,7 @@ function server(initial: Channel[] = [], opts: { vault?: boolean } = {}) {
   const list = (): { body: ChannelList } => ({ body: { items: s.items, vault: { available: s.vault } } });
   s.routes = {
     ...authed(ME_ADMIN),
+    ...noSocial(),
     'GET /channels': () => list(),
     'GET /queues': () => ({ body: { items: QUEUES, limits: { max_queues: 20 } } }),
     'GET /qr-channels': () => ({ body: { items: [], available: true, limits: { max_channels: 5 } } }),
@@ -240,7 +241,7 @@ describe('Configuración › Conexiones', () => {
   });
 
   it('sin permiso (403) se explica y no se ofrece conectar nada', async () => {
-    mockApi({ ...authed(ME_ADMIN), 'GET /channels': () => err(403, 'FORBIDDEN'), 'GET /queues': () => err(403, 'FORBIDDEN'), 'GET /qr-channels': () => err(403, 'FORBIDDEN') });
+    mockApi({ ...authed(ME_ADMIN), 'GET /channels': () => err(403, 'FORBIDDEN'), 'GET /queues': () => err(403, 'FORBIDDEN'), 'GET /qr-channels': () => err(403, 'FORBIDDEN'), 'GET /social/accounts': () => err(403, 'FORBIDDEN') });
     renderApp('/settings/connections');
     expect((await screen.findAllByRole('alert'))[0]).toHaveTextContent('Solo el administrador de la empresa puede ver y cambiar las conexiones.');
     expect(screen.queryByRole('button', { name: 'Conectar un número' })).not.toBeInTheDocument();
@@ -333,7 +334,7 @@ describe('Configuración › Conexiones como tarjetas (M5.9)', () => {
     ...over,
   });
 
-  it('muestra CANALES (cada número, WhatsApp oficial, QR, Messenger, Instagram y TikTok) e INTEGRACIONES (GoHighLevel, API de Conversiones y Calendario de Google) con su estado', async () => {
+  it('muestra CANALES (cada número, WhatsApp oficial, QR, Messenger e Instagram; TikTok ya no) e INTEGRACIONES (GoHighLevel, API de Conversiones y Calendario de Google) con su estado', async () => {
     mockApi(full(server([channel(), channel({ id: 'ch2', name: 'Soporte', last_error: 'Token vencido' })])));
     renderApp('/settings/connections');
     const canales = within(await screen.findByRole('region', { name: 'Canales' }));
@@ -341,7 +342,10 @@ describe('Configuración › Conexiones como tarjetas (M5.9)', () => {
     expect(within(canales.getByRole('listitem', { name: 'Soporte' })).getByText('Requiere atención')).toBeInTheDocument();
     expect(within(canales.getByRole('listitem', { name: 'WhatsApp oficial' })).getByText('Conectada')).toBeInTheDocument();
     expect(within(canales.getByRole('listitem', { name: 'WhatsApp por QR' })).getByText('No conectada')).toBeInTheDocument();
-    for (const n of ['Messenger', 'Instagram', 'TikTok']) expect(within(canales.getByRole('listitem', { name: n })).getByText('Próximamente')).toBeInTheDocument();
+    // Sin la conexión por Zernio habilitada en la plataforma, Messenger e Instagram siguen como «Próximamente»
+    for (const n of ['Messenger', 'Instagram']) expect(within(canales.getByRole('listitem', { name: n })).getByText('Próximamente')).toBeInTheDocument();
+    expect(canales.queryByRole('listitem', { name: 'TikTok' })).not.toBeInTheDocument();
+    expect(canales.queryByRole('listitem', { name: 'WhatsApp vía Zernio' })).not.toBeInTheDocument();
     const integ = within(screen.getByRole('region', { name: 'Integraciones' }));
     expect(within(integ.getByRole('listitem', { name: 'GoHighLevel' })).getByText('Conectada')).toBeInTheDocument();
     expect(within(integ.getByRole('listitem', { name: 'API de Conversiones de Meta' })).getByText('No conectada')).toBeInTheDocument();

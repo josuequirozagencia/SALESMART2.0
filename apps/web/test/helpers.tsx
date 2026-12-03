@@ -85,6 +85,9 @@ export function renderApp(path = '/', opts: { strict?: boolean } = {}) {
   return { qc, ...render(opts.strict ? <StrictMode>{tree}</StrictMode> : tree) };
 }
 
+/** Conexiones pide las cuentas sociales (ADR-82): sin la clave de la plataforma no se ofrece nada nuevo. */
+export const noSocial = (): Record<string, Handler> => ({ 'GET /social/accounts': () => ({ body: { available: false, unavailable_reason: 'platform_credentials', limit: 3, used: 0, accounts: [] } }) });
+
 /** Rutas base de una persona SIN sesión (el arranque intenta refrescar y el servidor responde 401). */
 export const anon = (): Record<string, Handler> => ({ 'POST /auth/refresh': () => err(401, 'UNAUTHORIZED') });
 

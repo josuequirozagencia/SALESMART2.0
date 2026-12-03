@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Inject, Param, Patch, Post, Put, Query
 import { PlatformOnly, ZodValidationPipe } from '../../http';
 import { RequirePermission } from '../../rbac';
 import { CompaniesService } from './companies.service';
-import { assignPlanSchema, createPlanSchema, setStorageQuotaSchema, listCompaniesQuerySchema, listPlansQuerySchema, updatePlanSchema, uuidParam, type AssignPlanDto, type SetStorageQuotaDto, type CreatePlanDto, type ListCompaniesQuery, type ListPlansQuery, type UpdatePlanDto } from './plans.dto';
+import { assignPlanSchema, createPlanSchema, setSocialLimitSchema, setStorageQuotaSchema, listCompaniesQuerySchema, listPlansQuerySchema, updatePlanSchema, uuidParam, type AssignPlanDto, type SetSocialLimitDto, type SetStorageQuotaDto, type CreatePlanDto, type ListCompaniesQuery, type ListPlansQuery, type UpdatePlanDto } from './plans.dto';
 import { PlansService } from './plans.service';
 
 /** Catálogo de planes de la plataforma (solo Súper Admin). */
@@ -63,5 +63,11 @@ export class PlatformCompaniesController {
   @Put(':id/storage-quota')
   setStorageQuota(@Param('id', new ZodValidationPipe(uuidParam)) id: string, @Body(new ZodValidationPipe(setStorageQuotaSchema)) b: SetStorageQuotaDto) {
     return this.companies.setStorageQuota(id, b.storage_quota_bytes);
+  }
+
+  /** Cuántas cuentas de Facebook, Instagram y WhatsApp puede conectar la empresa por Zernio (ADR-82 #11): cada una la paga la plataforma. Bajarlo no desconecta las que ya están. */
+  @Put(':id/social-limit')
+  setSocialLimit(@Param('id', new ZodValidationPipe(uuidParam)) id: string, @Body(new ZodValidationPipe(setSocialLimitSchema)) b: SetSocialLimitDto) {
+    return this.companies.setSocialLimit(id, b.social_account_limit);
   }
 }

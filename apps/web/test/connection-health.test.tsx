@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppNotification } from '../src/lib/types';
 import type { ConnectionHealth, HealthList } from '../src/features/channels/useConnectionHealth';
-import { authed, err, ME_ADMIN, mockApi, renderApp, resetWorld, type Call, type Handler } from './helpers';
+import { authed, err, ME_ADMIN, mockApi, noSocial, renderApp, resetWorld, type Call, type Handler } from './helpers';
 
 // v19 B1 — «Salud de las conexiones» dentro de Configuración › Conexiones y las alertas en la campana.
 
@@ -22,6 +22,7 @@ const world = (connections: ConnectionHealth[] = [health()]): World => ({ list: 
 function server(w: World, extra: Record<string, Handler> = {}): Record<string, Handler> {
   return {
     ...authed(ME_ADMIN),
+    ...noSocial(),
     'GET /channels': () => ({ body: { items: [], vault: { available: true } } }),
     'GET /queues': () => ({ body: { items: [], limits: { max_queues: 20 } } }),
     'GET /qr-channels': () => ({ body: { items: [], available: true, limits: { max_channels: 5 } } }),
@@ -136,6 +137,7 @@ describe('campana · alertas de conexión', () => {
       ...authed(ME_ADMIN),
       'GET /notifications': () => ({ body: { items: [alert('failed'), alert('lag', 'n2'), alert('silent', 'n3'), alert('backlog', 'n4')], next_cursor: null, unread: 4 } }),
       'POST /notifications/n1/read': () => { marked.push('n1'); return { body: { id: 'n1', read_at: new Date().toISOString() } }; },
+      ...noSocial(),
       'GET /channels': () => ({ body: { items: [], vault: { available: true } } }),
       'GET /queues': () => ({ body: { items: [], limits: { max_queues: 20 } } }),
       'GET /qr-channels': () => ({ body: { items: [], available: true, limits: { max_channels: 5 } } }),

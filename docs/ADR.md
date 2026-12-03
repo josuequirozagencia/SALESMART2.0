@@ -3526,7 +3526,7 @@ Puerto y adaptador de WhatsApp, lector del webhook, `contacts`/`conversations`, 
 ### Sin validar
 Que los nombres de usuario ya estén activos en Ecuador; la forma real de los avisos (probarla con «webhook testing» del panel de Meta); que la libreta de contactos venga encendida en cada negocio; el botón en un teléfono real.
 
-### Precisiones de la rebanada 81.1 (2026-12-03, PROPUESTAS)
+### Precisiones de la rebanada 81.1 (2026-12-03, APROBADAS el 2026-12-03)
 1. El BSUID se guarda en `contact_identities` (tipo `wa_bsuid`, migración `0172`) desde los mensajes y desde los estados de lo que enviamos. El BSUID «padre» (portafolios vinculados) no se guarda.
 2. Un mensaje sin `from` entra si trae un BSUID con la forma documentada; si trae `from` y no es un teléfono, se sigue descartando.
 3. Cambio de número: el contacto aprende el BSUID nuevo, sus conversaciones abiertas de esa conexión pasan a escribir al número nuevo y queda una nota interna con él; **el teléfono de la ficha no cambia solo** (aprender teléfonos queda reservado a la decisión 6). Cambio solo de identificador: sin nota. Se audita (`wa_identity_changed`) sin teléfonos.
@@ -3536,3 +3536,73 @@ Que los nombres de usuario ya estén activos en Ecuador; la forma real de los av
 7. Recuperación: tarea `bsuid-recovery` (cada 10 minutos, por empresa que está operando) que devuelve a la cola los avisos ya procesados de los últimos 30 días con mensajes sin teléfono que no existan. Entran como históricos (sin push, reglas, saludos ni cronómetros), cada aviso una sola vez, y la tarea queda quieta tras tres vueltas sin nada (hasta el próximo arranque). No va en la migración porque la versión anterior los volvería a descartar. El contenido de esos avisos se conserva hasta 30 días más desde que se reprocesan.
 
 **Sin validar (81.1):** la forma real de los avisos sin teléfono, de los estados con `recipient_user_id` y de los avisos de cambio de número contra Meta; la recuperación sobre los avisos reales de staging.
+
+## ADR-82 — Facebook, Instagram y WhatsApp a través de Zernio (puente hasta la conexión directa con Meta) — APROBADO (2026-12-03)
+
+**Estado: APROBADO por el responsable de producto el 2026-12-03 con las recomendaciones («vamos por B, confirmo el ADR-82»). TikTok queda fuera y se quita de la interfaz** (también la tarjeta «Próximamente» que venía de ADR-55). Se construye por rebanadas, cada una con su OK. Pedido el 2026-12-03: «conectar Facebook, Instagram y WhatsApp a través de Zernio hasta tener la aceptación de Meta y luego hacer la conexión directa», y que distintos clientes conecten sus perfiles desde Sales Smart. El responsable ya tiene cuenta y suscripción de Zernio. Relacionado: ADR-55 fase C (Messenger e Instagram directos, sin construir), ADR-50 (WhatsApp oficial), ADR-73 y ADR-81 (identidades sin teléfono).
+
+### Contexto (documentación de Zernio leída el 2026-12-03; nada probado todavía con la cuenta)
+
+- **Multicliente:** un «perfil» por cliente (`POST /v1/profiles`, con `externalId` propio; sin costo). La conexión se hace con `GET /v1/connect/{facebook|instagram|whatsapp}?profileId&redirect_url`, que devuelve una dirección a la que se envía el navegador del cliente. El regreso trae `accountId` en la dirección **sin firma**: hay que comprobarlo en el servidor (`GET /v1/accounts?profileId`). La pantalla de autorización de Meta muestra el nombre de la app de Zernio.
+- **Mensajes:** avisos `message.received|sent|delivered|read|failed`, `account.connected|disconnected`, firmados con HMAC-SHA256 del cuerpo (`X-Zernio-Signature`). Exigen respuesta 2xx en 5 s; hasta 7 intentos en unas 51 h; pueden llegar repetidos y tarde. Envío por `POST /v1/inbox/conversations/{id}/messages` con `Idempotency-Key` (24 h).
+- **WhatsApp:** coexistencia (el número sigue en la app WhatsApp Business; historial de hasta 6 meses; sin llamadas ni grupos por API) o solo API; un número por perfil. Plantillas leídas en vivo (`GET /v1/whatsapp/templates`). El remitente puede venir sin teléfono (nombre de usuario) con `businessScopedUserId`.
+- **Messenger e Instagram:** fuera de las 24 h solo con la etiqueta `HUMAN_AGENT`, hasta 7 días y solo para respuestas escritas por una persona. Instagram se conecta con la cuenta profesional (sin página) o a través de la página de Facebook.
+- **Anuncios:** los mensajes de un anuncio que abre WhatsApp traen `metadata.referral` (con `ctwa_clid`, id del anuncio y titular).
+- **Adjuntos:** los de WhatsApp se descargan de Zernio con la clave; los de Instagram y Facebook son enlaces temporales de Meta.
+- **Costos (página de precios de Zernio):** por cuenta conectada al mes, sumando todos los clientes: las 2 primeras gratis, 3–10 a 6 USD, 11–100 a 3 USD, más de 100 a 1 USD; 10 000 mensajes enviados al mes incluidos y luego 1 USD por cada 10 000. Límite de la API: 60 pedidos por minuto con hasta 2 cuentas y 600 con 3 o más, para toda la plataforma. Meta cobra aparte a la cuenta de WhatsApp de cada cliente (plantillas y, desde el 1 de octubre de 2026, también las respuestas dentro de las 24 h; sin método de pago Meta deja de entregarlas — esto vale igual para la conexión directa).
+
+### Decisiones (aprobadas según la recomendación)
+
+1. **Alcance de la primera versión:** solo mensajería en la Bandeja (Messenger, Instagram Direct y WhatsApp). *Recomendado.* Quedan fuera publicaciones, comentarios, anuncios, llamadas y envíos masivos por Zernio.
+2. **Credenciales:** la clave de API y el secreto del aviso son de la plataforma (Proveedores, solo Súper Admin), cifrados como las demás. El cliente nunca ve Zernio como credencial, solo «Conectar». *Recomendado.*
+3. **Perfiles:** un perfil de Zernio por empresa, con identificador y nombre opacos (sin el nombre del cliente); un perfil adicional de la misma empresa por cada número de WhatsApp extra. *Recomendado.* Alternativa: un perfil por conexión (más simple, más perfiles).
+4. **Quién conecta:** quien tiene `channels.manage` en la empresa (administrador, y la agencia con nivel administrador). El estado de regreso va firmado por nosotros, caduca en 30 minutos, y la cuenta solo se acepta si Zernio la lista en el perfil de esa empresa. *Recomendado.*
+5. **WhatsApp:** ofrecer coexistencia (por omisión) y solo API. *Recomendado.* Aviso: de la coexistencia solo se sale desde el teléfono.
+6. **Historial:** la primera versión solo toma mensajes nuevos; importar el historial queda para después (entraría como histórico, igual que «ponerse al día» de QR). *Recomendado.*
+7. **Identidad sin teléfono:** en Messenger e Instagram el contacto se reconoce por su identificador del canal (tipos nuevos en `contact_identities`); en WhatsApp por teléfono o BSUID (ADR-81). Nunca se fusionan fichas solas (ADR-73). *Recomendado.*
+8. **Ventanas:** WhatsApp 24 h y plantillas; Messenger e Instagram 24 h y, hasta 7 días, solo respuesta humana con `HUMAN_AGENT`. El agente de IA, las automatizaciones, los programados y los seguimientos nunca fuera de las 24 h. *Recomendado.*
+9. **Atribución y eventos a Meta:** el `referral` de Zernio entra por el mismo camino que el de QR y oficial; los eventos siguen saliendo por nuestra API de Conversiones (por empresa). Enviar eventos a través de Zernio (`POST /v1/whatsapp/conversions`) queda como mejora para clientes sin token propio. *Recomendado.*
+10. **Privacidad:** Zernio guarda por omisión el contenido de los mensajes. *Recomendado para el piloto:* modo estándar, informándolo a los clientes, porque permite recuperar lo perdido. Alternativa: retención cero (más privado; si Sales Smart está caído más de unas 51 h, esos mensajes se pierden). Revisar antes de abrir a usuarios reales.
+11. **Costo bajo control:** tope de cuentas conectadas por Zernio por empresa (por omisión 3), que solo cambia el Súper Admin. *Recomendado.*
+12. **Orden:** Zernio; después el arreglo de GoHighLevel sin teléfono (aprobado de palabra el 2026-12-03); después ADR-81 81.2 y 81.3.
+
+### Arquitectura propuesta
+
+- Puerto propio (`SocialMessagingProvider`) con adaptador de Zernio, fake y contract test; variable `ZERNIO_PROVIDER` (`fake` rechazado en producción). El núcleo solo ve `NormalizedMessage`.
+- `channel_accounts.provider` admite `zernio`; tabla de negocio con la plataforma y los identificadores de la cuenta y del perfil (RLS forzada) y tabla de identidad de rutas (`accountId` de Zernio → empresa; una cuenta activa en una sola empresa).
+- Un solo webhook público para la plataforma: firma sobre el cuerpo crudo en tiempo constante, límite de tamaño y de ritmo, guardar y contestar, procesar en una tarea (el motor de avisos de Meta); idempotente por id del aviso y del mensaje; una cuenta desconocida no se guarda.
+- La empresa se decide **solo** por la ruta de la cuenta; el perfil y el `externalId` del aviso deben coincidir con ella.
+- Envío: la `Idempotency-Key` es el id de nuestro mensaje; ante 429 se respeta `Retry-After` sin gastar intentos.
+- Descarga de adjuntos solo desde dominios permitidos de Zernio y de Meta, con las protecciones contra SSRF ya construidas.
+- La clave de Zernio, los tokens temporales de conexión y el contenido de los mensajes no van a registros ni a auditoría.
+
+### Rebanadas (una por PR; cada migración espera el OK)
+
+- **82.0 — Prueba con la cuenta real** (en `spikes/`, descartable): confirmar lo que la documentación no aclara — forma real de los avisos en los tres canales, identificador del remitente en Messenger e Instagram, anuncio en Instagram, mensajes escritos en las apps nativas, nombre del campo para subir archivos y a nombre de quién queda la cuenta de WhatsApp Business. Requiere registrar un webhook de prueba en la cuenta de Zernio (con permiso).
+- **82.1** — Credenciales, adaptador y conectar o desconectar desde Configuración › Conexiones.
+- **82.2** — Entrada: avisos, contactos, Bandeja, adjuntos entrantes y anuncio.
+- **82.3** — Salida: texto y archivos, ventanas, `HUMAN_AGENT`, estados y errores.
+- **82.4** — Plantillas de WhatsApp y evento Lead desde anuncios.
+
+### Precisiones de 82.1 (PROPUESTAS, 2026-12-03)
+
+- **Una cuenta por plataforma en cada perfil:** una segunda página, cuenta de Instagram o número usa otro perfil de la misma empresa; se reutiliza un perfil libre antes de crear otro. Perfil con `externalId` = nuestro id y nombre `ss-<id>`.
+- **Sin canal en la Bandeja todavía:** `channel_accounts.provider = 'zernio'` llega con la entrada de mensajes (82.2). Conectar solo registra la cuenta; la pantalla lo dice.
+- **Una página en una sola empresa:** la ruta de identidad impide que la misma cuenta de Zernio, o la misma página de Facebook o cuenta de Instagram, quede activa en dos empresas (en WhatsApp no se compara el identificador de la plataforma). Si la página ya está en otra empresa o se supera el tope, la cuenta nueva se desconecta en Zernio; una cuenta de Zernio que ya pertenece a otra empresa nunca se toca.
+- **Permisos:** en Facebook e Instagram se pide solo mensajería (`scopes=messaging`); WhatsApp no admite ese recorte.
+- **Regreso:** `GET /v1/integrations/zernio/connect/callback` (público, estado firmado de 30 minutos con subclave de `PROVIDER_CREDENTIALS_KEY`); lo que trae la dirección no se cree: la cuenta se confirma en la lista del perfil. Siempre vuelve a `/settings/connections?social=<resultado>`.
+- **«Actualizar cuentas»** reconcilia con Zernio: marca las que perdieron el permiso o desaparecieron y registra las activas que falten; no revive una desconectada.
+- **Tope por empresa:** `organizations.social_account_limit` (3 por omisión, 0 a 50; `PUT /v1/platform/companies/:id/social-limit`, solo Súper Admin, auditado).
+- **Borrado definitivo de una empresa:** primero se desconectan sus cuentas en Zernio, con reintentos.
+- **Proveedores:** servicio «Facebook, Instagram y WhatsApp (puente)» con la clave y el secreto del aviso (este, opcional hasta la 82.2). Sin la clave, Messenger e Instagram salen como «Próximamente» y la tarjeta de WhatsApp vía Zernio no se muestra.
+- **Variable** `ZERNIO_PROVIDER` (`zernio` por omisión, `none`, `fake` rechazado en producción).
+
+**Sin validar contra Zernio real:** el formato de la clave (la guía y la especificación no coinciden), la forma de las respuestas y de `profileId`, la dirección de regreso (si hay lista de dominios y el aviso intermedio de Zernio) y sus parámetros, si un perfil admite varias cuentas de una plataforma, qué es `platformUserId` en WhatsApp, cuánto tarda en aplicarse una desconexión y la pantalla de consentimiento de Meta. Tampoco hay prueba en navegador real.
+
+### Paso futuro a la conexión directa
+
+Las conversaciones y los contactos se quedan en Sales Smart. WhatsApp: se desconecta de Zernio y se vuelve a conectar por la vía directa (ADR-80); según la documentación se usa la cuenta de WhatsApp Business del propio cliente (**confirmar con Zernio**). Messenger e Instagram: **sin verificar** que los identificadores de las personas se conserven al cambiar de app.
+
+### Riesgos
+
+Dependencia de un tercero (caída, precios, condiciones); los mensajes de los clientes pasan por Zernio; el consentimiento de Meta muestra la app de Zernio; el límite de pedidos es compartido; la documentación de los avisos está incompleta.

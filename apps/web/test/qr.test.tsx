@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QrChannel, QrState } from '../src/features/channels/useQrChannels';
-import { authed, ME_ADMIN, mockApi, renderApp, resetWorld, type Call, type Handler } from './helpers';
+import { authed, ME_ADMIN, mockApi, noSocial, renderApp, resetWorld, type Call, type Handler } from './helpers';
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
@@ -20,6 +20,7 @@ function server(w: World): Record<string, Handler> {
   const guard = (k: string, h: Handler): Handler => (c) => { rec(w, k, c); return h(c); };
   return {
     ...authed(ME_ADMIN),
+    ...noSocial(),
     'GET /channels': () => ({ body: { items: [], vault: { available: true } } }),
     'GET /queues': () => ({ body: { items: [{ id: 'q1', name: 'Captación' }, { id: 'q2', name: 'Soporte' }], limits: { max_queues: 20 } } as never }),
     'GET /qr-channels': () => ({ body: { items: w.items, available: w.available, limits: { max_channels: 5 } } }),

@@ -109,6 +109,8 @@ export interface Company {
   country: string | null;
   /** Tope de espacio de la biblioteca de archivos (V21), en bytes. */
   storage_quota_bytes: number;
+  /** Cuentas de Facebook, Instagram y WhatsApp que puede conectar por Zernio (ADR-82). */
+  social_account_limit: number;
   created_at: string;
   trial_ends_at: string | null;
   /** Invitación pendiente del dueño (solo en estado `invited`). */
@@ -1220,4 +1222,23 @@ export interface LeaveResult {
   conversations: { action: 'transfer' | 'unassign'; moved: number; to_user_id: string | null };
   collaborations_removed: number;
   sessions_revoked: number;
+}
+
+/** Facebook, Instagram y WhatsApp conectados por Zernio (ADR-82). */
+export type SocialPlatform = 'facebook' | 'instagram' | 'whatsapp';
+export interface SocialAccount {
+  id: string;
+  platform: SocialPlatform;
+  username: string | null;
+  display_name: string | null;
+  status: 'connected' | 'needs_reconnect' | 'disconnected';
+  connected_at: string;
+  last_check_at: string | null;
+}
+export interface SocialOverview {
+  available: boolean;
+  unavailable_reason: 'provider' | 'encryption' | 'base_url' | 'platform_credentials' | null;
+  limit: number;
+  used: number;
+  accounts: SocialAccount[];
 }

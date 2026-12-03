@@ -59,6 +59,13 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/platform/companies', kind: 'platform', test: '../../platform/plans-companies.test.ts' },
   { route: 'PUT /v1/platform/companies/:id/plan', kind: 'platform', test: '../../platform/plans-companies.test.ts' },
   { route: 'PUT /v1/platform/companies/:id/storage-quota', kind: 'platform', test: '../../library/library.test.ts' },
+  { route: 'PUT /v1/platform/companies/:id/social-limit', kind: 'platform', test: '../../social/connection.test.ts' },
+  // Facebook, Instagram y WhatsApp por Zernio (ADR-82). Pruebas (con A↔B): test/social/connection.test.ts
+  { route: 'GET /v1/social/accounts', kind: 'tenant', isolationTest: '../../social/connection.test.ts' },
+  { route: 'POST /v1/social/connect', kind: 'tenant', isolationTest: '../../social/connection.test.ts' },
+  { route: 'POST /v1/social/refresh', kind: 'tenant', isolationTest: '../../social/connection.test.ts' },
+  { route: 'DELETE /v1/social/accounts/:id', kind: 'tenant', isolationTest: '../../social/connection.test.ts' },
+  { route: 'GET /v1/integrations/zernio/connect/callback', kind: 'public' },
   // «Nueva empresa» con invitación (M2.3, ADR-39). Pruebas: test/platform/invitations.test.ts (acceso, A↔B, un solo uso, caducidad, concurrencia, límites)
   { route: 'POST /v1/platform/companies', kind: 'platform', test: '../../platform/invitations.test.ts' },
   { route: 'POST /v1/platform/companies/:id/invitation/resend', kind: 'platform', test: '../../platform/invitations.test.ts' },

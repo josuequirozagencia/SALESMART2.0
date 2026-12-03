@@ -54,6 +54,15 @@ export function useSetStorageQuota() {
   });
 }
 
+/** Cuántas cuentas de Facebook, Instagram y WhatsApp puede conectar la empresa por Zernio (ADR-82; solo el Súper Admin). */
+export function useSetSocialLimit() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, limit }: { id: string; limit: number }) => api<{ id: string; social_account_limit: number }>(`/platform/companies/${id}/social-limit`, { method: 'PUT', body: { social_account_limit: limit } }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['platform'] }),
+  });
+}
+
 export interface NewCompanyInput {
   name: string;
   owner_email: string;

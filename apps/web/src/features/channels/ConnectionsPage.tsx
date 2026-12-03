@@ -15,6 +15,7 @@ import { ConnectionCard, type ConnectionStatus } from './ConnectionCard';
 import { ConnectionHealth } from './ConnectionHealth';
 import { MetaAppDialog } from './MetaAppDialog';
 import { QrSection } from './QrSection';
+import { SOCIAL_CARDS, SocialCards, SocialOutcomeNotice } from './SocialConnections';
 import { TemplatesDialog } from './TemplatesDialog';
 import { useQrChannels } from './useQrChannels';
 import { useCheckChannel, useChannels, useDisconnectChannel, useUpdateChannel } from './useChannels';
@@ -80,7 +81,7 @@ const linkBtn = 'inline-flex items-center justify-center rounded-[10px] border b
 
 /**
  * Configuración › Conexiones (M5.1 → M5.9, ADR-50). Galería de tarjetas en dos grupos: CANALES (por dónde hablan tus clientes: cada número de WhatsApp oficial es una tarjeta,
- * WhatsApp por QR —no oficial, con su aviso siempre a la vista—, y Messenger, Instagram y TikTok como «Próximamente») e INTEGRACIONES (GoHighLevel, API de Conversiones de Meta y
+ * WhatsApp por QR —no oficial, con su aviso siempre a la vista—, y Messenger, Instagram y WhatsApp vía Zernio, ADR-82) e INTEGRACIONES (GoHighLevel, API de Conversiones de Meta y
  * Calendario de Google «Próximamente»). Cada tarjeta dice si está Conectada, Requiere atención, No conectada o Próximamente; el buscador filtra por nombre. El administrador conecta
  * cada número con los datos de Meta; el servidor comprueba el token antes de guardarlo, lo cifra y no lo devuelve jamás (solo los últimos 4 caracteres).
  */
@@ -113,15 +114,11 @@ export function ConnectionsPage() {
   const shownNumbers = items.filter((c) => match(c.name, c.display_phone, c.verified_name, 'whatsapp oficial'));
   const showOfficialCard = match('whatsapp oficial', 'whatsapp', 'meta');
   const showQr = match('whatsapp por qr', 'whatsapp', 'qr', 'no oficial');
-  const soonChannels = [
-    ['Messenger', 'Conversaciones de tu página de Facebook en el Inbox.'],
-    ['Instagram', 'Mensajes directos de tu cuenta de Instagram en el Inbox.'],
-    ['TikTok', 'Mensajes y leads de TikTok.'],
-  ].filter(([n]) => match(n));
+  const showSocial = SOCIAL_CARDS.some((c) => match(c.name, ...c.words));
   const showGhl = match('gohighlevel', 'ghl', 'highlevel');
   const showMeta = match('api de conversiones de meta', 'meta', 'conversiones', 'capi', 'pixel');
   const showCalendar = match('calendario de google', 'google', 'calendario', 'agenda');
-  const noChannels = shownNumbers.length === 0 && !showOfficialCard && !showQr && soonChannels.length === 0;
+  const noChannels = shownNumbers.length === 0 && !showOfficialCard && !showQr && !showSocial;
   const noIntegrations = !showGhl && !showMeta && !showCalendar;
 
   return (
@@ -137,6 +134,7 @@ export function ConnectionsPage() {
       {q.isPending ? <div className="grid place-items-center py-10 text-muted"><Spinner label="Cargando conexiones" /></div> : null}
       {q.isError ? <Alert>{friendlyError(q.error, 'Solo el administrador de la empresa puede ver y cambiar las conexiones.')} <Button variant="link" onClick={() => void q.refetch()}>Reintentar</Button></Alert> : null}
       {q.isSuccess && !vaultOk ? <Alert kind="info">Por ahora no se pueden guardar conexiones: la plataforma aún no tiene configurado el cifrado de credenciales. Avisa a soporte.</Alert> : null}
+      <SocialOutcomeNotice />
       {error ? <Alert>{error}</Alert> : null}
 
       {q.isSuccess ? (
@@ -167,7 +165,7 @@ export function ConnectionsPage() {
                     <Button className={SMALL} aria-label="Administrar WhatsApp por QR" onClick={() => document.getElementById('whatsapp-qr')?.scrollIntoView?.({ behavior: 'smooth' })}>Administrar</Button>
                   </ConnectionCard>
                 ) : null}
-                {soonChannels.map(([n, d]) => <ConnectionCard key={n} name={n!} description={d!} status="soon" />)}
+                <SocialCards match={match} onError={setError} />
               </ul>
             )}
           </section>
