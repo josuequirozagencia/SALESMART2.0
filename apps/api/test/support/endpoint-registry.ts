@@ -181,6 +181,9 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   // Webhook de Meta (M5.2, ADR-50): PÚBLICO; la credencial es la firma del aviso (HMAC con el secreto de la app de la plataforma), con límite de fallos por IP. Pruebas: test/channels/meta-webhook.test.ts
   { route: 'GET /v1/channels/meta/webhook', kind: 'public' },
   { route: 'POST /v1/channels/meta/webhook', kind: 'public' },
+  // Dirección propia de cada empresa (ADR-80): PÚBLICA; la credencial es la firma con el secreto de la app de ESA empresa. Pruebas: test/channels/meta-app-webhook.test.ts
+  { route: 'GET /v1/channels/meta/webhook/:routeId', kind: 'public' },
+  { route: 'POST /v1/channels/meta/webhook/:routeId', kind: 'public' },
   // Colas y reparto (M5.3, ADR-07/ADR-50). Pruebas: test/queues/queues.test.ts (A↔B, permisos, reparto, concurrencia)
   { route: 'GET /v1/queues', kind: 'tenant', isolationTest: '../../queues/queues.test.ts' },
   { route: 'POST /v1/queues', kind: 'tenant', isolationTest: '../../queues/queues.test.ts' },

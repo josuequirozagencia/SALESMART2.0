@@ -3470,6 +3470,13 @@ La verificación y la firma con la app de Jakilu; la suscripción manual de su c
 4. La comprobación contra Meta es `GET /{app-id}?fields=id,name` con el token de aplicación `<id>|<secreto>` **en la cabecera** (nunca en la dirección); si Meta devuelve otra app, se rechaza. Sin validar contra Meta real.
 5. La API: `PUT` pide siempre App ID **y** secreto; el token de verificación no se puede elegir. Errores: 400 `META_APP_INVALID`, 503 `CHANNEL_PROVIDER_UNAVAILABLE` y `CHANNEL_VAULT_UNAVAILABLE`, 404 sin app, 409 `META_APP_BUSY` con dos altas a la vez.
 
+### Precisiones de la rebanada 80.2 (2026-12-03, PROPUESTAS)
+1. Una dirección inventada, una que no tiene forma de identificador y la de una app quitada responden **el mismo 404**. Un token, modo, desafío o firma incorrectos: 403 `WEBHOOK_REJECTED`, con una línea de aviso en el registro de esa empresa (sin secretos). Si el sobre guardado ya no se puede abrir: 503 `WEBHOOK_NOT_CONFIGURED` (Meta reintenta) y error en el registro; se arregla volviendo a pegar el App Secret.
+2. Verificar la dirección con el token vigente anota «verificada el…» (auditado solo la primera vez, origen `automation`, sin usuario) y cada aviso o verificación auténticos actualizan `last_used_at` de la ruta como mucho una vez por minuto.
+3. En un mismo aviso con varios números, entran los de la empresa dueña de la dirección y los demás (de otra empresa o desconocidos) se cuentan y no se guardan: 200.
+4. Límite de fallos: 30 por minuto por **dirección e IP**; las direcciones inexistentes van a un cubo aparte por IP (30 por minuto, luego 429). Ninguno de los dos afecta a la ruta de plataforma ni a las direcciones de otras empresas. Como en la ruta de plataforma, el límite vive en la memoria del proceso.
+5. Una empresa suspendida guarda sus avisos sin procesarlos, igual que por la ruta de plataforma (ADR-59); un mismo aviso que llegue por las dos puertas cuenta una vez.
+
 ## ADR-81 — Que no se pierda el teléfono del cliente en WhatsApp oficial: nombres de usuario y BSUID — APROBADO (2026-12-03)
 **Estado: APROBADO por el responsable de producto el 2026-12-03 «con las recomendaciones» (DECIDE 1 y 2). Se construye DESPUÉS de completar ADR-80, en las rebanadas 81.1–81.3. Pedido por el responsable al aprobar ADR-80: «busquemos la manera que salga el número del cliente».**
 
