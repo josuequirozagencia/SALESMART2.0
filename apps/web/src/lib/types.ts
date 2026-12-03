@@ -670,6 +670,27 @@ export interface ChannelInput {
   queue_id?: string | null;
 }
 
+// ── App de Meta propia de la empresa (ADR-80) ──
+export interface MetaApp {
+  app_id: string;
+  app_name: string | null;
+  /** Últimos 4 del App Secret; el valor completo no se puede leer jamás. */
+  app_secret_last4: string | null;
+  /** Token que se pega en Meta. null: lo guardado ya no se puede abrir y hay que volver a pegar el App Secret. */
+  verify_token: string | null;
+  webhook_path: string;
+  /** Dirección completa; null si el servidor no tiene configurada su dirección pública. */
+  webhook_url: string | null;
+  /** Cuándo verificó Meta la dirección con el token vigente. */
+  verified_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+export interface MetaAppState {
+  app: MetaApp | null;
+  vault: { available: boolean };
+}
+
 // ── Colas y reparto (M5.3, ADR-07) ──
 export type QueueMode = 'equal' | 'weighted' | 'load';
 export interface QueueMember {

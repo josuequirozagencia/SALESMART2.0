@@ -61,8 +61,10 @@ Los pasos de alta de **Resend** (dominio `growthconsulting.digital`: registros S
 Desde tu equipo, con las tres URLs de la app y `AUTH_THROTTLE_KEY` en el entorno:
 `BOOTSTRAP_SUPER_ADMIN_EMAIL=tu@correo pnpm bootstrap:super-admin` → imprime la contraseña **una sola vez**; cámbiala al primer ingreso.
 
-## 4b. WhatsApp oficial: webhook de Meta (M5.2, ADR-50)
-Una sola aplicación de Meta para todas las empresas; solo el Súper Admin la configura:
+## 4b. WhatsApp oficial: webhook de Meta (M5.2, ADR-50 · ADR-80)
+Hay dos caminos y conviven: la **app de la plataforma** (una para todas las empresas, la configura el Súper Admin) y la **app propia de una empresa** (ADR-80, la configura quien administra sus conexiones). Cada número usa la app a la que esté suscrita su cuenta de WhatsApp Business.
+
+### App de la plataforma (solo el Súper Admin)
 1. En Plataforma › **Proveedores › WhatsApp oficial › Meta WhatsApp Cloud API › Configurar**: guarda el ID y el **secreto de la app** de Meta y un **token de verificación** (una cadena larga que inventas tú). Pulsa **Usar**. Requiere `PROVIDER_CREDENTIALS_KEY`.
 2. En el panel de tu app de Meta (producto WhatsApp › Configuración del webhook): pega como **URL de devolución de llamada** la «Dirección del webhook» que muestra esa tarjeta (`<FRONTEND_BASE_URL>/v1/channels/meta/webhook`; por eso `FRONTEND_BASE_URL` debe ser la URL pública real) y el mismo **token de verificación**; al verificar, Meta llama a esa dirección y debe responder el desafío. Suscribe el campo **`messages`**.
 3. Cada empresa conecta su número en Configuración › Conexiones (WABA ID, Phone number ID y token permanente). «Último aviso de Meta» en la conexión dice si los avisos están llegando.
@@ -72,6 +74,21 @@ Una sola aplicación de Meta para todas las empresas; solo el Súper Admin la co
 6. **VALIDAR las plantillas con Meta real** (M5.6a; hasta hoy solo se probaron con un Meta simulado): que Configuración › Conexiones › «Plantillas» liste lo mismo que WhatsApp Manager (nombre, idioma, categoría, estado y motivo de rechazo); que una plantilla sin variables, una con variables en el cuerpo y una con botón de URL salgan al celular y pasen a Enviado, Entregado y Leído; que una pendiente o rechazada aparezca como «no se puede enviar» con su motivo; que una plantilla pausada o borrada en Meta falle con el texto de «ya no está disponible» (códigos 132001/132015/132016) y una con datos que no coinciden con el de «Meta no aceptó los datos» (132000/132005/132007/132012); que un mensaje que Meta no entrega por calidad (131049) quede «fallido»; que fuera de las 24 h solo se pueda enviar una plantilla; y el cobro por mensaje en la cuenta de Meta (la cuenta necesita medio de pago).
 
 > **Estado de la validación (2026-10-21):** el responsable de producto probó a mano en staging, con el número de Growth Consulting y Meta real, los puntos 4 a 6 y reportó que «aparentemente todo está OK». No hay informe detallado por punto: si algo falla después, se reabre el punto correspondiente. Una duda abierta: Meta muestra dos identificadores para la cuenta (uno para los números y otro para las plantillas); conviene anotar aquí cuál se usó como «WABA ID» en Conexiones.
+
+### App de Meta propia de una empresa (ADR-80)
+Requiere la migración `0171` y `PROVIDER_CREDENTIALS_KEY`. No usa variables nuevas; `FRONTEND_BASE_URL` debe ser la URL pública real (con ella se arma la dirección que se pega en Meta).
+
+1. La empresa conecta su número en Configuración › Conexiones (WABA ID, Phone number ID y token permanente), como siempre.
+2. En la tarjeta **WhatsApp oficial › App de Meta**: pega el **App ID** y el **App Secret** de su app (Meta for Developers › tu app › Configuración de la app › Básica) y guarda. El servidor los comprueba contra Meta; el secreto no vuelve a mostrarse.
+3. En esa app de Meta (WhatsApp › Configuración › Webhook): pega la **URL de devolución de llamada** y el **token de verificación** que muestra la pantalla, pulsa «Verificar y guardar» y suscribe el campo **`messages`**. Las plantillas no necesitan aviso: se sincronizan solas.
+4. **Suscribe cada cuenta de WhatsApp Business a la app** (una vez por cuenta): en el [Explorador de la API Graph](https://developers.facebook.com/tools/explorer/) elige esa app y un token con `whatsapp_business_management`, y envía `POST /{WABA-ID}/subscribed_apps` (respuesta `{"success": true}`). Se comprueba con `GET` en la misma ruta. **Sin este paso Meta no entrega los mensajes**, aunque la dirección quede verificada.
+5. Escribe al número desde otro teléfono: «Último aviso de Meta» de la conexión debe actualizarse y el mensaje aparecer en el Inbox.
+
+Notas: una app de Meta tiene una sola dirección de aviso, así que **no puede servir a dos empresas**; «Generar otro token» obliga a actualizarlo en Meta; «Quitar la app» borra las credenciales y la dirección deja de aceptar avisos. Si Meta responde 503 en la verificación, hay que volver a pegar el App Secret.
+
+**Número de teléfono del cliente (ADR-81, aún sin construir):** en Meta Business Suite › Configuración del negocio › Información del negocio conviene mantener activada la agenda de contactos de WhatsApp; ayuda a que sigan llegando los teléfonos cuando un cliente use nombre de usuario.
+
+**VALIDAR con Meta real** (probado solo con Meta simulado): que Meta acepte el App ID y el secreto al guardar; que verifique la dirección; que tras `subscribed_apps` un mensaje real llegue; y que las empresas que usan la app de la plataforma sigan recibiendo sin cambios.
 
 ## 4c. Archivos y audio de las conversaciones (M5.6d, ADR-50)
 
