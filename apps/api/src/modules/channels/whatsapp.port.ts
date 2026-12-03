@@ -165,8 +165,21 @@ export interface SentMessage {
   readonly externalId: string;
 }
 
+/** Una app de Meta y su secreto (ADR-80): la propia de una empresa. */
+export interface MetaAppCredentials {
+  readonly appId: string;
+  readonly appSecret: string;
+}
+
+export interface MetaAppInfo {
+  /** Nombre de la app en Meta, si lo informa. */
+  readonly name: string | null;
+}
+
 export interface WhatsAppProvider {
   readonly name: 'meta_cloud' | 'fake';
+  /** ¿El App ID y el App Secret son pareja? (ADR-80 #7). `invalid_token` si el proveedor no los acepta; `unavailable` si no respondió. Nunca incluye el secreto en un error. */
+  describeApp(app: MetaAppCredentials): Promise<MetaAppInfo>;
   /** Consulta el número con el token dado: sirve para comprobar que ambos son válidos. */
   describeNumber(credentials: WhatsAppCredentials, phoneNumberId: string): Promise<NumberInfo>;
   /** Envía un mensaje de texto desde el número. Lanza `WhatsAppProviderError` (con un mensaje seguro: sin token ni texto del cliente) si no se pudo. */

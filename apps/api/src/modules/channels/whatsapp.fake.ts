@@ -1,8 +1,10 @@
 import { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-webhook';
-import { WhatsAppProviderError, type SendReactionInput, type DownloadedMedia, type MediaKind, type SendMediaInput, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendTemplateInput, type SendTextInput, type SentMessage, type TemplateSendComponent, type WhatsAppCredentials, type WhatsAppErrorCode, type WhatsAppProvider } from './whatsapp.port';
+import { WhatsAppProviderError, type SendReactionInput, type DownloadedMedia, type MediaKind, type SendMediaInput, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendTemplateInput, type SendTextInput, type SentMessage, type TemplateSendComponent, type WhatsAppCredentials, type WhatsAppErrorCode, type WhatsAppProvider, type MetaAppCredentials, type MetaAppInfo } from './whatsapp.port';
 
 /** Token que el fake da por válido (solo desarrollo y pruebas; la configuración prohíbe el fake en producción). */
 export const FAKE_WHATSAPP_TOKEN = 'fake-valid-token';
+/** Un App Secret que empieza por esto es «el de la app» en el fake (ADR-80): así cada empresa de prueba puede tener el suyo. */
+export const FAKE_APP_SECRET = 'fake-app-secret-ok';
 /** Un número cuyo id empieza por esto «no existe» en el fake. */
 export const FAKE_UNKNOWN_PREFIX = '00000';
 /** Con este id el fake simula que Meta no responde. */
@@ -70,6 +72,16 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
   /** Los archivos que se pidieron descargar, en orden. */
   readonly downloaded: string[] = [];
   private counter = 0;
+
+  /** Las apps cuya pareja App ID / App Secret se comprobó, sin guardar el secreto. */
+  readonly appChecks: string[] = [];
+
+  describeApp(app: MetaAppCredentials): Promise<MetaAppInfo> {
+    this.appChecks.push(app.appId);
+    if (app.appId === FAKE_UNAVAILABLE_ID) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
+    if (!/^[0-9]{5,25}$/.test(app.appId) || app.appId.startsWith(FAKE_UNKNOWN_PREFIX) || !app.appSecret.startsWith(FAKE_APP_SECRET)) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor no aceptó el App ID con ese App Secret'));
+    return Promise.resolve({ name: `App de prueba ${app.appId.slice(-4)}` });
+  }
 
   sendText(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTextInput): Promise<SentMessage> {
     if (phoneNumberId === FAKE_UNAVAILABLE_ID) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));

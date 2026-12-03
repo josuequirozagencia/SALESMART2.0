@@ -88,7 +88,7 @@ async function seedOrg(org: string, tag: string, contacts = 3): Promise<void> {
 }
 
 async function seedIdentity(): Promise<void> {
-  await admin.query('TRUNCATE company_exports, organization_deletions, sessions, access_sessions, invitations, view_as_log, member_history, member_permissions, trials, channel_routes, qr_routes, form_routes, ghl_routes, attribution_endpoints, organization_members, organizations, users, platform_audit CASCADE');
+  await admin.query('TRUNCATE company_exports, organization_deletions, sessions, access_sessions, invitations, view_as_log, member_history, member_permissions, trials, channel_routes, qr_routes, form_routes, ghl_routes, meta_app_routes, attribution_endpoints, organization_members, organizations, users, platform_audit CASCADE');
   const orgs: Array<[string, string, string]> = [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna'], [IDS.agencyOrg, 'agency', 'Agencia Demo']];
   for (const [id, kind, name] of orgs) await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'America/Guayaquil')`, [id, kind, name]);
   const users: Array<[string, string]> = [[IDS.owner, 'owner@a.test'], [IDS.shared, 'shared@ab.test'], [IDS.bob, 'bob@b.test'], [IDS.root, 'root@plat.test']];
@@ -100,6 +100,7 @@ async function seedIdentity(): Promise<void> {
   // rutas, invitaciones y sesiones de cada empresa
   for (const org of [ORG_A, ORG_B]) {
     await admin.query(`INSERT INTO ghl_routes(id, organization_id, secret_hash) VALUES (gen_random_uuid(), $1, $2)`, [org, 'a'.repeat(64)]);
+    await admin.query(`INSERT INTO meta_app_routes(id, organization_id) VALUES (gen_random_uuid(), $1)`, [org]);
     await admin.query(`INSERT INTO invitations(id, organization_id, email, role, token_hash, invited_by, expires_at) VALUES (gen_random_uuid(), $1, $2, 'advisor', $3, $4, now() + interval '3 days')`, [org, `inv-${org.slice(0, 4)}@x.test`, org === ORG_A ? 'b'.repeat(64) : 'c'.repeat(64), IDS.root]);
   }
   await admin.query(`INSERT INTO sessions(id,user_id,active_org_id,home_org_id,user_session_version,access_hash,access_expires_at,refresh_hash,refresh_expires_at,absolute_expires_at) VALUES (gen_random_uuid(),$1,$2,$2,1,$3,now(),$3,now(),now() + interval '1 day')`, [IDS.owner, ORG_A, 'ab'.repeat(32)]);
@@ -253,9 +254,10 @@ describe('purge_company_identity', () => {
     await markDeleted(ORG_A, DELETION_A);
     await stepAll(ORG_A);
     const r = await identityStep(ORG_A);
-    expect(r).toMatchObject({ ghl_routes: 1, invitations: 1, sessions: 1, organization_members: 2, organizations_tombstone: 1, users: 1, users_anonymized: 0 });
+    expect(r).toMatchObject({ ghl_routes: 1, meta_app_routes: 1, invitations: 1, sessions: 1, organization_members: 2, organizations_tombstone: 1, users: 1, users_anonymized: 0 });
     const q = async (sql: string, p: unknown[] = [ORG_A]) => (await admin.query(sql, p)).rows[0].n as number;
     expect(await q(`SELECT count(*)::int AS n FROM ghl_routes WHERE organization_id = $1`)).toBe(0);
+    expect(await q(`SELECT count(*)::int AS n FROM meta_app_routes WHERE organization_id = $1`)).toBe(0);
     expect(await q(`SELECT count(*)::int AS n FROM invitations WHERE organization_id = $1`)).toBe(0);
     expect(await q(`SELECT count(*)::int AS n FROM organization_members WHERE organization_id = $1`)).toBe(0);
     expect(await q(`SELECT count(*)::int AS n FROM sessions WHERE active_org_id = $1 OR home_org_id = $1`)).toBe(0);
@@ -269,6 +271,7 @@ describe('purge_company_identity', () => {
     // B, intacta
     expect(await q(`SELECT count(*)::int AS n FROM organization_members WHERE organization_id = $1`, [ORG_B])).toBe(memberB);
     expect(await q(`SELECT count(*)::int AS n FROM ghl_routes WHERE organization_id = $1`, [ORG_B])).toBe(1);
+    expect(await q(`SELECT count(*)::int AS n FROM meta_app_routes WHERE organization_id = $1`, [ORG_B])).toBe(1);
     expect(await q(`SELECT count(*)::int AS n FROM invitations WHERE organization_id = $1`, [ORG_B])).toBe(1);
     expect(await q(`SELECT count(*)::int AS n FROM sessions WHERE active_org_id = $1`, [ORG_B])).toBe(1);
     expect((await admin.query(`SELECT name, status FROM organizations WHERE id = $1`, [ORG_B])).rows[0]).toEqual({ name: 'Estudio Luna', status: 'active' });

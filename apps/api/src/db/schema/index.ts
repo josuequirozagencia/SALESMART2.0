@@ -8,7 +8,7 @@ export { platformBranding, platformBrandingAssets } from './branding';
 export { contacts, contactPhones, contactIdentities, adCreatives, tags, contactTags, contactTouchEvents, metaEvents, contactLists, contactListMembers, contactImports, contactImportRows, companies, contactCompanies, notes, tasks, taskRecurrences } from './crm';
 export { customFieldDefinitions, customFieldValues } from './custom-fields';
 export { pipelines, pipelineStages, opportunities, stageHistory } from './pipelines';
-export { channelAccounts, whatsappAccounts, qrAccounts, channelRoutes } from './channels';
+export { channelAccounts, whatsappAccounts, qrAccounts, channelRoutes, metaApps, metaAppRoutes } from './channels';
 export { webhookEvents, webhookIgnored, IGNORED_REASONS, conversations, messages, conversationParticipants, conversationFavorites } from './conversations';
 export { messageTemplates } from './templates';
 export { quickReplies, quickReplyAssets, quickReplySends } from './quick-replies';

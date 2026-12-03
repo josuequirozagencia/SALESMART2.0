@@ -148,3 +148,51 @@ export const qrAccounts = tenantTable(
     check('qr_accounts_error_len', sql`${t['lastError']!} IS NULL OR length(${t['lastError']!}) <= 300`),
   ],
 );
+
+/**
+ * App de Meta PROPIA de una empresa (ADR-80), para su WhatsApp oficial. Tabla de NEGOCIO. El secreto de la app y el token de verificación viven SOLO cifrados en un mismo sobre
+ * (`credentials_sealed`, bóveda de ADR-42, AAD `wa-app/<empresa>`); el secreto no vuelve a salir (solo últimos 4). Una vigente por empresa; sin DELETE: quitarla marca `removed_at` y BORRA el sobre.
+ */
+export const metaApps = tenantTable(
+  'meta_apps',
+  {
+    id: uuid('id').primaryKey().$defaultFn(uuidv7),
+    appId: text('app_id').notNull(),
+    appName: text('app_name'),
+    credentialsSealed: text('credentials_sealed'),
+    keyVersion: integer('key_version'),
+    appSecretLast4: text('app_secret_last4'),
+    /** Cuándo Meta verificó la dirección del webhook de esta empresa (GET con el token correcto). */
+    verifiedAt: ts('verified_at'),
+    createdBy: uuid('created_by').references(() => users.id),
+    createdAt: ts('created_at').notNull().defaultNow(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+    removedAt: ts('removed_at'),
+  },
+  (t) => [
+    check('meta_apps_app_id_shape', sql`${t['appId']!} ~ '^[0-9]{5,25}$'`),
+    check('meta_apps_name_len', sql`${t['appName']!} IS NULL OR length(${t['appName']!}) <= 120`),
+    check('meta_apps_last4_shape', sql`${t['appSecretLast4']!} IS NULL OR length(${t['appSecretLast4']!}) = 4`),
+    // Vigente ⇔ con credenciales; quitada ⇒ sin ellas
+    check(
+      'meta_apps_credentials_live',
+      sql`(${t['removedAt']!} IS NULL AND ${t['credentialsSealed']!} IS NOT NULL AND ${t['keyVersion']!} IS NOT NULL) OR (${t['removedAt']!} IS NOT NULL AND ${t['credentialsSealed']!} IS NULL AND ${t['keyVersion']!} IS NULL AND ${t['appSecretLast4']!} IS NULL)`,
+    ),
+    uniqueIndex('meta_apps_one_live_uq').on(t['organizationId']!).where(sql`${t['removedAt']!} IS NULL`),
+  ],
+);
+
+/**
+ * Dirección propia del webhook de Meta de cada empresa (ADR-80 #2). Tabla de IDENTIDAD: Meta avisa SIN sesión y hay que saber de qué empresa es antes de que exista contexto. Solo el identificador
+ * opaco (v4 aleatorio): NO guarda ningún secreto (se leen de `meta_apps` ya con el contexto de la empresa). Una por empresa; sin DELETE: volver a configurar la app conserva la dirección.
+ */
+export const metaAppRoutes = identityTable(
+  'meta_app_routes',
+  {
+    id: uuid('id').primaryKey(),
+    organizationId: uuid('organization_id').notNull().references(() => organizations.id),
+    createdAt: ts('created_at').notNull().defaultNow(),
+    lastUsedAt: ts('last_used_at'),
+  },
+  (t) => [uniqueIndex('meta_app_routes_org_uq').on(t.organizationId)],
+);

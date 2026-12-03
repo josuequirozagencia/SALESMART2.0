@@ -1198,6 +1198,13 @@
       "when": 1798500000000,
       "tag": "0170_v28_automatizaciones_citas",
       "breakpoints": true
+    },
+    {
+      "idx": 171,
+      "version": "7",
+      "when": 1798600000000,
+      "tag": "0171_adr80_meta_app",
+      "breakpoints": true
     }
   ]
 }
