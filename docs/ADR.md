@@ -3477,6 +3477,12 @@ La verificación y la firma con la app de Jakilu; la suscripción manual de su c
 4. Límite de fallos: 30 por minuto por **dirección e IP**; las direcciones inexistentes van a un cubo aparte por IP (30 por minuto, luego 429). Ninguno de los dos afecta a la ruta de plataforma ni a las direcciones de otras empresas. Como en la ruta de plataforma, el límite vive en la memoria del proceso.
 5. Una empresa suspendida guarda sus avisos sin procesarlos, igual que por la ruta de plataforma (ADR-59); un mismo aviso que llegue por las dos puertas cuenta una vez.
 
+### Precisiones de la rebanada 80.3 (2026-12-03, PROPUESTAS)
+1. La pantalla es un diálogo que abre el botón **«App de Meta»** de la tarjeta «WhatsApp oficial» (no una pantalla aparte); la tarjeta dice si la empresa usa su propia app y avisa mientras Meta no la haya verificado. El botón solo aparece a quien el servidor deja ver la app (`channels.manage`).
+2. Guardar cambios exige pegar otra vez el App Secret (la API pide siempre los dos); «verificada» se ve al volver a abrir o recargar la pantalla.
+3. La guía muestra, por cada cuenta de WhatsApp conectada, la ruta `{WABA-ID}/subscribed_apps` lista para copiar en el Explorador de la API Graph.
+4. El campo copiable (`CopyField`) ya no ensancha un diálogo en pantallas de 360 px.
+
 ## ADR-81 — Que no se pierda el teléfono del cliente en WhatsApp oficial: nombres de usuario y BSUID — APROBADO (2026-12-03)
 **Estado: APROBADO por el responsable de producto el 2026-12-03 «con las recomendaciones» (DECIDE 1 y 2). Se construye DESPUÉS de completar ADR-80, en las rebanadas 81.1–81.3. Pedido por el responsable al aprobar ADR-80: «busquemos la manera que salga el número del cliente».**
 

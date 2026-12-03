@@ -13,10 +13,12 @@ import { useQueues } from '../queues/useQueues';
 import { ChannelDialog } from './ChannelDialog';
 import { ConnectionCard, type ConnectionStatus } from './ConnectionCard';
 import { ConnectionHealth } from './ConnectionHealth';
+import { MetaAppDialog } from './MetaAppDialog';
 import { QrSection } from './QrSection';
 import { TemplatesDialog } from './TemplatesDialog';
 import { useQrChannels } from './useQrChannels';
 import { useCheckChannel, useChannels, useDisconnectChannel, useUpdateChannel } from './useChannels';
+import { useMetaApp } from './useMetaApp';
 
 const SMALL = '!px-3 !py-1.5 !text-[12.5px]';
 
@@ -89,6 +91,9 @@ export function ConnectionsPage() {
   const ghl = useGhlConnection();
   const meta = useMetaSettings();
   const calendar = useCalendarConnection();
+  const metaApp = useMetaApp();
+  const [appOpen, setAppOpen] = useState(false);
+  const ownApp = metaApp.data?.app ?? null;
   const queueName = (id: string | null): string | null => (id ? (queues.data?.items.find((x) => x.id === id)?.name ?? null) : null);
   const [dialog, setDialog] = useState<{ channel?: Channel } | null>(null);
   const [templatesOf, setTemplatesOf] = useState<Channel | null>(null);
@@ -142,8 +147,19 @@ export function ConnectionsPage() {
               <ul aria-label="Conexiones" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
                 {shownNumbers.map((c) => <ChannelCard key={c.id} channel={c} queueName={queueName(c.queue_id)} onEdit={() => setDialog({ channel: c })} onTemplates={() => setTemplatesOf(c)} onError={setError} />)}
                 {showOfficialCard ? (
-                  <ConnectionCard name="WhatsApp oficial" description="API oficial de Meta: plantillas aprobadas y sin riesgo de bloqueo." status={items.length > 0 ? 'connected' : 'disconnected'} note={items.length === 0 ? <span className="text-muted">Aún no hay números conectados.{vaultOk ? ' Conecta el primero con «Conectar un número».' : ''}</span> : <span className="text-muted">{items.length} {items.length === 1 ? 'número conectado' : 'números conectados'}.</span>}>
+                  <ConnectionCard
+                    name="WhatsApp oficial"
+                    description="API oficial de Meta: plantillas aprobadas y sin riesgo de bloqueo."
+                    status={items.length > 0 ? 'connected' : 'disconnected'}
+                    note={
+                      <span className="grid gap-1">
+                        <span className="text-muted">{items.length === 0 ? `Aún no hay números conectados.${vaultOk ? ' Conecta el primero con «Conectar un número».' : ''}` : `${items.length} ${items.length === 1 ? 'número conectado' : 'números conectados'}.`}</span>
+                        {ownApp ? <span className={ownApp.verified_at ? 'text-muted' : 'font-medium text-warn'}>{ownApp.verified_at ? 'Con la app de Meta de tu empresa.' : 'La app de Meta de tu empresa aún no está verificada: termina los pasos en Meta.'}</span> : null}
+                      </span>
+                    }
+                  >
                     <Button variant="primary" className={SMALL} disabled={!vaultOk} onClick={() => setDialog({})}>Conectar un número</Button>
+                    {metaApp.isSuccess ? <Button className={SMALL} onClick={() => setAppOpen(true)}>App de Meta</Button> : null}
                   </ConnectionCard>
                 ) : null}
                 {showQr ? (
@@ -185,6 +201,7 @@ export function ConnectionsPage() {
         </>
       ) : null}
 
+      {appOpen ? <MetaAppDialog channels={items} onClose={() => setAppOpen(false)} /> : null}
       {templatesOf ? <TemplatesDialog channel={templatesOf} onClose={() => setTemplatesOf(null)} /> : null}
       {dialog ? <ChannelDialog {...(dialog.channel ? { channel: dialog.channel } : {})} onClose={() => setDialog(null)} /> : null}
     </div>

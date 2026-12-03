@@ -17,7 +17,7 @@ export function CopyField({ label, value }: { label: string; value: string }) {
     <div className="grid gap-1">
       <span className="text-[12.5px] font-semibold">{label}</span>
       <div className="flex items-center gap-2">
-        <input readOnly aria-label={label} value={value} onFocus={(e) => e.currentTarget.select()} className="min-w-0 flex-1 rounded-[10px] border border-line bg-surface2 px-3 py-2 font-mono text-[12.5px]" />
+        <input readOnly aria-label={label} value={value} onFocus={(e) => e.currentTarget.select()} className="w-0 min-w-0 flex-1 rounded-[10px] border border-line bg-surface2 px-3 py-2 font-mono text-[12.5px]" />
         <Button className="!px-3 !py-2 !text-[12.5px]" aria-label={`Copiar ${label}`} onClick={() => void copy()}>{copied ? 'Copiado' : 'Copiar'}</Button>
       </div>
     </div>
