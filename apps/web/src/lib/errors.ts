@@ -73,6 +73,8 @@ export function friendlyError(e: unknown, fallback = 'No pudimos completar la ac
     case 'DESTINATION_REQUIRED': case 'DESTINATION_SAME': return e.message;
     // Fotos de productos (V26, ADR-78): el servidor ya redacta el motivo
     case 'PRODUCT_PHOTO_LIMIT': case 'PRODUCT_PHOTO_NOT_IMAGE': case 'PRODUCT_PHOTO_UNAVAILABLE': return e.message;
+    // Cuentas sociales por Zernio (ADR-82): el servidor ya redacta el motivo (sin claves ni datos del proveedor)
+    case 'SOCIAL_ACCOUNT_LIMIT': case 'SOCIAL_NOT_AVAILABLE': case 'SOCIAL_PROVIDER_ERROR': case 'SOCIAL_PROVIDER_PLAN': return e.message;
     // GoHighLevel (ADR-52): el servidor ya redacta el motivo (sin tokens ni datos del cliente)
     case 'GHL_NOT_CONNECTED': case 'GHL_REJECTED': case 'GHL_UNAVAILABLE': case 'GHL_ALREADY_ENROLLED': case 'GHL_TEXT_ONLY': case 'GHL_SCHEDULE_UNSUPPORTED': case 'GHL_OUTBOX_NOT_FAILED': return e.message;
     // Google Calendar (ADR-67): el servidor ya redacta el motivo (sin tokens ni datos de la cuenta)

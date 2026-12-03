@@ -1,0 +1,71 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { and, eq, ne } from 'drizzle-orm';
+import { Database, socialRoutes } from '../../db';
+import { TenantContext } from '../../tenant';
+
+export type SocialClaimResult = 'ok' | 'account_taken' | 'page_taken';
+
+export interface SocialRouteClaim {
+  externalAccountId: string;
+  socialAccountId: string;
+  platform: string;
+  platformUserId: string | null;
+}
+
+/**
+ * En qué empresa está activa cada cuenta conectada por Zernio (ADR-82). Tabla de IDENTIDAD: los avisos del proveedor llegan sin sesión y la empresa se decide SOLO por aquí. Una cuenta (y una
+ * página de Facebook o cuenta de Instagram) solo puede estar activa en UNA empresa. La empresa de `claim` y `release` sale siempre de `TenantContext`. Sin DELETE: desconectar desactiva.
+ */
+@Injectable()
+export class SocialRoutesService {
+  constructor(@Inject(Database) private readonly db: Database) {}
+
+  /**
+   * Reclama la cuenta para la empresa del contexto. `account_taken`: ese mismo identificador está activo en OTRA empresa. `page_taken`: otra empresa tiene activa la misma página o cuenta de
+   * Instagram con otro identificador. Idempotente.
+   */
+  async claim(c: SocialRouteClaim): Promise<SocialClaimResult> {
+    const organizationId = TenantContext.current().organizationId;
+    try {
+      return await this.db.withIdentity(async (tx) => {
+        const [cur] = await tx.select().from(socialRoutes).where(eq(socialRoutes.externalAccountId, c.externalAccountId)).for('update').limit(1);
+        if (cur?.active && cur.organizationId !== organizationId) return 'account_taken';
+        if (c.platform !== 'whatsapp' && c.platformUserId) {
+          const [other] = await tx
+            .select({ id: socialRoutes.externalAccountId })
+            .from(socialRoutes)
+            .where(and(eq(socialRoutes.platform, c.platform), eq(socialRoutes.platformUserId, c.platformUserId), eq(socialRoutes.active, true), ne(socialRoutes.organizationId, organizationId)))
+            .limit(1);
+          if (other) return 'page_taken';
+          // La misma página con otro identificador de cuenta DENTRO de la empresa (se volvió a conectar desde cero): la ruta anterior deja de servir
+          await tx
+            .update(socialRoutes)
+            .set({ active: false, updatedAt: new Date() })
+            .where(and(eq(socialRoutes.platform, c.platform), eq(socialRoutes.platformUserId, c.platformUserId), eq(socialRoutes.organizationId, organizationId), ne(socialRoutes.externalAccountId, c.externalAccountId)));
+        }
+        const values = { organizationId, socialAccountId: c.socialAccountId, platform: c.platform, platformUserId: c.platformUserId, active: true };
+        if (cur) await tx.update(socialRoutes).set({ ...values, updatedAt: new Date() }).where(eq(socialRoutes.externalAccountId, c.externalAccountId));
+        else await tx.insert(socialRoutes).values({ externalAccountId: c.externalAccountId, ...values });
+        return 'ok';
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) return 'account_taken'; // dos empresas reclamando a la vez: gana una y aquí no se toca nada en el proveedor
+      throw e;
+    }
+  }
+
+  /** Desactiva la ruta de una cuenta, solo si es de la empresa del contexto. */
+  async release(externalAccountId: string): Promise<void> {
+    const organizationId = TenantContext.current().organizationId;
+    await this.db.withIdentity((tx) =>
+      tx.update(socialRoutes).set({ active: false, updatedAt: new Date() }).where(and(eq(socialRoutes.externalAccountId, externalAccountId), eq(socialRoutes.organizationId, organizationId))),
+    );
+  }
+}
+
+function isUniqueViolation(e: unknown): boolean {
+  for (let cur: unknown = e; cur; cur = (cur as { cause?: unknown }).cause) {
+    if ((cur as { code?: unknown }).code === '23505') return true;
+  }
+  return false;
+}

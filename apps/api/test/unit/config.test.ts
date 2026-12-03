@@ -43,11 +43,18 @@ describe('configuración validada', () => {
     expect(loadConfig({ ...good, MAIL_PROVIDER: 'console', CAPTCHA_PROVIDER: 'fake', FRONTEND_BASE_URL: 'http://localhost:5173' }).signup.mailProvider).toBe('console');
   });
   it('WhatsApp (ADR-50): por defecto el adaptador de Meta; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
-    expect(loadConfig(good).channels).toEqual({ whatsappProvider: 'meta', capiProvider: 'meta', ghlProvider: 'ghl', calendarProvider: 'google', qrProvider: 'evolution' });
+    expect(loadConfig(good).channels).toEqual({ whatsappProvider: 'meta', capiProvider: 'meta', ghlProvider: 'ghl', calendarProvider: 'google', qrProvider: 'evolution', socialProvider: 'zernio' });
     expect(loadConfig({ ...good, WHATSAPP_PROVIDER: 'fake' }).channels.whatsappProvider).toBe('fake');
     expect(loadConfig({ ...good, NODE_ENV: 'production' }).channels.whatsappProvider).toBe('meta');
     expect(() => loadConfig({ ...good, NODE_ENV: 'production', WHATSAPP_PROVIDER: 'fake' })).toThrow(/WHATSAPP_PROVIDER/);
     expect(() => loadConfig({ ...good, WHATSAPP_PROVIDER: 'twilio' })).toThrow(/WHATSAPP_PROVIDER/);
+  });
+  it('Cuentas sociales (ADR-82): por defecto Zernio; none lo apaga; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
+    expect(loadConfig({ ...good, ZERNIO_PROVIDER: 'none' }).channels.socialProvider).toBe('none');
+    expect(loadConfig({ ...good, ZERNIO_PROVIDER: 'fake' }).channels.socialProvider).toBe('fake');
+    expect(loadConfig({ ...good, NODE_ENV: 'production' }).channels.socialProvider).toBe('zernio');
+    expect(() => loadConfig({ ...good, NODE_ENV: 'production', ZERNIO_PROVIDER: 'fake' })).toThrow(/ZERNIO_PROVIDER/);
+    expect(() => loadConfig({ ...good, ZERNIO_PROVIDER: 'late' })).toThrow(/ZERNIO_PROVIDER/);
   });
   it('API de Conversiones (ADR-51): por defecto el adaptador de Meta; none apaga el envío; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
     expect(loadConfig({ ...good, CAPI_PROVIDER: 'none' }).channels.capiProvider).toBe('none');

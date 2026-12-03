@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Channel, MetaApp } from '../src/lib/types';
-import { authed, err, ME_ADMIN, mockApi, renderApp, resetWorld, type Handler } from './helpers';
+import { authed, err, ME_ADMIN, mockApi, noSocial, renderApp, resetWorld, type Handler } from './helpers';
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
@@ -22,6 +22,7 @@ function server(initial: MetaApp | null, opts: { vault?: boolean } = {}) {
   const s = { app: initial, bodies: [] as unknown[], routes: {} as Record<string, Handler> };
   s.routes = {
     ...authed(ME_ADMIN),
+    ...noSocial(),
     'GET /channels': () => ({ body: { items: [channel('ch1', 'Ventas', '1234567890123'), channel('ch2', 'Admisiones', '1234567890123')], vault: { available: true } } }),
     'GET /queues': () => ({ body: { items: [], limits: { max_queues: 20 } } }),
     'GET /qr-channels': () => ({ body: { items: [], available: true, limits: { max_channels: 5 } } }),

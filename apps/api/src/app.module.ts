@@ -20,6 +20,7 @@ import { AutomationsModule } from './modules/automations';
 import { AdsModule } from './modules/ads';
 import { PhotosModule } from './modules/photos';
 import { QrModule } from './modules/qr';
+import { SocialModule } from './modules/social';
 import { CalendarModule } from './modules/calendar';
 import { GhlModule } from './modules/ghl';
 import { ChannelsModule } from './modules/channels';
@@ -44,5 +45,5 @@ import { ConnectionHealthModule } from './modules/connection-health';
 import { QuickRepliesModule } from './modules/quick-replies';
 import { TemplatesModule } from './modules/templates';
 
-@Module({ imports: [CoreModule, DbModule, AgendasModule, BrandingModule, FollowUpsModule, LibraryModule, OrganizationProfileModule, MyProfileModule, StorageModule, AuthModule, OrganizationsModule, ContactsModule, CustomFieldsModule, PipelinesModule, OpportunitiesModule, QueuesModule, TeamModule, SampleDataModule, SlaModule, ChannelsModule, ConnectionHealthModule, TemplatesModule, QuickRepliesModule, CampaignsModule, RealtimeModule, SalesModule, AppointmentsModule, AnalyticsModule, InboxModule, NotificationsModule, PushModule, PhotosModule, AdsModule, AttributionModule.register(), FormsModule, AutomationsModule, QrModule, GhlModule.register(), CalendarModule.register(), AiModule, CompanyExportModule, JobsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })], controllers: [HealthController] })
+@Module({ imports: [CoreModule, DbModule, AgendasModule, BrandingModule, FollowUpsModule, LibraryModule, OrganizationProfileModule, MyProfileModule, StorageModule, AuthModule, OrganizationsModule, ContactsModule, CustomFieldsModule, PipelinesModule, OpportunitiesModule, QueuesModule, TeamModule, SampleDataModule, SlaModule, ChannelsModule, ConnectionHealthModule, TemplatesModule, QuickRepliesModule, CampaignsModule, RealtimeModule, SalesModule, AppointmentsModule, AnalyticsModule, InboxModule, NotificationsModule, PushModule, PhotosModule, AdsModule, AttributionModule.register(), FormsModule, AutomationsModule, QrModule, SocialModule, GhlModule.register(), CalendarModule.register(), AiModule, CompanyExportModule, JobsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })], controllers: [HealthController] })
 export class AppModule {}

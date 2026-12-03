@@ -121,6 +121,25 @@ export const PROVIDER_CATALOG: readonly ServiceDef[] = [
     ],
   },
   {
+    key: 'social_messaging',
+    label: 'Facebook, Instagram y WhatsApp (puente)',
+    adapter: 'SocialMessagingProvider',
+    managed: 'platform',
+    note: 'Cuenta de la plataforma con Zernio (ADR-82), mientras no esté la conexión directa con Meta. Cada empresa conecta sus cuentas desde Configuración › Conexiones y nunca ve estas claves. Cada cuenta conectada tiene costo para la plataforma.',
+    providers: [
+      {
+        key: 'zernio',
+        label: 'Zernio',
+        maturity: 'reserved',
+        note: 'Escrito sobre la documentación de Zernio; falta validarlo con la cuenta real.',
+        fields: [
+          { key: 'api_key', label: 'Clave de API', masked: true, required: true, hint: 'Empieza por sk_' },
+          { key: 'webhook_secret', label: 'Secreto del aviso (webhook)', masked: true, required: false, hint: 'Se usará cuando entren los mensajes; puede quedar vacío por ahora' },
+        ],
+      },
+    ],
+  },
+  {
     key: 'telephony',
     label: 'Telefonía',
     adapter: 'TelephonyProvider',
