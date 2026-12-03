@@ -6,8 +6,8 @@ import pg from 'pg';
 import { adminToken, apiLogin, createAccount, state, uiLogin as login, uniqueEmail } from './support';
 
 const json = (token: string) => ({ authorization: `Bearer ${token}`, 'content-type': 'application/json' });
-/** Mañana en Guayaquil (UTC−5 todo el año), la zona de la empresa de la prueba. */
-const tomorrow = (): string => new Date(Date.now() + 19 * 3_600_000).toISOString().slice(0, 10);
+/** Mañana en UTC, la zona de la empresa recién registrada de la prueba. */
+const tomorrow = (): string => new Date(Date.now() + 24 * 3_600_000).toISOString().slice(0, 10);
 
 async function enableQr(request: APIRequestContext): Promise<void> {
   const { apiBase } = state();
@@ -38,7 +38,7 @@ async function fixture(request: APIRequestContext): Promise<{ email: string; fre
   } finally {
     await db.end();
   }
-  const first = await request.post(`${apiBase}/v1/appointments`, { headers: { ...adm, 'idempotency-key': `e2e-${randomUUID()}` }, data: { conversation_id: ids[0], starts_at: `${tomorrow()}T15:00:00.000Z`, duration_minutes: 30, kind: 'Corte' } });
+  const first = await request.post(`${apiBase}/v1/appointments`, { headers: { ...adm, 'idempotency-key': `e2e-${randomUUID()}` }, data: { conversation_id: ids[0], starts_at: `${tomorrow()}T10:00:00.000Z`, duration_minutes: 30, kind: 'Corte' } });
   expect(first.status(), await first.text()).toBe(201);
   return { email, free: ids[1]! };
 }
@@ -54,8 +54,8 @@ async function openDialog(page: Page, conversation: string) {
   }
   const d = page.getByRole('dialog', { name: 'Agendar cita' });
   await expect(d).toBeVisible();
-  await d.getByLabel('Día').fill(tomorrow());
-  await d.getByLabel('Hora').fill('10:00');
+  await d.getByLabel('Día', { exact: true }).fill(tomorrow());
+  await d.getByLabel('Hora', { exact: true }).fill('10:00');
   return d;
 }
 
@@ -83,7 +83,7 @@ for (const size of [{ width: 1280, height: 800 }, { width: 360, height: 800 }] a
       await page.screenshot({ path: test.info().outputPath(`ocupada-${size.width}.png`) });
 
       await hours.getByRole('button', { name: '11:00', exact: true }).click();
-      await expect(d.getByLabel('Hora')).toHaveValue('11:00');
+      await expect(d.getByLabel('Hora', { exact: true })).toHaveValue('11:00');
       await expect(d.getByRole('button', { name: 'Agendar de todos modos' })).toHaveCount(0); // el aviso era de la hora anterior
       await d.getByRole('button', { name: 'Agendar', exact: true }).click();
       await expect(page.getByText(/Cita agendada para/)).toBeVisible();
