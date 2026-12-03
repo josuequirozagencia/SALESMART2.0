@@ -1,4 +1,5 @@
 import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
+import { uuidv7 } from '@sales-smart/shared';
 import { and, asc, eq, gte, inArray, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
 import { agendas, appointmentCalendarEvents, appointmentTypes, appointmentReminders, appointments, calendarConnections, channelAccounts, contacts, conversations, Database, messages, messageTemplates, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
@@ -7,12 +8,17 @@ import { writeAudit } from '../audit';
 import { CalendarSyncService, meetUrlOf } from '../calendar';
 import { ContactOwnerChangedBus, type ContactOwnerChanged } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
+import { DomainEventBus, type AppointmentEventType, type AppointmentFacts } from '../events';
 import { BUILT_IN_VARIABLES, customKeysIn, resolveQuickReply, variablesIn } from '../quick-replies';
 import { hasWindow, loadConversation, scopeOf, WINDOW_MS, type InboxAccess } from '../inbox';
 import { OpportunitiesService } from '../opportunities';
 import { OrgDirectoryService, OrgMembersService, pendingPerson } from '../organizations';
 import { RealtimeService } from '../realtime';
+import { ConversationOwnerBus, type ConversationOwned } from '../queues';
 import { renderedText, TemplatesService, type TemplateView } from '../templates';
+import { AppointmentAssignmentService } from './appointment-assignment.service';
+import { AppointmentNoticesService } from './appointment-notices.service';
+import { formatWhen, whenParts } from './appointment-text';
 import { MAX_AGENDA_DAYS, type AvailabilityQuery, type CancelAppointmentDto, type CreateAppointmentDto, type ListAppointmentsQuery, type UpdateAppointmentDto } from './appointments.dto';
 import { BookingService, isBookingBusy, parseDay, type DayAvailability } from './booking.service';
 
@@ -88,6 +94,8 @@ export interface AppointmentOptions {
   /** Plantillas aprobadas de la conexión (para los recordatorios fuera de la ventana de 24 h). */
   templates: Array<Pick<TemplateView, 'id' | 'name' | 'language' | 'category' | 'body' | 'variables'>>;
   blocked: 'unassigned' | 'not_owner' | 'channel_off' | null;
+  /** La conversación no tiene asesor: solo se puede agendar en una agenda compartida y la cita queda sin asesor (V28; solo la administración). */
+  needs_agenda: boolean;
   /** Estado del calendario de Google de la empresa, para el interruptor «Crear evento en Google Calendar». */
   calendar: { state: 'connected' | 'needs_reconnect' | 'pending_calendar' | 'none' };
   /** ¿Se puede ofrecer la videollamada de Google Meet? (calendario conectado). */
@@ -112,20 +120,11 @@ export interface AppointmentScope {
 
 type Row = typeof appointments.$inferSelect;
 const AUDIT = 'appointment';
+/** Cómo se cuenta en la nota interna quién se hizo cargo de la conversación. */
+const ADOPTED_BY: Record<ConversationOwned['how'], string> = { distributed: 'recibió', taken: 'tomó', accepted: 'aceptó', transferred: 'recibió' };
 type Created = { appointment: AppointmentView; created: boolean };
 
-/** Fecha y hora de la cita como la lee el cliente, en la zona horaria de la empresa («martes 24 de octubre a las 15:30»). */
-export function formatWhen(at: Date, timeZone: string): string {
-  const { fecha, hora } = whenParts(at, timeZone);
-  return `${fecha} a las ${hora}`;
-}
-/** El día («martes 24 de octubre») y la hora («15:30») de una cita en la zona de la empresa. */
-export function whenParts(at: Date, timeZone: string): { fecha: string; hora: string } {
-  return {
-    fecha: new Intl.DateTimeFormat('es-EC', { timeZone, weekday: 'long', day: 'numeric', month: 'long' }).format(at),
-    hora: new Intl.DateTimeFormat('es-EC', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at),
-  };
-}
+export { formatWhen, whenParts } from './appointment-text';
 export const reminderText = (kind: string, at: Date, timeZone: string): string => `Recordatorio: tienes una cita (${kind}) el ${formatWhen(at, timeZone)}. Si no puedes asistir, avísanos por aquí.`;
 
 /**
@@ -145,20 +144,55 @@ export class AppointmentsService implements OnModuleInit {
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
     @Inject(CustomValuesService) private readonly custom: CustomValuesService,
     @Inject(BookingService) private readonly booking: BookingService,
+    @Inject(AppointmentAssignmentService) private readonly assignment: AppointmentAssignmentService,
+    @Inject(AppointmentNoticesService) private readonly notices: AppointmentNoticesService,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
     /** Google Calendar (67b, ADR-67): cada cambio de una cita se anota para reconciliarla con el calendario conectado. Opcional: sin el módulo de calendario no pasa nada. */
     @Optional() @Inject(CalendarSyncService) private readonly calendar?: CalendarSyncService,
     /** Traspaso de citas (V28, D15): cuando cambia el responsable de un contacto, sus citas abiertas pasan al nuevo. */
     @Optional() @Inject(ContactOwnerChangedBus) private readonly ownerChanged?: ContactOwnerChangedBus,
+    /** Los hechos de las citas (V28, PR 5b): a ellos reaccionan las automatizaciones. */
+    @Optional() @Inject(DomainEventBus) private readonly events?: DomainEventBus,
+    /** Una cita sin asesor pasa a quien se hace cargo de la conversación (V28, PR 5b). */
+    @Optional() @Inject(ConversationOwnerBus) private readonly conversationOwned?: ConversationOwnerBus,
   ) {}
 
   onModuleInit(): void {
     this.ownerChanged?.subscribe((tx, e) => this.followOwner(tx, e));
+    this.conversationOwned?.subscribe((tx, e) => this.adoptOwnerless(tx, e));
+  }
+
+  /**
+   * Las citas abiertas SIN asesor del contacto (agendadas en una agenda compartida antes de que nadie atendiera el chat) pasan a quien recibe, toma o acepta la conversación, siempre que atienda
+   * a esa hora y no tenga otra cita: a diferencia del traspaso (D15), aquí no se crea ningún choque. Las que no puede atender siguen sin asesor y queda dicho en una nota interna.
+   */
+  private async adoptOwnerless(tx: TenantTx, e: ConversationOwned): Promise<void> {
+    const rows = await tx
+      .select({ id: appointments.id, ownerId: appointments.ownerId, conversationId: appointments.conversationId, calendarSync: appointments.calendarSync, startsAt: appointments.startsAt, durationMinutes: appointments.durationMinutes })
+      .from(appointments)
+      .where(and(eq(appointments.contactId, e.contactId), eq(appointments.status, 'scheduled'), isNull(appointments.ownerId)))
+      .orderBy(asc(appointments.startsAt), asc(appointments.id))
+      .for('update');
+    if (rows.length === 0) return;
+    await this.booking.lockPeople(tx, [e.userId]);
+    const refused = new Set<'busy' | 'off_hours'>();
+    for (const a of rows) {
+      const fit = await this.booking.personFit(tx, { userId: e.userId, queueId: e.queueId, timeZone: e.timeZone, startsAt: a.startsAt, durationMinutes: a.durationMinutes, excludeId: a.id });
+      if (fit === 'ok') await this.assignment.moveOwner(tx, a, e.userId, e.how === 'distributed' ? 'automation' : 'manual', `La cita que estaba sin asesor quedó con quien ${ADOPTED_BY[e.how]} la conversación.`);
+      else refused.add(fit);
+    }
+    // Al aceptar no se repite la nota: ya quedó cuando la conversación le llegó
+    if (refused.size === 0 || e.how === 'accepted') return;
+    const [conv] = await tx.select({ channelId: conversations.channelAccountId }).from(conversations).where(eq(conversations.id, e.conversationId)).limit(1);
+    if (!conv) return;
+    const why = [refused.has('busy') ? 'ya tiene otra cita a esa hora' : '', refused.has('off_hours') ? 'no atiende a esa hora' : ''].filter(Boolean).join(' o ');
+    await tx.insert(messages).values({ conversationId: e.conversationId, channelAccountId: conv.channelId, direction: 'out', senderType: 'system', kind: 'note', body: `Hay una cita de este contacto que sigue sin asesor: quien ${ADOPTED_BY[e.how]} la conversación ${why}.`, status: 'internal', sentAt: new Date() });
   }
 
   /**
    * Traspaso de citas (V28, D15). Dentro de la transacción que cambia al responsable del contacto: sus citas ABIERTAS pasan al nuevo responsable (auditado con el mismo origen), el evento de Google se
-   * actualiza (el asesor va en su descripción) y, si el nuevo responsable ya tenía otra cita a esa hora, queda una nota interna en la conversación: NO se bloquea el traspaso. Las ya cerradas no se tocan.
+   * actualiza (el asesor va en su descripción), la persona recibe un aviso y, si ya tenía otra cita a esa hora, queda dicho en la nota interna y se avisa a la administración: NO se bloquea el
+   * traspaso. Las ya cerradas no se tocan.
    */
   private async followOwner(tx: TenantTx, e: ContactOwnerChanged): Promise<void> {
     const rows = await tx
@@ -167,21 +201,14 @@ export class AppointmentsService implements OnModuleInit {
       .where(and(eq(appointments.contactId, e.contactId), eq(appointments.status, 'scheduled'), sql`${appointments.ownerId} IS DISTINCT FROM ${e.to}`))
       .orderBy(asc(appointments.startsAt), asc(appointments.id))
       .for('update');
-    const now = new Date();
     for (const a of rows) {
-      await tx.update(appointments).set({ ownerId: e.to, updatedAt: now }).where(eq(appointments.id, a.id));
-      await writeAudit(tx, { entityType: AUDIT, entityId: a.id, field: 'owner_id', oldValue: a.ownerId, newValue: e.to, source: e.source });
-      await this.calendar?.markDirty(tx, a.id, a.calendarSync);
       const [clash] = await tx
         .select({ id: appointments.id })
         .from(appointments)
         .where(and(eq(appointments.ownerId, e.to), eq(appointments.status, 'scheduled'), ne(appointments.id, a.id), lt(appointments.startsAt, new Date(a.startsAt.getTime() + a.durationMinutes * 60_000)), sql`${appointments.startsAt} + make_interval(mins => ${appointments.durationMinutes}) > ${a.startsAt.toISOString()}::timestamptz`))
         .limit(1);
-      if (a.conversationId) {
-        const conv = await this.conversationFacts(tx, a.conversationId);
-        if (conv) await this.note(tx, a.conversationId, conv.channelId, `Una cita de este contacto pasó a su nuevo responsable.${clash ? ' Ojo: ya tenía otra cita a esa hora.' : ''}`, now);
-        this.realtime?.touchHere(a.conversationId);
-      }
+      await this.assignment.moveOwner(tx, a, e.to, e.source, `Una cita de este contacto pasó a su nuevo responsable.${clash ? ' Ojo: ya tenía otra cita a esa hora.' : ''}`);
+      if (clash) this.notices.clashAfterCommit(a.id);
     }
   }
 
@@ -193,7 +220,10 @@ export class AppointmentsService implements OnModuleInit {
       const scope = scopeOf(access);
       const { c, channel, contactSource } = await this.loadWithSource(tx, scope, conversationId);
       let blocked: AppointmentOptions['blocked'] = null;
-      if (c.ownerId === null) blocked = 'unassigned';
+      const agendaRows = await tx.select({ id: agendas.id, name: agendas.name }).from(agendas).where(isNull(agendas.archivedAt)).orderBy(asc(sql`lower(${agendas.name})`));
+      // Sin asesor solo agenda la administración, y en una agenda compartida (V28): la cita queda sin asesor hasta que alguien lo ponga
+      const needsAgenda = c.ownerId === null && scope.viewAll && agendaRows.length > 0;
+      if (c.ownerId === null) blocked = needsAgenda ? (channel.state !== 'active' ? 'channel_off' : null) : 'unassigned';
       else if (c.ownerId !== scope.userId && !scope.viewAll) blocked = 'not_owner';
       else if (channel.state !== 'active') blocked = 'channel_off';
       const [cal] = await tx.select({ status: calendarConnections.status }).from(calendarConnections).limit(1);
@@ -203,13 +233,12 @@ export class AppointmentsService implements OnModuleInit {
         .from(appointmentTypes)
         .where(isNull(appointmentTypes.archivedAt))
         .orderBy(asc(sql`lower(${appointmentTypes.name})`));
-      const agendaRows = await tx.select({ id: agendas.id, name: agendas.name }).from(agendas).where(isNull(agendas.archivedAt)).orderBy(asc(sql`lower(${agendas.name})`));
       const end = c.lastInboundAt ? c.lastInboundAt.getTime() + WINDOW_MS : null;
       const open = end !== null && end > Date.now();
       // GoHighLevel no tiene la ventana de 24 h de WhatsApp oficial (M7.4): los recordatorios salen como texto cuando toque
       // Solo WhatsApp oficial tiene ventana de 24 h y plantillas: WhatsApp por QR y GoHighLevel envían texto cuando toque
       const noWindow = contactSource.provider !== null && !hasWindow(contactSource.provider);
-      return { channelId: c.channelAccountId, noWindow, blocked, calendar, types, agendas: agendaRows, max: this.limitFor(contactSource.provider, contactSource.source), window: noWindow ? { open: true, expires_at: null } : { open, expires_at: end !== null ? new Date(end).toISOString() : null } };
+      return { channelId: c.channelAccountId, noWindow, needsAgenda, blocked, calendar, types, agendas: agendaRows, max: this.limitFor(contactSource.provider, contactSource.source), window: noWindow ? { open: true, expires_at: null } : { open, expires_at: end !== null ? new Date(end).toISOString() : null } };
     });
     // Las plantillas existen solo en WhatsApp oficial: pedirlas de un canal QR o de GoHighLevel daba 404 y el formulario no cargaba
     const list = base.blocked === 'channel_off' || base.noWindow ? { items: [] } : await this.templates.forChannel(base.channelId);
@@ -219,6 +248,7 @@ export class AppointmentsService implements OnModuleInit {
       window: base.window,
       templates: list.items.filter((t) => t.sendable).map((t) => ({ id: t.id, name: t.name, language: t.language, category: t.category, body: t.body, variables: t.variables })),
       blocked: base.blocked,
+      needs_agenda: base.needsAgenda,
       calendar: { state: base.calendar },
       video: { available: base.calendar === 'connected' },
       confirmation: { default_text: CONFIRMATION_DEFAULT, default_text_video: CONFIRMATION_DEFAULT_VIDEO, variables: [...BUILT_IN_VARIABLES, ...APPOINTMENT_VARIABLES] },
@@ -234,7 +264,10 @@ export class AppointmentsService implements OnModuleInit {
     const timeZone = (await this.directory.current()).timeZone;
     const run = (): Promise<Created> => this.db.withTenant((tx) => this.createIn(tx, access, key, input, { timeZone, canForce }));
     try {
-      return await this.hydrate(await run());
+      const out = await run();
+      // «Cita sin asesor» va a la administración: sus nombres son de identidad, así que sale después de confirmar
+      if (out.created && out.appointment.owner === null) await this.notices.unassigned(out.appointment.id);
+      return await this.hydrate(out);
     } catch (e) {
       // Dos peticiones con la misma llave a la vez: gana una y la otra devuelve lo mismo
       if (this.isKeyClash(e)) return this.hydrate(await this.db.withTenant((tx) => this.replay(tx, scopeOf(access), key, input)));
@@ -265,9 +298,8 @@ export class AppointmentsService implements OnModuleInit {
         excludeId = a.id;
       } else {
         const { c } = await this.loadWithSource(tx, scopeOf(access), q.conversation_id!);
-        if (c.ownerId === null) throw new ConflictError('CONVERSATION_UNASSIGNED', 'La conversación aún no tiene asesor: asígnala o tómala antes de agendar');
-        if (c.ownerId !== scope.userId && !access.viewAll) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación, o un administrador, puede agendar la cita');
         const { agendaId } = await this.resolveBooking(tx, undefined, q.agenda_id ?? null);
+        this.assertBookable(c.ownerId, agendaId, { userId: scope.userId, viewAll: access.viewAll });
         target = { agendaId, ownerId: c.ownerId, conversationId: c.id, queueId: c.queueId };
       }
       const day = await this.booking.day(tx, { agendaId: target.agendaId, ownerId: target.ownerId, queueId: target.queueId, timeZone }, date, q.duration_minutes, new Date(), excludeId);
@@ -291,8 +323,8 @@ export class AppointmentsService implements OnModuleInit {
     }
 
     const { c, channel, contactSource } = await this.loadWithSource(tx, scope, input.conversation_id, true);
-    if (c.ownerId === null) throw new ConflictError('CONVERSATION_UNASSIGNED', 'La conversación aún no tiene asesor: asígnala o tómala antes de agendar');
-    if (c.ownerId !== scope.userId && !scope.viewAll) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación, o un administrador, puede agendar la cita');
+    const { type, agendaId } = await this.resolveBooking(tx, input.type_id, input.agenda_id);
+    this.assertBookable(c.ownerId, agendaId, scope);
     if (channel.state !== 'active') throw new ConflictError('CHANNEL_DISABLED', 'La conexión de WhatsApp de esta conversación está desactivada: no se podrían enviar los recordatorios');
 
     const now = new Date();
@@ -301,7 +333,6 @@ export class AppointmentsService implements OnModuleInit {
     const offsets = [...(input.reminders ?? [])].sort((a, b) => b - a);
     const tpl = await this.checkReminders(tx, { offsets, startsAt, now, channelId: c.channelAccountId, lastInboundAt: c.lastInboundAt, noWindow: contactSource.provider !== null && !hasWindow(contactSource.provider), limit: this.limitFor(contactSource.provider, contactSource.source), templateId: input.reminder_template_id ?? null, params: input.reminder_params ?? {} });
 
-    const { type, agendaId } = await this.resolveBooking(tx, input.type_id, input.agenda_id);
     const video = input.video_call === true;
     if (video) await this.assertVideoAvailable(tx, input.calendar_event);
     const confirmation = input.confirmation_text ?? null;
@@ -355,7 +386,33 @@ export class AppointmentsService implements OnModuleInit {
     if (oppId) await tx.update(appointments).set({ opportunityId: oppId }).where(eq(appointments.id, appt.id));
     await this.calendar?.markDirty(tx, appt.id, appt.calendarSync);
     this.realtime?.touchHere(c.id);
+    // Al final: las condiciones de una regla ven ya la etiqueta y la etapa que dejó la cita
+    await this.emit(tx, 'appointment_scheduled', appt);
     return { appointment: (await this.viewMany(tx, [appt.id], scope))[0]!, created: true };
+  }
+
+  /** Quién puede agendar en esta conversación. Sin asesor, solo la administración y en una agenda compartida (V28): la personal es la de una persona. */
+  private assertBookable(ownerId: string | null, agendaId: string | null, scope: { userId: string; viewAll: boolean }): void {
+    if (ownerId === null) {
+      if (scope.viewAll && agendaId !== null) return;
+      throw new ConflictError('CONVERSATION_UNASSIGNED', scope.viewAll ? 'La conversación aún no tiene asesor: asígnala, o agenda en una agenda compartida' : 'La conversación aún no tiene asesor: asígnala o tómala antes de agendar');
+    }
+    if (ownerId !== scope.userId && !scope.viewAll) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación, o un administrador, puede agendar la cita');
+  }
+
+  /** Anuncia el hecho de una cita dentro de la transacción que lo causa (V28, PR 5b). Cada reprogramación es un hecho distinto. */
+  private async emit(tx: TenantTx, type: AppointmentEventType, a: Row): Promise<void> {
+    await this.events?.emit(tx, {
+      type,
+      contactId: a.contactId,
+      appointmentId: a.id,
+      key: type === 'appointment_rescheduled' ? `${type}:${a.id}:${uuidv7()}` : `${type}:${a.id}`,
+      typeId: a.typeId,
+      agendaId: a.agendaId,
+      ownerId: a.ownerId,
+      createdVia: a.createdVia as AppointmentFacts['createdVia'],
+      status: a.status as AppointmentFacts['status'],
+    });
   }
 
   /**
@@ -440,6 +497,7 @@ export class AppointmentsService implements OnModuleInit {
         if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'forced', newValue: forced, source: 'manual' });
         await this.calendar?.markDirty(tx, id, calendarNext ?? cur.calendarSync);
         if (cur.conversationId) this.realtime?.touchHere(cur.conversationId);
+        if (set.startsAt) await this.emit(tx, 'appointment_rescheduled', { ...cur, startsAt });
         return (await this.viewMany(tx, [id], scope))[0]!;
       }).catch((e: unknown) => { throw this.bookingError(e); }),
     );
@@ -458,6 +516,7 @@ export class AppointmentsService implements OnModuleInit {
         await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'status', oldValue: 'scheduled', newValue: 'cancelled', source: 'manual' });
         await this.calendar?.markDirty(tx, id, cur.calendarSync);
         if (cur.conversationId) this.realtime?.touchHere(cur.conversationId);
+        await this.emit(tx, 'appointment_cancelled', { ...cur, status: 'cancelled' });
         return (await this.viewMany(tx, [id], scope))[0]!;
       }),
     );
@@ -474,6 +533,7 @@ export class AppointmentsService implements OnModuleInit {
         await this.closeConfirmation(tx, id, 'appointment_completed');
         await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'status', oldValue: 'scheduled', newValue: 'completed', source: 'manual' });
         await this.calendar?.markDirty(tx, id, cur.calendarSync);
+        await this.emit(tx, 'appointment_completed', { ...cur, status: 'completed' });
         return (await this.viewMany(tx, [id], scope))[0]!;
       }),
     );

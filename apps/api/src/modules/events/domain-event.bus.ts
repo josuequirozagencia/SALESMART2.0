@@ -12,10 +12,27 @@ export type DomainEvent =
   | { type: 'opportunity_created'; contactId: string; key: string; opportunityId: string; pipelineId: string; stageId: string }
   | { type: 'stage_changed'; contactId: string; key: string; opportunityId: string; pipelineId: string; fromStageId: string | null; toStageId: string; status: 'open' | 'won' | 'lost' }
   | { type: 'field_changed'; contactId: string; key: string; field: string; oldValue: string | null; newValue: string | null }
-  | { type: 'sale_created'; contactId: string; key: string; saleId: string; total: string };
+  | { type: 'sale_created'; contactId: string; key: string; saleId: string; total: string }
+  | AppointmentEvent;
+
+export const APPOINTMENT_EVENT_TYPES = ['appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed'] as const;
+export type AppointmentEventType = (typeof APPOINTMENT_EVENT_TYPES)[number];
+
+/** Lo que una regla necesita saber de la cita en el instante del hecho (V28, PR 5b): solo identificadores y estados, nunca notas ni enlaces. */
+export interface AppointmentFacts {
+  readonly typeId: string | null;
+  /** Nulo: la agenda personal de quien atiende. */
+  readonly agendaId: string | null;
+  readonly ownerId: string | null;
+  readonly createdVia: 'manual' | 'ai' | 'automation' | 'form';
+  readonly status: 'scheduled' | 'completed' | 'cancelled';
+}
+
+export type AppointmentEvent = AppointmentFacts & { type: AppointmentEventType; contactId: string; key: string; appointmentId: string };
 
 export type DomainEventType = DomainEvent['type'];
-export const DOMAIN_EVENT_TYPES: readonly DomainEventType[] = ['contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created'];
+export const DOMAIN_EVENT_TYPES: readonly DomainEventType[] = ['contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', ...APPOINTMENT_EVENT_TYPES];
+export const isAppointmentEventType = (t: string): t is AppointmentEventType => (APPOINTMENT_EVENT_TYPES as readonly string[]).includes(t);
 
 /**
  * De dónde viene un hecho cuando lo causó una automatización (para cortar los ciclos): la ejecución que lo provocó, su profundidad (0 = la causó un hecho de una persona o del cliente) y las

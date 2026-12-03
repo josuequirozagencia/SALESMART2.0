@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
-import { automationRuns, automationRunSteps, automations, automationSettings, channelAccounts, contacts, Database, pipelines, pipelineStages, queues, tags, type TenantTx } from '../../db';
+import { agendas, appointmentTypes, automationRuns, automationRunSteps, automations, automationSettings, channelAccounts, contacts, Database, pipelines, pipelineStages, queues, tags, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ValidationError, type ErrorDetail } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
@@ -243,6 +243,8 @@ export class AutomationsService {
     const exists = {
       pipeline: async (id: string): Promise<boolean> => (await tx.select({ id: pipelines.id }).from(pipelines).where(and(eq(pipelines.id, id), isNull(pipelines.deletedAt))).limit(1)).length > 0,
       stage: async (id: string): Promise<(typeof pipelineStages.$inferSelect) | null> => (await tx.select().from(pipelineStages).where(and(eq(pipelineStages.id, id), isNull(pipelineStages.deletedAt))).limit(1))[0] ?? null,
+      appointmentType: async (id: string): Promise<boolean> => (await tx.select({ id: appointmentTypes.id }).from(appointmentTypes).where(and(eq(appointmentTypes.id, id), isNull(appointmentTypes.archivedAt))).limit(1)).length > 0,
+      agenda: async (id: string): Promise<boolean> => (await tx.select({ id: agendas.id }).from(agendas).where(and(eq(agendas.id, id), isNull(agendas.archivedAt))).limit(1)).length > 0,
       queue: async (id: string): Promise<boolean> => (await tx.select({ id: queues.id }).from(queues).where(and(eq(queues.id, id), isNull(queues.deletedAt))).limit(1)).length > 0,
       tag: async (id: string): Promise<(typeof tags.$inferSelect) | null> => (await tx.select().from(tags).where(and(eq(tags.id, id), isNull(tags.deletedAt))).limit(1))[0] ?? null,
       channel: async (id: string, metaOnly: boolean): Promise<boolean> =>
@@ -268,7 +270,10 @@ export class AutomationsService {
       const p = `conditions.${i}`;
       if (c.field.startsWith('custom:') && !fields.has(c.field.slice('custom:'.length))) add(`${p}.field`, 'Ese campo no existe o está archivado');
       if (c.field === 'tag' && c.value && !(await exists.tag(c.value))) add(`${p}.value`, 'La etiqueta no existe');
-      if (c.field === 'owner' && (c.op === 'eq' || c.op === 'neq') && c.value && !people.has(c.value)) add(`${p}.value`, 'Esa persona no puede recibir trabajo en la empresa');
+      const compares = (c.op === 'eq' || c.op === 'neq') && Boolean(c.value);
+      if ((c.field === 'owner' || c.field === 'appointment_owner') && compares && !people.has(c.value!)) add(`${p}.value`, 'Esa persona no puede recibir trabajo en la empresa');
+      if (c.field === 'appointment_type' && compares && !(await exists.appointmentType(c.value!))) add(`${p}.value`, 'Ese tipo de cita no existe o está archivado');
+      if (c.field === 'appointment_agenda' && compares && !(await exists.agenda(c.value!))) add(`${p}.value`, 'Esa agenda no existe o está archivada');
     }
 
     // Acciones
@@ -284,6 +289,10 @@ export class AutomationsService {
           break;
         case 'assign_queue':
           if (!(await exists.queue(a.queue_id))) add(`${p}.queue_id`, 'El departamento no existe');
+          break;
+        case 'assign_appointment_owner':
+          if (a.mode === 'user' && !people.has(a.user_id!)) add(`${p}.user_id`, 'Esa persona no puede recibir trabajo en la empresa');
+          if (a.mode === 'queue' && !(await exists.queue(a.queue_id!))) add(`${p}.queue_id`, 'El departamento no existe');
           break;
         case 'move_stage': {
           const s = await exists.stage(a.stage_id);

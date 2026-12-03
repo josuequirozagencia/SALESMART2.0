@@ -57,7 +57,7 @@ export const automations = tenantTable(
     check('automations_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 80`),
     check('automations_description_len', sql`${t['description']!} IS NULL OR length(${t['description']!}) <= 300`),
     check('automations_status_valid', sql`${t['status']!} IN ('draft', 'active', 'paused')`),
-    check('automations_trigger_valid', sql`${t['triggerType']!} IN ('contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created')`),
+    check('automations_trigger_valid', sql`${t['triggerType']!} IN ('contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', 'appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed')`),
     check('automations_shape', sql`jsonb_typeof(${t['triggerFilter']!}) = 'object' AND jsonb_typeof(${t['conditions']!}) = 'array' AND jsonb_typeof(${t['actions']!}) = 'array' AND jsonb_array_length(${t['conditions']!}) <= 10 AND jsonb_array_length(${t['actions']!}) <= 10`),
     uniqueIndex('automations_sample_key_uq').on(t['organizationId']!, t['sampleKey']!).where(sql`${t['sampleKey']!} IS NOT NULL`),
     uniqueIndex('automations_name_uq').on(t['organizationId']!, sql`lower(${t['name']!})`).where(sql`${t['deletedAt']!} IS NULL`),

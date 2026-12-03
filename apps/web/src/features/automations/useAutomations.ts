@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 
-export type TriggerType = 'contact_created' | 'message_received' | 'opportunity_created' | 'stage_changed' | 'field_changed' | 'sale_created';
-export type ActionType = 'assign_user' | 'assign_queue' | 'move_stage' | 'set_field' | 'add_tag' | 'remove_tag' | 'create_task' | 'send_text' | 'send_template' | 'wait' | 'run_rule' | 'start_agent' | 'http_request';
+export type TriggerType = 'contact_created' | 'message_received' | 'opportunity_created' | 'stage_changed' | 'field_changed' | 'sale_created' | 'appointment_scheduled' | 'appointment_rescheduled' | 'appointment_cancelled' | 'appointment_completed';
+/** Los disparadores de citas (V28): son los únicos que admiten condiciones sobre la cita. */
+export const isAppointmentTrigger = (t: TriggerType): boolean => t.startsWith('appointment_');
+export type ActionType = 'assign_user' | 'assign_queue' | 'assign_appointment_owner' | 'move_stage' | 'set_field' | 'add_tag' | 'remove_tag' | 'create_task' | 'send_text' | 'send_template' | 'wait' | 'run_rule' | 'start_agent' | 'http_request';
 export type WaitUnit = 'minutes' | 'hours' | 'days';
 export type AutomationStatus = 'draft' | 'active' | 'paused';
 
@@ -11,7 +13,7 @@ export interface Trigger {
   /** Según el disparador: `source`, `channel_id`, `pipeline_id`, `to_stage_id`, `to_status`, `field`, `value`. */
   filter: Record<string, string>;
 }
-/** `field`: `custom:<variable>`, `tag`, `source`, `owner` o `consent`. */
+/** `field`: `custom:<variable>`, `tag`, `source`, `owner`, `consent` o, con un disparador de citas, `appointment_type|agenda|owner|created_by|status`. */
 export interface Condition {
   field: string;
   op: string;
@@ -22,6 +24,9 @@ export interface Action {
   type: ActionType;
   user_id?: string;
   queue_id?: string;
+  /** Asignar asesor a la cita: una persona, el reparto de un departamento o el responsable de la conversación; y si además queda responsable de la conversación y del contacto sin responsable. */
+  mode?: 'user' | 'queue' | 'conversation_owner';
+  also_owner?: boolean;
   stage_id?: string;
   field?: string;
   value?: string;
@@ -108,6 +113,10 @@ export function cleanAction(a: Action): Action {
       return { type: a.type, user_id: a.user_id ?? '' };
     case 'assign_queue':
       return { type: a.type, queue_id: a.queue_id ?? '' };
+    case 'assign_appointment_owner': {
+      const mode = a.mode ?? 'user';
+      return { type: a.type, mode, ...(mode === 'user' ? { user_id: a.user_id ?? '' } : {}), ...(mode === 'queue' ? { queue_id: a.queue_id ?? '' } : {}), also_owner: a.also_owner ?? false };
+    }
     case 'move_stage':
       return { type: a.type, stage_id: a.stage_id ?? '' };
     case 'set_field':

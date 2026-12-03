@@ -1,8 +1,8 @@
 import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { automationRuns, automations, contacts, contactTags, tags, type TenantTx } from '../../db';
+import { appointments, automationRuns, automations, contacts, contactTags, tags, type TenantTx } from '../../db';
 import { CustomValuesService } from '../custom-fields';
-import { DomainEventBus, type AutomationOrigin, type DomainEvent } from '../events';
+import { DomainEventBus, isAppointmentEventType, type AppointmentEvent, type AppointmentFacts, type AutomationOrigin, type DomainEvent } from '../events';
 import { contextOf, matchesTrigger, meetsConditions, MAX_DEPTH, MAX_RUNS_PER_CONTACT_HOUR, type ConditionDef, type ContactFacts } from './automation-model';
 
 /**
@@ -42,7 +42,15 @@ export class AutomationEnqueueService implements OnModuleInit, OnModuleDestroy {
     const matching = rules.filter((r) => matchesTrigger(r.triggerType as DomainEvent['type'], r.triggerFilter, event));
     if (matching.length === 0) return;
     let facts: ContactFacts | null | undefined;
-    const factsOnce = async (): Promise<ContactFacts | null> => (facts === undefined ? (facts = await this.factsOf(tx, event.contactId)) : facts);
+    // En un hecho de una cita, las condiciones ven la cita tal como quedó en ese instante
+    const appointment: AppointmentFacts | null = isAppointmentEventType(event.type) ? (event as AppointmentEvent) : null;
+    const factsOnce = async (): Promise<ContactFacts | null> => {
+      if (facts === undefined) {
+        const contact = await this.factsOf(tx, event.contactId);
+        facts = contact ? { ...contact, appointment } : null;
+      }
+      return facts;
+    };
     for (const r of matching) await this.consider(tx, r, { contactId: event.contactId, eventType: event.type, eventKey: event.key, context: contextOf(event) }, origin, factsOnce);
   }
 
@@ -50,8 +58,18 @@ export class AutomationEnqueueService implements OnModuleInit, OnModuleDestroy {
    * Otra regla pide ejecutar a esta (acción «ejecutar otra automatización», M9.5): pasa por LAS MISMAS defensas que un hecho (profundidad, ciclo, tope por hora) y por sus condiciones, y deja
    * una ejecución en cola (no corre dentro de la de quien la llama). Devuelve qué pasó para que quien llama lo anote en su paso.
    */
-  async callRule(tx: TenantTx, rule: typeof automations.$inferSelect, contactId: string, origin: AutomationOrigin | null, key: string): Promise<'queued' | 'skipped' | 'no_match' | 'duplicate'> {
-    return this.consider(tx, rule, { contactId, eventType: 'rule_call', eventKey: key, context: { caller_run_id: origin?.runId ?? null } }, origin, () => this.factsOf(tx, contactId));
+  async callRule(tx: TenantTx, rule: typeof automations.$inferSelect, contactId: string, origin: AutomationOrigin | null, key: string, appointmentId: string | null = null): Promise<'queued' | 'skipped' | 'no_match' | 'duplicate'> {
+    const context = { caller_run_id: origin?.runId ?? null, ...(appointmentId ? { appointment_id: appointmentId } : {}) };
+    return this.consider(tx, rule, { contactId, eventType: 'rule_call', eventKey: key, context }, origin, async () => {
+      const facts = await this.factsOf(tx, contactId);
+      return facts ? { ...facts, appointment: appointmentId ? await this.appointmentFacts(tx, appointmentId) : null } : null;
+    });
+  }
+
+  /** Lo que se sabe de una cita para evaluar condiciones (al llamar una regla a otra se lee como está ahora). */
+  async appointmentFacts(tx: TenantTx, appointmentId: string): Promise<AppointmentFacts | null> {
+    const [a] = await tx.select({ typeId: appointments.typeId, agendaId: appointments.agendaId, ownerId: appointments.ownerId, createdVia: appointments.createdVia, status: appointments.status }).from(appointments).where(eq(appointments.id, appointmentId)).limit(1);
+    return a ? { ...a, createdVia: a.createdVia as AppointmentFacts['createdVia'], status: a.status as AppointmentFacts['status'] } : null;
   }
 
   private async consider(

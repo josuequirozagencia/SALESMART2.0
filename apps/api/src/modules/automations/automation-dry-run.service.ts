@@ -1,13 +1,15 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, isNull, ne, or } from 'drizzle-orm';
-import { automationSettings, automations, contactPhones, contacts, conversations, Database, opportunities, pipelineStages, tags, type TenantTx } from '../../db';
+import { and, asc, desc, eq, gte, isNull, ne, or } from 'drizzle-orm';
+import { appointments, automationSettings, automations, contactPhones, contacts, conversations, Database, opportunities, pipelineStages, tags, type TenantTx } from '../../db';
 import { NotFoundError } from '../../errors';
 import { AgentRuntimeService } from '../ai';
+import { AppointmentAssignmentService } from '../appointments';
+import { isAppointmentEventType } from '../events';
 import { hostAllowed, parseDestination } from './address-guard';
-import { OrgMembersService } from '../organizations';
+import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { LibraryService } from '../library';
 import { OutreachService } from '../outreach';
-import { NO_TARGET } from './automation-actions.service';
+import { APPOINTMENT_REFUSAL, NO_TARGET } from './automation-actions.service';
 import { AutomationEnqueueService } from './automation-enqueue.service';
 import { ACTION_LABEL, actionSchema, meetsConditions, renderParam, renderText, waitText, type ActionDef, type ConditionDef, type ContactFacts } from './automation-model';
 
@@ -44,22 +46,28 @@ export class AutomationDryRunService {
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
     @Inject(AgentRuntimeService) private readonly agents: AgentRuntimeService,
     @Inject(LibraryService) private readonly library: LibraryService,
+    @Inject(AppointmentAssignmentService) private readonly appointmentOwner: AppointmentAssignmentService,
+    @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
   ) {}
 
   async test(automationId: string, contactId: string): Promise<DryRunView> {
     const people = new Set((await this.members.assignable()).map((p) => p.id)); // identidad: se lee ANTES de la transacción de negocio
+    const timeZone = (await this.directory.current()).timeZone;
     return this.db.withTenant(async (tx) => {
       const [rule] = await tx.select().from(automations).where(and(eq(automations.id, automationId), isNull(automations.deletedAt))).limit(1);
       if (!rule) throw new NotFoundError();
       const [c] = await tx.select({ id: contacts.id, name: contacts.name, ownerId: contacts.ownerId }).from(contacts).where(and(eq(contacts.id, contactId), isNull(contacts.deletedAt))).limit(1);
       if (!c) throw new NotFoundError();
-      const facts = await this.enqueue.factsOf(tx, contactId);
+      const now = new Date();
+      const base = await this.enqueue.factsOf(tx, contactId);
+      // Una regla de citas se prueba con una cita del contacto: la próxima agendada o, si no hay, la más reciente
+      const appointmentId = isAppointmentEventType(rule.triggerType) ? await this.sampleAppointment(tx, contactId, now) : null;
+      const facts = base ? { ...base, appointment: appointmentId ? await this.enqueue.appointmentFacts(tx, appointmentId) : null } : null;
       const conditions = rule.conditions as ConditionDef[];
       const met = conditions.map((cond, index) => ({ index, met: facts ? meetsConditions([cond], facts) : false }));
       const meets = met.every((m) => m.met);
       const out: DryRunView = { contact: { id: c.id, name: c.name }, conditions: met, meets, actions: [] };
       if (!meets) return out;
-      const now = new Date();
       let position = 0;
       let afterWait = false;
       for (const raw of rule.actions) {
@@ -70,7 +78,7 @@ export class AutomationDryRunService {
           out.actions.push({ position, action: typeof type === 'string' ? type : 'unknown', label: 'Acción no válida', would: 'fail', detail: 'La acción guardada no es válida', after_wait: afterWait });
           continue;
         }
-        const r = await this.preview(tx, parsed.data, { contactId, name: c.name, ownerId: c.ownerId, customs: facts?.customs ?? {}, tagIds: facts?.tagIds ?? new Set<string>(), people, now, facts, selfId: rule.id });
+        const r = await this.preview(tx, parsed.data, { contactId, name: c.name, ownerId: c.ownerId, customs: facts?.customs ?? {}, tagIds: facts?.tagIds ?? new Set<string>(), people, now, facts, selfId: rule.id, appointmentId, timeZone });
         out.actions.push({ position, action: parsed.data.type, label: ACTION_LABEL[parsed.data.type], ...r, after_wait: afterWait });
         if (parsed.data.type === 'wait') afterWait = true;
       }
@@ -78,10 +86,17 @@ export class AutomationDryRunService {
     });
   }
 
+  private async sampleAppointment(tx: TenantTx, contactId: string, now: Date): Promise<string | null> {
+    const [next] = await tx.select({ id: appointments.id }).from(appointments).where(and(eq(appointments.contactId, contactId), eq(appointments.status, 'scheduled'), gte(appointments.startsAt, now))).orderBy(asc(appointments.startsAt)).limit(1);
+    if (next) return next.id;
+    const [last] = await tx.select({ id: appointments.id }).from(appointments).where(eq(appointments.contactId, contactId)).orderBy(desc(appointments.startsAt)).limit(1);
+    return last?.id ?? null;
+  }
+
   private async preview(
     tx: TenantTx,
     a: ActionDef,
-    k: { contactId: string; name: string; ownerId: string | null; customs: Readonly<Record<string, unknown>>; tagIds: ReadonlySet<string>; people: ReadonlySet<string>; now: Date; facts: ContactFacts | null; selfId: string },
+    k: { contactId: string; name: string; ownerId: string | null; customs: Readonly<Record<string, unknown>>; tagIds: ReadonlySet<string>; people: ReadonlySet<string>; now: Date; facts: ContactFacts | null; selfId: string; appointmentId: string | null; timeZone: string },
   ): Promise<Pick<DryStep, 'would' | 'detail'>> {
     const doIt = (detail: string): Pick<DryStep, 'would' | 'detail'> => ({ would: 'do', detail });
     const skip = (detail: string): Pick<DryStep, 'would' | 'detail'> => ({ would: 'skip', detail });
@@ -93,6 +108,13 @@ export class AutomationDryRunService {
         const [s] = await tx.select({ hosts: automationSettings.httpAllowedHosts }).from(automationSettings).limit(1);
         if (!hostAllowed(d.host, s?.hosts ?? [])) return fail(`El dominio ${d.host} no está en la lista de permitidos de la empresa`);
         return doIt(`Llamaría a ${d.host} (${a.method}${a.method === 'POST' && a.body?.trim() ? ', con datos del contacto' : ''})`);
+      }
+      case 'assign_appointment_owner': {
+        const target = a.mode === 'user' ? ({ mode: 'user', userId: a.user_id! } as const) : a.mode === 'queue' ? ({ mode: 'queue', queueId: a.queue_id! } as const) : ({ mode: 'conversation_owner' } as const);
+        const r = await this.appointmentOwner.preview(tx, { contactId: k.contactId, appointmentId: k.appointmentId, target, ctx: { now: k.now, timeZone: k.timeZone, assignable: k.people } });
+        if (!r.ok) return APPOINTMENT_REFUSAL[r.reason].failed ? fail(APPOINTMENT_REFUSAL[r.reason].text) : skip(APPOINTMENT_REFUSAL[r.reason].text);
+        const who = a.mode === 'user' ? 'a la persona elegida' : a.mode === 'queue' ? 'con el reparto del departamento' : 'al responsable de la conversación';
+        return doIt(`Asignaría el asesor de la cita ${who}${a.also_owner ? ' (y la conversación y el contacto, si no tienen responsable)' : ''}`);
       }
       case 'wait':
         return doIt(`Esperaría ${waitText(a)} y seguiría con las acciones siguientes`);

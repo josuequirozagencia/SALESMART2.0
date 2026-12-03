@@ -1,9 +1,9 @@
 export { AppointmentsModule } from './appointments.module';
+export { AppointmentAssignmentService, type AppointmentTarget, type AssignAppointmentResult, type AssignRefusal } from './appointment-assignment.service';
+export { formatWhen, whenParts } from './appointment-text';
 export { AppointmentConfirmationsJob, AppointmentRemindersJob } from './appointments.job';
 export {
   AppointmentsService,
-  formatWhen,
-  whenParts,
   reminderText,
   CONFIRMATION_DEFAULT,
   CONFIRMATION_DEFAULT_VIDEO,

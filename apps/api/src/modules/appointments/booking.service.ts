@@ -4,7 +4,7 @@ import { agendas, appointments, withLockTimeout, type TenantTx } from '../../db'
 import { ConflictError, ForbiddenError, ValidationError } from '../../errors';
 import { addDays, instantAt, localDate, type LocalDate } from '../../time/zone';
 import { openWindows, SlaService, weekFromJson, type Calendar } from '../sla';
-import { clashOf, freeSlots, nearestSlots, type AvailabilityInput, type BusyBlock } from './availability';
+import { clashOf, fits, freeSlots, nearestSlots, type AvailabilityInput, type BusyBlock } from './availability';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -88,6 +88,23 @@ export class BookingService {
       { path: 'starts_at', code: clash, message },
       ...options.map((d) => ({ path: 'alternatives', code: 'free', message: d.toISOString() })),
     ]);
+  }
+
+  /** Los candados de reserva de unas personas, hasta el fin de la transacción: mientras se decide a quién darle una cita, nadie les agenda otra. */
+  async lockPeople(tx: TenantTx, userIds: readonly string[]): Promise<void> {
+    await this.lock(tx, userIds.map((u) => `appt:person:${u}`));
+  }
+
+  /**
+   * ¿Puede esta persona atender ese tramo? Tiene que caer entero en su horario (el propio; si no, el del departamento o el de la empresa, con sus feriados) y no tener otra cita a esa hora.
+   * Se llama con su candado tomado (`lockPeople`).
+   */
+  async personFit(tx: TenantTx, p: { userId: string; queueId: string | null; timeZone: string; startsAt: Date; durationMinutes: number; excludeId?: string }): Promise<'ok' | 'busy' | 'off_hours'> {
+    const calendar = await this.sla.personCalendar(tx, p.userId, p.queueId, p.timeZone);
+    const base = { calendar, now: new Date(0), durationMinutes: p.durationMinutes, capacity: 1, bufferMinutes: 0, minNoticeMinutes: 0, horizonDays: MANUAL_HORIZON_DAYS, booked: [] };
+    if (!fits(base, p.startsAt).ok) return 'off_hours';
+    const booked = await this.busy(tx, eq(appointments.ownerId, p.userId), { from: p.startsAt, until: new Date(p.startsAt.getTime() + p.durationMinutes * MIN) }, p.excludeId);
+    return clashOf({ ...base, booked }, p.startsAt) ? 'busy' : 'ok';
   }
 
   /** Las horas libres de un día (en la zona de la empresa) y sus tramos de atención. No dice nada de las citas que ocupan: solo libre u ocupado. */

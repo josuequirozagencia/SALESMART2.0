@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { DomainEvent, DomainEventType } from '../events';
+import { isAppointmentEventType, type AppointmentFacts, type DomainEvent, type DomainEventType } from '../events';
 import { parseDestination } from './address-guard';
 
 /**
@@ -26,6 +26,11 @@ const FILTERS = {
   stage_changed: z.strictObject({ pipeline_id: uuid.optional(), to_stage_id: uuid.optional(), to_status: z.enum(['open', 'won', 'lost']).optional() }),
   field_changed: z.strictObject({ field: varKey, value: z.string().trim().max(200).optional() }),
   sale_created: z.strictObject({}),
+  // Los de citas no filtran: el tipo, la agenda, el asesor, quién la creó y el estado son condiciones (V28 3.8)
+  appointment_scheduled: z.strictObject({}),
+  appointment_rescheduled: z.strictObject({}),
+  appointment_cancelled: z.strictObject({}),
+  appointment_completed: z.strictObject({}),
 } as const satisfies Record<DomainEventType, z.ZodType>;
 
 export const TRIGGER_LABEL: Record<DomainEventType, string> = {
@@ -35,6 +40,10 @@ export const TRIGGER_LABEL: Record<DomainEventType, string> = {
   stage_changed: 'Una oportunidad cambia de etapa',
   field_changed: 'Cambia un campo del contacto',
   sale_created: 'Se registra una venta',
+  appointment_scheduled: 'Se agenda una cita',
+  appointment_rescheduled: 'Se reprograma una cita',
+  appointment_cancelled: 'Se cancela una cita',
+  appointment_completed: 'Se completa una cita',
 };
 
 export const triggerSchema = z
@@ -60,6 +69,10 @@ export function matchesTrigger(type: DomainEventType, filter: Readonly<Record<st
     case 'field_changed':
       return filter['field'] === e.field && (filter['value'] === undefined || String(filter['value']).trim().toLowerCase() === (e.newValue ?? '').trim().toLowerCase());
     case 'sale_created':
+    case 'appointment_scheduled':
+    case 'appointment_rescheduled':
+    case 'appointment_cancelled':
+    case 'appointment_completed':
       return true;
   }
 }
@@ -79,16 +92,27 @@ export function contextOf(e: DomainEvent): Record<string, unknown> {
       return { field: e.field, old_value: e.oldValue, new_value: e.newValue };
     case 'sale_created':
       return { sale_id: e.saleId, total: e.total };
+    case 'appointment_scheduled':
+    case 'appointment_rescheduled':
+    case 'appointment_cancelled':
+    case 'appointment_completed':
+      return { appointment_id: e.appointmentId };
   }
 }
 
 // ---------------------------------------------------------------------------------------------- condiciones
 
 const CUSTOM_OPS = ['eq', 'neq', 'contains', 'gt', 'lt', 'is_empty', 'not_empty'] as const;
+/** Condiciones sobre la cita del hecho (V28 3.8): solo con un disparador de citas. */
+export const APPOINTMENT_FIELDS = ['appointment_type', 'appointment_agenda', 'appointment_owner', 'appointment_created_by', 'appointment_status'] as const;
+export type AppointmentField = (typeof APPOINTMENT_FIELDS)[number];
+export const isAppointmentField = (f: string): f is AppointmentField => (APPOINTMENT_FIELDS as readonly string[]).includes(f);
+const CREATED_VIA = ['manual', 'ai', 'automation', 'form'];
+const APPOINTMENT_STATUS = ['scheduled', 'completed', 'cancelled'];
 export const conditionSchema = z
   .strictObject({
-    /** `custom:<variable>`, `tag`, `source`, `owner` o `consent`. */
-    field: z.string().regex(/^(?:custom:[a-z][a-z0-9_]{0,39}|tag|source|owner|consent)$/),
+    /** `custom:<variable>`, `tag`, `source`, `owner`, `consent` o una de las de la cita ({@link APPOINTMENT_FIELDS}). */
+    field: z.string().regex(/^(?:custom:[a-z][a-z0-9_]{0,39}|tag|source|owner|consent|appointment_(?:type|agenda|owner|created_by|status))$/),
     op: z.enum(['eq', 'neq', 'contains', 'gt', 'lt', 'is_empty', 'not_empty', 'has', 'not_has', 'is_set', 'is_unset']),
     value: z.string().trim().max(200).optional(),
   })
@@ -105,6 +129,24 @@ export const conditionSchema = z
     if (c.field === 'owner' && !['is_set', 'is_unset', 'eq', 'neq'].includes(c.op)) bad('El responsable solo se compara con «tiene», «no tiene», «es» o «no es»');
     if (c.field === 'owner' && (c.op === 'eq' || c.op === 'neq') && c.value && !uuid.safeParse(c.value).success) ctx.addIssue({ code: 'custom', path: ['value'], message: 'Elige una persona' });
     if (c.field === 'consent' && (c.op !== 'eq' || !['unknown', 'granted', 'revoked'].includes(c.value ?? ''))) bad('El consentimiento se compara con «es» y uno de: sin definir, concedido o revocado');
+    const badValue = (message: string): void => ctx.addIssue({ code: 'custom', path: ['value'], message });
+    const compares = c.op === 'eq' || c.op === 'neq';
+    if (c.field === 'appointment_type') {
+      if (!compares) bad('El tipo de cita solo se compara con «es» o «no es»');
+      else if (c.value && !uuid.safeParse(c.value).success) badValue('Elige un tipo de cita');
+    }
+    if (c.field === 'appointment_agenda' || c.field === 'appointment_owner') {
+      if (!compares && c.op !== 'is_set' && c.op !== 'is_unset') bad(c.field === 'appointment_agenda' ? 'La agenda solo se compara con «es», «no es», «compartida» o «personal»' : 'El asesor de la cita solo se compara con «tiene», «no tiene», «es» o «no es»');
+      else if (compares && c.value && !uuid.safeParse(c.value).success) badValue(c.field === 'appointment_agenda' ? 'Elige una agenda' : 'Elige una persona');
+    }
+    if (c.field === 'appointment_created_by') {
+      if (!compares) bad('Quién creó la cita solo se compara con «es» o «no es»');
+      else if (!CREATED_VIA.includes(c.value ?? '')) badValue('Elige persona, IA, automatización o formulario');
+    }
+    if (c.field === 'appointment_status') {
+      if (!compares) bad('El estado de la cita solo se compara con «es» o «no es»');
+      else if (!APPOINTMENT_STATUS.includes(c.value ?? '')) badValue('Elige agendada, completada o cancelada');
+    }
   });
 export type ConditionDef = z.infer<typeof conditionSchema>;
 
@@ -115,6 +157,8 @@ export interface ContactFacts {
   readonly source: string;
   readonly ownerId: string | null;
   readonly consent: string;
+  /** La cita del hecho (o la que la ejecución arrastra): nulo si no hay ninguna. */
+  readonly appointment?: AppointmentFacts | null;
 }
 
 const norm = (v: unknown): string => String(v).trim().toLowerCase();
@@ -130,6 +174,7 @@ function meets(c: ConditionDef, f: ContactFacts): boolean {
   if (c.field === 'tag') return c.op === 'has' ? f.tagIds.has(v) : !f.tagIds.has(v);
   if (c.field === 'source') return c.op === 'eq' ? norm(f.source) === norm(v) : norm(f.source) !== norm(v);
   if (c.field === 'consent') return f.consent === v;
+  if (isAppointmentField(c.field)) return meetsAppointment(c.field, c.op, v, f.appointment ?? null);
   if (c.field === 'owner') return c.op === 'is_set' ? f.ownerId !== null : c.op === 'is_unset' ? f.ownerId === null : c.op === 'eq' ? f.ownerId === v : f.ownerId !== v;
   const cur = f.customs[c.field.slice('custom:'.length)];
   switch (c.op) {
@@ -155,14 +200,23 @@ function meets(c: ConditionDef, f: ContactFacts): boolean {
   }
 }
 
+function meetsAppointment(field: AppointmentField, op: ConditionDef['op'], v: string, a: AppointmentFacts | null): boolean {
+  if (!a) return false;
+  const cur = { appointment_type: a.typeId, appointment_agenda: a.agendaId, appointment_owner: a.ownerId, appointment_created_by: a.createdVia, appointment_status: a.status }[field];
+  if (op === 'is_set') return cur !== null;
+  if (op === 'is_unset') return cur === null;
+  return op === 'eq' ? cur === v : cur !== v;
+}
+
 // ---------------------------------------------------------------------------------------------- acciones
 
-export const ACTION_TYPES = ['assign_user', 'assign_queue', 'move_stage', 'set_field', 'add_tag', 'remove_tag', 'create_task', 'send_text', 'send_template', 'wait', 'run_rule', 'start_agent', 'http_request'] as const;
+export const ACTION_TYPES = ['assign_user', 'assign_queue', 'assign_appointment_owner', 'move_stage', 'set_field', 'add_tag', 'remove_tag', 'create_task', 'send_text', 'send_template', 'wait', 'run_rule', 'start_agent', 'http_request'] as const;
 export type ActionType = (typeof ACTION_TYPES)[number];
 
 export const ACTION_LABEL: Record<ActionType, string> = {
   assign_user: 'Asignar a una persona',
   assign_queue: 'Asignar con el reparto de un departamento',
+  assign_appointment_owner: 'Asignar asesor a la cita',
   move_stage: 'Mover la oportunidad de etapa',
   set_field: 'Cambiar un campo del contacto',
   add_tag: 'Poner una etiqueta',
@@ -227,6 +281,15 @@ export function isJsonContainer(text: string): boolean {
 export const actionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('assign_user'), user_id: uuid }),
   z.strictObject({ type: z.literal('assign_queue'), queue_id: uuid }),
+  z
+    .strictObject({ type: z.literal('assign_appointment_owner'), mode: z.enum(['user', 'queue', 'conversation_owner']), user_id: uuid.optional(), queue_id: uuid.optional(), also_owner: z.boolean().default(false) })
+    .superRefine((a, ctx) => {
+      const issue = (path: string, message: string): void => ctx.addIssue({ code: 'custom', path: [path], message });
+      if (a.mode === 'user' && a.user_id === undefined) issue('user_id', 'Elige una persona');
+      if (a.mode === 'queue' && a.queue_id === undefined) issue('queue_id', 'Elige un departamento');
+      if (a.mode !== 'user' && a.user_id !== undefined) issue('user_id', 'La persona solo se elige con «una persona»');
+      if (a.mode !== 'queue' && a.queue_id !== undefined) issue('queue_id', 'El departamento solo se elige con «repartir en un departamento»');
+    }),
   z.strictObject({ type: z.literal('move_stage'), stage_id: uuid }),
   z.strictObject({ type: z.literal('set_field'), field: varKey, value: z.string().trim().max(500) }),
   z.strictObject({ type: z.literal('add_tag'), tag_id: uuid }),
@@ -261,11 +324,16 @@ export const actionSchema = z.discriminatedUnion('type', [
 export type ActionDef = z.infer<typeof actionSchema>;
 
 /** La definición completa de una regla, tal como la manda el editor. */
-export const definitionSchema = z.strictObject({
-  trigger: triggerSchema,
-  conditions: z.array(conditionSchema).max(MAX_CONDITIONS).default([]),
-  actions: z.array(actionSchema).max(MAX_ACTIONS).default([]),
-});
+export const definitionSchema = z
+  .strictObject({
+    trigger: triggerSchema,
+    conditions: z.array(conditionSchema).max(MAX_CONDITIONS).default([]),
+    actions: z.array(actionSchema).max(MAX_ACTIONS).default([]),
+  })
+  .superRefine((d, ctx) => {
+    if (isAppointmentEventType(d.trigger.type)) return;
+    for (const [i, c] of d.conditions.entries()) if (isAppointmentField(c.field)) ctx.addIssue({ code: 'custom', path: ['conditions', i, 'field'], message: 'Las condiciones de la cita solo sirven con un disparador de citas' });
+  });
 export type DefinitionInput = z.input<typeof definitionSchema>;
 export type Definition = z.output<typeof definitionSchema>;
 

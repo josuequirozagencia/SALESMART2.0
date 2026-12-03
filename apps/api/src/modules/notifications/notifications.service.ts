@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, count, desc, eq, exists, gt, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
-import { channelAccounts, contacts, conversations, Database, messageMentions, messages, notifications, sales, tasks, type TenantTx } from '../../db';
+import { appointments, channelAccounts, contacts, conversations, Database, messageMentions, messages, notifications, sales, tasks, type TenantTx } from '../../db';
 import { NotFoundError } from '../../errors';
 import { decodeTimeCursor, encodeTimeCursor } from '../../http';
 import { TenantContext } from '../../tenant';
@@ -17,7 +17,11 @@ export interface NotificationsAccess {
   readonly viewAll: boolean;
 }
 
-export type NotificationType = 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health';
+/** Avisos de citas (V28, PR 5b; ADR-79): `unassigned` y `clash` van a la administración; `assigned` y `changed`, a quien atiende. */
+export type AppointmentNoticeType = 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash';
+const APPOINTMENT_NOTICE_TYPES: readonly AppointmentNoticeType[] = ['appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash'];
+
+export type NotificationType = 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | AppointmentNoticeType;
 
 export interface NotificationView {
   id: string;
@@ -35,6 +39,8 @@ export interface NotificationView {
   task: { id: string; title: string; due_at: string | null; status: 'open' | 'done'; contact_id: string | null } | null;
   /** Solo en los avisos de una venta nueva (v13 S4.2): se lee de la venta al pedir la lista. */
   sale: { id: string; product: string; amount: string; currency: string; seller: { id: string; name: string } | null; contact: { id: string; name: string } } | null;
+  /** Solo en los avisos de citas (V28): se lee de la cita al pedir la lista. */
+  appointment: { id: string; kind: string; starts_at: string; status: string; contact: { id: string; name: string } } | null;
   /** Solo en las alertas de una conexión (v19 B1): cuál y por qué (`lag`, `silent`, `failed`, `backlog`). */
   connection: { id: string; name: string; reason: 'lag' | 'silent' | 'failed' | 'backlog' } | null;
 }
@@ -101,6 +107,26 @@ export class NotificationsService {
     return rows.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'sale_created' as const }));
   }
 
+  /**
+   * Un aviso de una cita por persona (V28, PR 5b), en la transacción de quien llama. Repetirlo no duplica: «sin asesor» es uno por persona y cita para siempre; los demás, uno SIN LEER por persona, cita y tipo.
+   * Devuelve solo a quienes se les creó ahora.
+   */
+  async recordAppointment(tx: TenantTx, input: { type: AppointmentNoticeType; appointmentId: string; actorId: string | null; recipients: readonly string[] }): Promise<CreatedNotice[]> {
+    const ids = [...new Set(input.recipients)];
+    if (ids.length === 0) return [];
+    const rows = await tx
+      .insert(notifications)
+      .values(ids.map((userId) => ({ userId, type: input.type, actorId: input.actorId, appointmentId: input.appointmentId })))
+      .onConflictDoNothing()
+      .returning({ id: notifications.id, userId: notifications.userId });
+    return rows.map((r) => ({ userId: r.userId, notificationId: r.id, type: input.type }));
+  }
+
+  /** Da por leídos, para todas las personas, los avisos de ese tipo sobre una cita (p. ej. «sin asesor» cuando ya lo tiene). */
+  async resolveAppointment(tx: TenantTx, appointmentId: string, type: AppointmentNoticeType): Promise<void> {
+    await tx.update(notifications).set({ readAt: new Date() }).where(and(eq(notifications.appointmentId, appointmentId), eq(notifications.type, type), isNull(notifications.readAt)));
+  }
+
   /** Las personas mencionadas en cada nota (por id de mensaje), con su nombre actual. Lectura para armar la vista del hilo. */
   async mentionsOf(messageIds: readonly string[]): Promise<Map<string, Array<{ user_id: string; name: string }>>> {
     const out = new Map<string, Array<{ user_id: string; name: string }>>();
@@ -143,7 +169,11 @@ export class NotificationsService {
     const system = inArray(notifications.type, ['calendar_reconnect', 'connection_health']);
     // Venta nueva (v13 S4.2): solo la ve quien ve toda la empresa (la administración) y mientras la venta exista; un asesor nunca ve avisos de ventas ajenas
     const sale = and(eq(notifications.type, 'sale_created'), viewAll ? exists(tx.select({ one: sql`1` }).from(sales).where(and(eq(sales.organizationId, notifications.organizationId), eq(sales.id, notifications.saleId)))) : sql`false`);
-    return [eq(notifications.userId, me), gt(notifications.createdAt, since), or(mention, task, system, sale), extra];
+    // Citas (V28): los avisos a quien atiende solo mientras la cita siga siendo suya; los de la administración, solo a quien ve toda la empresa
+    const appointmentOf = (mine: boolean) => exists(tx.select({ one: sql`1` }).from(appointments).where(and(eq(appointments.organizationId, notifications.organizationId), eq(appointments.id, notifications.appointmentId), mine ? eq(appointments.ownerId, me) : undefined)));
+    const ownAppointment = and(inArray(notifications.type, ['appointment_assigned', 'appointment_changed']), appointmentOf(true));
+    const adminAppointment = and(inArray(notifications.type, ['appointment_unassigned', 'appointment_clash']), viewAll ? appointmentOf(false) : sql`false`);
+    return [eq(notifications.userId, me), gt(notifications.createdAt, since), or(mention, task, system, sale, ownAppointment, adminAppointment), extra];
   }
 
   async list(access: NotificationsAccess, q: ListNotificationsQuery): Promise<NotificationPage> {
@@ -190,9 +220,15 @@ export class NotificationsService {
           ? []
           : (await tx.select({ id: sales.id, product: sales.productName, amount: sales.amount, currency: sales.currency, sellerId: sales.sellerId, contactId: contacts.id, contactName: contacts.name }).from(sales).innerJoin(contacts, and(eq(contacts.organizationId, sales.organizationId), eq(contacts.id, sales.contactId))).where(inArray(sales.id, saleIds))).map((s) => [s.id, s]),
       );
+      const appointmentIds = page.map((r) => r.n.appointmentId).filter((x): x is string => x !== null);
+      const appointmentsById = new Map<string, { id: string; kind: string; startsAt: Date; status: string; contactId: string; contactName: string }>(
+        appointmentIds.length === 0
+          ? []
+          : (await tx.select({ id: appointments.id, kind: appointments.kind, startsAt: appointments.startsAt, status: appointments.status, contactId: contacts.id, contactName: contacts.name }).from(appointments).innerJoin(contacts, and(eq(contacts.organizationId, appointments.organizationId), eq(contacts.id, appointments.contactId))).where(inArray(appointments.id, appointmentIds))).map((a) => [a.id, a]),
+      );
       const channelIds = page.map((r) => r.n.channelAccountId).filter((x): x is string => x !== null);
       const channelsById = new Map<string, string>(channelIds.length === 0 ? [] : (await tx.select({ id: channelAccounts.id, name: channelAccounts.name }).from(channelAccounts).where(inArray(channelAccounts.id, channelIds))).map((c) => [c.id, c.name]));
-      return { rows, page, unread, bodies, contactsByConversation, tasksById, salesById, channelsById };
+      return { rows, page, unread, bodies, contactsByConversation, tasksById, salesById, channelsById, appointmentsById };
     });
     const names = await this.members.labels([...new Set([...data.page.map((r) => r.n.actorId), ...[...data.salesById.values()].map((s) => s.sellerId)].filter((x): x is string => x !== null))]);
     const last = data.page[data.page.length - 1];
@@ -201,6 +237,7 @@ export class NotificationsService {
         const contact = r.n.conversationId ? data.contactsByConversation.get(r.n.conversationId) : undefined;
         const task = r.n.taskId ? data.tasksById.get(r.n.taskId) : undefined;
         const sale = r.n.saleId ? data.salesById.get(r.n.saleId) : undefined;
+        const appt = r.n.appointmentId && (APPOINTMENT_NOTICE_TYPES as readonly string[]).includes(r.n.type) ? data.appointmentsById.get(r.n.appointmentId) : undefined;
         return {
           id: r.n.id,
           type: r.n.type as NotificationType,
@@ -211,6 +248,7 @@ export class NotificationsService {
           message_id: r.n.messageId,
           excerpt: r.n.messageId && data.bodies.get(r.n.messageId) ? excerpt(data.bodies.get(r.n.messageId)!) : null,
           task: task ? { id: task.id, title: task.title, due_at: task.dueAt ? task.dueAt.toISOString() : null, status: task.status as 'open' | 'done', contact_id: task.contactId } : null,
+          appointment: appt ? { id: appt.id, kind: appt.kind, starts_at: appt.startsAt.toISOString(), status: appt.status, contact: { id: appt.contactId, name: appt.contactName } } : null,
           connection: r.n.channelAccountId && r.n.alertReason ? { id: r.n.channelAccountId, name: data.channelsById.get(r.n.channelAccountId) ?? 'Conexión', reason: r.n.alertReason as 'lag' | 'silent' | 'failed' | 'backlog' } : null,
           sale: sale ? { id: sale.id, product: sale.product, amount: sale.amount, currency: sale.currency, seller: names.get(sale.sellerId) ?? { id: sale.sellerId, name: 'Persona desconocida' }, contact: { id: sale.contactId, name: sale.contactName } } : null,
         };

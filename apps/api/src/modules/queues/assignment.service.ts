@@ -5,6 +5,7 @@ import { writeAudit } from '../audit';
 import { ContactsService } from '../contacts';
 import { RealtimeService } from '../realtime';
 import { SlaService } from '../sla';
+import { ConversationOwnerBus } from './conversation-owner.bus';
 import { DistributionService } from './distribution.service';
 import type { AssignmentContext } from './queues.types';
 
@@ -27,6 +28,7 @@ export class AssignmentService {
     @Inject(ContactsService) private readonly contacts: ContactsService,
     @Inject(SlaService) private readonly sla: SlaService,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
+    @Optional() @Inject(ConversationOwnerBus) private readonly owned?: ConversationOwnerBus,
   ) {}
 
   async assignConversation(tx: TenantTx, conversationId: string, ctx: AssignmentContext): Promise<AssignResult> {
@@ -51,7 +53,23 @@ export class AssignmentService {
     if (a.reason === 'distributed') await this.contacts.assignOwnerIfNone(tx, conv.contactId, a.ownerId);
     // El cronómetro de primera respuesta corre desde que se asigna (F08)
     await this.sla.startFirst(tx, { id: conv.id, ownerId: a.ownerId, queueId }, ctx);
+    await this.owned?.publish(tx, { conversationId: conv.id, contactId: conv.contactId, userId: a.ownerId, how: 'distributed', queueId, timeZone: ctx.timeZone });
     this.realtime?.touchHere(conv.id);
     return { assigned: true, ownerId: a.ownerId, queueId };
+  }
+
+  /**
+   * Da una conversación «sin asignar» a una persona concreta (V28: «hacerla también responsable de la conversación» al asignar una cita). false si ya tiene dueño o está cerrada. `how` dice si cuenta
+   * para el tope diario del departamento (`distribution`) o no (`manual`). No toca el contacto: eso lo decide quien llama.
+   */
+  async assignTo(tx: TenantTx, conversationId: string, userId: string, how: 'distribution' | 'manual', ctx: AssignmentContext): Promise<boolean> {
+    const [conv] = await tx.select().from(conversations).where(eq(conversations.id, conversationId)).for('update').limit(1);
+    if (!conv || conv.status !== 'unassigned') return false;
+    await tx.update(conversations).set({ ownerId: userId, assignedAt: ctx.now, assignmentSource: how, status: 'pending', rotations: 0, triedOwners: [], updatedAt: ctx.now }).where(eq(conversations.id, conv.id));
+    await writeAudit(tx, { entityType: 'conversation', entityId: conv.id, field: 'owner_id', oldValue: null, newValue: userId, source: 'automation' });
+    await this.sla.startFirst(tx, { id: conv.id, ownerId: userId, queueId: conv.queueId }, ctx);
+    await this.owned?.publish(tx, { conversationId: conv.id, contactId: conv.contactId, userId, how: 'distributed', queueId: conv.queueId, timeZone: ctx.timeZone });
+    this.realtime?.touchHere(conv.id);
+    return true;
   }
 }

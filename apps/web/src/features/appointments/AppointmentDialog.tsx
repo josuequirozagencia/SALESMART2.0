@@ -26,6 +26,20 @@ const BLOCKED: Record<NonNullable<ReturnType<typeof useAppointmentOptions>['data
   channel_off: 'La conexión de WhatsApp de esta conversación está desactivada: no se podrían enviar los recordatorios.',
 };
 
+/** La agenda de la cita. «Agenda personal» solo cuando la conversación tiene asesor. */
+function AgendaField({ agendas, value, onChange, personal }: { agendas: Array<{ id: string; name: string }>; value: string; onChange: (id: string) => void; personal: boolean }) {
+  return (
+    <Field label="Agenda" hint={personal ? 'Sin agenda compartida queda en la agenda personal de quien atiende.' : undefined}>
+      {(f) => (
+        <select {...f} value={value} onChange={(e) => onChange(e.target.value)} className={selectCls}>
+          {personal ? <option value="">Agenda personal</option> : null}
+          {agendas.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+      )}
+    </Field>
+  );
+}
+
 /**
  * «Agendar» desde el chat (F13, ADR-13): día y hora EN LA ZONA DE LA EMPRESA, duración, tipo, notas y hasta 3 recordatorios (5 en QR/Messenger/Instagram). Si algún
  * recordatorio saldría después de que se cierre la ventana de 24 h de WhatsApp, se elige una plantilla aprobada y se llenan sus valores. El servidor valida todo otra vez.
@@ -72,6 +86,9 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
   const types = data?.types ?? [];
   const agendas = data?.agendas ?? [];
   const chosen = types.find((t) => t.id === typeId);
+  // Sin asesor en la conversación la cita solo cabe en una agenda compartida: no se ofrece la personal y, si el tipo no propone otra, queda la primera
+  const needsAgenda = data?.needs_agenda ?? false;
+  const agenda = agendaId || (needsAgenda ? (agendas[0]?.id ?? '') : '');
   const durations = DURATIONS.includes(duration) ? DURATIONS : [...DURATIONS, duration].sort((a, b) => a - b);
 
   /** Elegir un tipo propone lo que ese tipo dice: duración, agenda, recordatorios, confirmación y videollamada. La persona lo puede cambiar todo. */
@@ -91,7 +108,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
     if (first) applyType(first);
   }
 
-  const asked = `${date}|${time}|${duration}|${agendaId}`;
+  const asked = `${date}|${time}|${duration}|${agenda}`;
   const video = videoCall && (data?.video?.available ?? false);
   const confirmShown = confirmText ?? (video ? data?.confirmation?.default_text_video : data?.confirmation?.default_text) ?? '';
 
@@ -112,7 +129,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
       conversation_id: c.id,
       starts_at: startsAt,
       duration_minutes: duration,
-      ...(types.length > 0 ? { type_id: typeId, agenda_id: agendaId === '' ? null : agendaId } : { kind: kind.trim() }),
+      ...(types.length > 0 ? { type_id: typeId, agenda_id: agenda === '' ? null : agenda } : { kind: kind.trim(), ...(needsAgenda ? { agenda_id: agenda } : {}) }),
       reminders: offsets,
       ...(data?.calendar.state === 'connected' ? { calendar_event: video ? true : calendarEvent } : {}),
       ...(video ? { video_call: true } : {}),
@@ -142,6 +159,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
       {data && !data.blocked ? (
         <div className="grid gap-3">
           <p className="text-[12.5px] text-muted">Cliente: <b>{c.contact.name}</b> · Hora de la empresa: <b>{tz}</b></p>
+          {needsAgenda ? <Alert kind="info">Esta conversación aún no tiene asesor: la cita quedará en una agenda compartida y sin responsable. Los administradores reciben el aviso.</Alert> : null}
           <div className="grid items-start gap-3 sm:grid-cols-3">
             <Field label="Día" error={errors.when}>{(f) => <Input {...f} type="date" min={todayIn(tz)} value={date} onChange={(e) => setDate(e.target.value)} />}</Field>
             <Field label="Hora">{(f) => <Input {...f} type="time" value={time} onChange={(e) => setTime(e.target.value)} />}</Field>
@@ -153,7 +171,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
               )}
             </Field>
           </div>
-          <FreeSlots params={date ? { conversationId: c.id, date, durationMinutes: duration, ...(agendaId ? { agendaId } : {}) } : null} tz={tz} time={time} onPick={setTime} />
+          <FreeSlots params={date ? { conversationId: c.id, date, durationMinutes: duration, ...(agenda ? { agendaId: agenda } : {}) } : null} tz={tz} time={time} onPick={setTime} />
           {types.length > 0 ? (
             <div className="grid items-start gap-3 sm:grid-cols-2">
               <Field label="Tipo de cita" hint={chosen ? MODALITY_HINT[chosen.modality] : undefined}>
@@ -163,19 +181,13 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
                   </select>
                 )}
               </Field>
-              {agendas.length > 0 ? (
-                <Field label="Agenda" hint="Sin agenda compartida queda en la agenda personal de quien atiende.">
-                  {(f) => (
-                    <select {...f} value={agendaId} onChange={(e) => setAgendaId(e.target.value)} className={selectCls}>
-                      <option value="">Agenda personal</option>
-                      {agendas.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                    </select>
-                  )}
-                </Field>
-              ) : null}
+              {agendas.length > 0 ? <AgendaField agendas={agendas} value={agenda} onChange={setAgendaId} personal={!needsAgenda} /> : null}
             </div>
           ) : (
-            <KindField value={kind} onChange={setKind} error={errors.kind} />
+            <>
+              <KindField value={kind} onChange={setKind} error={errors.kind} />
+              {needsAgenda ? <AgendaField agendas={agendas} value={agenda} onChange={setAgendaId} personal={false} /> : null}
+            </>
           )}
           <Field label="Notas (opcional)">{(f) => <Input {...f} value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />}</Field>
 

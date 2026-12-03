@@ -5,7 +5,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { withAutomationOrigin } from '../events';
 import type { OrgDirectory } from '../organizations';
-import { ActionFailed, ActionSkipped, AutomationActionsService } from './automation-actions.service';
+import { ActionFailed, ActionSkipped, AutomationActionsService, type ActionContext } from './automation-actions.service';
 import { actionSchema, waitMs, waitText, type ActionDef } from './automation-model';
 
 /** Ejecuciones que una pasada toma por empresa. */
@@ -79,7 +79,8 @@ export class AutomationRunnerService {
           await tx.update(automationRuns).set({ resumeActions: rest, nextAttemptAt: new Date(now.getTime() + waitMs(parsed.data)), attempts: 0 }).where(eq(automationRuns.id, run.id));
           return 'waiting';
         }
-        const step = parsed.success ? await this.step(tx, parsed.data, { contactId: run.contactId, now, dir, step: position }, origin) : { outcome: 'failed' as const, detail: 'La acción guardada no es válida' };
+        const appointmentId = typeof run.context['appointment_id'] === 'string' ? run.context['appointment_id'] : null;
+        const step = parsed.success ? await this.step(tx, parsed.data, { contactId: run.contactId, now, dir, step: position, appointmentId }, origin) : { outcome: 'failed' as const, detail: 'La acción guardada no es válida' };
         const type = (raw as { type?: unknown }).type;
         await tx.insert(automationRunSteps).values({ runId: run.id, position, actionType: typeof type === 'string' ? type.slice(0, 40) : 'unknown', outcome: step.outcome, detail: step.detail.slice(0, 500) });
       }
@@ -90,7 +91,7 @@ export class AutomationRunnerService {
   }
 
   /** Una acción en su SAVEPOINT. Lo previsto (omitida, fallida) se anota; lo inesperado sube y revierte la ejecución completa. */
-  private async step(tx: TenantTx, action: ActionDef, ctx: { contactId: string; now: Date; dir: OrgDirectory; step: number }, origin: { runId: string; depth: number; chain: readonly string[] }): Promise<{ outcome: 'done' | 'skipped' | 'failed'; detail: string }> {
+  private async step(tx: TenantTx, action: ActionDef, ctx: ActionContext, origin: { runId: string; depth: number; chain: readonly string[] }): Promise<{ outcome: 'done' | 'skipped' | 'failed'; detail: string }> {
     await tx.execute(sql`SAVEPOINT automation_step`);
     try {
       const r = await withAutomationOrigin(origin, () => this.actions.execute(tx, action, ctx));

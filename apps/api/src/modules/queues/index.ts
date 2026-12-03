@@ -1,6 +1,7 @@
 export { QueuesModule } from './queues.module';
 export { QueuesService, type QueueView, type QueueMemberView, type QueueList, type SimulationView } from './queues.service';
 export { AssignmentService, type AssignResult } from './assignment.service';
+export { ConversationOwnerBus, type ConversationOwned } from './conversation-owner.bus';
 export { DistributionService } from './distribution.service';
 export type { AssignmentContext, AssignReason, Assignment } from './queues.types';
 export { MAX_QUEUES } from './queues.dto';

@@ -929,7 +929,7 @@ export interface MentionOption {
 /** Un aviso del centro de avisos: menciones en notas (F1, ADR-57) y avisos de tareas (F2, ADR-58). */
 export interface AppNotification {
   id: string;
-  type: 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health';
+  type: 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash';
   created_at: string;
   read_at: string | null;
   /** Null en un aviso de vencimiento o de una tarea que creó el sistema. */
@@ -944,6 +944,8 @@ export interface AppNotification {
   sale?: { id: string; product: string; amount: string; currency: string; seller: { id: string; name: string } | null; contact: { id: string; name: string } } | null;
   /** Solo en las alertas de una conexión (v19 B1). Opcional: los avisos de antes no lo traen. */
   connection?: { id: string; name: string; reason: 'lag' | 'silent' | 'failed' | 'backlog' } | null;
+  /** Solo en los avisos de citas (V28). Opcional: los avisos de antes no lo traen. */
+  appointment?: { id: string; kind: string; starts_at: string; status: 'scheduled' | 'completed' | 'cancelled'; contact: { id: string; name: string } } | null;
 }
 export interface NotificationPage {
   items: AppNotification[];

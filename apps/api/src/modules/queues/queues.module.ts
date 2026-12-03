@@ -5,6 +5,7 @@ import { ConnectionQueueModule } from '../connection-queue';
 import { OrganizationsModule } from '../organizations';
 import { SlaModule } from '../sla';
 import { AssignmentService } from './assignment.service';
+import { ConversationOwnerBus } from './conversation-owner.bus';
 import { DistributionService } from './distribution.service';
 import { ProductsController } from './products.controller';
 import { ProductsService } from './products.service';
@@ -15,7 +16,7 @@ import { QueuesService } from './queues.service';
 @Module({
   imports: [OrganizationsModule, ContactsModule, RealtimeModule, SlaModule, ConnectionQueueModule],
   controllers: [QueuesController, ProductsController],
-  providers: [DistributionService, AssignmentService, QueuesService, ProductsService],
-  exports: [AssignmentService, DistributionService, QueuesService, ProductsService],
+  providers: [ConversationOwnerBus, DistributionService, AssignmentService, QueuesService, ProductsService],
+  exports: [ConversationOwnerBus, AssignmentService, DistributionService, QueuesService, ProductsService],
 })
 export class QueuesModule {}

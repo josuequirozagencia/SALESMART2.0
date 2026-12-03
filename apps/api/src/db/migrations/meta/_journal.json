@@ -1191,6 +1191,13 @@
       "when": 1798400000000,
       "tag": "0169_v28_agendas_tipos",
       "breakpoints": true
+    },
+    {
+      "idx": 170,
+      "version": "7",
+      "when": 1798500000000,
+      "tag": "0170_v28_automatizaciones_citas",
+      "breakpoints": true
     }
   ]
 }

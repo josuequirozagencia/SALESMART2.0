@@ -143,6 +143,26 @@ export class PushService {
     }
   }
 
+  /**
+   * Aviso de una cita (V28, PR 5b) a las personas dadas. Sin el permiso de mostrar el texto no lleva ni cliente ni hora. Corre dentro del contexto de la empresa. Mejor esfuerzo: nunca lanza.
+   */
+  async notifyAppointment(recipients: ReadonlyArray<{ userId: string; notificationId: string }>, n: { appointmentId: string; title: string; body: string }): Promise<void> {
+    const organizationId = TenantContext.current().organizationId;
+    const log = (tally: Tally, reason?: SkipReason): void => this.log.info({ org_id: organizationId, appointment_id: n.appointmentId, ...tally, ...(reason ? { reason } : {}) }, 'push: aviso de una cita');
+    if (!this.cfg.push.enabled) return log({ ...EMPTY, recipients: recipients.length }, 'push_disabled');
+    if (recipients.length === 0) return log(EMPTY, 'no_recipients');
+    try {
+      const noticeOf = new Map(recipients.map((r) => [r.userId, r.notificationId]));
+      const subs = await this.db.withTenant((tx) => tx.select().from(pushSubscriptions).where(and(inArray(pushSubscriptions.userId, [...noticeOf.keys()]), isNull(pushSubscriptions.revokedAt))));
+      const tally = await this.deliver(subs, (s) =>
+        JSON.stringify({ title: n.title, body: s.showText ? n.body : 'Revisa tus avisos', url: `/agenda?appointment=${n.appointmentId}`, tag: `appointment-${n.appointmentId}`, kind: 'appointment', organization_id: organizationId, notification_id: noticeOf.get(s.userId) }),
+      );
+      log({ ...tally, recipients: noticeOf.size }, subs.length === 0 ? 'no_subscriptions' : undefined);
+    } catch (e) {
+      this.log.warn({ org_id: organizationId, appointment_id: n.appointmentId, err: e instanceof Error ? e.name : 'Error' }, 'push: no se pudo avisar de una cita');
+    }
+  }
+
   /** Envía a cada navegador, da de baja los que ya no existen y anota cuándo se envió a los demás. */
   private async deliver(subs: readonly Subscription[], payloadFor: (s: Subscription) => string): Promise<Tally> {
     const gone: string[] = [];

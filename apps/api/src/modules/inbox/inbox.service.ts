@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, desc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { channelAccounts, contactPhones, contactTags, contacts, conversationFavorites, conversationParticipants, conversations, Database, messageAttachments, messages, qrAccounts, queueMembers, queues, responseTimers, type TenantTx } from '../../db';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
@@ -7,6 +7,7 @@ import { AttachmentsService } from '../attachments';
 import { ContactsService } from '../contacts';
 import { NotificationsService } from '../notifications';
 import { likeEscape, OrgDirectoryService, OrgMembersService } from '../organizations';
+import { ConversationOwnerBus } from '../queues';
 import { SlaService, type TimerContext } from '../sla';
 import { SystemTagsService, type TagView } from '../tags';
 import { decode, encode } from './inbox.cursor';
@@ -99,6 +100,7 @@ export class InboxService {
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
     @Inject(MessageQuotesService) private readonly quotes: MessageQuotesService,
+    @Optional() @Inject(ConversationOwnerBus) private readonly owned?: ConversationOwnerBus,
   ) {}
 
   async list(access: InboxAccess, q: ListConversationsQuery): Promise<ConversationList> {
@@ -188,6 +190,7 @@ export class InboxService {
   async accept(access: InboxAccess, id: string): Promise<ConversationView> {
     const scope = scopeOf(access);
     this.requireReply(scope);
+    const timeZone = (await this.directory.current()).timeZone;
     await this.db.withTenant(async (tx) => {
       const { c } = await loadConversation(tx, scope, id, true);
       if (c.ownerId !== scope.userId && !scope.viewAll) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación puede aceptarla');
@@ -195,6 +198,7 @@ export class InboxService {
       if (c.status !== 'pending') throw new ConflictError('CONVERSATION_STATE', 'La conversación no está pendiente de aceptar');
       await tx.update(conversations).set({ status: 'working', updatedAt: new Date() }).where(eq(conversations.id, id));
       await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'status', oldValue: 'pending', newValue: 'working' });
+      if (c.ownerId) await this.owned?.publish(tx, { conversationId: id, contactId: c.contactId, userId: c.ownerId, how: 'accepted', queueId: c.queueId, timeZone });
     });
     return this.get(access, id);
   }
@@ -223,6 +227,7 @@ export class InboxService {
       await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'owner_id', oldValue: null, newValue: scope.userId });
       await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'status', oldValue: 'unassigned', newValue: 'working' });
       await this.contacts.assignOwnerIfNone(tx, c.contactId, scope.userId);
+      await this.owned?.publish(tx, { conversationId: id, contactId: c.contactId, userId: scope.userId, how: 'taken', queueId: c.queueId, timeZone });
     });
     return this.get(access, id);
   }
