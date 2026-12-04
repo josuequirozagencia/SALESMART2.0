@@ -807,7 +807,10 @@ describe('Inbox · cuentas conectadas con Zernio (ADR-82)', () => {
     mockApi(server(world({ convs: [messenger()], messages: { c1: [msg({ text: 'Claro, te cuento', direction: 'out', sender_type: 'human', author: null, extra: { origin: 'external' } })] } })));
     renderApp('/inbox/c1');
     expect(await screen.findByText(/Por ahora los mensajes de Messenger solo llegan a Sales Smart/)).toBeInTheDocument();
-    expect(screen.getByText(/Fuera de Sales Smart/)).toBeInTheDocument();
+    // El hilo carga aparte del aviso del redactor: se espera al mensaje
+    const log = within(await screen.findByRole('log', { name: 'Mensajes' }));
+    expect(await log.findByText('Claro, te cuento')).toBeInTheDocument();
+    expect(log.getByText(/Fuera de Sales Smart/)).toBeInTheDocument();
     expect(screen.queryByText(/Desde el teléfono/)).not.toBeInTheDocument();
     for (const name of ['Plantillas', 'Biblioteca', 'Adjuntar archivo', 'Programar mensaje']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     expect(screen.getAllByText('Messenger').length).toBeGreaterThan(0);
