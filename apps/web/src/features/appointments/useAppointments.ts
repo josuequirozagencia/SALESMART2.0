@@ -44,8 +44,8 @@ export interface TemplateVariable { id: string; part: string; key: string }
 export interface AppointmentOptions {
   timezone: string;
   max_reminders: number;
-  /** ¿Se le puede escribir al cliente por esta conexión? Falso: sin recordatorios ni confirmación (cuentas de Zernio mientras solo reciben). Omitido = sí. */
-  can_message?: boolean;
+  /** ¿Hay plantillas por esta conexión? Falso (cuentas de Zernio, ADR-82): solo recordatorios que salgan dentro de la ventana de 24 h. Omitido = sí. */
+  templates_available?: boolean;
   window: { open: boolean; expires_at: string | null };
   templates: Array<{ id: string; name: string; language: string; category: string; body: string; variables: TemplateVariable[] }>;
   blocked: 'unassigned' | 'not_owner' | 'channel_off' | null;

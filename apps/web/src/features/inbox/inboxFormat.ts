@@ -69,6 +69,14 @@ const NOTICE_LABEL: Record<string, string> = { order: 'Pedido del catálogo', vi
 export const NETWORK_LABEL: Record<string, string> = { facebook: 'Messenger', instagram: 'Instagram', whatsapp: 'WhatsApp' };
 /** El nombre corto del canal de una conversación cuando no es WhatsApp oficial; null si es WhatsApp oficial. */
 export const channelTag = (channel: { kind?: string; network?: string }): string | null => (channel.kind === 'qr' ? 'QR' : channel.kind === 'ghl' ? 'GoHighLevel' : channel.kind === 'social' ? (NETWORK_LABEL[channel.network ?? ''] ?? 'Zernio') : null);
+/** Messenger e Instagram (ADR-82): pasadas las 24 h, una persona todavía puede escribir a mano hasta `human_until` (nunca el agente, las reglas ni lo programado). */
+export const humanOnly = (c: { window: { open: boolean; human_until?: string } }, now = Date.now()): boolean => !c.window.open && !!c.window.human_until && Date.parse(c.window.human_until) > now;
+/** Por qué el plazo de Meta ya no deja escribir texto libre, según el canal. */
+export function closedWindowText(c: { channel: { kind?: string; network?: string } }): string {
+  if (c.channel.kind === 'social' && c.channel.network !== 'whatsapp') return 'Pasaron más de 7 días desde el último mensaje del cliente: Meta ya no permite escribirle hasta que vuelva a escribir.';
+  if (c.channel.kind === 'social') return 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada, y por esta conexión las plantillas aún no están disponibles.';
+  return 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada: usa el botón «Plantillas».';
+}
 /** Quién escribió un mensaje saliente que no salió de Sales Smart: la etiqueta de la burbuja; null si salió de aquí. */
 export const outsideLabel = (origin: unknown): string | null => (origin === 'device' ? 'Desde el teléfono' : origin === 'external' ? 'Fuera de Sales Smart' : null);
 /** El rótulo de una burbuja: el del aviso si se sabe qué es; si no, el de su tipo. */

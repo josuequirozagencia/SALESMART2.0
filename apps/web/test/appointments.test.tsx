@@ -692,3 +692,24 @@ describe('Agendar · horas libres y cupo (V28)', () => {
     expect(await d.findByText(/Cita reprogramada/)).toBeInTheDocument();
   });
 });
+
+describe('Agendar · conexiones sin plantillas (cuentas de Zernio, ADR-82)', () => {
+  it('un recordatorio fuera de las 24 h no se puede agendar: se explica, y quitándolo la cita sale', async () => {
+    const w = world({ options: { ...OPTIONS, templates: [], templates_available: false, window: { open: true, expires_at: new Date(Date.now() + HOUR).toISOString() } } });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    await fillWhen(d, addDays(todayIn(TZ), 3), '10:00');
+    expect(await d.findByText(/Por esta conexión todavía no hay plantillas/)).toBeInTheDocument();
+    expect(d.queryByLabelText('Plantilla')).not.toBeInTheDocument();
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    expect(await d.findByRole('alert')).toHaveTextContent('Por esta conexión todavía no hay plantillas');
+    expect(w.posts).toEqual([]);
+    for (const box of d.getAllByRole('checkbox', { name: /antes$/ })) if ((box as HTMLInputElement).checked) await userEvent.click(box);
+    expect(d.queryByText(/Por esta conexión todavía no hay plantillas/)).not.toBeInTheDocument();
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+    expect((w.posts[0]!.body as { reminders: number[] }).reminders).toEqual([]);
+    expect(w.posts[0]!.body).not.toHaveProperty('reminder_template_id');
+  });
+});

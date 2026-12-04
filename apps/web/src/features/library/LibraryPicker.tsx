@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { friendlyError } from '../../lib/errors';
 import type { Conversation } from '../../lib/types';
+import { humanOnly } from '../inbox/inboxFormat';
 import { Alert, Button, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
 import { KIND_LABEL, sizeLabel, useAssetThumb, useLibrary, useSendLibraryAsset, type AssetKind, type LibraryAsset, type LibraryFilter } from './useLibrary';
@@ -40,7 +41,7 @@ export function LibraryPicker({ c, onClose }: { c: Conversation; onClose: () => 
   }, [search]);
   const items = q.data?.pages.flatMap((p) => p.items) ?? [];
   const folders = q.data?.pages[0]?.folders ?? [];
-  const closedWindow = !c.window.open;
+  const closedWindow = !c.window.open && !humanOnly(c);
   const submit = (): void => {
     if (!picked) return;
     setError(undefined);
@@ -58,7 +59,7 @@ export function LibraryPicker({ c, onClose }: { c: Conversation; onClose: () => 
           {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
         </select>
       </div>
-      {closedWindow ? <Alert kind="info">Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada, así que por ahora no puedes enviarle archivos.</Alert> : null}
+      {closedWindow ? <Alert kind="info">{c.channel.kind === 'social' && c.channel.network !== 'whatsapp' ? 'Pasaron más de 7 días desde el último mensaje del cliente: Meta ya no permite escribirle' : 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada'}, así que por ahora no puedes enviarle archivos.</Alert> : null}
       <div className="max-h-[46vh] overflow-y-auto">
         {q.isPending ? <div className="grid place-items-center py-8 text-muted"><Spinner label="Cargando la biblioteca" /></div> : null}
         {q.isError ? <Alert>{friendlyError(q.error, 'No se pudo cargar la biblioteca')}</Alert> : null}
