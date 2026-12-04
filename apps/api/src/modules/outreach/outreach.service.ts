@@ -5,7 +5,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { AttachmentsService } from '../attachments';
 import { writeAudit } from '../audit';
-import { ConversationsService } from '../conversations';
+import { ConversationsService, isReceiveOnly } from '../conversations';
 import { RealtimeService } from '../realtime';
 import { renderedText, TemplatesService } from '../templates';
 
@@ -141,7 +141,7 @@ export class OutreachService {
       .limit(1);
     const [conv] = lock ? await q.for('update', { of: conversations }) : await q;
     if (!conv) return { ok: false, reason: 'no_conversation' };
-    if (conv.state !== 'active') return { ok: false, reason: 'channel_unavailable' };
+    if (conv.state !== 'active' || isReceiveOnly(conv.provider)) return { ok: false, reason: 'channel_unavailable' };
     if (conv.provider !== 'ghl' && conv.provider !== 'evolution' && (!conv.lastInboundAt || i.now.getTime() - conv.lastInboundAt.getTime() >= WINDOW_MS)) return { ok: false, reason: 'window_closed' };
     return { ok: true, conversationId: conv.id, channelId: conv.channelId, provider: conv.provider };
   }

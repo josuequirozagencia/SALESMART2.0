@@ -896,6 +896,8 @@ describe('«Proveedores» muestra la dirección del webhook', () => {
     expect(text).not.toContain(VERIFY_TOKEN);
     const list = JSON.parse(text) as { services: Array<{ key: string; webhook_url: string | null }> };
     expect(list.services.find((s) => s.key === 'whatsapp_official')!.webhook_url).toBe('https://app.ejemplo.test/v1/channels/meta/webhook');
-    expect(list.services.filter((s) => s.key !== 'whatsapp_official').every((s) => s.webhook_url === null)).toBe(true);
+    // El puente de Zernio también recibe avisos (ADR-82 82.2): el Súper Admin copia esa dirección al crear su webhook
+    expect(list.services.find((s) => s.key === 'social_messaging')!.webhook_url).toBe('https://app.ejemplo.test/v1/integrations/zernio/webhook');
+    expect(list.services.filter((s) => s.key !== 'whatsapp_official' && s.key !== 'social_messaging').every((s) => s.webhook_url === null)).toBe(true);
   });
 });

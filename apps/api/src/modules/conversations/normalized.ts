@@ -12,6 +12,14 @@ export interface NormalizedMedia {
   readonly id: string;
   readonly mimeType: string | null;
   readonly filename: string | null;
+  /** Enlace temporal del proveedor, cuando el archivo se baja por dirección y no por identificador (Zernio, ADR-82). Solo vive hasta descargarlo; nunca va a registros ni a la pantalla. */
+  readonly url?: string;
+}
+
+/** Quién es la persona en Messenger o en Instagram Direct (ADR-82): ahí no hay teléfono; es su identificador en ESA página o cuenta. Nunca se fusiona con otro contacto por sí solo. */
+export interface NormalizedSocialSender {
+  readonly kind: 'fb_sender' | 'ig_sender';
+  readonly value: string;
 }
 
 /**
@@ -44,6 +52,8 @@ export interface NormalizedMessage {
   readonly lid?: string;
   /** El identificador de la persona para ese negocio (BSUID, `EC.123…`) que WhatsApp oficial informa en todos los avisos, tenga o no teléfono (ADR-81). */
   readonly bsuid?: string;
+  /** Quién es en Messenger o Instagram (ADR-82); entonces `from` es null. */
+  readonly social?: NormalizedSocialSender;
   /** Identificador de quien escribe tal como lo informó el proveedor (sin normalizar; para depurar). */
   readonly fromRaw: string;
   /** Nombre del perfil del contacto en el proveedor, si lo informa. */
@@ -60,9 +70,10 @@ export interface NormalizedMessage {
   readonly referral?: NormalizedReferral | null;
   /**
    * Quién lo escribió. Ausente o `contact`: el cliente (entra). `device` (v9, WhatsApp por QR): lo escribió la persona dueña de la línea desde su TELÉFONO; en ese caso `from` sigue siendo el CLIENTE
-   * (el destinatario) y el mensaje se guarda como de salida, sin autor de la plataforma.
+   * (el destinatario) y el mensaje se guarda como de salida, sin autor de la plataforma. `external` (ADR-82, Zernio): igual, pero escrito fuera de la plataforma sin saber desde dónde (la app de Meta,
+   * el teléfono u otra herramienta).
    */
-  readonly origin?: 'contact' | 'device';
+  readonly origin?: 'contact' | 'device' | 'external';
   /** Si el mensaje CITA a otro (v13 S3.3): el identificador, en el proveedor, del mensaje citado. Ausente si no cita nada. */
   readonly replyToExternalId?: string;
 }

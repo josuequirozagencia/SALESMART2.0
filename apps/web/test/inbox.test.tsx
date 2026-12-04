@@ -799,6 +799,21 @@ describe('Inbox · plantillas de WhatsApp', () => {
   });
 });
 
+describe('Inbox · cuentas conectadas con Zernio (ADR-82)', () => {
+  const messenger = (): Conversation =>
+    conv({ channel: { id: 'chz', name: 'Messenger · Página Norte', state: 'active', kind: 'social', network: 'facebook' }, contact: { id: 'k1', name: 'Pedro Gómez', phone: null }, can: { reply: false, note: true, accept: false, take: false, close: true, transfer: false, share: false } });
+
+  it('la lista dice la red y el hilo explica que por ahora solo llegan: sin plantillas, adjuntos ni programar', async () => {
+    mockApi(server(world({ convs: [messenger()], messages: { c1: [msg({ text: 'Claro, te cuento', direction: 'out', sender_type: 'human', author: null, extra: { origin: 'external' } })] } })));
+    renderApp('/inbox/c1');
+    expect(await screen.findByText(/Por ahora los mensajes de Messenger solo llegan a Sales Smart/)).toBeInTheDocument();
+    expect(screen.getByText(/Fuera de Sales Smart/)).toBeInTheDocument();
+    expect(screen.queryByText(/Desde el teléfono/)).not.toBeInTheDocument();
+    for (const name of ['Plantillas', 'Biblioteca', 'Adjuntar archivo', 'Programar mensaje']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    expect(screen.getAllByText('Messenger').length).toBeGreaterThan(0);
+  });
+});
+
 describe('Inbox · canal de GoHighLevel (M7.4)', () => {
   const ghl = (over: Partial<Conversation> = {}): Conversation =>
     conv({ channel: { id: 'chg', name: 'GoHighLevel', state: 'active', kind: 'ghl' }, window: { open: true, expires_at: null }, last_inbound_at: ago(72 * HOUR), ...over });

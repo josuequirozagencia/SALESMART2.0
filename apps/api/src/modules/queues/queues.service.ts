@@ -4,7 +4,7 @@ import { channelAccounts, conversations, Database, queueMembers, queues, type Te
 import { ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
-import { ConnectionQueueService, planConnectionMoves } from '../connection-queue';
+import { ConnectionQueueService, planConnectionMoves, connectionKindOf, type ConnectionKind } from '../connection-queue';
 import { OrgDirectoryService, OrgMembersService, type OrgPerson } from '../organizations';
 import { isOpenAt, SlaConfigService, SlaService, type HoursDto, type WeekView } from '../sla';
 import { AssignmentService } from './assignment.service';
@@ -54,7 +54,7 @@ export interface QueueView {
   /** Todas las personas que pueden recibir trabajo, con su estado en ESTA cola (`active: false` y peso 1 si no participan). */
   members: QueueMemberView[];
   /** Conexiones cuya cola por defecto es esta (se cambia en «Conexiones»). */
-  channels: Array<{ id: string; name: string; kind: 'channel' | 'qr' }>;
+  channels: Array<{ id: string; name: string; kind: ConnectionKind }>;
   /** Conversaciones sin asignar que le corresponden. */
   unassigned_count: number;
   /** Dato de ejemplo creado por el sistema (M10.6): la interfaz lo marca «Ejemplo». */
@@ -427,7 +427,7 @@ export class QueuesService {
           const m = mine.get(p.id);
           return { user_id: p.id, name: p.name, role: p.role, active: m?.active ?? false, weight: m?.weight ?? 1, open_count: open.get(p.id) ?? 0, today_count: today.get(`${q.id}|${p.id}`) ?? 0 };
         });
-        return view(q, members, chans.filter((c) => c.queueId === q.id).map((c) => ({ id: c.id, name: c.name, kind: c.provider === 'evolution' ? ('qr' as const) : ('channel' as const) })), unassigned.get(q.id) ?? 0, ownHours.get(q.id) ?? null, isOpenAt(cals.forQueue(q.id), now));
+        return view(q, members, chans.filter((c) => c.queueId === q.id).map((c) => ({ id: c.id, name: c.name, kind: connectionKindOf(c.provider) })), unassigned.get(q.id) ?? 0, ownHours.get(q.id) ?? null, isOpenAt(cals.forQueue(q.id), now));
       });
     });
   }

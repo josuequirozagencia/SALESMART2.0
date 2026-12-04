@@ -40,7 +40,7 @@ export const ROLE_LABEL: Record<string, string> = {
 export const money = (amount: string, currency = 'USD'): string => new Intl.NumberFormat('es-EC', { style: 'currency', currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(amount));
 
 /** Origen del contacto en palabras del producto; un origen que aún no conocemos se muestra tal cual. */
-export const SOURCE_LABEL: Record<string, string> = { manual: 'Manual', import: 'Importado', meta_ctwa: 'Anuncio de Meta', meta: 'Meta' };
+export const SOURCE_LABEL: Record<string, string> = { manual: 'Manual', import: 'Importado', meta_ctwa: 'Anuncio de Meta', meta: 'Meta', messenger: 'Messenger', instagram: 'Instagram' };
 export const sourceLabel = (source: string): string => SOURCE_LABEL[source] ?? source;
 
 /** Iniciales de una persona para su insignia («Carolina Vera» → «CV»). */

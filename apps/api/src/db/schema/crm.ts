@@ -103,9 +103,11 @@ export const contactIdentities = tenantTable(
   },
   (t) => [
     foreignKey({ name: 'contact_identities_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
-    check('contact_identities_kind_valid', sql`${t['kind']!} IN ('wa_lid', 'wa_bsuid')`),
+    check('contact_identities_kind_valid', sql`${t['kind']!} IN ('wa_lid', 'wa_bsuid', 'fb_sender', 'ig_sender')`),
     check('contact_identities_lid_shape', sql`${t['kind']!} <> 'wa_lid' OR ${t['value']!} ~ '^[0-9]{5,30}@lid$'`),
     check('contact_identities_bsuid_shape', sql`${t['kind']!} <> 'wa_bsuid' OR ${t['value']!} ~ '^[A-Z]{2}[.](ENT[.])?[A-Za-z0-9]{1,128}$'`),
+    // Quién es la persona en Messenger o en Instagram Direct (ADR-82): el identificador de la conversación en esa página o cuenta; ahí no hay teléfono
+    check('contact_identities_sender_shape', sql`${t['kind']!} NOT IN ('fb_sender', 'ig_sender') OR ${t['value']!} ~ '^[A-Za-z0-9_.:-]{1,128}$'`),
     uniqueIndex('contact_identities_org_kind_value_uq').on(t['organizationId']!, t['kind']!, t['value']!),
     index('contact_identities_contact_idx').on(t['organizationId']!, t['contactId']!),
   ],

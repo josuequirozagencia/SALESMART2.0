@@ -1,7 +1,7 @@
 /**
  * Puerto del proveedor que conecta las cuentas de Facebook, Instagram y WhatsApp de cada empresa (ADR-82: Zernio como puente hasta la conexión directa con Meta). El núcleo no conoce a Zernio:
  * solo estos tipos. La clave es de la PLATAFORMA y llega como argumento (la lee el servicio de «Proveedores»); ningún adaptador la guarda ni la registra.
- * Los mensajes (entrada y salida) se añaden a este puerto en 82.2 y 82.3.
+ * Los mensajes entran por el webhook (82.2; su formato lo lee `channels/zernio-webhook`); aquí solo está la descarga de sus archivos. El envío se añade en 82.3.
  */
 export const SOCIAL_PROVIDER = Symbol('SOCIAL_PROVIDER');
 
@@ -35,7 +35,10 @@ export type SocialErrorCode =
   | 'rate_limited'
   | 'not_found'
   | 'rejected' // el proveedor rechazó el pedido (datos o permisos)
-  | 'unavailable'; // no respondió o falló
+  | 'unavailable' // no respondió o falló
+  | 'media_unavailable' // el archivo ya no está (enlace vencido)
+  | 'media_too_large'
+  | 'media_blocked'; // la dirección del archivo no es de un origen admitido
 
 /** Error del proveedor SIN su texto: podría repetir datos del cliente o de la clave. */
 export class SocialError extends Error {
@@ -58,6 +61,8 @@ export interface SocialMessagingProvider {
   listAccounts(apiKey: string, profileId: string): Promise<readonly SocialAccountInfo[]>;
   /** Desconecta la cuenta. Que ya no exista no es un error. */
   disconnectAccount(apiKey: string, accountId: string): Promise<void>;
+  /** Baja un archivo que mandó un cliente desde el enlace del aviso: solo orígenes admitidos y hasta `maxBytes`. */
+  downloadMedia(apiKey: string, url: string, maxBytes: number): Promise<{ bytes: Buffer; mimeType: string | null }>;
 }
 
 /** Sin proveedor (`ZERNIO_PROVIDER=none`): todo responde «no configurado». */
@@ -73,6 +78,9 @@ export class NoSocialProvider implements SocialMessagingProvider {
     return Promise.reject(new SocialError('not_configured'));
   }
   disconnectAccount(): Promise<never> {
+    return Promise.reject(new SocialError('not_configured'));
+  }
+  downloadMedia(): Promise<never> {
     return Promise.reject(new SocialError('not_configured'));
   }
 }

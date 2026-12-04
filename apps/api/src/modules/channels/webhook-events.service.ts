@@ -10,6 +10,7 @@ import type { AssignmentContext } from '../queues';
 import { parseStoredEvolution, type IgnoredReason } from './evolution-webhook';
 import { deepStripNul } from './meta-webhook';
 import { WHATSAPP_PROVIDER, type WhatsAppProvider } from './whatsapp.port';
+import { parseZernioMessage } from './zernio-webhook';
 
 export const EVENT_BATCH = 20;
 export const EVENT_MAX_ATTEMPTS = 5;
@@ -56,11 +57,14 @@ export class WebhookEventsService {
     @Inject(APP_LOGGER) private readonly log: AppLogger,
   ) {}
 
-  /** Guarda el aviso de un número. true = es nuevo; false = ya lo teníamos (reintento de Meta). También anota la hora del último aviso del número. */
-  async store(channelAccountId: string, phoneNumberId: string, raw: Record<string, unknown>, now = new Date()): Promise<boolean> {
+  /**
+   * Guarda el aviso de un número. true = es nuevo; false = ya lo teníamos (reintento de Meta). También anota la hora del último aviso del número. La identidad del aviso es la huella de su contenido
+   * o, si el proveedor la da (`identity`, el id del aviso en Zernio), la de ese identificador.
+   */
+  async store(channelAccountId: string, phoneNumberId: string, raw: Record<string, unknown>, now = new Date(), identity?: string): Promise<boolean> {
     // El aviso se guarda sin NUL (jsonb no los admite); la huella es de lo que se guarda
     const clean = deepStripNul(raw);
-    const hash = sha256(JSON.stringify(clean));
+    const hash = sha256(identity ?? JSON.stringify(clean));
     return this.db.withTenant(async (tx) => {
       const inserted = await tx
         .insert(webhookEvents)
@@ -117,8 +121,8 @@ export class WebhookEventsService {
           // Primero los cambios de número o de identificador (ADR-81): así un mensaje del mismo aviso con el identificador nuevo cae en el contacto de siempre
           for (const c of event.identityChanges ?? []) await this.conversations.applyIdentityChange(tx, ev.channelAccountId, c);
           for (const m of event.messages) {
-            if (m.origin === 'device') {
-              // Lo que se escribió desde el teléfono (o el eco de un envío nuestro). `wait` = hay un envío en vuelo: el aviso espera como un estado que llega antes que su mensaje
+            if (m.origin === 'device' || m.origin === 'external') {
+              // Lo que se escribió desde el teléfono o fuera de la plataforma (o el eco de un envío nuestro). `wait` = hay un envío en vuelo: el aviso espera como un estado que llega antes que su mensaje
               const r = await this.conversations.ingestDeviceMessage(tx, ev.channelAccountId, m, { now, timeZone: assign.timeZone, mayWait: now.getTime() - ev.receivedAt.getTime() < STATUS_WAIT_MS });
               if (r === 'wait') unknownTargets += 1;
             } else {
@@ -166,6 +170,8 @@ export class WebhookEventsService {
    */
   parsedEvents(ev: EventRow): ReadonlyArray<{ event: NormalizedInboundEvent }> {
     const p = ev.payload as Record<string, unknown>;
+    // Los de Zernio (ADR-82) llevan la marca `__zernio` con el aviso tal como llegó
+    if (p['__zernio'] === 1) return parseZernioMessage(p['data'], ev.receivedAt).events.map((event) => ({ event }));
     if (p['__qr'] !== 1) return this.provider.parseStored(p, ev.receivedAt).events;
     const keys = (typeof p['media_keys'] === 'object' && p['media_keys'] !== null ? p['media_keys'] : {}) as Record<string, unknown>;
     const parsed = parseStoredEvolution(p['data'] as Record<string, unknown>, String(p['instance']), String(p['event']), ev.receivedAt);

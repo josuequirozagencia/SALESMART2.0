@@ -6,6 +6,7 @@ import { APP_CONFIG } from '../../tokens';
 import { ChannelsModule } from '../channels';
 import { OrganizationsModule } from '../organizations';
 import { PlatformModule } from '../platform';
+import { SocialModule } from '../social';
 import { AttachmentsJob } from './attachments.job';
 import { AttachmentsService } from './attachments.service';
 import { InboundMediaService } from './inbound-media.service';
@@ -33,7 +34,7 @@ export function buildTranscoder(cfg: AppConfig): AudioTranscoder {
  * mundo (almacenamiento, antivirus, conversor) son adaptadores elegidos por configuración. Lo que depende de las conversaciones (subir, enviar, entregar) vive en `inbox`.
  */
 @Module({
-  imports: [ChannelsModule, OrganizationsModule, PlatformModule, RealtimeModule],
+  imports: [ChannelsModule, OrganizationsModule, PlatformModule, RealtimeModule, SocialModule],
   controllers: [StorageProbeController],
   providers: [
     StorageGateway,

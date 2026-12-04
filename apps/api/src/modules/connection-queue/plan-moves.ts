@@ -3,12 +3,14 @@ import type { ConnectionMove } from './connection-queue.service';
 
 export interface ConnectionRow {
   readonly id: string;
-  /** `evolution` = QR; cualquier otro = número oficial. */
+  /** `evolution` = QR; `zernio` = cuenta conectada con Zernio (ADR-82); cualquier otro = número oficial. */
   readonly provider: string;
   readonly queueId: string | null;
 }
 
-export type ConnectionKind = 'channel' | 'qr';
+export type ConnectionKind = 'channel' | 'qr' | 'social';
+
+export const connectionKindOf = (provider: string): ConnectionKind => (provider === 'evolution' ? 'qr' : provider === 'zernio' ? 'social' : 'channel');
 
 /**
  * Calcula, SIN tocar la base, lo que hay que mover para que `queueId` quede con exactamente las conexiones `wanted` (v7, ADR-65). `rows` son las conexiones no eliminadas que ya están en el departamento
@@ -19,7 +21,7 @@ export function planConnectionMoves(input: { queueId: string; wanted: ReadonlyMa
   const byId = new Map(input.rows.map((r) => [r.id, r]));
   for (const [id, kind] of input.wanted) {
     const r = byId.get(id);
-    if (!r || (kind === 'qr') !== (r.provider === 'evolution')) throw new NotFoundError();
+    if (!r || kind !== connectionKindOf(r.provider)) throw new NotFoundError();
   }
   const leaving = input.rows.filter((r) => r.queueId === input.queueId && !input.wanted.has(r.id));
   let destination: string | null = null;

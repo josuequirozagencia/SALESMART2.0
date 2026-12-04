@@ -1,8 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { uuidv7 } from '@sales-smart/shared';
 import type { AppConfig } from '../../config';
-import { Database, socialAccounts, socialProfiles, type TenantTx } from '../../db';
+import { channelAccounts, Database, socialAccounts, socialProfiles, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ServiceUnavailableError, TooManyAttemptsError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
@@ -11,6 +11,7 @@ import { writeAudit } from '../audit';
 import { OrgDirectoryService, SocialRoutesService } from '../organizations';
 import { PlatformCredentialsReader } from '../platform';
 import { CONNECT_TTL_MS, connectStateKey, signConnectState, verifyConnectState } from './connect-state';
+import { disableSocialChannel, ensureSocialChannel, lockSocial } from './social-channels';
 import { SOCIAL_PROVIDER, SocialError, type SocialAccountInfo, type SocialMessagingProvider, type SocialPlatform, type WhatsappOnboarding } from './social.ports';
 
 /** El servicio de la plataforma donde el Súper Admin carga la clave de Zernio (Proveedores). */
@@ -32,6 +33,8 @@ export interface SocialAccountView {
   status: SocialStatus;
   connected_at: string;
   last_check_at: string | null;
+  /** La conexión de la bandeja de esta cuenta (82.2), para ponerle departamento; null hasta que se crea. */
+  channel: { id: string; queue_id: string | null } | null;
 }
 
 export interface SocialOverview {
@@ -56,7 +59,7 @@ type ProfileRow = typeof socialProfiles.$inferSelect;
 /**
  * Conectar y desconectar las cuentas de Facebook, Instagram y WhatsApp de cada empresa a través de Zernio (ADR-82, 82.1). La clave de Zernio es de la PLATAFORMA; cada empresa tiene sus
  * perfiles en Zernio (con identificador y nombre opacos) y solo se acepta una cuenta si Zernio la lista en un perfil de ESA empresa: lo que vuelve en la dirección del navegador no está
- * firmado y no se cree. Los mensajes llegan en 82.2. La empresa sale SIEMPRE de TenantContext, salvo en el regreso del navegador, donde sale del `state` firmado.
+ * firmado y no se cree. Cada cuenta tiene su canal en la Bandeja (82.2); los mensajes entran por `SocialInboundService`. La empresa sale SIEMPRE de TenantContext, salvo en el regreso del navegador, donde sale del `state` firmado.
  */
 @Injectable()
 export class SocialConnectionService {
@@ -85,7 +88,10 @@ export class SocialConnectionService {
   async overview(): Promise<SocialOverview> {
     const [reason, limit, rows] = [await this.unavailableReason(), await this.directory.socialAccountLimit(), await this.accountRows()];
     const live = rows.filter(isLive);
-    return { available: reason === null, unavailable_reason: reason, limit, used: live.length, accounts: live.map(view) };
+    const ids = live.flatMap((r) => (r.channelAccountId ? [r.channelAccountId] : []));
+    const channels = ids.length === 0 ? [] : await this.db.withTenant((tx) => tx.select({ id: channelAccounts.id, queueId: channelAccounts.queueId }).from(channelAccounts).where(and(inArray(channelAccounts.id, ids), isNull(channelAccounts.deletedAt))));
+    const channelById = new Map(channels.map((c) => [c.id, { id: c.id, queue_id: c.queueId }]));
+    return { available: reason === null, unavailable_reason: reason, limit, used: live.length, accounts: live.map((r) => view(r, (r.channelAccountId && channelById.get(r.channelAccountId)) || null)) };
   }
 
   // ------------------------------------------------------------------ conectar
@@ -212,7 +218,7 @@ export class SocialConnectionService {
     let saved: boolean;
     try {
       saved = await this.db.withTenant(async (tx) => {
-        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`social:${TenantContext.current().organizationId}`}, 0))`);
+        await lockSocial(tx);
         const rows = await tx.select().from(socialAccounts);
         if (!fits(rows)) return false;
         replaced = replacedOf(rows);
@@ -223,6 +229,9 @@ export class SocialConnectionService {
         if (current) await tx.update(socialAccounts).set({ ...values, ...(isLive(current) ? {} : { connectedAt: now, connectedBy: TenantContext.current().userId ?? null }) }).where(eq(socialAccounts.id, current.id));
         else await tx.insert(socialAccounts).values({ id: rowId, externalAccountId: info.accountId, connectedBy: TenantContext.current().userId ?? null, connectedAt: now, ...values });
         await writeAudit(tx, { entityType: 'social_account', entityId: current?.id ?? rowId, field: 'status', oldValue: current?.status ?? null, newValue: `${platform}:${values.status}` });
+        // Su canal en la Bandeja (82.2): se crea o se vuelve a encender
+        const [row] = await tx.select().from(socialAccounts).where(eq(socialAccounts.id, current?.id ?? rowId)).limit(1);
+        await ensureSocialChannel(tx, row!);
         return true;
       });
     } catch (e) {
@@ -252,6 +261,7 @@ export class SocialConnectionService {
       const rows = await this.accountRows();
       const gone: AccountRow[] = [];
       await this.db.withTenant(async (tx) => {
+        await lockSocial(tx);
         for (const row of rows.filter((r) => r.profileId === profile.id && isLive(r))) {
           const info = listed.find((a) => a.accountId === row.externalAccountId);
           if (!info || (!info.active && !info.needsReconnect)) {
@@ -260,7 +270,9 @@ export class SocialConnectionService {
             continue;
           }
           const status: SocialStatus = info.needsReconnect ? 'needs_reconnect' : 'connected';
-          await tx.update(socialAccounts).set({ status, username: info.username, displayName: info.displayName, lastCheckAt: new Date(), updatedAt: new Date() }).where(eq(socialAccounts.id, row.id));
+          const [updated] = await tx.update(socialAccounts).set({ status, username: info.username, displayName: info.displayName, lastCheckAt: new Date(), updatedAt: new Date() }).where(eq(socialAccounts.id, row.id)).returning();
+          // Las cuentas conectadas antes de la Bandeja social reciben aquí su canal
+          await ensureSocialChannel(tx, updated!);
           if (status !== row.status) await writeAudit(tx, { entityType: 'social_account', entityId: row.id, field: 'status', oldValue: row.status, newValue: status, source: 'automation' });
         }
       });
@@ -272,6 +284,28 @@ export class SocialConnectionService {
       }
     }
     return this.overview();
+  }
+
+  /**
+   * Zernio avisa que una cuenta se desconectó (82.2): si lo pidió una persona queda desconectada aquí también; si se cayó la autorización, queda «requiere reconectar» (y sigue contando para el tope).
+   * El llamador abre el TenantContext de la empresa de la cuenta.
+   */
+  async providerDisconnected(socialAccountId: string, intentional: boolean): Promise<void> {
+    const gone = await this.db.withTenant(async (tx) => {
+      await lockSocial(tx);
+      const [row] = await tx.select().from(socialAccounts).where(eq(socialAccounts.id, socialAccountId)).limit(1);
+      if (!row || !isLive(row)) return null;
+      if (intentional) {
+        await this.markDisconnected(tx, row, 'provider');
+        return row;
+      }
+      if (row.status !== 'needs_reconnect') {
+        await tx.update(socialAccounts).set({ status: 'needs_reconnect', lastCheckAt: new Date(), updatedAt: new Date() }).where(eq(socialAccounts.id, row.id));
+        await writeAudit(tx, { entityType: 'social_account', entityId: row.id, field: 'status', oldValue: row.status, newValue: 'needs_reconnect', source: 'automation' });
+      }
+      return null;
+    });
+    if (gone) await this.routes.release(gone.externalAccountId);
   }
 
   /** Desconecta una cuenta: primero en el proveedor (si falla, aquí no cambia nada y se puede reintentar) y luego aquí. */
@@ -320,6 +354,7 @@ export class SocialConnectionService {
   private async markDisconnected(tx: TenantTx, row: AccountRow, why: 'person' | 'provider' | 'replaced'): Promise<void> {
     const now = new Date();
     await tx.update(socialAccounts).set({ status: 'disconnected', disconnectedAt: now, lastCheckAt: now, updatedAt: now }).where(eq(socialAccounts.id, row.id));
+    await disableSocialChannel(tx, row.channelAccountId);
     await writeAudit(tx, { entityType: 'social_account', entityId: row.id, field: 'status', oldValue: row.status, newValue: `disconnected:${why}`, ...(why === 'person' ? {} : { source: 'automation' as const }) });
   }
 
@@ -369,8 +404,8 @@ const isLive = (r: AccountRow): boolean => r.status !== 'disconnected';
 const isPlatform = (p: string): p is SocialPlatform => p === 'facebook' || p === 'instagram' || p === 'whatsapp';
 const limitReached = (limit: number): ConflictError => new ConflictError('SOCIAL_ACCOUNT_LIMIT', `Tu empresa ya tiene el máximo de cuentas conectadas por esta vía (${limit}). Desconecta una o pide más al administrador de la plataforma.`);
 
-function view(r: AccountRow): SocialAccountView {
-  return { id: r.id, platform: r.platform as SocialPlatform, username: r.username, display_name: r.displayName, status: r.status as SocialStatus, connected_at: r.connectedAt.toISOString(), last_check_at: r.lastCheckAt?.toISOString() ?? null };
+function view(r: AccountRow, channel: SocialAccountView['channel']): SocialAccountView {
+  return { channel, id: r.id, platform: r.platform as SocialPlatform, username: r.username, display_name: r.displayName, status: r.status as SocialStatus, connected_at: r.connectedAt.toISOString(), last_check_at: r.lastCheckAt?.toISOString() ?? null };
 }
 
 /** Qué se le dice a la persona ante cada motivo de fallo que devuelve el proveedor en la dirección de retorno. */

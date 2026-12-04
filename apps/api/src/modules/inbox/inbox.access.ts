@@ -2,7 +2,7 @@ import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { channelAccounts, contacts, conversationParticipants, conversations, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import { TenantContext } from '../../tenant';
-import { conversationVisibleTo } from '../conversations';
+import { conversationVisibleTo, isReceiveOnly, RECEIVE_ONLY_CODE, RECEIVE_ONLY_TEXT } from '../conversations';
 
 /**
  * Quién consulta y qué puede hacer (M5.4/M5.5, ADR-14/16/50). Lo arma el controlador con los permisos VERIFICADOS del principal; la persona sale de TenantContext.
@@ -102,13 +102,13 @@ export interface Abilities {
 
 const OPEN_OWNED = new Set(['pending', 'working', 'waiting']);
 
-export function abilities(scope: InboxScope, c: Pick<ConversationRow, 'status' | 'ownerId'>, channel: ChannelState, collab: Collab = null): Abilities {
+export function abilities(scope: InboxScope, c: Pick<ConversationRow, 'status' | 'ownerId'>, channel: ChannelState, collab: Collab = null, provider = 'meta_cloud'): Abilities {
   const mine = c.ownerId === scope.userId;
   // viewAll (administrador/super_admin) puede responder cualquier conversación abierta, igual que el dueño
   const speaks = mine || scope.viewAll ? OPEN_OWNED.has(c.status) : collab === 'reply' && (c.status === 'working' || c.status === 'waiting');
   const open = c.status !== 'closed';
   return {
-    reply: scope.canReply && speaks && channel === 'active',
+    reply: scope.canReply && speaks && channel === 'active' && !isReceiveOnly(provider),
     note: scope.canReply,
     accept: scope.canReply && (mine || scope.viewAll) && c.status === 'pending',
     take: scope.canReply && scope.viewAll && c.status === 'unassigned',
@@ -130,6 +130,7 @@ export function assertCanReply(scope: InboxScope, c: Pick<ConversationRow, 'stat
     if (c.status === 'pending') throw new ConflictError('CONVERSATION_NOT_ACCEPTED', 'Quien tiene asignada la conversación aún no la acepta: podrás responder cuando lo haga');
   }
   if (channel !== 'active') throw new ConflictError('CHANNEL_DISABLED', provider === 'evolution' ? 'La conexión de WhatsApp por QR está desactivada o fue borrada: el administrador debe revisarla en Configuración › Conexiones' : provider === 'ghl' ? 'La conexión con GoHighLevel está desconectada o su token fue rechazado: el administrador debe revisarla en Configuración › GoHighLevel' : 'La conexión de WhatsApp de esta conversación está desactivada o desconectada');
+  if (isReceiveOnly(provider)) throw new ConflictError(RECEIVE_ONLY_CODE, RECEIVE_ONLY_TEXT);
 }
 
 /** Cómo se relaciona la persona con la conversación (para la interfaz). */

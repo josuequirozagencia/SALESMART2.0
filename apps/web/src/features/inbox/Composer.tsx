@@ -14,7 +14,7 @@ import { readDraft, writeDraft } from './draftStore';
 import { SuggestButton, SuggestionCard, useReplySuggestion } from './ReplySuggestion';
 import { EmojiPicker } from './EmojiPicker';
 import { mentionAt, mentionIdsIn, suggestMentions, type Picked } from './mentions';
-import { kindLabel } from './inboxFormat';
+import { channelTag, kindLabel } from './inboxFormat';
 import { quoteWho } from './MessageBubble';
 import { ScheduleDialog } from './ScheduleDialog';
 import { SheetButton } from './SheetButton';
@@ -36,6 +36,8 @@ const UNFILLED = /\{\{\s*[A-Za-z0-9_.]+\s*\}\}/g;
 export function replyBlock(c: Conversation): string | null {
   if (c.status === 'closed') return 'La conversación está finalizada. Si el cliente escribe de nuevo, se abrirá otra.';
   if (c.status === 'unassigned') return c.can.take ? 'Esta conversación aún no tiene asesor. Asígnatela para poder responder.' : 'Esta conversación aún no tiene asesor.';
+  // ADR-82 82.2: las cuentas conectadas con Zernio por ahora solo reciben
+  if (!c.can.reply && c.channel.kind === 'social' && c.channel.state === 'active') return `Por ahora los mensajes de ${channelTag(c.channel)} solo llegan a Sales Smart: responde desde la aplicación de Meta mientras activamos el envío desde aquí. Las notas internas sí funcionan.`;
   if (!c.can.reply && c.channel.state !== 'active') return c.channel.kind === 'ghl' ? 'La conexión con GoHighLevel está desconectada o su token fue rechazado: el administrador debe revisarla en Configuración › GoHighLevel.' : 'La conexión de WhatsApp de esta conversación está desactivada o desconectada.';
   if (!c.can.reply && c.my_access === 'collaborator_view') return 'Te compartieron esta conversación solo para ver y dejar notas: no puedes escribirle al cliente.';
   if (!c.can.reply && c.my_access === 'collaborator_reply' && c.status === 'pending') return `${c.owner?.name ?? 'Quien la tiene'} aún no acepta la conversación: podrás responder cuando lo haga.`;
@@ -324,8 +326,8 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
           <button type="button" aria-pressed={noteMode} onClick={() => setMode('note')} className={`rounded-full border px-3 py-1 text-[12.5px] font-semibold ${noteMode ? 'border-warn bg-warn-soft text-warn' : 'border-line text-muted hover:text-fg'}`}>Nota interna</button>
         </div>
           ) : null}
-          {c.channel.kind === 'ghl' || c.channel.kind === 'qr' ? null : <button type="button" onClick={() => setPicker(true)} className={`rounded-full border px-3 py-1 text-[12.5px] font-semibold ${c.window.open ? 'border-line text-muted hover:text-fg' : 'border-accent bg-accent text-accent-ink'}`}>Plantillas</button>}
-          {libraryAccess && c.channel.kind !== 'ghl' ? <button type="button" onClick={() => setLibrary(true)} className="rounded-full border border-line px-3 py-1 text-[12.5px] font-semibold text-muted hover:text-fg">Biblioteca</button> : null}
+          {c.channel.kind === 'ghl' || c.channel.kind === 'qr' || c.channel.kind === 'social' ? null : <button type="button" onClick={() => setPicker(true)} className={`rounded-full border px-3 py-1 text-[12.5px] font-semibold ${c.window.open ? 'border-line text-muted hover:text-fg' : 'border-accent bg-accent text-accent-ink'}`}>Plantillas</button>}
+          {libraryAccess && c.channel.kind !== 'ghl' && c.channel.kind !== 'social' ? <button type="button" onClick={() => setLibrary(true)} className="rounded-full border border-line px-3 py-1 text-[12.5px] font-semibold text-muted hover:text-fg">Biblioteca</button> : null}
           <button type="button" onClick={() => setManage(true)} className="rounded-full border border-line px-3 py-1 text-[12.5px] font-semibold text-muted hover:text-fg">Respuestas rápidas</button>
         </div>
       ) : null}

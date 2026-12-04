@@ -574,7 +574,7 @@ describe('Departamentos · «Conexiones que usan este departamento» (v7 fase B,
   const qrConn = (id: string, name: string, queue_id: string | null) => ({ id, provider: 'evolution', is_official: false, name, state: 'open', phone: null, profile_name: null, queue_id, connected_at: null, last_event_at: null, down_since: null, last_error: null, warmup: { day: 1, daily_limit: 20 }, volume: { sent_24h: 0, limit: 20, level: 'ok' }, created_at: '2026-10-18T15:00:00.000Z' });
 
   /** Dos departamentos (Ventas q1 usa «Ventas WhatsApp»; Soporte q2 usa el chip QR «Chip soporte») y una conexión libre. */
-  function setup(opts: { denied?: boolean; put?: (b: unknown) => ReturnType<Handler> } = {}) {
+  function setup(opts: { denied?: boolean; social?: boolean; put?: (b: unknown) => ReturnType<Handler> } = {}) {
     const puts: unknown[] = [];
     const q1 = queue({ id: 'q1', name: 'Ventas', channels: [{ id: 'c1', name: 'Ventas WhatsApp', kind: 'channel' }] });
     const q2 = queue({ id: 'q2', name: 'Soporte', channels: [{ id: 'k1', name: 'Chip soporte', kind: 'qr' }] });
@@ -584,11 +584,12 @@ describe('Departamentos · «Conexiones que usan este departamento» (v7 fase B,
       ...s.routes,
       'GET /channels': opts.denied ? deny : () => ({ body: { items: [official('c1', 'Ventas WhatsApp', 'q1'), official('c2', 'Número libre', null)], vault: { available: true } } }),
       'GET /qr-channels': opts.denied ? deny : () => ({ body: { items: [qrConn('k1', 'Chip soporte', 'q2')], available: true, limits: { max_channels: 5 } } }),
+      'GET /social/accounts': opts.denied ? deny : () => ({ body: { available: true, unavailable_reason: null, limit: 3, used: opts.social ? 1 : 0, accounts: opts.social ? [{ id: 's1', platform: 'facebook', username: null, display_name: 'Página Norte', status: 'connected', connected_at: '2026-12-03T15:00:00.000Z', last_check_at: null, channel: { id: 'z1', queue_id: null } }] : [] } }),
       'PUT /queues/q1/connections': (c) => {
         puts.push(c.body);
         if (opts.put) return opts.put(c.body);
-        const b = c.body as { connections: Array<{ kind: 'channel' | 'qr'; id: string }> };
-        const names: Record<string, string> = { c1: 'Ventas WhatsApp', c2: 'Número libre', k1: 'Chip soporte' };
+        const b = c.body as { connections: Array<{ kind: 'channel' | 'qr' | 'social'; id: string }> };
+        const names: Record<string, string> = { c1: 'Ventas WhatsApp', c2: 'Número libre', k1: 'Chip soporte', z1: 'Página Norte' };
         s.st.items = s.st.items.map((q) => (q.id === 'q1' ? { ...q, channels: b.connections.map((x) => ({ id: x.id, name: names[x.id]!, kind: x.kind })) } : q));
         return { body: s.st.items.find((q) => q.id === 'q1') };
       },
@@ -613,6 +614,18 @@ describe('Departamentos · «Conexiones que usan este departamento» (v7 fase B,
     await userEvent.click(c.getByRole('switch', { name: 'Usar «Chip soporte» en este departamento' }));
     expect(c.getByText('Está en Soporte · al usarla aquí se mueve')).toBeInTheDocument();
     expect(c.getByText(/Las conversaciones nuevas de Chip soporte irán a este departamento\. Las conversaciones que ya existen siguen en el departamento que tenían\./)).toBeInTheDocument();
+  });
+
+  it('una cuenta conectada con Zernio se puede poner en el departamento (ADR-82)', async () => {
+    const { puts } = setup({ social: true });
+    renderApp('/departments');
+    const c = section(await open('Ventas'));
+    await userEvent.click(await c.findByRole('switch', { name: 'Usar «Página Norte» en este departamento' }));
+    expect(c.getByText('· Messenger')).toBeInTheDocument();
+    await userEvent.click(c.getByRole('button', { name: 'Guardar conexiones' }));
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0]).toEqual({ connections: [{ kind: 'channel', id: 'c1' }, { kind: 'social', id: 'z1' }], move_removed_to: null, allow_unassigned: false });
+    expect(await c.findByText('Conexiones guardadas.')).toBeInTheDocument();
   });
 
   it('agregar conexiones (sin quitar ninguna) guarda el conjunto completo sin pedir destino', async () => {

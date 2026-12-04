@@ -77,7 +77,7 @@ export class SharingService {
     const people = await this.members.assignable();
     const data = await this.db.withTenant(async (tx) => {
       const { c, channel, collab } = await loadConversation(tx, scope, id);
-      const can = abilities(scope, c, channel.state, collab);
+      const can = abilities(scope, c, channel.state, collab, channel.provider);
       if (!can.transfer && !can.share) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación (o un administrador) puede transferirla o compartirla');
       const ids = people.map((p) => p.id);
       const queue = c.queueId ? ((await tx.select({ id: queues.id, name: queues.name }).from(queues).where(eq(queues.id, c.queueId)).limit(1))[0] ?? null) : null;

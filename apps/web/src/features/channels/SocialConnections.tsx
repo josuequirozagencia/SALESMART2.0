@@ -15,8 +15,8 @@ export const SOCIAL_CARDS: ReadonlyArray<{ platform: SocialPlatform; name: strin
   { platform: 'whatsapp', name: 'WhatsApp vía Zernio', description: 'WhatsApp oficial de Meta conectado a través de nuestro proveedor Zernio.', words: ['whatsapp', 'zernio'] },
 ];
 
-/** Mientras no entren los mensajes (82.2) hay que decirlo: conectar no hace aparecer todavía nada en el Inbox. */
-export const SOCIAL_PENDING_NOTE = 'Por ahora solo se conecta la cuenta: sus mensajes llegarán a la Bandeja en una próxima actualización.';
+/** Hasta que se active el envío (82.3) hay que decirlo: los mensajes entran a la Bandeja, pero se responden desde la aplicación de Meta. */
+export const SOCIAL_PENDING_NOTE = 'Los mensajes nuevos llegan a la Bandeja. Responder desde Sales Smart llegará en una próxima actualización: por ahora contesta desde la aplicación de Meta.';
 
 const OUTCOMES: Record<string, { kind: 'ok' | 'info' | 'error'; text: string }> = {
   connected: { kind: 'ok', text: `Cuenta conectada. ${SOCIAL_PENDING_NOTE}` },

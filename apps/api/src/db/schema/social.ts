@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, foreignKey, index, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
 import { identityTable, tenantTable } from './helpers';
+import { channelAccounts } from './channels';
 import { organizations, users } from './identity';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
@@ -44,11 +45,15 @@ export const socialAccounts = tenantTable(
     connectedAt: ts('connected_at').notNull().defaultNow(),
     disconnectedAt: ts('disconnected_at'),
     lastCheckAt: ts('last_check_at'),
+    /** El canal de la Bandeja de esta cuenta (82.2): se crea al conectarla o con su primer aviso, y se conserva aunque se desconecte (las conversaciones cuelgan de él). */
+    channelAccountId: uuid('channel_account_id'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
   (t) => [
     foreignKey({ name: 'social_accounts_profile_fk', columns: [t['organizationId']!, t['profileId']!], foreignColumns: [socialProfiles.organizationId, socialProfiles.id] }),
+    foreignKey({ name: 'social_accounts_channel_fk', columns: [t['organizationId']!, t['channelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
+    uniqueIndex('social_accounts_channel_uq').on(t['organizationId']!, t['channelAccountId']!).where(sql`${t['channelAccountId']!} IS NOT NULL`),
     uniqueIndex('social_accounts_external_uq').on(t['organizationId']!, t['externalAccountId']!),
     index('social_accounts_profile_idx').on(t['organizationId']!, t['profileId']!),
     check('social_accounts_platform_valid', sql`${t['platform']!} IN ('facebook', 'instagram', 'whatsapp')`),

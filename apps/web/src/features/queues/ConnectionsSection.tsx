@@ -4,6 +4,7 @@ import type { Queue } from '../../lib/types';
 import { Alert, Button } from '../../ui/controls';
 import { useChannels } from '../channels/useChannels';
 import { useQrChannels } from '../channels/useQrChannels';
+import { useSocialAccounts } from '../channels/useSocial';
 import { useQueues, useSetQueueConnections } from './useQueues';
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
@@ -11,25 +12,32 @@ const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[
 /** Lo que de verdad hace el cambio (ADR-65): afecta a las conversaciones NUEVAS; las que ya existen siguen en el departamento que tenían. */
 export const NEW_ONLY = 'Las conversaciones que ya existen siguen en el departamento que tenían.';
 
+type Kind = Queue['channels'][number]['kind'];
+
+const SOCIAL_NAME = { facebook: 'Messenger', instagram: 'Instagram', whatsapp: 'WhatsApp vía Zernio' } as const;
+
 interface Conn {
   key: string;
-  kind: 'channel' | 'qr';
+  kind: Kind;
+  /** Qué es, en palabras. */
+  what: string;
   id: string;
   name: string;
   queueId: string | null;
 }
 
-const keyOf = (kind: 'channel' | 'qr', id: string): string => `${kind}:${id}`;
+const keyOf = (kind: Kind, id: string): string => `${kind}:${id}`;
 const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean => a.size === b.size && [...a].every((x) => b.has(x));
 
 /**
- * «Conexiones que usan este departamento» (v7 fase B, ADR-65): todas las conexiones de la empresa (oficiales y por QR) con su departamento actual y un interruptor «Usar en este departamento».
+ * «Conexiones que usan este departamento» (v7 fase B, ADR-65): todas las conexiones de la empresa (oficiales, por QR y las cuentas conectadas con Zernio, ADR-82) con su departamento actual y un interruptor «Usar en este departamento».
  * Una conexión que está en otro departamento se mueve aquí al guardar. Si al guardar quedan conexiones que SALEN de este departamento, se pide a cuál pasan (obligatorio) o se confirma dejarlas
  * sin departamento. Solo el administrador de conexiones ve la lista completa; sin ese permiso se muestra, de solo lectura, lo que ya usa el departamento.
  */
 export function ConnectionsSection({ queue }: { queue: Queue }) {
   const official = useChannels();
   const qr = useQrChannels();
+  const social = useSocialAccounts();
   const queues = useQueues();
   const save = useSetQueueConnections();
   const initial = useMemo(() => new Set(queue.channels.map((c) => keyOf(c.kind, c.id))), [queue.channels]);
@@ -41,10 +49,11 @@ export function ConnectionsSection({ queue }: { queue: Queue }) {
 
   const queueName = (id: string | null): string | null => (id ? (queues.data?.items.find((q) => q.id === id)?.name ?? null) : null);
   const all: Conn[] = [
-    ...(official.data?.items ?? []).map((c): Conn => ({ key: keyOf('channel', c.id), kind: 'channel', id: c.id, name: c.name, queueId: c.queue_id })),
-    ...(qr.data?.items ?? []).map((c): Conn => ({ key: keyOf('qr', c.id), kind: 'qr', id: c.id, name: c.name, queueId: c.queue_id })),
+    ...(official.data?.items ?? []).map((c): Conn => ({ key: keyOf('channel', c.id), kind: 'channel', what: 'WhatsApp oficial', id: c.id, name: c.name, queueId: c.queue_id })),
+    ...(qr.data?.items ?? []).map((c): Conn => ({ key: keyOf('qr', c.id), kind: 'qr', what: 'WhatsApp por QR · no oficial', id: c.id, name: c.name, queueId: c.queue_id })),
+    ...(social.data?.accounts ?? []).flatMap((a): Conn[] => (a.channel ? [{ key: keyOf('social', a.channel.id), kind: 'social', what: SOCIAL_NAME[a.platform], id: a.channel.id, name: a.display_name ?? (a.username ? `@${a.username}` : SOCIAL_NAME[a.platform]), queueId: a.channel.queue_id }] : [])),
   ];
-  const loading = official.isPending || qr.isPending;
+  const loading = official.isPending || qr.isPending || social.isPending;
   const denied = official.isError && qr.isError;
   const changed = !sameSet(picked, initial);
   const leaving = [...initial].filter((k) => !picked.has(k));
@@ -68,7 +77,7 @@ export function ConnectionsSection({ queue }: { queue: Queue }) {
     setError(undefined);
     setNote(undefined);
     save.mutate(
-      { id: queue.id, connections: [...picked].map((k) => ({ kind: k.startsWith('qr:') ? ('qr' as const) : ('channel' as const), id: k.slice(k.indexOf(':') + 1) })), move_removed_to, allow_unassigned },
+      { id: queue.id, connections: [...picked].map((k) => ({ kind: k.slice(0, k.indexOf(':')) as Kind, id: k.slice(k.indexOf(':') + 1) })), move_removed_to, allow_unassigned },
       {
         onSuccess: (r) => {
           setPicked(new Set(r.channels.map((c) => keyOf(c.kind, c.id))));
@@ -107,7 +116,7 @@ export function ConnectionsSection({ queue }: { queue: Queue }) {
               return (
                 <li key={c.key} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line p-3">
                   <span className="grid min-w-0 gap-0.5">
-                    <span className="truncate text-[13.5px] font-semibold">{c.name} <span className="text-[11.5px] font-normal text-muted">{c.kind === 'qr' ? '· WhatsApp por QR · no oficial' : '· WhatsApp oficial'}</span></span>
+                    <span className="truncate text-[13.5px] font-semibold">{c.name} <span className="text-[11.5px] font-normal text-muted">· {c.what}</span></span>
                     <span className="text-[12px] text-muted">
                       {elsewhere && on && !initial.has(c.key) ? `Está en ${where ?? 'otro departamento'} · al usarla aquí se mueve` : elsewhere ? `Está en ${where ?? 'otro departamento'}` : c.queueId === queue.id ? 'Está en este departamento' : 'Sin departamento'}
                     </span>

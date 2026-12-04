@@ -75,11 +75,13 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
   const [done, setDone] = useState<{ when: string; reminders: number }>();
 
   const startsAt = date && time ? zonedToIso(date, time, tz) : null;
+  // Una conexión que solo recibe (cuentas de Zernio, ADR-82 82.2) no manda recordatorios ni confirmación: la cita se agenda igual
+  const canMessage = data?.can_message !== false;
   // Con la ventana abierta y SIN fecha de cierre (WhatsApp por QR y GoHighLevel: no hay ventana de 24 h) ningún recordatorio necesita plantilla;
   // con la ventana cerrada, todos la necesitan. La fecha de cierre solo existe en WhatsApp oficial.
   const windowEnd = data?.window.expires_at ? Date.parse(data.window.expires_at) - WINDOW_MARGIN_MS : data?.window.open ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
   // ¿Algún recordatorio saldría con la ventana de 24 h ya cerrada? (la misma regla que aplica el servidor)
-  const needsTemplate = startsAt !== null && offsets.some((o) => Date.parse(startsAt) - o * 60_000 > windowEnd);
+  const needsTemplate = canMessage && startsAt !== null && offsets.some((o) => Date.parse(startsAt) - o * 60_000 > windowEnd);
   const template = data?.templates.find((t) => t.id === templateId);
   const toggle = (m: number): void => setOffsets((cur) => (cur.includes(m) ? cur.filter((x) => x !== m) : cur.length >= (data?.max_reminders ?? 3) ? cur : [...cur, m].sort((a, b) => b - a)));
 
@@ -119,8 +121,8 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
     if (types.length === 0 && kind.trim() === '') e.kind = 'Escribe el tipo de cita';
     if (needsTemplate && !template) e.template = 'Elige una plantilla aprobada para los recordatorios que saldrían con la ventana de 24 h cerrada';
     else if (needsTemplate && template?.variables.some((v) => (params[v.id] ?? '').trim() === '')) e.template = 'Llena todos los valores de la plantilla';
-    if (confirmOn && confirmShown.trim() === '') e.confirmation = 'Escribe el mensaje de confirmación';
-    else if (confirmOn && !video && /\{\{\s*enlace_videollamada\s*\}\}/i.test(confirmShown)) e.confirmation = 'El mensaje usa el enlace de la videollamada, pero esta cita no es una videollamada';
+    if (canMessage && confirmOn && confirmShown.trim() === '') e.confirmation = 'Escribe el mensaje de confirmación';
+    else if (canMessage && confirmOn && !video && /\{\{\s*enlace_videollamada\s*\}\}/i.test(confirmShown)) e.confirmation = 'El mensaje usa el enlace de la videollamada, pero esta cita no es una videollamada';
     setErrors(e);
     setError(undefined);
     setClash(undefined);
@@ -130,10 +132,10 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
       starts_at: startsAt,
       duration_minutes: duration,
       ...(types.length > 0 ? { type_id: typeId, agenda_id: agenda === '' ? null : agenda } : { kind: kind.trim(), ...(needsAgenda ? { agenda_id: agenda } : {}) }),
-      reminders: offsets,
+      reminders: canMessage ? offsets : [],
       ...(data?.calendar.state === 'connected' ? { calendar_event: video ? true : calendarEvent } : {}),
       ...(video ? { video_call: true } : {}),
-      ...(confirmOn ? { confirmation_text: confirmShown.trim() } : {}),
+      ...(canMessage && confirmOn ? { confirmation_text: confirmShown.trim() } : {}),
       ...(notes.trim() ? { notes: notes.trim() } : {}),
       ...(needsTemplate && template ? { reminder_template_id: template.id, reminder_params: Object.fromEntries(template.variables.map((v) => [v.id, (params[v.id] ?? '').trim()])) } : {}),
       ...(force ? { force: true } : {}),
@@ -191,25 +193,27 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
           )}
           <Field label="Notas (opcional)">{(f) => <Input {...f} value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />}</Field>
 
-          <fieldset className="grid gap-2">
-            <legend className="text-[13px] font-semibold">Recordatorios por WhatsApp <span className="font-normal text-muted">(hasta {data.max_reminders})</span></legend>
-            <div className="flex flex-wrap gap-2">
-              {REMINDER_CHOICES.map((r) => {
-                const on = offsets.includes(r.minutes);
-                return (
-                  <label key={r.minutes} className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] ${on ? 'border-accent bg-accent-soft font-semibold' : 'border-line'}`}>
-                    <input type="checkbox" checked={on} onChange={() => toggle(r.minutes)} className="sr-only" aria-label={r.label} />
-                    {r.label}
-                  </label>
-                );
-              })}
-            </div>
-            <p className="text-[12px] text-muted" aria-live="polite">{offsets.length === 0 ? 'Sin recordatorios.' : `Elegidos: ${offsets.map(offsetLabel).join(', ')}.`}</p>
-          </fieldset>
+          {canMessage ? (
+            <fieldset className="grid gap-2">
+              <legend className="text-[13px] font-semibold">Recordatorios por WhatsApp <span className="font-normal text-muted">(hasta {data.max_reminders})</span></legend>
+              <div className="flex flex-wrap gap-2">
+                {REMINDER_CHOICES.map((r) => {
+                  const on = offsets.includes(r.minutes);
+                  return (
+                    <label key={r.minutes} className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[13px] ${on ? 'border-accent bg-accent-soft font-semibold' : 'border-line'}`}>
+                      <input type="checkbox" checked={on} onChange={() => toggle(r.minutes)} className="sr-only" aria-label={r.label} />
+                      {r.label}
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="text-[12px] text-muted" aria-live="polite">{offsets.length === 0 ? 'Sin recordatorios.' : `Elegidos: ${offsets.map(offsetLabel).join(', ')}.`}</p>
+            </fieldset>
+          ) : <Alert kind="info">Por esta conexión todavía no se pueden enviar recordatorios ni confirmación: la cita queda agendada y la ves en la Agenda.</Alert>}
 
           <CalendarToggle state={data.calendar.state} value={video ? true : calendarEvent} onChange={setCalendarEvent} locked={video} />
           <VideoCallToggle available={data.video?.available ?? false} value={videoCall} onChange={setVideoCall} />
-          <ConfirmationSection enabled={confirmOn} onEnabled={setConfirmOn} text={confirmShown} onText={setConfirmText} video={video} variables={data.confirmation?.variables ?? []} error={errors.confirmation} />
+          {canMessage ? <ConfirmationSection enabled={confirmOn} onEnabled={setConfirmOn} text={confirmShown} onText={setConfirmText} video={video} variables={data.confirmation?.variables ?? []} error={errors.confirmation} /> : null}
 
           {needsTemplate ? (
             <section aria-label="Plantilla para los recordatorios" className="grid gap-2 rounded-xl border border-line p-3">

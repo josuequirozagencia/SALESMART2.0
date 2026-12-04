@@ -7,7 +7,7 @@ import { Button } from '../../ui/controls';
 import { QUICK_REACTIONS } from './emoji';
 import { fileSize } from '../../lib/format';
 import { api } from '../../lib/api';
-import { attachmentTypeLabel, bubbleLabel, bubbleTime, describeExtra, editedLabel, firstName, kindLabel, personName } from './inboxFormat';
+import { outsideLabel, attachmentTypeLabel, bubbleLabel, bubbleTime, describeExtra, editedLabel, firstName, kindLabel, personName } from './inboxFormat';
 import { useSwipeReply } from './useSwipeReply';
 import type { ReplyQuote } from '../../lib/types';
 import { splitMentions } from './mentions';
@@ -217,7 +217,7 @@ export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar,
         ) : null}
         {overlayTime ? null : (
           <span className={`mt-0.5 flex items-center justify-end text-[11px] text-[var(--bubble-time)] ${bleed ? 'px-3 pb-1.5' : ''}`}>
-            {out && m.extra?.['origin'] === 'device' ? <span className="mr-1">Desde el teléfono ·</span> : null}
+            {out && outsideLabel(m.extra?.['origin']) ? <span className="mr-1">{outsideLabel(m.extra?.['origin'])} ·</span> : null}
             {editedLabel(m) ? <span className="mr-1">{editedLabel(m)} ·</span> : null}
             <time dateTime={m.sent_at}>{bubbleTime(m.sent_at)}</time>
             {out ? <Ticks status={m.status} /> : null}

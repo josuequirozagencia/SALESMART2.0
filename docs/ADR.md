@@ -3578,7 +3578,7 @@ Que los nombres de usuario ya estén activos en Ecuador; la forma real de los av
 
 ### Rebanadas (una por PR; cada migración espera el OK)
 
-- **82.0 — Prueba con la cuenta real** (en `spikes/`, descartable): confirmar lo que la documentación no aclara — forma real de los avisos en los tres canales, identificador del remitente en Messenger e Instagram, anuncio en Instagram, mensajes escritos en las apps nativas, nombre del campo para subir archivos y a nombre de quién queda la cuenta de WhatsApp Business. Requiere registrar un webhook de prueba en la cuenta de Zernio (con permiso).
+- **82.0 — Prueba con la cuenta real** (en `spikes/`, descartable): confirmar lo que la documentación no aclara — forma real de los avisos en los tres canales, identificador del remitente en Messenger e Instagram, anuncio en Instagram, mensajes escritos en las apps nativas, nombre del campo para subir archivos y a nombre de quién queda la cuenta de WhatsApp Business. Requiere registrar un webhook de prueba en la cuenta de Zernio (con permiso). **Hecha en parte el 2026-12-03, solo Messenger** (`spikes/zernio/INFORME.md`); faltan Instagram y WhatsApp.
 - **82.1** — Credenciales, adaptador y conectar o desconectar desde Configuración › Conexiones.
 - **82.2** — Entrada: avisos, contactos, Bandeja, adjuntos entrantes y anuncio.
 - **82.3** — Salida: texto y archivos, ventanas, `HUMAN_AGENT`, estados y errores.
@@ -3598,6 +3598,20 @@ Que los nombres de usuario ya estén activos en Ecuador; la forma real de los av
 - **Variable** `ZERNIO_PROVIDER` (`zernio` por omisión, `none`, `fake` rechazado en producción).
 
 **Sin validar contra Zernio real:** el formato de la clave (la guía y la especificación no coinciden), la forma de las respuestas y de `profileId`, la dirección de regreso (si hay lista de dominios y el aviso intermedio de Zernio) y sus parámetros, si un perfil admite varias cuentas de una plataforma, qué es `platformUserId` en WhatsApp, cuánto tarda en aplicarse una desconexión y la pantalla de consentimiento de Meta. Tampoco hay prueba en navegador real.
+
+### Precisiones de 82.2 (PROPUESTAS, 2026-12-03)
+
+- **Puerta de entrada:** `POST /v1/integrations/zernio/webhook`, una para toda la plataforma. La credencial es `X-Zernio-Signature` (HMAC-SHA256 del cuerpo exacto) con el secreto guardado en Proveedores; sin secreto responde 503, firma mala 403 (con límite de fallos por IP). La empresa se decide solo por la ruta de la cuenta social; el perfil que declare el aviso debe ser el de esa cuenta. Cuenta desconocida, perfil distinto o aviso de prueba: 200 sin guardar.
+- **Mismo motor que Meta:** el aviso se guarda en `webhook_events` (con la marca `__zernio`; no hay tabla propia de Zernio) y lo procesa la tarea de siempre, con reintentos y vaciado a los 30 días. No se guarda dos veces ni el mismo aviso (por su `id`) ni el mismo mensaje (por canal e identificador).
+- **Un canal por cuenta** (`channel_accounts.provider = 'zernio'`, enlazado desde `social_accounts.channel_account_id`; migración `0174`): nace al conectar o con el primer aviso. Al desconectar la cuenta se apaga; al reconectar la misma página o número se reutiliza (conserva conversaciones y departamento). Si la autorización se cae («requiere reconectar») el canal no se apaga.
+- **Personas sin teléfono:** identidades `fb_sender` e `ig_sender` (el participante de la conversación). Contacto «sin teléfono» con origen Messenger o Instagram, sin consentimiento definido; **nunca se fusiona solo**. WhatsApp se reconoce por teléfono o BSUID (ADR-81).
+- **Escrito fuera de Sales Smart** (`message.sent`): respuesta de una persona sin autor (`meta.origin = 'external'`), detiene el SLA y pausa al agente; no suma no leídos, no reparte ni cambia de dueño.
+- **Anuncio:** con `ctwa_clid` va por el camino de WhatsApp; sin él (Messenger, Instagram) se guardan el último y primer toque y el historial, **sin evento a Meta** (82.4).
+- **Archivos:** se descargan con la tarea de adjuntos, solo de `*.zernio.com`, `*.fbcdn.net`, `*.fbsbx.com` y `*.cdninstagram.com`, redirecciones revisadas, clave solo hacia Zernio, mismos topes, tipo por contenido y antivirus; el enlace temporal se borra del mensaje.
+- **Todavía solo recibe:** ninguna vía envía por estos canales (409 `CHANNEL_SEND_PENDING` a una persona; sin mensajes automáticos, texto de automatizaciones, agente de IA, recordatorios ni confirmación de citas). La cita se puede agendar. La bandeja lo explica.
+- **Departamentos:** la conexión social se asigna desde el departamento (`kind: 'social'`).
+
+**Sin validar contra Zernio real:** la firma, los avisos de Instagram y de WhatsApp, la forma de los anuncios y de los archivos de WhatsApp, `account.disconnected`, los reintentos y la descarga real de un archivo. **Sin hacer:** miniatura del anuncio en la ficha para Messenger e Instagram, salud de estas conexiones y sus alertas (82.4), nombre de usuario y foto de la persona. Las cuentas conectadas antes de 82.2 reciben su canal con «Actualizar cuentas» o con el primer aviso. El webhook todavía **no está registrado en Zernio** (requiere permiso).
 
 ### Paso futuro a la conexión directa
 

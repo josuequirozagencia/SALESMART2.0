@@ -61,7 +61,8 @@ export interface ContactAttribution {
 }
 /** Datos de un clic de Click-to-WhatsApp (el webhook de atribución). */
 export interface TouchInput {
-  ctwaClId: string;
+  /** El id del clic a un anuncio de WhatsApp. `null` (Messenger e Instagram, ADR-82): el anuncio no lo trae y el que ya hubiera no se borra. */
+  ctwaClId: string | null;
   source: string;
   campaign: string | null;
   adset: string | null;
@@ -428,8 +429,27 @@ export class ContactsService {
     return { id, learned: change.bsuid ? await this.learnBsuid(tx, id, change.bsuid) : false };
   }
 
+  /**
+   * Quien escribe por Messenger o por Instagram Direct (ADR-82): no hay teléfono; se reconoce por su identificador en esa página o cuenta. Si no lo conocemos nace un contacto «sin teléfono» (sin
+   * consentimiento). Nunca se fusiona con otro contacto por nombre ni por parecido. Dentro de la transacción del que llama.
+   */
+  async resolveSocial(tx: TenantTx, input: { kind: 'fb_sender' | 'ig_sender'; value: string; name?: string | null; audit?: AuditSource }): Promise<{ id: string; created: boolean }> {
+    const { kind, value } = input;
+    await this.lockIdentity(tx, kind, value);
+    const known = await this.repo.idByIdentity(tx, kind, value);
+    if (known) return { id: known, created: false };
+    const source = kind === 'fb_sender' ? 'messenger' : 'instagram';
+    const profile = (input.name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
+    const finalName = profile !== '' ? profile : kind === 'fb_sender' ? 'Contacto de Messenger' : 'Contacto de Instagram';
+    const [c] = await tx.insert(contacts).values({ name: finalName, source, channel: channelOf(source), consent: 'unknown', createdBy: null }).returning();
+    await this.repo.addIdentity(tx, c!.id, kind, value);
+    await writeAudit(tx, { entityType: 'contact', entityId: c!.id, newValue: { name: finalName, source, consent: 'unknown', phones: [], identity: kind }, source: input.audit ?? 'meta' });
+    await this.events?.emit(tx, { type: 'contact_created', contactId: c!.id, key: `contact_created:${c!.id}`, source });
+    return { id: c!.id, created: true };
+  }
+
   private async lockIdentity(tx: TenantTx, kind: IdentityKind, value: string): Promise<void> {
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended((${`contact_${kind === 'wa_lid' ? 'lid' : 'bsuid'}:${value}`}::text || ':' || app_org()::text), 0))`);
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended((${`contact_${kind === 'wa_lid' ? 'lid' : kind === 'wa_bsuid' ? 'bsuid' : kind}:${value}`}::text || ':' || app_org()::text), 0))`);
   }
 
   /** Dos contactos parecen la misma persona: se deja constancia UNA vez (el código llega en cada aviso) para que una persona decida; nunca se fusionan solos. */
@@ -508,12 +528,12 @@ export class ContactsService {
   async applyTouch(tx: TenantTx, id: string, t: TouchInput): Promise<{ duplicate: boolean; firstSet: boolean; lastUpdated: boolean }> {
     const row = await this.repo.lockById(tx, id);
     if (!row) throw new NotFoundError();
-    if (row.ctwaClId === t.ctwaClId) return { duplicate: true, firstSet: false, lastUpdated: false };
+    if (t.ctwaClId !== null && row.ctwaClId === t.ctwaClId) return { duplicate: true, firstSet: false, lastUpdated: false };
     const set: Partial<typeof contacts.$inferInsert> = {};
     const firstSet = row.firstTouchAt === null;
     if (firstSet) Object.assign(set, { firstTouchAt: t.at, firstTouchSource: t.source, firstTouchCampaign: t.campaign, firstTouchAdset: t.adset, firstTouchAd: t.ad, firstTouchAdId: t.adId ?? null });
     const lastUpdated = row.lastTouchAt === null || t.at.getTime() >= row.lastTouchAt.getTime();
-    if (lastUpdated) Object.assign(set, { ctwaClId: t.ctwaClId, lastTouchAt: t.at, lastTouchSource: t.source, lastTouchCampaign: t.campaign, lastTouchAdset: t.adset, lastTouchAd: t.ad, lastTouchAdId: t.adId ?? null });
+    if (lastUpdated) Object.assign(set, { ...(t.ctwaClId !== null ? { ctwaClId: t.ctwaClId } : {}), lastTouchAt: t.at, lastTouchSource: t.source, lastTouchCampaign: t.campaign, lastTouchAdset: t.adset, lastTouchAd: t.ad, lastTouchAdId: t.adId ?? null });
     if (Object.keys(set).length > 0) {
       set.updatedAt = new Date();
       await tx.update(contacts).set(set).where(eq(contacts.id, id));

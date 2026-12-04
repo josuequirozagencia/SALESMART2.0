@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { allowedMediaUrl, type DownloadedFile } from './media-download';
 import { SocialError, type SocialAccountInfo, type SocialErrorCode, type SocialMessagingProvider, type SocialPlatform, type WhatsappOnboarding } from './social.ports';
 
 const FAKE_ORIGIN = 'https://fake.zernio.test';
@@ -16,6 +17,8 @@ export class FakeSocialProvider implements SocialMessagingProvider {
   readonly name = 'fake';
   readonly profiles = new Map<string, { externalId: string; name: string }>();
   accounts: FakeAccount[] = [];
+  /** Los archivos que «existen» en el proveedor, por su enlace. */
+  readonly files = new Map<string, DownloadedFile>();
   /** Lo que se le pidió, para comprobarlo en las pruebas. */
   readonly calls: Array<{ op: string; apiKey: string; detail: Record<string, string | undefined> }> = [];
   /** Si se pone, la SIGUIENTE llamada falla con ese motivo. */
@@ -25,6 +28,7 @@ export class FakeSocialProvider implements SocialMessagingProvider {
   reset(): void {
     this.profiles.clear();
     this.accounts = [];
+    this.files.clear();
     this.calls.length = 0;
     this.failNext = null;
     this.seq = 0;
@@ -65,6 +69,17 @@ export class FakeSocialProvider implements SocialMessagingProvider {
   disconnectAccount(apiKey: string, accountId: string): Promise<void> {
     return this.run('disconnectAccount', apiKey, { accountId }, () => {
       this.accounts = this.accounts.filter((a) => a.accountId !== accountId);
+    });
+  }
+
+  downloadMedia(apiKey: string, url: string, maxBytes: number): Promise<DownloadedFile> {
+    // El enlace no se anota: es el de un archivo de un cliente
+    return this.run('downloadMedia', apiKey, {}, () => {
+      if (!allowedMediaUrl(url)) throw new SocialError('media_blocked');
+      const file = this.files.get(url);
+      if (!file) throw new SocialError('media_unavailable');
+      if (file.bytes.length > maxBytes) throw new SocialError('media_too_large');
+      return file;
     });
   }
 

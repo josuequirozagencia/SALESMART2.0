@@ -24,6 +24,13 @@ export interface ParticipantView {
   added_at: string;
 }
 
+/** La red de una cuenta conectada con Zernio (ADR-82). */
+export type SocialNetwork = 'facebook' | 'instagram' | 'whatsapp';
+export const networkOf = (provider: string, settings: Record<string, unknown>): SocialNetwork | null => {
+  const p = provider === 'zernio' ? settings['platform'] : null;
+  return p === 'facebook' || p === 'instagram' || p === 'whatsapp' ? p : null;
+};
+
 export interface ConversationView {
   id: string;
   status: ConversationStatus;
@@ -40,7 +47,7 @@ export interface ConversationView {
   /** Cómo se relaciona quien consulta con ella: dueño, colaborador (con o sin permiso de responder) o supervisor (la ve porque ve todo). */
   my_access: MyAccess;
   queue: { id: string; name: string; color: string } | null;
-  channel: { id: string; name: string; state: ChannelState; kind: 'whatsapp' | 'ghl' | 'qr'; /** Solo WhatsApp por QR: `open` · `connecting` (no es una caída) · `down` (hay que volver a escanear el QR). */ session?: 'open' | 'connecting' | 'down' };
+  channel: { id: string; name: string; state: ChannelState; kind: 'whatsapp' | 'ghl' | 'qr' | 'social'; /** Solo las cuentas conectadas con Zernio (ADR-82): de qué red es. */ network?: SocialNetwork; /** Solo WhatsApp por QR: `open` · `connecting` (no es una caída) · `down` (hay que volver a escanear el QR). */ session?: 'open' | 'connecting' | 'down' };
   tags: TagView[];
   /** ¿La destacó con la estrella quien consulta? (personal: nunca se ve la de otra persona). */
   favorite: boolean;
@@ -133,6 +140,7 @@ export interface ConversationParts {
   channelName: string;
   channelState: ChannelState;
   channelProvider: string;
+  channelNetwork: SocialNetwork | null;
   qrState: string | null;
   queue: { id: string; name: string; color: string } | null;
   owner: { id: string; name: string } | null;
@@ -164,13 +172,13 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
     participants: p.participants,
     my_access: myAccessOf(scope, c, p.collab),
     queue: p.queue,
-    channel: { id: c.channelAccountId, name: p.channelName, state: p.channelState, kind: p.channelProvider === 'ghl' ? 'ghl' : p.channelProvider === 'evolution' ? 'qr' : 'whatsapp', ...(p.qrState === null ? {} : { session: p.qrState === 'open' ? ('open' as const) : p.qrState === 'connecting' || p.qrState === 'created' ? ('connecting' as const) : ('down' as const) }) },
+    channel: { id: c.channelAccountId, name: p.channelName, state: p.channelState, kind: p.channelProvider === 'ghl' ? 'ghl' : p.channelProvider === 'evolution' ? 'qr' : p.channelProvider === 'zernio' ? 'social' : 'whatsapp', ...(p.channelNetwork === null ? {} : { network: p.channelNetwork }), ...(p.qrState === null ? {} : { session: p.qrState === 'open' ? ('open' as const) : p.qrState === 'connecting' || p.qrState === 'created' ? ('connecting' as const) : ('down' as const) }) },
     tags: [...p.tags],
     favorite: p.favorite,
     last_message: p.last ? { direction: p.last.direction as 'in' | 'out', kind: p.last.kind, preview: previewOf(p.last.kind, p.last.body), status: p.last.status, at: p.last.sentAt.toISOString() } : null,
     window: windowOf(c.lastInboundAt, now, p.channelProvider),
     sla: p.sla,
-    can: abilities(scope, c, p.channelState, p.collab),
+    can: abilities(scope, c, p.channelState, p.collab, p.channelProvider),
   };
 }
 

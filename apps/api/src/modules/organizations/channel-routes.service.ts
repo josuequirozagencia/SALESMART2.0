@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
-import { channelRoutes, Database, organizations, qrRoutes } from '../../db';
+import { channelRoutes, Database, organizations, qrRoutes, socialRoutes } from '../../db';
 import { operatingOrg } from './operating';
 
 export interface ChannelRoute {
@@ -42,15 +42,17 @@ export class ChannelRoutesService {
 
   /** Empresas que tienen (o tuvieron) algún número: la tarea que procesa los avisos del webhook solo recorre estas, no todas las empresas. */
   async organizationIds(): Promise<string[]> {
-    // Las de WhatsApp oficial (números de Meta) y las de WhatsApp por QR (M9.6): los avisos de ambas los procesa la misma tarea
+    // Las de WhatsApp oficial (números de Meta), WhatsApp por QR (M9.6) y las cuentas conectadas por Zernio (ADR-82): los avisos de todas los procesa la misma tarea
     // Solo las que están operando: una empresa suspendida o eliminada deja de procesar y de enviar (ADR-59 #4); sus avisos quedan guardados sin procesar
-    const [meta, qr] = await this.db.withIdentity((tx) =>
+    const [meta, qr, social] = await this.db.withIdentity((tx) =>
       Promise.all([
         tx.selectDistinct({ id: channelRoutes.organizationId }).from(channelRoutes).innerJoin(organizations, eq(organizations.id, channelRoutes.organizationId)).where(operatingOrg()),
         tx.selectDistinct({ id: qrRoutes.organizationId }).from(qrRoutes).innerJoin(organizations, eq(organizations.id, qrRoutes.organizationId)).where(operatingOrg()),
+        // Aunque una cuenta ya se haya desconectado, lo que llegó antes se sigue procesando
+        tx.selectDistinct({ id: socialRoutes.organizationId }).from(socialRoutes).innerJoin(organizations, eq(organizations.id, socialRoutes.organizationId)).where(operatingOrg()),
       ]),
     );
-    return [...new Set([...meta, ...qr].map((r) => r.id))];
+    return [...new Set([...meta, ...qr, ...social].map((r) => r.id))];
   }
 
   /** La empresa y la conexión de un número activo; null si no existe o está desactivado (no se distingue la causa). */

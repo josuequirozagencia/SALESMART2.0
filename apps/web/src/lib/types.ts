@@ -763,7 +763,7 @@ export interface Queue {
   /** Todas las personas que pueden recibir trabajo, con su estado en ESTA cola. */
   members: QueueMember[];
   /** Conexiones (oficiales y por QR) cuyo departamento es este; se eligen en «Conexiones que usan este departamento». */
-  channels: Array<{ id: string; name: string; kind: 'channel' | 'qr' }>;
+  channels: Array<{ id: string; name: string; kind: 'channel' | 'qr' | 'social' }>;
   unassigned_count: number;
   created_at: string;
   updated_at: string;
@@ -870,8 +870,8 @@ export interface Conversation {
   participants: Participant[];
   my_access: MyAccess;
   queue: { id: string; name: string; color: string } | null;
-  /** `kind`: 'ghl' = canal de GoHighLevel (sin ventana de 24 h ni plantillas ni adjuntos); omitido o 'whatsapp' = WhatsApp. */
-  channel: { id: string; name: string; state: 'active' | 'disabled' | 'removed'; kind?: 'whatsapp' | 'ghl' | 'qr'; /** Solo WhatsApp por QR: `open` · `connecting` (no es una caída) · `down` (hay que volver a escanear el QR). */ session?: 'open' | 'connecting' | 'down' };
+  /** `kind`: 'ghl' = canal de GoHighLevel (sin ventana de 24 h ni plantillas ni adjuntos); 'social' = cuenta conectada con Zernio (ADR-82; `network` dice cuál; por ahora solo recibe); omitido o 'whatsapp' = WhatsApp. */
+  channel: { id: string; name: string; state: 'active' | 'disabled' | 'removed'; kind?: 'whatsapp' | 'ghl' | 'qr' | 'social'; network?: SocialPlatform; /** Solo WhatsApp por QR: `open` · `connecting` (no es una caída) · `down` (hay que volver a escanear el QR). */ session?: 'open' | 'connecting' | 'down' };
   tags: ContactTag[];
   /** ¿La destacó con la estrella quien consulta? (personal). */
   favorite?: boolean;
@@ -1234,6 +1234,8 @@ export interface SocialAccount {
   status: 'connected' | 'needs_reconnect' | 'disconnected';
   connected_at: string;
   last_check_at: string | null;
+  /** La conexión de la bandeja de esta cuenta, para ponerle departamento; null hasta que se crea. */
+  channel?: { id: string; queue_id: string | null } | null;
 }
 export interface SocialOverview {
   available: boolean;

@@ -10,6 +10,7 @@ export const contactChannelSchema = z.enum(CONTACT_CHANNELS);
  * Deriva el canal a partir del origen técnico (`source`) y, si el aviso lo trae, la red donde se vio el anuncio (`placement`):
  *  - `meta_ctwa` + placement `instagram` → instagram; `meta_ctwa` con placement `facebook` o sin placement → facebook
  *  - un contacto creado por un mensaje de WhatsApp sin anuncio → whatsapp
+ *  - por Messenger (`messenger`) → facebook; por Instagram Direct (`instagram`) → instagram (ADR-82)
  *  - creado a mano desde la pantalla → manual
  *  - cualquier otro origen (GoHighLevel, importación…) → other
  * El formulario público se deriva aparte con `channelOfForm` (mira el `utm_source`).
@@ -17,6 +18,8 @@ export const contactChannelSchema = z.enum(CONTACT_CHANNELS);
 export function channelOf(source: string, placement?: 'facebook' | 'instagram' | null): ContactChannel {
   if (source === 'meta_ctwa') return placement === 'instagram' ? 'instagram' : 'facebook';
   if (source === 'whatsapp') return 'whatsapp';
+  if (source === 'messenger') return 'facebook';
+  if (source === 'instagram') return 'instagram';
   if (source === 'manual') return 'manual';
   return 'other';
 }
