@@ -3633,6 +3633,8 @@ Sin migraciones ni rutas nuevas; reemplaza el «todavía solo recibe» de 82.2.
 
 **Sin hacer:** el editor de seguimientos del agente no avisa que en estas cuentas un paso a 24 h o más se omite al ejecutarse (82.4); no hay prueba en navegador real.
 
+**Visto en staging el 2026-12-04:** un mensaje real de Messenger a una cuenta conectada desde la app llegó a la Bandeja (lo que quedaba pendiente de 82.2). La primera respuesta real la rechazó Meta porque otra aplicación tiene el control de la conversación (enrutamiento de conversaciones: Zernio no puede tomarlo si la página no tiene aplicación predeterminada ni le ha dado ese permiso) y quedó fallida con su explicación, que ahora nombra «Zernio», que es como aparece en Meta. **El envío con éxito sigue sin validar.** La cuenta de WhatsApp conectada en Zernio no recibe mensajes (tampoco aparecen en Zernio); consultado a su soporte.
+
 ### Paso futuro a la conexión directa
 
 Las conversaciones y los contactos se quedan en Sales Smart. WhatsApp: se desconecta de Zernio y se vuelve a conectar por la vía directa (ADR-80); según la documentación se usa la cuenta de WhatsApp Business del propio cliente (**confirmar con Zernio**). Messenger e Instagram: **sin verificar** que los identificadores de las personas se conserven al cambiar de app.

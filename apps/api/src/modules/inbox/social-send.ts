@@ -22,7 +22,7 @@ export const SOCIAL_ERROR_TEXT: Readonly<Record<string, string>> = {
   social_payment: 'La plataforma no puede enviar por esta conexión en este momento: avisa al administrador de la plataforma',
   social_not_found: 'La conversación ya no está disponible en la red social: espera a que el cliente vuelva a escribir',
   social_rejected: 'La red social rechazó el mensaje (puede estar fuera del plazo permitido, o el cliente no admite este tipo de mensaje)',
-  social_thread: 'Otra aplicación conectada a la página tiene el control de esta conversación: respóndele desde ella o dale el control a Sales Smart en Meta',
+  social_thread: 'Otra aplicación conectada a la página tiene el control de esta conversación: respóndele desde ella, o en Meta deja «Zernio» como aplicación predeterminada y permítele tomar el control de las conversaciones',
   social_attachment: 'La red social no pudo descargar el archivo tras varios intentos. Inténtalo de nuevo en unos minutos',
   social_unavailable: 'No pudimos entregarlo tras varios intentos. Inténtalo de nuevo en unos minutos',
   social_rate: 'La red social limitó los envíos de esta cuenta. Inténtalo de nuevo más tarde',
