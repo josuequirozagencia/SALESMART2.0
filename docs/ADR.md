@@ -3599,7 +3599,7 @@ Que los nombres de usuario ya estén activos en Ecuador; la forma real de los av
 
 **Sin validar contra Zernio real:** el formato de la clave (la guía y la especificación no coinciden), la forma de las respuestas y de `profileId`, la dirección de regreso (si hay lista de dominios y el aviso intermedio de Zernio) y sus parámetros, si un perfil admite varias cuentas de una plataforma, qué es `platformUserId` en WhatsApp, cuánto tarda en aplicarse una desconexión y la pantalla de consentimiento de Meta. Tampoco hay prueba en navegador real.
 
-### Precisiones de 82.2 (PROPUESTAS, 2026-12-03)
+### Precisiones de 82.2 (APROBADAS, 2026-12-04)
 
 - **Puerta de entrada:** `POST /v1/integrations/zernio/webhook`, una para toda la plataforma. La credencial es `X-Zernio-Signature` (HMAC-SHA256 del cuerpo exacto) con el secreto guardado en Proveedores; sin secreto responde 503, firma mala 403 (con límite de fallos por IP). La empresa se decide solo por la ruta de la cuenta social; el perfil que declare el aviso debe ser el de esa cuenta. Cuenta desconocida, perfil distinto o aviso de prueba: 200 sin guardar.
 - **Mismo motor que Meta:** el aviso se guarda en `webhook_events` (con la marca `__zernio`; no hay tabla propia de Zernio) y lo procesa la tarea de siempre, con reintentos y vaciado a los 30 días. No se guarda dos veces ni el mismo aviso (por su `id`) ni el mismo mensaje (por canal e identificador).
@@ -3612,6 +3612,26 @@ Que los nombres de usuario ya estén activos en Ecuador; la forma real de los av
 - **Departamentos:** la conexión social se asigna desde el departamento (`kind: 'social'`).
 
 **Sin validar contra Zernio real:** la firma, los avisos de Instagram y de WhatsApp, la forma de los anuncios y de los archivos de WhatsApp, `account.disconnected`, los reintentos y la descarga real de un archivo. **Sin hacer:** miniatura del anuncio en la ficha para Messenger e Instagram, salud de estas conexiones y sus alertas (82.4), nombre de usuario y foto de la persona. Las cuentas conectadas antes de 82.2 reciben su canal con «Actualizar cuentas» o con el primer aviso. El webhook todavía **no está registrado en Zernio** (requiere permiso).
+
+**Validado el 2026-12-04 en staging:** el responsable registró el webhook; la firma funciona, la forma de los mensajes de Messenger coincide con el lector y `message.read` llega con `statusAt` y `message.platformMessageId`. Falta ver un mensaje real de una cuenta conectada desde Sales Smart aparecer en la Bandeja (el primero fue a una página conectada fuera de la app y se descartó, como corresponde).
+
+### Precisiones de 82.3 (PROPUESTAS, 2026-12-04)
+
+Sin migraciones ni rutas nuevas; reemplaza el «todavía solo recibe» de 82.2.
+
+- **La ventana se decide al momento de ENVIAR**, no al escribir: un mensaje que esperó en cola y quedó fuera de plazo falla con su explicación.
+- **«Una persona ahora»** es un mensaje humano que no viene de un programado. Solo eso usa `HUMAN_AGENT` (Messenger e Instagram, de 24 h a 7 días). El agente de IA, las automatizaciones, los programados (también «Enviar ahora»), las campañas, los seguimientos y la sugerencia de IA quedan en las 24 h.
+- **WhatsApp por Zernio:** solo 24 h; sin plantillas hasta 82.4 (la lista sale vacía).
+- **Texto, imágenes, video, audio y documentos.** El archivo va como enlace firmado de 1 h, igual en los reintentos. Sin stickers. La nota de voz no se marca como tal.
+- **Citar** solo en WhatsApp; **reaccionar** solo en WhatsApp oficial.
+- **Llave de idempotencia = id de nuestro mensaje.** Se reintentan los fallos pasajeros, de descarga del archivo y de ritmo; ante un 429 se respeta la espera (15 s a 15 min) sin gastar intentos durante 1 h.
+- **Eco:** en Messenger e Instagram archivo y texto salen como dos mensajes; el segundo identificador se guarda (`meta.echo_ids`) para que su eco no se duplique. Si el eco llegó antes de anotar el envío, el mensaje queda enviado sin identificador. Si el texto no salió, nota interna.
+- **Estados** `message.delivered`, `read` y `failed`; del fallo solo se guarda el código.
+- **Se activa lo que 82.2 apagó:** agentes de IA, saludo y avisos del departamento, texto de automatizaciones, recordatorios y confirmaciones, siempre dentro de las 24 h. Una cita solo admite recordatorios que salgan dentro de esas 24 h (`no_templates`).
+
+**Sin validar contra Zernio real:** la respuesta del envío y que el identificador devuelto sea el mismo del eco y de los estados; `HUMAN_AGENT` (Meta puede exigir aprobar la función); los códigos de error; `delivered` y `failed`; la descarga del archivo desde nuestro enlace (R2); el audio grabado en el navegador; Instagram y WhatsApp. El webhook de Zernio debe incluir también `message.delivered` y `message.failed`.
+
+**Sin hacer:** el editor de seguimientos del agente no avisa que en estas cuentas un paso a 24 h o más se omite al ejecutarse (82.4); no hay prueba en navegador real.
 
 ### Paso futuro a la conexión directa
 
