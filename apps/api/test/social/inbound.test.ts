@@ -546,4 +546,3 @@ describe('Zernio · lo que sale (ADR-82, 82.3)', () => {
     await json(await book([], 'cita-zernio-0002'), 201);
   });
 });
-

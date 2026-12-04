@@ -167,4 +167,3 @@ describe('estados de entrega (ADR-82, 82.3)', () => {
     expect(parseZernioMessage(status('message.read', { platformMessageId: null }), AT)).toMatchObject({ events: [], ignored: 'malformed' });
   });
 });
-

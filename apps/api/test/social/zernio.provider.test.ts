@@ -229,4 +229,3 @@ describe('ADR-82 82.3 · enviar por Zernio', () => {
     await expect(z.provider.sendMessage(KEY, base)).rejects.toMatchObject({ code: 'unavailable' });
   });
 });
-
