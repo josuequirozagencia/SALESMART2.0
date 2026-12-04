@@ -66,6 +66,8 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/social/refresh', kind: 'tenant', isolationTest: '../../social/connection.test.ts' },
   { route: 'DELETE /v1/social/accounts/:id', kind: 'tenant', isolationTest: '../../social/connection.test.ts' },
   { route: 'GET /v1/integrations/zernio/connect/callback', kind: 'public' },
+  // Avisos de mensajes de Zernio (82.2). Pública: firma HMAC del cuerpo y empresa solo por la cuenta social. Pruebas: test/social/inbound.test.ts (incluye A↔B)
+  { route: 'POST /v1/integrations/zernio/webhook', kind: 'public' },
   // «Nueva empresa» con invitación (M2.3, ADR-39). Pruebas: test/platform/invitations.test.ts (acceso, A↔B, un solo uso, caducidad, concurrencia, límites)
   { route: 'POST /v1/platform/companies', kind: 'platform', test: '../../platform/invitations.test.ts' },
   { route: 'POST /v1/platform/companies/:id/invitation/resend', kind: 'platform', test: '../../platform/invitations.test.ts' },
