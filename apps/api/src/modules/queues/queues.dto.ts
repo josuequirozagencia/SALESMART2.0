@@ -56,7 +56,7 @@ export const MAX_QUEUE_CONNECTIONS = 100;
  */
 export const setConnectionsSchema = z
   .object({
-    connections: z.array(z.object({ kind: z.enum(['channel', 'qr']), id: z.uuid() }).strict()).max(MAX_QUEUE_CONNECTIONS),
+    connections: z.array(z.object({ kind: z.enum(['channel', 'qr', 'social']), id: z.uuid() }).strict()).max(MAX_QUEUE_CONNECTIONS),
     move_removed_to: z.uuid().nullable().default(null),
     allow_unassigned: z.boolean().default(false),
   })

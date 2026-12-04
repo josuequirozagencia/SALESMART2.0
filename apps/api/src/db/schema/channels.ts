@@ -13,7 +13,8 @@ const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' 
  */
 
 /**
- * Conexión de una empresa a un canal. `meta_cloud` (WhatsApp oficial), `ghl` (GoHighLevel, M7.4: sin credenciales propias, usa las de `ghl_connections`) y `evolution` (QR, no oficial) reservado. Las credenciales viven SOLO
+ * Conexión de una empresa a un canal. `meta_cloud` (WhatsApp oficial), `ghl` (GoHighLevel, M7.4: sin credenciales propias, usa las de `ghl_connections`), `evolution` (QR, no oficial) y `zernio` (Facebook,
+ * Instagram o WhatsApp a través de Zernio, ADR-82: uno por cuenta social, sin credenciales propias porque la clave es de la plataforma). Las credenciales viven SOLO
  * cifradas (`credentials_sealed`, bóveda de ADR-42) y no se devuelven nunca. Borrado LÓGICO.
  */
 export const channelAccounts = tenantTable(
@@ -37,7 +38,7 @@ export const channelAccounts = tenantTable(
     deletedAt: ts('deleted_at'),
   },
   (t) => [
-    check('channel_accounts_provider_valid', sql`${t['provider']!} IN ('meta_cloud', 'evolution', 'ghl')`),
+    check('channel_accounts_provider_valid', sql`${t['provider']!} IN ('meta_cloud', 'evolution', 'ghl', 'zernio')`),
     check('channel_accounts_status_valid', sql`${t['status']!} IN ('active', 'disabled')`),
     check('channel_accounts_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 60`),
     check('channel_accounts_last4_shape', sql`${t['tokenLast4']!} IS NULL OR length(${t['tokenLast4']!}) = 4`),

@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, isNull } from 'drizzle-orm';
 import { channelAccounts, conversations, messages, queues, type TenantTx } from '../../db';
 import { businessMsBetween, isOpenAt, SlaService } from '../sla';
+import { isReceiveOnly } from './channel-capabilities';
 
 export type AutoMessageKind = 'greeting' | 'out_of_hours';
 
@@ -43,8 +44,8 @@ export class AutoMessagesService {
     if (p.now.getTime() - p.receivedAt.getTime() > AUTO_MESSAGE_MAX_AGE_MS) return null;
     const [q] = await tx.select({ greeting: queues.greetingText, outOfHours: queues.outOfHoursText }).from(queues).where(and(eq(queues.id, p.queueId), isNull(queues.deletedAt))).limit(1);
     if (!q || (q.greeting === null && q.outOfHours === null)) return null;
-    const [channel] = await tx.select({ status: channelAccounts.status, deletedAt: channelAccounts.deletedAt }).from(channelAccounts).where(eq(channelAccounts.id, p.channelAccountId)).limit(1);
-    if (!channel || channel.deletedAt !== null || channel.status !== 'active') return null;
+    const [channel] = await tx.select({ status: channelAccounts.status, deletedAt: channelAccounts.deletedAt, provider: channelAccounts.provider }).from(channelAccounts).where(eq(channelAccounts.id, p.channelAccountId)).limit(1);
+    if (!channel || channel.deletedAt !== null || channel.status !== 'active' || isReceiveOnly(channel.provider)) return null;
 
     const cal = (await this.sla.calendars(tx, p.timeZone)).forQueue(p.queueId);
     let kind: AutoMessageKind;

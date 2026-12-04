@@ -16,7 +16,7 @@ import { ThemeToggle } from '../../ui/ThemeToggle';
 import { AppNavContext } from '../app/AppNav';
 import { ViewAsMenu } from '../context/ViewAs';
 import { NotificationsBell } from '../notifications/NotificationsBell';
-import { chatTime, firstName, listPreview, STATUS_PILL } from './inboxFormat';
+import { channelTag, chatTime, firstName, listPreview, STATUS_PILL } from './inboxFormat';
 import { SlaPill } from './SlaPill';
 import { usePhotos } from '../photos/usePhotos';
 import { activeFilterCount, DEFAULT_INBOX_FILTERS, useConversationAction, useConversations, useFavorite, useInboxOptions } from './useInbox';
@@ -39,8 +39,10 @@ const DELIVERY: Record<string, { mark: string; text: string }> = {
   failed: { mark: '⚠', text: 'no se pudo enviar' },
 };
 
-/** «QR» y «GoHighLevel»: de dónde viene la conversación, cuando no es WhatsApp oficial (v10: en la bandeja no se escribe «no oficial»; el aviso de riesgo vive en Configuración › Conexiones). */
-function ChannelMark({ kind }: { kind: Conversation['channel']['kind'] }) {
+/** «QR», «GoHighLevel» o la red de una cuenta conectada con Zernio: de dónde viene la conversación, cuando no es WhatsApp oficial (v10: en la bandeja no se escribe «no oficial»; el aviso de riesgo vive en Configuración › Conexiones). */
+function ChannelMark({ channel }: { channel: Conversation['channel'] }) {
+  const { kind } = channel;
+  if (kind === 'social') return <span className="rounded-full border border-line bg-surface2 px-1.5 py-px text-[11px] font-semibold text-fg">{channelTag(channel)}</span>;
   if (kind === 'qr') return <span className="rounded-full border border-accent bg-accent-soft px-1.5 py-px text-[11px] font-semibold text-accent" title="WhatsApp por QR">QR</span>;
   if (kind === 'ghl') return <span className="rounded-full bg-info-soft px-1.5 py-px text-[11px] font-semibold text-info">GoHighLevel</span>;
   return null;
@@ -105,7 +107,7 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
           <span className={`${mobile ? 'mt-1 flex h-5 min-w-0 flex-nowrap items-center gap-1 overflow-hidden [&>*]:max-w-full [&>*]:truncate [&>*]:whitespace-nowrap [&>*]:leading-[18px]' : 'mt-1 flex flex-wrap items-center gap-1'} ${canAccept ? 'mr-[84px]' : ''}`}>
             {mobile ? null : <Pill kind={status.kind}>{status.label}</Pill>}
             <SlaPill sla={c.sla} now={now} hideDone />
-            <ChannelMark kind={c.channel.kind} />
+            <ChannelMark channel={c.channel} />
             {mobile ? null : c.queue ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{c.queue.name}</span> : null}
             {mobile ? null : c.owner ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{firstName(c.owner.name)}</span> : null}
             {c.my_access === 'collaborator_reply' || c.my_access === 'collaborator_view' ? <span className="rounded bg-info-soft px-1.5 py-0.5 text-[11px] font-semibold text-info" title="Te la compartieron: la ves como colaborador">Compartida</span> : null}

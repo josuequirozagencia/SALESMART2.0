@@ -84,8 +84,8 @@ function cfCondition(tx: TenantTx, r: ResolvedCf): SQL {
 }
 
 /** Consultas de contactos. TODAS pasan por `withTenant` (el llamador abre la transacción): sin TenantContext no hay conexión. */
-/** `wa_lid`: código de WhatsApp por QR (ADR-73). `wa_bsuid`: identificador de la persona para el negocio en WhatsApp oficial (ADR-81). */
-export type IdentityKind = 'wa_lid' | 'wa_bsuid';
+/** `wa_lid`: código de WhatsApp por QR (ADR-73). `wa_bsuid`: identificador de la persona para el negocio en WhatsApp oficial (ADR-81). `fb_sender`/`ig_sender`: la persona en Messenger o Instagram (ADR-82). */
+export type IdentityKind = 'wa_lid' | 'wa_bsuid' | 'fb_sender' | 'ig_sender';
 
 @Injectable()
 export class ContactsRepository {

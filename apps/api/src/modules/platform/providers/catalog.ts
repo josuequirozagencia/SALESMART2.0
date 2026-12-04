@@ -134,7 +134,7 @@ export const PROVIDER_CATALOG: readonly ServiceDef[] = [
         note: 'Escrito sobre la documentación de Zernio; falta validarlo con la cuenta real.',
         fields: [
           { key: 'api_key', label: 'Clave de API', masked: true, required: true, hint: 'Empieza por sk_' },
-          { key: 'webhook_secret', label: 'Secreto del aviso (webhook)', masked: true, required: false, hint: 'Se usará cuando entren los mensajes; puede quedar vacío por ahora' },
+          { key: 'webhook_secret', label: 'Secreto del aviso (webhook)', masked: true, required: false, hint: 'El mismo que pongas al crear el webhook en Zernio, con los eventos message.received, message.sent y account.disconnected. Sin él no entran mensajes' },
         ],
       },
     ],

@@ -20,6 +20,12 @@ function clean(raw: string | null | undefined, max: number): string | null {
   return t === '' ? null : t;
 }
 
+/** Por dónde escribió: Messenger, Instagram Direct o WhatsApp. Es el `source` de su contacto nuevo y de sus toques. */
+const sourceOf = (m: NormalizedMessage): string => (m.social ? (m.social.kind === 'fb_sender' ? 'messenger' : 'instagram') : 'whatsapp');
+
+/** Lo que se guarda del archivo en el mensaje. El enlace temporal (Zernio) solo está mientras no se haya descargado: la tarea de adjuntos lo quita. */
+const mediaRef = (m: NormalizedMessage): Record<string, unknown> | null => (m.media ? { id: m.media.id, mime_type: m.media.mimeType, filename: m.media.filename, ...(m.media.url ? { url: m.media.url } : {}) } : null);
+
 /** Cómo se identifica a quien escribe cuando el canal ya lo resolvió (GoHighLevel, M7.4): en vez de buscar por teléfono, el contacto ya viene dado. */
 export interface IngestOptions {
   /** El contacto ya resuelto por el canal. */
@@ -75,15 +81,17 @@ export class ConversationsService {
     const [seen] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.channelAccountId, channelAccountId), eq(messages.externalId, m.externalId))).limit(1);
     if (seen) return { duplicate: true, conversationId: null, contactCreated: false, conversationCreated: false };
 
-    const contact = opts ? { id: opts.contactId, created: opts.contactCreated ?? false } : await this.contacts.resolveWhatsapp(tx, { phone: m.from, lid: m.lid, bsuid: m.bsuid, name: m.profileName });
+    const contact = opts ? { id: opts.contactId, created: opts.contactCreated ?? false } : await this.contactOf(tx, m, m.profileName);
     // La etiqueta `Lead` ya no se pone sola al llegar alguien nuevo (2026-11-23): la coloca el asesor (`LeadMarkService`) y entonces sale el evento a Meta
     // Clic a un anuncio (M6.6): Meta trae el anuncio en el primer mensaje. Se graba el toque (primero y último, historial); un mensaje común de alguien nuevo deja solo su toque «primer mensaje»
     const clid = m.referral?.ctwaClid ?? null;
     // WhatsApp por QR puede traer el clic de un contacto que WhatsApp identifica solo con su código `@lid` (sin teléfono): el clic se guarda igual (v20, ADR-55)
     if (clid) {
       await this.attribution.recordIn(tx, this.clickOf(m, clid), m.sentAt, contact);
+    } else if (m.social && m.referral) {
+      await this.recordSocialAd(tx, contact.id, m, sourceOf(m));
     } else if (contact.created) {
-      await this.touches.record(tx, contact.id, { kind: 'message_in', at: m.sentAt, source: 'whatsapp', originRef: m.externalId });
+      await this.touches.record(tx, contact.id, { kind: 'message_in', at: m.sentAt, source: sourceOf(m), originRef: m.externalId });
     }
     const conv = await this.openConversation(tx, contact.id, channelAccountId, m.fromRaw, opts?.audit ?? 'meta');
     const inserted = await tx
@@ -96,7 +104,7 @@ export class ConversationsService {
         senderType: 'contact',
         kind: m.kind,
         body: m.text,
-        media: m.media ? { id: m.media.id, mime_type: m.media.mimeType, filename: m.media.filename } : null,
+        media: mediaRef(m),
         meta: { wa_id: m.fromRaw, ...m.extra, ...(historical ? { recovered: true } : {}) },
         replyToMessageId: await this.quotedId(tx, channelAccountId, m.replyToExternalId),
         status: 'received',
@@ -137,6 +145,22 @@ export class ConversationsService {
     // Saludo o aviso de fuera de horario de la cola (M5.5c): salen al cliente como mensaje automático, que no es una respuesta humana
     await this.autoMessages.afterInbound(tx, { conversationId: conv.id, channelAccountId, queueId: a.queueId, created: conv.created, receivedAt: m.sentAt.getTime() <= assign.now.getTime() ? m.sentAt : assign.now, inboundAt: m.sentAt, now: assign.now, timeZone: assign.timeZone });
     return { duplicate: false, conversationId: conv.id, contactCreated: contact.created, conversationCreated: conv.created };
+  }
+
+  /** El contacto de quien escribe: por Messenger o Instagram se reconoce por su identificador (ADR-82); en WhatsApp, por teléfono, código `@lid` o BSUID. */
+  private contactOf(tx: TenantTx, m: NormalizedMessage, name: string | null, audit?: AuditSource): Promise<{ id: string; created: boolean }> {
+    if (m.social) return this.contacts.resolveSocial(tx, { ...m.social, name, ...(audit ? { audit } : {}) });
+    return this.contacts.resolveWhatsapp(tx, { phone: m.from, lid: m.lid, bsuid: m.bsuid, name, ...(audit ? { audit } : {}) });
+  }
+
+  /**
+   * El anuncio de donde llega alguien por Messenger o Instagram (ADR-82): entra por el mismo camino que los demás (primer y último toque, historial) pero sin id de clic, así que no hay con qué
+   * informarlo todavía a Meta. El titular es el que ve el cliente; el nombre del anuncio no viene aquí.
+   */
+  private async recordSocialAd(tx: TenantTx, contactId: string, m: NormalizedMessage, source: string): Promise<void> {
+    const r = m.referral!;
+    await this.contacts.applyTouch(tx, contactId, { ctwaClId: null, source, campaign: null, adset: null, ad: null, adId: r.sourceId, at: m.sentAt });
+    await this.touches.record(tx, contactId, { kind: 'ad_click', at: m.sentAt, source, adId: r.sourceId, headline: r.headline, thumbnailUrl: r.thumbnailUrl, sourceUrl: r.sourceUrl, originRef: m.externalId });
   }
 
   /** El clic de anuncio que trae un mensaje, como lo registra la atribución (el mismo para el mensaje que llega y para la recuperación de avisos guardados, v20). */
@@ -191,7 +215,8 @@ export class ConversationsService {
    * Registra un mensaje que la persona escribió desde su TELÉFONO con la línea de WhatsApp por QR vinculada (v9, ADR-54). Es de SALIDA: lo escribió una persona del equipo (no se sabe cuál), así que se guarda
    * `human` sin autor y con `meta.origin = 'device'`, y se trata como una respuesta humana (detiene el cronómetro de SLA; el agente de IA se pausa solo, ver `pauseForHumans`). NO es un mensaje del cliente: no
    * suma no leídos, no toca `last_inbound_at` (no abre ninguna ventana), no reparte, no etiqueta Lead, no arranca el cronómetro de seguimiento ni dispara el saludo; tampoco cambia el dueño, el departamento ni el estado.
-   * Idempotente por `(canal, externalId)`: el eco de lo que envió la plataforma ya existe y no se duplica. `m.from` es el CLIENTE (el destinatario).
+   * Idempotente por `(canal, externalId)`: el eco de lo que envió la plataforma ya existe y no se duplica. `m.from` (o `m.social`) es el CLIENTE (el destinatario).
+   * Por Zernio (ADR-82, `origin: 'external'`) es lo mismo, pero no se sabe desde dónde se escribió (la app de Meta, el teléfono u otra herramienta): se guarda con ese origen.
    *
    * Carrera con el eco: el `external_id` de un envío nuestro se guarda DESPUÉS de que Evolution responde, así que el aviso del teléfono puede llegar antes. Mientras haya un envío nuestro en vuelo en la conexión y
    * `mayWait`, devuelve `wait` (quien llama reintenta sin gastar intentos, como con los estados que llegan antes que su mensaje); pasada la ventana (`mayWait` falso) se registra igual.
@@ -207,7 +232,8 @@ export class ConversationsService {
         .limit(1);
       if (inFlight) return 'wait';
     }
-    const contact = await this.contacts.resolveWhatsapp(tx, { phone: m.from, lid: m.lid, bsuid: m.bsuid, name: null, audit: 'meta' });
+    // En lo escrito desde el teléfono el nombre que viene es el de la propia línea; por Zernio es el de la otra parte
+    const contact = await this.contactOf(tx, m, m.origin === 'external' ? m.profileName : null, 'meta');
     const conv = await this.openConversation(tx, contact.id, channelAccountId, m.fromRaw, 'meta');
     const inserted = await tx
       .insert(messages)
@@ -219,8 +245,8 @@ export class ConversationsService {
         senderType: 'human',
         kind: m.kind,
         body: m.text,
-        media: m.media ? { id: m.media.id, mime_type: m.media.mimeType, filename: m.media.filename } : null,
-        meta: { wa_id: m.fromRaw, ...m.extra, origin: 'device' },
+        media: mediaRef(m),
+        meta: { wa_id: m.fromRaw, ...m.extra, origin: m.origin === 'external' ? 'external' : 'device' },
         replyToMessageId: await this.quotedId(tx, channelAccountId, m.replyToExternalId),
         status: 'sent',
         sentAt: m.sentAt,

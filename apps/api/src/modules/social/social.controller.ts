@@ -1,11 +1,13 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
-import { TooManyAttemptsError } from '../../errors';
+import { ForbiddenError, TooManyAttemptsError, ValidationError } from '../../errors';
 import { Public, WindowLimiter, ZodValidationPipe } from '../../http';
 import { RequirePermission } from '../../rbac';
 import { SocialConnectionService } from './social-connection.service';
 import { connectSocialSchema, socialCallbackSchema, type ConnectSocialDto, type SocialCallbackDto } from './social.dto';
+import { SocialInboundService } from './social-inbound.service';
+import { ZERNIO_SIGNATURE_HEADER } from '../channels';
 
 const accountParam = z.string().uuid();
 
@@ -69,5 +71,39 @@ export class SocialCallbackController {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Referrer-Policy', 'no-referrer'); // el estado y los datos del regreso no deben salir en el encabezado Referer de la página siguiente
     res.redirect(302, to);
+  }
+}
+
+/** Intentos con la firma equivocada por minuto y por IP antes de responder 429. Los avisos con firma válida no cuentan: Zernio puede enviar ráfagas. */
+const SIGNATURE_FAILURE_LIMIT = 30;
+
+/**
+ * La entrada de los avisos de Zernio (ADR-82, 82.2). PÚBLICA: no hay sesión; la credencial es la firma `X-Zernio-Signature` sobre el cuerpo exacto (la ruta lo lee crudo en `configureApp`).
+ * Responde 200 en cuanto guarda el aviso. También responde 200 a los de cuentas que no conocemos, sin guardarlos y sin decir nada.
+ */
+@Public()
+@Controller('integrations/zernio')
+export class SocialWebhookController {
+  private readonly failures = new WindowLimiter(SIGNATURE_FAILURE_LIMIT, WINDOW_MS);
+
+  constructor(@Inject(SocialInboundService) private readonly inbound: SocialInboundService) {}
+
+  @Post('webhook')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async receive(@Req() req: Request & { requestId?: string }, @Headers(ZERNIO_SIGNATURE_HEADER) signature: string | undefined): Promise<{ ok: true }> {
+    const ip = req.ip ?? '?';
+    const blocked = this.failures.blocked(ip);
+    if (blocked) throw new TooManyAttemptsError(blocked.retryAfterSeconds);
+    const body: unknown = req.body;
+    // Sin el cuerpo exacto no hay firma que comprobar
+    if (!Buffer.isBuffer(body)) throw new ValidationError([{ path: 'body', code: 'invalid', message: 'El cuerpo no se pudo leer' }]);
+    try {
+      await this.inbound.receive(body, signature, req.requestId);
+    } catch (e) {
+      if (e instanceof ForbiddenError) this.failures.take(ip);
+      throw e;
+    }
+    return { ok: true };
   }
 }

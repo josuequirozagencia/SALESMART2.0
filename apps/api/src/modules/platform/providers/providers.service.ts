@@ -59,7 +59,7 @@ const VALUE_RE = /^[\x21-\x7E]{1,1000}$/; // ASCII imprimible sin espacios (van 
 
 const iso = (d: Date): string => d.toISOString();
 /** Servicios con webhook de entrada y su ruta (M5.2): la URL pública sale de la configuración del servidor, nunca de la petición. */
-const WEBHOOK_PATHS: Readonly<Record<string, string>> = { whatsapp_official: '/v1/channels/meta/webhook' };
+const WEBHOOK_PATHS: Readonly<Record<string, string>> = { whatsapp_official: '/v1/channels/meta/webhook', social_messaging: '/v1/integrations/zernio/webhook' };
 /** Servicios con autorización OAuth y su dirección de retorno (v11 Pista G, ADR-67): la que se registra TAL CUAL en la consola de Google Cloud. */
 const REDIRECT_PATHS: Readonly<Record<string, string>> = { calendar: '/v1/integrations/google-calendar/callback' };
 const aadOf = (service: string, provider: string): string => `${service}/${provider}`;

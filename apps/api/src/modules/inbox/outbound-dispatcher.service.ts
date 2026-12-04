@@ -5,7 +5,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
 import { AttachmentsService } from '../attachments';
-import { PREVIOUS_FAILED_TEXT, previousMessageFailed } from '../conversations';
+import { PREVIOUS_FAILED_TEXT, previousMessageFailed, isReceiveOnly, RECEIVE_ONLY_TEXT } from '../conversations';
 import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
 import { QrOutboundService } from '../qr';
 import { RealtimeService } from '../realtime';
@@ -49,6 +49,7 @@ const ERROR_TEXT: Readonly<Record<string, string>> = {
   ghl_no_contact: 'Este contacto no está vinculado a un contacto de GoHighLevel: no hay a quién escribirle por ahí',
   ghl_type_unknown: 'No sabemos por qué canal de GoHighLevel escribirle: incluye message_type en el Workflow o elige un canal por omisión en Configuración › GoHighLevel',
   ghl_unsupported: 'Por ahora, por GoHighLevel solo se pueden enviar mensajes de texto',
+  social_pending: RECEIVE_ONLY_TEXT,
   ghl_rejected: 'GoHighLevel rechazó el mensaje (revisa que el contacto exista allá y que el token tenga permiso de conversaciones)',
 };
 const CHANNEL_OFF = 'La conexión de WhatsApp está desactivada o desconectada. Actívala y vuelve a intentar';
@@ -258,13 +259,16 @@ export class OutboundDispatcher {
         .where(eq(conversations.id, m.conversationId))
         .limit(1);
 
-      const fail = async (code: 'previous_failed' | 'channel_off' | 'credentials' | 'no_recipient' | 'bsuid_no_phone' | 'template_data' | 'attachment_data' | 'ghl_credentials' | 'ghl_no_contact' | 'ghl_type_unknown' | 'ghl_unsupported', text: string) => {
+      const fail = async (code: 'previous_failed' | 'channel_off' | 'credentials' | 'no_recipient' | 'bsuid_no_phone' | 'template_data' | 'attachment_data' | 'ghl_credentials' | 'ghl_no_contact' | 'ghl_type_unknown' | 'ghl_unsupported' | 'social_pending', text: string) => {
         await tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: text, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` }).where(eq(messages.id, m.id));
         return { kind: 'failed' as const, code };
       };
 
       // V26 · 26.0: un mensaje que acompaña a otro no sale solo
       if (await previousMessageFailed(tx, m.meta)) return fail('previous_failed', PREVIOUS_FAILED_TEXT);
+
+      // El puente de Zernio todavía solo recibe (ADR-82 82.2): nada debe quedar esperando en cola para siempre
+      if (ctx && isReceiveOnly(ctx.provider)) return fail('social_pending', RECEIVE_ONLY_TEXT);
 
       // GoHighLevel (M7.4): sin número de WhatsApp ni token propio del canal; se escribe por la API de GHL con la conexión de la empresa
       if (ctx?.provider === 'ghl') {

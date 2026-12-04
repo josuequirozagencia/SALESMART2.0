@@ -23,7 +23,7 @@ import { ConversationTags, TagsPopoverButton } from './ConversationTags';
 import { HeaderActionBar, type HeaderAction } from './HeaderActions';
 import { ScheduledBubbles, useThreadScheduled } from './ScheduledBubbles';
 import { SlaPill } from './SlaPill';
-import { dayKey, dayLabel, personName, STATUS_PILL } from './inboxFormat';
+import { channelTag, outsideLabel, dayKey, dayLabel, personName, STATUS_PILL } from './inboxFormat';
 import { MessageBubble } from './MessageBubble';
 import { TransferDialog } from './TransferDialog';
 import { useConversation, useConversationAction, useFavorite, useMarkRead, useMessages, useReact, useRetryMessage, useRevoke, useScheduledMessages } from './useInbox';
@@ -134,7 +134,7 @@ function Header({ c, meId, onBackError, layout }: { c: Conversation; meId: strin
             <Avatar name={c.contact.name} src={headPhotos.contact(c.contact.id)} size={40} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[15px] font-bold">{c.contact.name}</span>
-              <span className="block truncate text-[12.5px] text-muted" title={c.channel.name}>{c.contact.phone ?? 'Sin teléfono'} · {c.channel.kind === 'qr' ? 'QR' : c.channel.kind === 'ghl' ? 'GoHighLevel' : c.channel.name}{c.queue ? ` · ${c.queue.name}` : ''}</span>
+              <span className="block truncate text-[12.5px] text-muted" title={c.channel.name}>{c.contact.phone ?? 'Sin teléfono'} · {channelTag(c.channel) ?? c.channel.name}{c.queue ? ` · ${c.queue.name}` : ''}</span>
             </span>
           </button>
           {/* v13 S1.2: el chip «QR» deja su lugar al icono de etiquetas; el canal sigue a la vista en el subtítulo */}
@@ -246,8 +246,9 @@ function avatarFor(m: ChatMessage, first: boolean, contactName: string, photos: 
   if (m.direction === 'in') return <Avatar name={contactName} src={photos.contact(contactId)} size={28} />;
   if (m.sender_type === 'ai') return <span aria-hidden="true" className="grid size-7 place-items-center rounded-full bg-accent text-[10px] font-bold text-accent-ink">IA</span>;
   if (m.sender_type === 'automation') return <span aria-hidden="true" className="grid size-7 place-items-center rounded-full bg-surface2 text-muted"><Icon name="clock" size={14} /></span>;
-  // Lo que se escribió en el teléfono de la línea no tiene autor conocido: un icono de teléfono, igual de discreto que el de los avisos automáticos (v10)
-  if (!m.author && m.extra?.['origin'] === 'device') return <span aria-hidden="true" title="Desde el teléfono" className="grid size-7 place-items-center rounded-full bg-surface2 text-muted"><Icon name="phone" size={14} /></span>;
+  // Lo que se escribió fuera de Sales Smart (el teléfono de la línea, la app de Meta) no tiene autor conocido: un icono discreto, como el de los avisos automáticos (v10, ADR-82)
+  const outside = m.author ? null : outsideLabel(m.extra?.['origin']);
+  if (outside) return <span aria-hidden="true" title={outside} className="grid size-7 place-items-center rounded-full bg-surface2 text-muted"><Icon name="phone" size={14} /></span>;
   return <Avatar name={personName(m.author?.name)} src={m.author ? photos.user(m.author.id) : undefined} size={28} tone="accent" />;
 }
 

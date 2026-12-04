@@ -1,3 +1,4 @@
+import { downloadSocialMedia, type DownloadedFile } from './media-download';
 import { SOCIAL_ID_SHAPE, SocialError, type SocialAccountInfo, type SocialMessagingProvider, type SocialPlatform, type WhatsappOnboarding } from './social.ports';
 
 const BASE_URL = 'https://zernio.com/api/v1';
@@ -81,6 +82,10 @@ export class ZernioProvider implements SocialMessagingProvider {
     const res = await this.send(apiKey, 'DELETE', `/accounts/${accountId}`);
     if (res.status === 404) return; // ya no existe o ya estaba desconectada
     this.expectOk(res);
+  }
+
+  downloadMedia(apiKey: string, url: string, maxBytes: number): Promise<DownloadedFile> {
+    return downloadSocialMedia(apiKey, url, maxBytes, this.fetchImpl);
   }
 
   private async send(apiKey: string, method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {}): Promise<{ status: number; body: unknown; retryAfter: number | undefined }> {

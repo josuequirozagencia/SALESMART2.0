@@ -5,6 +5,11 @@ import { TenantContext } from '../../tenant';
 
 export type SocialClaimResult = 'ok' | 'account_taken' | 'page_taken';
 
+export interface SocialRoute {
+  organizationId: string;
+  socialAccountId: string;
+}
+
 export interface SocialRouteClaim {
   externalAccountId: string;
   socialAccountId: string;
@@ -52,6 +57,12 @@ export class SocialRoutesService {
       if (isUniqueViolation(e)) return 'account_taken'; // dos empresas reclamando a la vez: gana una y aquí no se toca nada en el proveedor
       throw e;
     }
+  }
+
+  /** La empresa y la cuenta de un identificador activo; null si no existe o está desactivado (no se distingue la causa). Se usa SIN contexto: es lo que decide de quién es un aviso. */
+  async resolve(externalAccountId: string): Promise<SocialRoute | null> {
+    const [row] = await this.db.withIdentity((tx) => tx.select({ organizationId: socialRoutes.organizationId, socialAccountId: socialRoutes.socialAccountId }).from(socialRoutes).where(and(eq(socialRoutes.externalAccountId, externalAccountId), eq(socialRoutes.active, true))).limit(1));
+    return row ?? null;
   }
 
   /** Desactiva la ruta de una cuenta, solo si es de la empresa del contexto. */

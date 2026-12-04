@@ -123,4 +123,4 @@ export function opsFor(field: string): string[] {
 }
 
 /** Orígenes conocidos de un contacto (el servidor acepta cualquier texto: el origen puede ser el de una integración). */
-export const SOURCE_SUGGESTIONS = ['manual', 'import', 'meta_ctwa', 'whatsapp', 'form'];
+export const SOURCE_SUGGESTIONS = ['manual', 'import', 'meta_ctwa', 'whatsapp', 'form', 'messenger', 'instagram'];

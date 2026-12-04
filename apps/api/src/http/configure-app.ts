@@ -12,6 +12,8 @@ export const UNVERSIONED_ROUTES: readonly string[] = ['health', 'health/ready'];
 /** Webhooks cuya firma se calcula sobre el cuerpo exacto: se leen crudos (Buffer) antes del lector JSON. Ruta completa, con prefijo. */
 export const RAW_BODY_ROUTES: readonly (string | RegExp)[] = [
   `/${API_PREFIX}/channels/meta/webhook`,
+  // Los avisos de Zernio (ADR-82): la firma se calcula sobre el cuerpo exacto
+  new RegExp(`^/${API_PREFIX}/integrations/zernio/webhook/?$`, 'i'),
   // La dirección propia de cada empresa (ADR-80): cualquier identificador se lee crudo, para que uno desconocido responda igual (404) venga como venga
   new RegExp(`^/${API_PREFIX}/channels/meta/webhook/[^/]+/?$`, 'i'),
 ];

@@ -7,6 +7,7 @@ import { TenantContext } from '../../../tenant';
 import { writeAudit } from '../../audit';
 import { AttachmentsService, sniff, StorageError, StorageGateway } from '../../attachments';
 import { ContactsService } from '../../contacts';
+import { isReceiveOnly } from '../../conversations';
 import { CustomValuesService } from '../../custom-fields';
 import { OrgDirectoryService } from '../../organizations';
 import { AiModelPricesService } from '../../platform';
@@ -150,7 +151,8 @@ export class AgentsService {
       const labels = await this.custom.labels(tx, 'contact');
       const orgAgents = await tx.select({ id: agents.id, name: agents.name }).from(agents).where(isNull(agents.deletedAt));
       const nameOf = new Map(orgAgents.map((a) => [a.id, a.name]));
-      const channelRows = await tx.select({ id: channelAccounts.id, name: channelAccounts.name, provider: channelAccounts.provider, status: channelAccounts.status, queue_id: channelAccounts.queueId }).from(channelAccounts).where(isNull(channelAccounts.deletedAt)).orderBy(asc(channelAccounts.name));
+      // El puente de Zernio todavía solo recibe (ADR-82 82.2): un agente no puede atender lo que no puede contestar
+      const channelRows = (await tx.select({ id: channelAccounts.id, name: channelAccounts.name, provider: channelAccounts.provider, status: channelAccounts.status, queue_id: channelAccounts.queueId }).from(channelAccounts).where(isNull(channelAccounts.deletedAt)).orderBy(asc(channelAccounts.name))).filter((c) => !isReceiveOnly(c.provider));
       const used = await tx.select({ channelId: agentChannels.channelId, agentId: agentChannels.agentId }).from(agentChannels);
       const agentOf = new Map(used.map((u) => [u.channelId, u.agentId]));
       const q = await tx.select({ id: queues.id, name: queues.name }).from(queues).where(isNull(queues.deletedAt)).orderBy(asc(queues.name));
@@ -322,8 +324,9 @@ export class AgentsService {
           (await tx.select({ id: channelAccounts.id }).from(agentChannels).innerJoin(channelAccounts, and(eq(channelAccounts.id, agentChannels.channelId), eq(channelAccounts.organizationId, agentChannels.organizationId))).where(and(eq(agentChannels.agentId, id), isNotNull(channelAccounts.deletedAt)))).map((r) => r.id),
         );
         const ids = [...new Set(channelIds)].filter((c) => !gone.has(c));
-        const found = ids.length === 0 ? [] : await tx.select({ id: channelAccounts.id }).from(channelAccounts).where(and(inArray(channelAccounts.id, ids), isNull(channelAccounts.deletedAt)));
+        const found = ids.length === 0 ? [] : await tx.select({ id: channelAccounts.id, provider: channelAccounts.provider }).from(channelAccounts).where(and(inArray(channelAccounts.id, ids), isNull(channelAccounts.deletedAt)));
         if (found.length !== ids.length) throw new ValidationError([{ path: 'channel_ids', code: 'not_found', message: 'Alguna de las conexiones no existe' }]);
+        if (found.some((c) => isReceiveOnly(c.provider))) throw new ValidationError([{ path: 'channel_ids', code: 'receive_only', message: 'Los agentes todavía no pueden atender conexiones de Messenger, Instagram o WhatsApp conectadas con Zernio' }]);
         if (ids.length > 0) {
           const taken = await tx
             .select({ name: agents.name })

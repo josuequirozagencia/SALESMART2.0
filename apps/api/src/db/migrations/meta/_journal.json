@@ -1219,6 +1219,13 @@
       "when": 1798800000000,
       "tag": "0173_adr82_zernio",
       "breakpoints": true
+    },
+    {
+      "idx": 174,
+      "version": "7",
+      "when": 1798900000000,
+      "tag": "0174_adr82_entrada",
+      "breakpoints": true
     }
   ]
 }

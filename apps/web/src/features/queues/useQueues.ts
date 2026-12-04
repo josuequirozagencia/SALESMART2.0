@@ -32,7 +32,7 @@ export function useSetQueueMembers() {
 export function useSetQueueConnections() {
   const done = useDone();
   return useMutation({
-    mutationFn: ({ id, ...body }: { id: string; connections: Array<{ kind: 'channel' | 'qr'; id: string }>; move_removed_to: string | null; allow_unassigned: boolean }) => api<Queue>(`/queues/${id}/connections`, { method: 'PUT', body }),
+    mutationFn: ({ id, ...body }: { id: string; connections: Array<{ kind: 'channel' | 'qr' | 'social'; id: string }>; move_removed_to: string | null; allow_unassigned: boolean }) => api<Queue>(`/queues/${id}/connections`, { method: 'PUT', body }),
     onSettled: done,
   });
 }

@@ -14,7 +14,7 @@ import { decode, encode } from './inbox.cursor';
 import { abilities, channelState, collabColumn, loadConversation, scopeOf, visibleTo, type Collab, type InboxAccess, type InboxScope } from './inbox.access';
 import { setConversationQueue } from './conversation-queue';
 import type { InboxTab, ListConversationsQuery, MessagesQuery } from './inbox.dto';
-import { conversationView, messageView, type ConversationParts, type ConversationView, type MessageView, type ParticipantView } from './inbox.views';
+import { conversationView, messageView, type ConversationParts, type ConversationView, type MessageView, type ParticipantView, networkOf } from './inbox.views';
 import { MessageQuotesService } from './message-quotes.service';
 
 export interface ConversationList {
@@ -69,6 +69,7 @@ interface Row {
   channelStatus: string;
   channelDeletedAt: Date | null;
   channelProvider: string;
+  channelSettings: Record<string, unknown>;
   /** Estado de la sesión si el canal es de WhatsApp por QR (M9.6); null en los demás. */
   qrState: string | null;
   queueName: string | null;
@@ -388,7 +389,7 @@ export class InboxService {
 
   private fetchRows(tx: TenantTx, scope: InboxScope, where: SQL, limit: number): Promise<Row[]> {
     return tx
-      .select({ c: conversations, contactName: contacts.name, channelName: channelAccounts.name, channelStatus: channelAccounts.status, channelDeletedAt: channelAccounts.deletedAt, channelProvider: channelAccounts.provider, qrState: qrAccounts.state, queueName: queues.name, queueColor: queues.color, key: KEY, collab: collabColumn(scope) })
+      .select({ c: conversations, contactName: contacts.name, channelName: channelAccounts.name, channelStatus: channelAccounts.status, channelDeletedAt: channelAccounts.deletedAt, channelProvider: channelAccounts.provider, channelSettings: channelAccounts.settings, qrState: qrAccounts.state, queueName: queues.name, queueColor: queues.color, key: KEY, collab: collabColumn(scope) })
       .from(conversations)
       .innerJoin(contacts, and(eq(contacts.organizationId, conversations.organizationId), eq(contacts.id, conversations.contactId)))
       .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, conversations.organizationId), eq(channelAccounts.id, conversations.channelAccountId)))
@@ -430,6 +431,7 @@ export class InboxService {
       channelName: r.channelName,
       channelState: channelState(r.channelStatus, r.channelDeletedAt),
       channelProvider: r.channelProvider,
+      channelNetwork: networkOf(r.channelProvider, r.channelSettings),
       qrState: r.qrState,
       queue: r.c.queueId && r.queueName !== null ? { id: r.c.queueId, name: r.queueName, color: r.queueColor ?? '#7c5cfa' } : null,
       tags: tagsByContact.get(r.c.contactId) ?? [],
