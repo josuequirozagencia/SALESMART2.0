@@ -76,7 +76,7 @@ export class S3Storage implements StorageAdapter {
   async signedUrl(key: string, options: SignedUrlOptions): Promise<string> {
     try {
       const disposition = options.disposition === 'attachment' ? `attachment; filename="${asciiName(options.filename ?? 'archivo')}"` : 'inline';
-      return await getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key, ResponseContentType: options.contentType, ResponseContentDisposition: disposition }), { expiresIn: options.expiresInSeconds });
+      return await getSignedUrl(this.client, new GetObjectCommand({ Bucket: this.bucket, Key: key, ResponseContentType: options.contentType, ResponseContentDisposition: disposition }), { expiresIn: options.expiresInSeconds, ...(options.signingDate ? { signingDate: options.signingDate } : {}) });
     } catch (e) {
       throw this.fail(e);
     }

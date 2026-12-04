@@ -43,7 +43,7 @@ export class ReplySuggestionService {
     const ctx = await this.db.withTenant(async (tx) => {
       const { c, channel, collab } = await loadConversation(tx, scope, conversationId); // 404 uniforme
       assertCanReply(scope, c, channel.state, collab, channel.provider);
-      assertWindowOpen(c.lastInboundAt, now, channel.provider); // con WhatsApp oficial, fuera de las 24 h solo valen plantillas
+      assertWindowOpen(c.lastInboundAt, now, channel); // un borrador de la IA solo dentro de las 24 h (tampoco la ventana de la persona de Messenger e Instagram)
       const agentId = await this.runtime.channelAgent(tx, conversationId);
       if (!agentId) throw new ConflictError('NO_AGENT', 'Esta conversación no tiene un agente de IA en su conexión');
       const recent = await tx

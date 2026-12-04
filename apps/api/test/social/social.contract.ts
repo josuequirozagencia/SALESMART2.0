@@ -38,6 +38,15 @@ export async function socialProviderContract(make: () => SocialHarness): Promise
   const other = await provider.createProfile(KEY, { externalId: '01890000-0000-7000-8000-000000000002', name: 'ss-01890000-0000-7000-8000-000000000002' });
   expect(await provider.listAccounts(KEY, other.profileId)).toEqual([]);
 
+  // 4b) enviar devuelve el identificador del mensaje; repetir con la MISMA llave no envía otro; otra llave, sí
+  const input = { accountId, conversationId: 'conv-1:abc', text: 'Hola', attachment: null, replyToId: null, humanAgent: false, idempotencyKey: '01890000-0000-7000-8000-0000000000a1' };
+  const sent = await provider.sendMessage(KEY, input);
+  expect(sent.textFailed).toBe(false);
+  expect(sent.messageIds).toHaveLength(1);
+  expect(await provider.sendMessage(KEY, input)).toEqual(sent);
+  expect((await provider.sendMessage(KEY, { ...input, idempotencyKey: '01890000-0000-7000-8000-0000000000a2' })).messageIds[0]).not.toBe(sent.messageIds[0]);
+  await expect(provider.sendMessage(KEY, { ...input, conversationId: '..' })).rejects.toBeInstanceOf(SocialError);
+
   // 5) desconectar la quita; repetirlo no es un error
   await provider.disconnectAccount(KEY, accountId);
   expect(await provider.listAccounts(KEY, profileId)).toEqual([]);

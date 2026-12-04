@@ -22,6 +22,8 @@ export interface PreparedFile {
 
 /** Cuánto vale la URL firmada con la que el navegador lee un archivo. */
 export const URL_TTL_SECONDS = 300;
+/** Cuánto vale el enlace que se le da a un proveedor para descargar un archivo que se envía. */
+const PROVIDER_LINK_TTL_SECONDS = 60 * 60;
 
 /**
  * Lo común de los archivos adjuntos (M5.6d, ADR-50): revisar lo que una persona sube (tipo declarado, tamaño y contenido real), convertir el audio grabado, pasarlo por el
@@ -183,6 +185,20 @@ export class AttachmentsService {
     try {
       const url = await this.storage.signedUrl(key, { expiresInSeconds: URL_TTL_SECONDS, contentType: mime, disposition: inlineAllowed(kind, mime) ? 'inline' : 'attachment', filename });
       return { url, expiresAt: new Date(Date.now() + URL_TTL_SECONDS * 1000) };
+    } catch (e) {
+      throw this.storageFailure(e);
+    }
+  }
+
+  /**
+   * Un enlace firmado para que un proveedor de mensajería DESCARGUE el archivo que se envía (ADR-82). Con la misma `queuedAt` sale idéntico durante media hora, así repetir un envío con la
+   * misma llave repite el mismo pedido; siempre le queda al menos media hora de vida.
+   */
+  async providerLink(key: string, kind: AttachmentKind, mime: string, filename: string | null, queuedAt: Date, now: Date = new Date()): Promise<string> {
+    const half = PROVIDER_LINK_TTL_SECONDS * 500;
+    const base = now.getTime() - queuedAt.getTime() < half ? queuedAt.getTime() : Math.floor(now.getTime() / half) * half;
+    try {
+      return await this.storage.signedUrl(key, { expiresInSeconds: PROVIDER_LINK_TTL_SECONDS, contentType: mime, disposition: inlineAllowed(kind, mime) ? 'inline' : 'attachment', filename, signingDate: new Date(Math.floor(base / 1000) * 1000) });
     } catch (e) {
       throw this.storageFailure(e);
     }

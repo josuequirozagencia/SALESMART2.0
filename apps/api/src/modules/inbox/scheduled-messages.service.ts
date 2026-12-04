@@ -176,12 +176,12 @@ export class ScheduledMessagesService {
       // GoHighLevel sigue sin programados (decisión de M7.4). WhatsApp por QR no tiene ventana de 24 h ni plantillas: se programa texto libre sin ese límite (v13, S0.1)
       if (channel.provider === 'ghl') throw new ConflictError('GHL_SCHEDULE_UNSUPPORTED', 'Por ahora los mensajes programados solo funcionan en WhatsApp');
       if (hasWindow(channel.provider)) {
-        // Solo WhatsApp oficial: la ventana se evalúa con SU regla (el mismo `hasWindow` de responder)
-        assertWindowOpen(c.lastInboundAt, now, channel.provider);
+        // WhatsApp oficial y las cuentas de Zernio: un programado nunca sale fuera de las 24 h (tampoco en Messenger o Instagram)
+        assertWindowOpen(c.lastInboundAt, now, channel);
         const limit = new Date(c.lastInboundAt!.getTime() + WINDOW_MS - WINDOW_MARGIN_MS);
         if (sendAt.getTime() > limit.getTime()) {
           const shown = new Intl.DateTimeFormat('es', { timeZone, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(limit);
-          throw new ConflictError('SCHEDULE_OUTSIDE_WINDOW', `WhatsApp solo permite escribir libremente durante las 24 h siguientes al último mensaje del cliente: programa antes del ${shown}`);
+          throw new ConflictError('SCHEDULE_OUTSIDE_WINDOW', `${channel.network === 'facebook' ? 'Messenger' : channel.network === 'instagram' ? 'Instagram' : 'WhatsApp'} solo permite programar dentro de las 24 h siguientes al último mensaje del cliente: programa antes del ${shown}`);
         }
       } else if (sendAt.getTime() > now.getTime() + MAX_AHEAD_NO_WINDOW_MS) {
         throw new ValidationError([{ path: 'send_at', code: 'too_far', message: 'Por este canal se puede programar hasta 30 días hacia adelante' }]);

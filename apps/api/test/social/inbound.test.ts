@@ -1,4 +1,4 @@
-// ADR-82 82.2 — Entrada de los mensajes de Messenger, Instagram y WhatsApp por Zernio. Ruta cubierta (el registro de endpoints exige que este archivo la escriba tal cual):
+// ADR-82 82.2 y 82.3 — Entrada y salida de los mensajes de Messenger, Instagram y WhatsApp por Zernio. Ruta cubierta (el registro de endpoints exige que este archivo la escriba tal cual):
 //   POST /v1/integrations/zernio/webhook  (pública: firma HMAC del cuerpo exacto; la empresa se decide SOLO por la cuenta social)
 // Los avisos tienen la forma documentada por Zernio y observada en el spike de Messenger. Instagram y WhatsApp NO están validados contra avisos reales.
 import 'reflect-metadata';
@@ -17,7 +17,7 @@ import { InboundMediaService, StorageGateway } from '../../src/modules/attachmen
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { ChannelsModule } from '../../src/modules/channels';
 import { ContactsModule } from '../../src/modules/contacts';
-import { InboxModule } from '../../src/modules/inbox';
+import { InboxModule, OutboundDispatcher } from '../../src/modules/inbox';
 import { OpportunitiesModule } from '../../src/modules/opportunities';
 import { OrganizationsModule } from '../../src/modules/organizations';
 import { QueuesModule } from '../../src/modules/queues';
@@ -203,7 +203,7 @@ describe('Zernio · la puerta de entrada', () => {
 });
 
 describe('Zernio · mensajes que entran', () => {
-  it('Messenger crea un contacto sin teléfono y su conversación; por ahora no se puede responder desde aquí', async () => {
+  it('Messenger crea un contacto sin teléfono y su conversación, a la que se puede responder', async () => {
     await configurePlatform();
     const a = await link(T.alice);
     await received(notice(a));
@@ -214,14 +214,12 @@ describe('Zernio · mensajes que entran', () => {
 
     await json(await call('POST', `/conversations/${conv!.id}/take`, T.alice));
     const mine = await json<Conv>(await call('GET', `/conversations/${conv!.id}`, T.alice));
-    expect(mine.can).toMatchObject({ reply: false, note: true });
-    const sent = await call('POST', `/conversations/${conv!.id}/messages`, T.alice, { text: 'Hola' });
-    expect(sent.status).toBe(409);
-    expect(await errorCode(sent)).toBe('CHANNEL_SEND_PENDING');
+    expect(mine.can).toMatchObject({ reply: true, note: true });
     await json(await call('POST', `/conversations/${conv!.id}/notes`, T.alice, { text: 'Nota interna' }), 201);
 
-    const options = await json<{ can_message: boolean; max_reminders: number; templates: unknown[] }>(await call('GET', `/appointments/options?conversation_id=${conv!.id}`, T.alice));
-    expect(options).toMatchObject({ can_message: false, max_reminders: 0, templates: [] });
+    const options = await json<{ templates_available: boolean; max_reminders: number; templates: unknown[] }>(await call('GET', `/appointments/options?conversation_id=${conv!.id}`, T.alice));
+    expect(options).toMatchObject({ templates_available: false, templates: [] });
+    expect(options.max_reminders).toBeGreaterThan(0);
   });
 
   it('el mismo aviso repetido no se guarda dos veces y la misma persona sigue en la misma conversación', async () => {
@@ -345,14 +343,207 @@ describe('Zernio · desconexión, departamentos y agentes', () => {
     expect(conv!.queue).toMatchObject({ id: queue.id });
   });
 
-  it('un agente de IA todavía no se puede poner en estas conexiones', async () => {
+  it('se le puede poner un agente de IA, como a cualquier conexión', async () => {
     await configurePlatform();
     const a = await link(T.alice);
     const options = await json<{ channels: Array<{ id: string }> }>(await call('GET', '/agents/options', T.alice));
-    expect(options.channels.map((c) => c.id)).not.toContain(a.channelId);
+    expect(options.channels.map((c) => c.id)).toContain(a.channelId);
     const agent = await json<{ id: string }>(await call('POST', '/agents', T.alice, { name: 'Sofía' }), 201);
-    const r = await call('PUT', `/agents/${agent.id}/channels`, T.alice, { channel_ids: [a.channelId] });
-    expect(r.status).toBe(400);
-    expect(await errorCode(r)).toBe('VALIDATION_ERROR');
+    await json(await call('PUT', `/agents/${agent.id}/channels`, T.alice, { channel_ids: [a.channelId] }));
+    expect((await call('PUT', `/agents/${agent.id}/channels`, T.bob, { channel_ids: [] })).status).toBe(404);
   });
 });
+
+describe('Zernio · lo que sale (ADR-82, 82.3)', () => {
+  const PEER = 'conv-7000000000000001';
+  const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63fcffff3f0300050001a5f645400000000049454e44ae426082', 'hex');
+  const WA: Opts = { participant: '593987001122', sender: { id: '593987001122', phoneNumber: '+593987001122', name: 'Marta' } };
+
+  /** Una conversación recién llegada, tomada por quien administra. */
+  async function mine(platform: SocialPlatform = 'facebook', o: Opts = {}, token = T.alice): Promise<{ a: Linked; id: string }> {
+    await configurePlatform();
+    const a = await link(token, platform);
+    await received(notice(a, o));
+    const [c] = await listConvs(token);
+    await json(await call('POST', `/conversations/${c!.id}/take`, token));
+    return { a, id: c!.id };
+  }
+  const inboundAgo = async (id: string, hours: number): Promise<void> => {
+    await admin.query(`UPDATE conversations SET last_inbound_at = now() - make_interval(hours => $2) WHERE id = $1`, [id, hours]);
+  };
+  const reply = (id: string, text: string, token = T.alice) => call('POST', `/conversations/${id}/messages`, token, { text });
+  interface Out { id: string; status: string; external_id: string | null; error: string | null; meta: Record<string, unknown>; attempts: number; kind: string; body: string | null; wait: number | null }
+  const outRows = (id: string): Promise<Out[]> =>
+    rows<Out>(`SELECT id, status, external_id, error, meta, attempts, kind, body, extract(epoch FROM next_attempt_at - now())::int AS wait FROM messages WHERE conversation_id = $1 AND direction = 'out' AND status <> 'internal' ORDER BY sent_at, id`, [id]);
+  const runQueue = (inMinutes: number, org = ORG_A): Promise<number> => TenantContext.run({ organizationId: org }, () => app.get(OutboundDispatcher, { strict: false }).runDue(new Date(Date.now() + inMinutes * 60_000)));
+  const detail = (id: string, token = T.alice) => call('GET', `/conversations/${id}`, token);
+  const errorMessage = async (r: Response, status: number): Promise<{ code: string; message: string }> => (await json<{ error: { code: string; message: string } }>(r, status)).error;
+  /** Un aviso de estado (`message.delivered`, `message.read`, `message.failed`) de un mensaje nuestro. */
+  const statusNotice = (a: Linked, event: string, externalId: string, extra: Record<string, unknown> = {}): Record<string, unknown> => {
+    const base = notice(a, { event: 'message.sent' });
+    return { ...base, event, statusAt: new Date().toISOString(), message: { ...(base['message'] as Record<string, unknown>), platformMessageId: externalId }, ...extra };
+  };
+
+  it('dentro de las 24 h sale por la cuenta de la empresa, a la conversación de Zernio, con la llave del mensaje', async () => {
+    const { a, id } = await mine();
+    await json(await reply(id, 'Hola Pedro'), 201);
+    const [m] = await outRows(id);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]).toMatchObject({ accountId: a.accountId, conversationId: PEER, text: 'Hola Pedro', attachment: null, replyToId: null, humanAgent: false, idempotencyKey: m!.id });
+    expect(m).toMatchObject({ status: 'sent', external_id: fake.sent[0]!.messageIds[0], error: null });
+    expect(fake.calls.find((c) => c.op === 'sendMessage')!.apiKey).toBe(API_KEY);
+  });
+
+  it('Messenger e Instagram: pasadas las 24 h una persona sale como «agente humano»; a los 7 días ya no', async () => {
+    const { id } = await mine('instagram');
+    await inboundAgo(id, 30);
+    const conv = await json<{ window: { open: boolean; human_until?: string }; can: { reply: boolean } }>(await detail(id));
+    expect(conv.window.open).toBe(false);
+    expect(Date.parse(conv.window.human_until!)).toBeGreaterThan(Date.now() + 5 * 86_400_000);
+    await json(await reply(id, 'Sigo pendiente'), 201);
+    expect(fake.sent[0]).toMatchObject({ humanAgent: true, text: 'Sigo pendiente' });
+
+    await inboundAgo(id, 8 * 24);
+    const closed = await errorMessage(await reply(id, 'Hola otra vez'), 409);
+    expect(closed.code).toBe('WINDOW_CLOSED');
+    expect(closed.message).toContain('7 días');
+    expect((await json<{ window: { human_until?: string } }>(await detail(id))).window.human_until).toBeUndefined();
+    expect(fake.sent).toHaveLength(1);
+  });
+
+  it('WhatsApp por Zernio: pasadas las 24 h no sale nada y se explica que aún no hay plantillas', async () => {
+    const { id } = await mine('whatsapp', WA);
+    await inboundAgo(id, 30);
+    const e = await errorMessage(await reply(id, 'Hola'), 409);
+    expect(e.code).toBe('WINDOW_CLOSED');
+    expect(e.message).toContain('las plantillas aún no están disponibles');
+    expect((await json<{ items: unknown[] }>(await call('GET', `/conversations/${id}/templates`, T.alice))).items).toEqual([]);
+    expect(fake.sent).toEqual([]);
+  });
+
+  it('lo programado nunca usa «agente humano»: «Enviar ahora» pasadas las 24 h no sale', async () => {
+    const { id } = await mine();
+    const s = await json<{ id: string }>(await call('POST', `/conversations/${id}/scheduled`, T.alice, { text: 'Recordatorio', send_at: new Date(Date.now() + 3_600_000).toISOString() }), 201);
+    await inboundAgo(id, 30);
+    expect((await errorMessage(await call('POST', `/conversations/${id}/scheduled/${s.id}/send`, T.alice), 409)).code).toBe('WINDOW_CLOSED');
+    expect(fake.sent).toEqual([]);
+    expect(await outRows(id)).toEqual([]);
+  });
+
+  it('lo que esperó en cola y se quedó fuera de plazo no sale', async () => {
+    const { id } = await mine();
+    fake.failNext = 'unavailable';
+    await json(await reply(id, 'Hola'), 201);
+    expect((await outRows(id))[0]).toMatchObject({ status: 'queued', attempts: 1 });
+    await inboundAgo(id, 8 * 24);
+    await runQueue(10);
+    const [m] = await outRows(id);
+    expect(m).toMatchObject({ status: 'failed', meta: { error_code: 'window_closed' } });
+    expect(m!.error).toContain('7 días');
+    expect(fake.sent).toEqual([]);
+  });
+
+  it('un fallo pasajero se reintenta con la misma llave; si el proveedor pide esperar, no gasta intentos', async () => {
+    const { id } = await mine();
+    fake.failNext = 'rate_limited';
+    await json(await reply(id, 'Hola'), 201);
+    const [waiting] = await outRows(id);
+    expect(waiting).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(waiting!.wait).toBeGreaterThan(20);
+    expect(waiting!.wait).toBeLessThanOrEqual(31);
+    await runQueue(1);
+    expect((await outRows(id))[0]).toMatchObject({ status: 'sent', attempts: 1 });
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]!.idempotencyKey).toBe(waiting!.id);
+  });
+
+  it('los rechazos quedan a la vista con su explicación', async () => {
+    const { id } = await mine();
+    for (const [failure, code, text] of [['thread_not_owned', 'social_thread', 'Otra aplicación'], ['unauthorized', 'social_credentials', 'administrador de la plataforma'], ['rejected', 'social_rejected', 'rechazó']] as const) {
+      fake.failNext = failure;
+      await json(await reply(id, failure), 201);
+      const m = (await outRows(id)).find((x) => x.body === failure)!;
+      expect(m).toMatchObject({ status: 'failed', meta: { error_code: code } });
+      expect(m.error).toContain(text);
+    }
+    expect(fake.sent).toEqual([]);
+  });
+
+  it('con la cuenta desconectada no se puede escribir', async () => {
+    const { id } = await mine();
+    await admin.query(`UPDATE channel_accounts SET status = 'disabled' WHERE organization_id = $1`, [ORG_A]);
+    expect((await errorMessage(await reply(id, 'Hola'), 409)).code).toBe('CHANNEL_DISABLED');
+    expect(fake.sent).toEqual([]);
+  });
+
+  async function sendPhoto(id: string, caption: string): Promise<void> {
+    const up = await fetch(`${base}/conversations/${id}/attachments`, { method: 'POST', headers: { authorization: `Bearer ${T.alice}`, 'content-type': 'image/png', 'x-filename': 'corte.png' }, body: new Uint8Array(PNG) });
+    const att = await json<{ id: string }>(up, 201);
+    await json(await call('POST', `/conversations/${id}/media`, T.alice, { attachment_id: att.id, caption }), 201);
+  }
+
+  it('un archivo con texto sale con un enlace temporal; el eco de su segunda parte no se duplica', async () => {
+    const { a, id } = await mine();
+    await sendPhoto(id, 'Así quedó');
+    const sent = fake.sent[0]!;
+    expect(sent).toMatchObject({ text: 'Así quedó', attachment: { type: 'image', name: null } });
+    expect(sent.attachment!.url).toMatch(/^https?:\/\//);
+    const [m] = await outRows(id);
+    expect(m).toMatchObject({ status: 'sent', external_id: sent.messageIds[0], meta: { echo_ids: [sent.messageIds[1]] } });
+
+    // Los dos ecos que manda la red: el del archivo y el del texto
+    for (const externalId of sent.messageIds) {
+      const echo = notice(a, { event: 'message.sent', text: 'Así quedó' });
+      await received({ ...echo, message: { ...(echo['message'] as Record<string, unknown>), platformMessageId: externalId } });
+    }
+    expect(await outRows(id)).toHaveLength(1);
+  });
+
+  it('si el archivo salió pero el texto no, queda una nota para el equipo', async () => {
+    const { id } = await mine();
+    fake.textFailsNext = true;
+    await sendPhoto(id, 'Así quedó');
+    expect((await outRows(id))[0]).toMatchObject({ status: 'sent', meta: { text_failed: true } });
+    const notes = await rows<{ body: string }>(`SELECT body FROM messages WHERE conversation_id = $1 AND sender_type = 'system'`, [id]);
+    expect(notes.map((n) => n.body).join(' ')).toContain('no aceptó el texto');
+  });
+
+  it('los avisos de entregado, leído y no entregado cambian el estado, sin copiar el texto del proveedor', async () => {
+    const { a, id } = await mine();
+    await json(await reply(id, 'uno'), 201);
+    await json(await reply(id, 'dos'), 201);
+    const [one, two] = fake.sent.map((s) => s.messageIds[0]);
+    await received(statusNotice(a, 'message.delivered', one!));
+    expect((await outRows(id))[0]).toMatchObject({ status: 'delivered' });
+    await received(statusNotice(a, 'message.read', one!));
+    expect((await outRows(id))[0]).toMatchObject({ status: 'read' });
+    await received(statusNotice(a, 'message.delivered', one!)); // un estado atrasado no retrocede
+    expect((await outRows(id))[0]).toMatchObject({ status: 'read' });
+    await received(statusNotice(a, 'message.failed', two!, { error: { code: '131047', message: 'texto del proveedor con datos' } }));
+    const failed = (await outRows(id))[1]!;
+    expect(failed.status).toBe('failed');
+    expect(failed.error).not.toContain('texto del proveedor');
+    expect(await count('messages', ORG_A)).toBe(3);
+  });
+
+  it('A↔B: nadie responde la conversación de otra empresa y cada envío sale por su propia cuenta', async () => {
+    const a = await mine();
+    const b = await mine('instagram', { participant: '900000001', name: 'Lucía' }, T.bob);
+    expect((await reply(a.id, 'intruso', T.bob)).status).toBe(404);
+    expect(fake.sent).toEqual([]);
+    await json(await reply(b.id, 'Hola Lucía', T.bob), 201);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]).toMatchObject({ accountId: b.a.accountId, conversationId: 'conv-900000001' });
+    expect(await runQueue(10)).toBe(0);
+    expect((await call('POST', `/conversations/${b.id}/messages`, T.alice, { text: 'intruso' })).status).toBe(404);
+  });
+
+  it('una cita no admite recordatorios que saldrían fuera de las 24 h: todavía no hay plantillas', async () => {
+    const { id } = await mine();
+    const book = (reminders: number[], key: string) => call('POST', '/appointments', T.alice, { conversation_id: id, starts_at: new Date(Date.now() + 3 * 86_400_000).toISOString(), duration_minutes: 30, kind: 'Valoración', reminders }, { 'idempotency-key': key });
+    const refused = await json<{ error: { details: Array<{ code: string }> } }>(await book([1440], 'cita-zernio-0001'), 400);
+    expect(refused.error.details.map((d) => d.code)).toContain('no_templates');
+    await json(await book([], 'cita-zernio-0002'), 201);
+  });
+});
+

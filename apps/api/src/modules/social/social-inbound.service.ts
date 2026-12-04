@@ -5,7 +5,7 @@ import { ForbiddenError, ServiceUnavailableError, ValidationError } from '../../
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
-import { errorLabel, parseZernioMessage, readZernioEnvelope, verifyZernioSignature, WebhookEventsJob, WebhookEventsService, ZERNIO_DISCONNECT_EVENT, ZERNIO_MESSAGE_EVENTS, zernioDisconnectionIntentional, type ZernioEnvelope } from '../channels';
+import { errorLabel, parseZernioMessage, readZernioEnvelope, verifyZernioSignature, WebhookEventsJob, WebhookEventsService, ZERNIO_DISCONNECT_EVENT, ZERNIO_MESSAGE_EVENTS, ZERNIO_STATUS_EVENTS, zernioDisconnectionIntentional, type ZernioEnvelope } from '../channels';
 import { OrgDirectoryService, SocialRoutesService, type SocialRoute } from '../organizations';
 import { PlatformCredentialsReader } from '../platform';
 import { ensureSocialChannel, lockSocial } from './social-channels';
@@ -58,7 +58,8 @@ export class SocialInboundService {
 
   private async handle(envelope: ZernioEnvelope, route: SocialRoute, body: unknown, now: Date): Promise<Handled> {
     const isMessage = ZERNIO_MESSAGE_EVENTS.includes(envelope.event);
-    const parsed = isMessage ? parseZernioMessage(body, now) : null;
+    const isStatus = Object.hasOwn(ZERNIO_STATUS_EVENTS, envelope.event);
+    const parsed = isMessage || isStatus ? parseZernioMessage(body, now) : null;
     const found = await this.db.withTenant(async (tx) => {
       await lockSocial(tx);
       const [row] = await tx.select().from(socialAccounts).where(and(eq(socialAccounts.id, route.socialAccountId), eq(socialAccounts.externalAccountId, envelope.accountId))).limit(1);
@@ -69,7 +70,7 @@ export class SocialInboundService {
       if (envelope.event === ZERNIO_DISCONNECT_EVENT) return { row, channelId: null };
       // Una cuenta conectada antes de que existiera la Bandeja social recibe su canal con el primer aviso
       const channelId = isMessage ? await ensureSocialChannel(tx, row) : row.channelAccountId;
-      const ignored = isMessage ? parsed!.ignored : ('unsupported' as const);
+      const ignored = parsed ? parsed.ignored : ('unsupported' as const);
       if (channelId && ignored) await this.events.countIgnored(tx, channelId, ignored, now);
       return { row, channelId };
     });

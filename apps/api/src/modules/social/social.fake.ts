@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { allowedMediaUrl, type DownloadedFile } from './media-download';
-import { SocialError, type SocialAccountInfo, type SocialErrorCode, type SocialMessagingProvider, type SocialPlatform, type WhatsappOnboarding } from './social.ports';
+import { SOCIAL_CONVERSATION_SHAPE, SocialError, type SocialAccountInfo, type SocialErrorCode, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding } from './social.ports';
 
 const FAKE_ORIGIN = 'https://fake.zernio.test';
 const hex = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 24);
@@ -23,6 +23,10 @@ export class FakeSocialProvider implements SocialMessagingProvider {
   readonly calls: Array<{ op: string; apiKey: string; detail: Record<string, string | undefined> }> = [];
   /** Si se pone, la SIGUIENTE llamada falla con ese motivo. */
   failNext: SocialErrorCode | null = null;
+  /** Lo «enviado», en orden: una llave repetida no vuelve a enviar y devuelve lo mismo. */
+  sent: Array<SocialSendInput & { messageIds: readonly string[] }> = [];
+  /** Si es true, el siguiente envío de archivo con texto dice que el texto no salió. */
+  textFailsNext = false;
   private seq = 0;
 
   reset(): void {
@@ -31,6 +35,8 @@ export class FakeSocialProvider implements SocialMessagingProvider {
     this.files.clear();
     this.calls.length = 0;
     this.failNext = null;
+    this.sent = [];
+    this.textFailsNext = false;
     this.seq = 0;
   }
 
@@ -80,6 +86,24 @@ export class FakeSocialProvider implements SocialMessagingProvider {
       if (!file) throw new SocialError('media_unavailable');
       if (file.bytes.length > maxBytes) throw new SocialError('media_too_large');
       return file;
+    });
+  }
+
+  sendMessage(apiKey: string, input: SocialSendInput): Promise<SocialSent> {
+    // Del envío no se anota ni el texto ni el enlace en `calls`
+    return this.run('sendMessage', apiKey, { accountId: input.accountId }, () => {
+      if (!SOCIAL_CONVERSATION_SHAPE.test(input.conversationId) || (input.text === null && !input.attachment)) throw new SocialError('rejected');
+      const before = this.sent.find((m) => m.idempotencyKey === input.idempotencyKey);
+      if (before) return { messageIds: before.messageIds as [string, ...string[]], textFailed: false };
+      this.seq += 1;
+      const first = `mid.fake.${hex(`${input.idempotencyKey}:${this.seq}`)}`;
+      // Como en Messenger e Instagram: archivo y texto salen como dos mensajes
+      const twice = input.attachment !== null && input.text !== null;
+      const textFailed = twice && this.textFailsNext;
+      if (textFailed) this.textFailsNext = false;
+      const messageIds: [string, ...string[]] = twice && !textFailed ? [first, `${first}.t`] : [first];
+      this.sent.push({ ...input, messageIds });
+      return { messageIds, textFailed };
     });
   }
 

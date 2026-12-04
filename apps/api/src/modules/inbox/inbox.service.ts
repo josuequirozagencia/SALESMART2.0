@@ -5,6 +5,7 @@ import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../er
 import { writeAudit } from '../audit';
 import { AttachmentsService } from '../attachments';
 import { ContactsService } from '../contacts';
+import { networkOf } from '../conversations';
 import { NotificationsService } from '../notifications';
 import { likeEscape, OrgDirectoryService, OrgMembersService } from '../organizations';
 import { ConversationOwnerBus } from '../queues';
@@ -14,7 +15,7 @@ import { decode, encode } from './inbox.cursor';
 import { abilities, channelState, collabColumn, loadConversation, scopeOf, visibleTo, type Collab, type InboxAccess, type InboxScope } from './inbox.access';
 import { setConversationQueue } from './conversation-queue';
 import type { InboxTab, ListConversationsQuery, MessagesQuery } from './inbox.dto';
-import { conversationView, messageView, type ConversationParts, type ConversationView, type MessageView, type ParticipantView, networkOf } from './inbox.views';
+import { conversationView, messageView, type ConversationParts, type ConversationView, type MessageView, type ParticipantView } from './inbox.views';
 import { MessageQuotesService } from './message-quotes.service';
 
 export interface ConversationList {

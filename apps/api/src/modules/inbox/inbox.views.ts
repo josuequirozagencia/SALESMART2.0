@@ -1,5 +1,6 @@
 import type { messages } from '../../db';
 import type { QuoteView } from './message-quotes.service';
+import type { SocialNetwork } from '../conversations';
 import type { SlaView } from '../sla';
 import type { TagView } from '../tags';
 import { abilities, myAccessOf, windowOf, type Abilities, type ChannelState, type Collab, type ConversationRow, type InboxScope, type MyAccess, type WindowState } from './inbox.access';
@@ -23,13 +24,6 @@ export interface ParticipantView {
   added_by: { id: string; name: string } | null;
   added_at: string;
 }
-
-/** La red de una cuenta conectada con Zernio (ADR-82). */
-export type SocialNetwork = 'facebook' | 'instagram' | 'whatsapp';
-export const networkOf = (provider: string, settings: Record<string, unknown>): SocialNetwork | null => {
-  const p = provider === 'zernio' ? settings['platform'] : null;
-  return p === 'facebook' || p === 'instagram' || p === 'whatsapp' ? p : null;
-};
 
 export interface ConversationView {
   id: string;
@@ -176,9 +170,9 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
     tags: [...p.tags],
     favorite: p.favorite,
     last_message: p.last ? { direction: p.last.direction as 'in' | 'out', kind: p.last.kind, preview: previewOf(p.last.kind, p.last.body), status: p.last.status, at: p.last.sentAt.toISOString() } : null,
-    window: windowOf(c.lastInboundAt, now, p.channelProvider),
+    window: windowOf(c.lastInboundAt, now, p.channelProvider, p.channelNetwork),
     sla: p.sla,
-    can: abilities(scope, c, p.channelState, p.collab, p.channelProvider),
+    can: abilities(scope, c, p.channelState, p.collab),
   };
 }
 

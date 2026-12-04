@@ -6,6 +6,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
+import type { SocialNetwork } from '../conversations';
 import { NotificationsService } from '../notifications';
 import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { QuickRepliesService, type ResolvedQuickReplyView } from '../quick-replies';
@@ -13,6 +14,7 @@ import { RealtimeService } from '../realtime';
 import { SlaService } from '../sla';
 import { renderedText, TemplatesService, type TemplateList } from '../templates';
 import { assertCanReply, assertWindowOpen, loadConversation, scopeOf, type ConversationRow, type InboxAccess, type InboxScope } from './inbox.access';
+import { typedByPerson } from './typed-by-person';
 import type { NoteDto, ReplyDto, SendMediaDto, SendTemplateDto } from './inbox.dto';
 import { messageView, type MessageView } from './inbox.views';
 import { MentionsService } from './mentions.service';
@@ -26,6 +28,8 @@ interface Outgoing {
   meta: Record<string, unknown>;
   /** ¿Solo se puede enviar dentro de las 24 h del último mensaje del cliente? (el texto sí; una plantilla, no). */
   needsWindow: boolean;
+  /** Lo está escribiendo la persona ahora (en Messenger e Instagram puede salir hasta 7 días después, ADR-82); un programado, no. */
+  typedNow?: boolean;
   /** El mensaje de la misma conversación al que esta respuesta cita (v13 S3.3). */
   replyToId?: string | null;
 }
@@ -60,7 +64,7 @@ export class OutboundService {
   ) {}
 
   async reply(access: InboxAccess, conversationId: string, dto: ReplyDto): Promise<MessageView> {
-    return this.send(scopeOf(access), conversationId, () => Promise.resolve({ kind: 'text', body: dto.text, meta: {}, needsWindow: true, replyToId: dto.reply_to_message_id ?? null }));
+    return this.send(scopeOf(access), conversationId, () => Promise.resolve({ kind: 'text', body: dto.text, meta: {}, needsWindow: true, typedNow: true, replyToId: dto.reply_to_message_id ?? null }));
   }
 
   /** Envía un adjunto ya subido (M5.6d): un mensaje cuyo contenido sale de `message_attachments`. Un adjunto por mensaje. */
@@ -74,7 +78,7 @@ export class OutboundService {
       assertCanReply(scope, c, channel.state, collab, channel.provider);
       // Solo GoHighLevel es de solo texto. WhatsApp por QR no tiene ventana de 24 h pero sí envía archivos (no usar `hasWindow` como si dijera «es GHL»)
       if (channel.provider === 'ghl') throw new ConflictError('GHL_TEXT_ONLY', 'Por ahora, por GoHighLevel solo se pueden enviar mensajes de texto');
-      assertWindowOpen(c.lastInboundAt, now, channel.provider);
+      assertWindowOpen(c.lastInboundAt, now, channel, true);
       const [att] = await tx.select({ id: messageAttachments.id, conversationId: messageAttachments.conversationId, kind: messageAttachments.kind, mimeType: messageAttachments.mimeType, filename: messageAttachments.filename, state: messageAttachments.state, scanStatus: messageAttachments.scanStatus, storageKey: messageAttachments.storageKey, messageId: messageAttachments.messageId }).from(messageAttachments).where(and(eq(messageAttachments.id, dto.attachment_id), eq(messageAttachments.conversationId, conversationId), eq(messageAttachments.direction, 'out'))).limit(1);
       // 404 uniforme: un archivo de OTRA conversación (aunque sea de la misma empresa y la persona no la vea) no se distingue de uno que no existe
       if (!att) throw new NotFoundError();
@@ -115,8 +119,8 @@ export class OutboundService {
       assertCanReply(scope, c, channel.state, collab, channel.provider);
       return { channelId: c.channelAccountId, provider: channel.provider };
     });
-    // GoHighLevel no tiene plantillas de WhatsApp (M7.4): lista vacía en vez de consultar a Meta por un canal que no es suyo
-    if (found.provider === 'ghl') return { items: [], synced_at: null, sync_error: null };
+    // GoHighLevel no tiene plantillas de WhatsApp (M7.4) y las de las cuentas de Zernio llegan en 82.4: lista vacía en vez de consultar a Meta por un canal que no es suyo
+    if (found.provider === 'ghl' || found.provider === 'zernio') return { items: [], synced_at: null, sync_error: null };
     return this.templates.forChannel(found.channelId);
   }
 
@@ -164,8 +168,8 @@ export class OutboundService {
     const { c, channel, collab } = await loadConversation(tx, scope, conversationId, true);
     assertCanReply(scope, c, channel.state, collab, channel.provider);
     const out = await make(tx, c);
-    if (out.needsWindow) assertWindowOpen(c.lastInboundAt, now, channel.provider);
-    if (out.replyToId) await this.assertReplyTarget(tx, conversationId, out.replyToId, channel.provider);
+    if (out.needsWindow) assertWindowOpen(c.lastInboundAt, now, channel, out.typedNow === true);
+    if (out.replyToId) await this.assertReplyTarget(tx, conversationId, out.replyToId, channel);
     const [m] = await tx
       .insert(messages)
       .values({ conversationId, channelAccountId: c.channelAccountId, direction: 'out', senderType: 'human', kind: out.kind, body: out.body, meta: out.meta, replyToMessageId: out.replyToId ?? null, status: 'queued', sentAt: now, createdBy: scope.userId, attempts: 0, nextAttemptAt: now })
@@ -184,10 +188,11 @@ export class OutboundService {
 
   /**
    * El mensaje que una respuesta cita (v13 S3.3): debe ser de ESTA conversación y no una nota interna (si no, 404 uniforme: no se distingue de uno que no existe), y haber salido ya —tener
-   * el identificador que le dio el proveedor— porque es con él que el proveedor sabe cuál es (409 `REPLY_TARGET_NOT_SENT`). GoHighLevel no tiene citas (409 `REPLY_UNSUPPORTED`).
+   * el identificador que le dio el proveedor— porque es con él que el proveedor sabe cuál es (409 `REPLY_TARGET_NOT_SENT`). GoHighLevel, Messenger e Instagram (por Zernio) no tienen citas (409 `REPLY_UNSUPPORTED`).
    */
-  private async assertReplyTarget(tx: TenantTx, conversationId: string, targetId: string, provider: string): Promise<void> {
-    if (provider === 'ghl') throw new ConflictError('REPLY_UNSUPPORTED', 'Por GoHighLevel no se pueden citar mensajes');
+  private async assertReplyTarget(tx: TenantTx, conversationId: string, targetId: string, channel: { provider: string; network: SocialNetwork | null }): Promise<void> {
+    if (channel.provider === 'ghl') throw new ConflictError('REPLY_UNSUPPORTED', 'Por GoHighLevel no se pueden citar mensajes');
+    if (channel.provider === 'zernio' && channel.network !== 'whatsapp') throw new ConflictError('REPLY_UNSUPPORTED', 'Por Messenger e Instagram no se pueden citar mensajes');
     const [t] = await tx.select({ externalId: messages.externalId }).from(messages).where(and(eq(messages.id, targetId), eq(messages.conversationId, conversationId), sql`${messages.kind} <> 'note'`)).limit(1);
     if (!t) throw new NotFoundError();
     if (!t.externalId) throw new ConflictError('REPLY_TARGET_NOT_SENT', 'Ese mensaje todavía no ha salido: no se puede responder a él');
@@ -195,7 +200,7 @@ export class OutboundService {
 
   /** Un texto libre en cola, en nombre de `scope` (mensajes programados). Mismas reglas que responder; lanza lo mismo (404, 403, 409). Devuelve el id del mensaje. */
   enqueueText(tx: TenantTx, scope: InboxScope, conversationId: string, text: string, now: Date, timeZone: string): Promise<string> {
-    return this.enqueue(tx, scope, conversationId, now, timeZone, () => Promise.resolve({ kind: 'text', body: text, meta: {}, needsWindow: true }));
+    return this.enqueue(tx, scope, conversationId, now, timeZone, () => Promise.resolve({ kind: 'text', body: text, meta: { scheduled: true }, needsWindow: true }));
   }
 
   async note(access: InboxAccess, conversationId: string, dto: NoteDto): Promise<MessageView> {
@@ -226,7 +231,7 @@ export class OutboundService {
     if (!scope.canReply) throw new ForbiddenError();
     const now = new Date();
     await this.db.withTenant(async (tx) => {
-      const [probe] = await tx.select({ conversationId: messages.conversationId, kind: messages.kind }).from(messages).where(and(eq(messages.id, messageId), eq(messages.direction, 'out'), sql`${messages.kind} <> 'note'`)).limit(1);
+      const [probe] = await tx.select({ conversationId: messages.conversationId, kind: messages.kind, senderType: messages.senderType, meta: messages.meta }).from(messages).where(and(eq(messages.id, messageId), eq(messages.direction, 'out'), sql`${messages.kind} <> 'note'`)).limit(1);
       if (!probe) throw new NotFoundError();
       // Mismo orden de bloqueos que al responder: primero la conversación (404 si no puede verla), luego el mensaje
       const { c, channel, collab } = await loadConversation(tx, scope, probe.conversationId, true);
@@ -236,7 +241,7 @@ export class OutboundService {
       if (m.status !== 'failed') throw new ConflictError('MESSAGE_NOT_FAILED', 'Solo se puede reintentar un mensaje que falló');
       assertCanReply(scope, c, channel.state, collab, channel.provider);
       // Una plantilla se puede reenviar fuera de las 24 h: es justo para lo que sirve
-      if (probe.kind !== 'template') assertWindowOpen(c.lastInboundAt, now, channel.provider);
+      if (probe.kind !== 'template') assertWindowOpen(c.lastInboundAt, now, channel, typedByPerson(probe));
       await tx.update(messages).set({ status: 'queued', error: null, attempts: 0, nextAttemptAt: now, meta: sql`${messages.meta} - 'error_code'` }).where(eq(messages.id, messageId));
     });
     return this.sendNow(messageId);

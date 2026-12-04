@@ -18,6 +18,7 @@ function simulatedZernio() {
   const seen: Seen[] = [];
   let seq = 0;
   let forced: Response | null = null;
+  const sentByKey = new Map<string, unknown>();
   const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
   const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -55,6 +56,16 @@ function simulatedZernio() {
       const before = accounts.length;
       accounts = accounts.filter((a) => a['_id'] !== del[1]);
       return before === accounts.length ? json(404, { error: 'no', code: 'account_not_found' }) : json(200, { message: 'ok' });
+    }
+    if (method === 'POST' && /^\/inbox\/conversations\/[^/]+\/messages$/.test(path)) {
+      const key = headers['idempotency-key']!;
+      const before = sentByKey.get(key);
+      if (before) return json(200, before);
+      const mid = `mid${++seq}`;
+      const two = Boolean(body!['attachmentUrl'] && body!['message']);
+      const out = { success: true, data: { messageId: mid, ...(two ? { messageIds: [mid, `${mid}t`] } : {}) } };
+      sentByKey.set(key, out);
+      return json(200, out);
     }
     return json(404, { error: 'ruta desconocida' });
   }) as typeof fetch;
@@ -166,3 +177,56 @@ describe('ADR-82 · adaptador de Zernio', () => {
     expect((e as Error).message).not.toContain(KEY);
   });
 });
+
+describe('ADR-82 82.3 · enviar por Zernio', () => {
+  const base = { accountId: 'acc1', conversationId: 'conv-1:abc', text: 'Hola', attachment: null, replyToId: null, humanAgent: false, idempotencyKey: 'llave-1' };
+
+  it('manda la cuenta, el texto y la llave de idempotencia; la etiqueta «agente humano» y la cita solo cuando se piden', async () => {
+    const z = simulatedZernio();
+    await z.provider.sendMessage(KEY, base);
+    expect(z.seen.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/inbox/conversations/conv-1%3Aabc/messages' });
+    expect(z.seen.at(-1)!.body).toEqual({ accountId: 'acc1', message: 'Hola' });
+    expect(z.seen.at(-1)!.headers['idempotency-key']).toBe('llave-1');
+    await z.provider.sendMessage(KEY, { ...base, humanAgent: true, replyToId: 'wamid.1', idempotencyKey: 'llave-2' });
+    expect(z.seen.at(-1)!.body).toEqual({ accountId: 'acc1', message: 'Hola', replyTo: 'wamid.1', messagingType: 'MESSAGE_TAG', messageTag: 'HUMAN_AGENT' });
+  });
+
+  it('un archivo va como enlace con su tipo; si salen dos mensajes devuelve ambos identificadores', async () => {
+    const z = simulatedZernio();
+    const sent = await z.provider.sendMessage(KEY, { ...base, attachment: { url: 'https://r2.ejemplo.test/a?firma=1', type: 'file', name: 'lista.pdf' } });
+    expect(z.seen.at(-1)!.body).toEqual({ accountId: 'acc1', message: 'Hola', attachmentUrl: 'https://r2.ejemplo.test/a?firma=1', attachmentType: 'file', attachmentName: 'lista.pdf' });
+    expect(sent.messageIds).toHaveLength(2);
+    z.fail(200, { success: true, data: { messageId: 'solo', partialFailure: { reason: 'text' } } });
+    expect(await z.provider.sendMessage(KEY, { ...base, idempotencyKey: 'llave-3' })).toEqual({ messageIds: ['solo'], textFailed: true });
+  });
+
+  it('una conversación o una cuenta con forma rara no llegan a salir', async () => {
+    const z = simulatedZernio();
+    for (const bad of [{ conversationId: '../profiles' }, { conversationId: 'a/b' }, { accountId: 'a?b' }]) await expect(z.provider.sendMessage(KEY, { ...base, ...bad })).rejects.toMatchObject({ code: 'rejected' });
+    expect(z.seen).toEqual([]);
+  });
+
+  it.each([
+    [409, { code: 'not_thread_owner' }, 'thread_not_owned'],
+    [409, {}, 'in_progress'],
+    [422, { code: 'attachment_fetch_failed' }, 'attachment_fetch'],
+    [400, { code: 'platform_api_error' }, 'rejected'],
+    [401, {}, 'unauthorized'],
+    [402, {}, 'payment_required'],
+    [429, {}, 'rate_limited'],
+    [503, {}, 'unavailable'],
+  ])('al enviar, un %i se traduce a «%s» sin el texto del proveedor', async (status, body, code) => {
+    const z = simulatedZernio();
+    z.fail(status, { error: 'texto con datos del cliente +593999', ...body });
+    const e = await z.provider.sendMessage(KEY, base).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code });
+    expect((e as Error).message).not.toContain('593999');
+  });
+
+  it('una respuesta correcta sin identificador se trata como pasajera (se reintenta con la misma llave)', async () => {
+    const z = simulatedZernio();
+    z.fail(200, { success: true, data: {} });
+    await expect(z.provider.sendMessage(KEY, base)).rejects.toMatchObject({ code: 'unavailable' });
+  });
+});
+

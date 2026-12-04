@@ -6,7 +6,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type WhatsAppProvider } from '../channels';
 import { RealtimeService } from '../realtime';
-import { assertCanReply, assertWindowOpen, hasWindow, loadConversation, scopeOf, type InboxAccess } from './inbox.access';
+import { assertCanReply, assertWindowOpen, loadConversation, scopeOf, type InboxAccess } from './inbox.access';
 import type { ReactionDto } from './inbox.dto';
 import { BSUID_NO_PHONE_TEXT } from './outbound-dispatcher.service';
 
@@ -48,8 +48,8 @@ export class ReactionsService {
     const plan = await this.db.withTenant(async (tx) => {
       const { c, channel, collab } = await loadConversation(tx, scope, conversationId);
       assertCanReply(scope, c, channel.state, collab, channel.provider);
-      if (!hasWindow(channel.provider)) throw new ConflictError('REACTION_UNSUPPORTED', 'Por este canal no se puede reaccionar a los mensajes');
-      assertWindowOpen(c.lastInboundAt, now);
+      if (channel.provider !== 'meta_cloud') throw new ConflictError('REACTION_UNSUPPORTED', 'Por este canal no se puede reaccionar a los mensajes');
+      assertWindowOpen(c.lastInboundAt, now, channel);
       // 404 uniforme: un mensaje de otra conversación, propio, una nota o sin identificador del proveedor no se distingue de uno que no existe
       const [m] = await tx
         .select({ id: messages.id, externalId: messages.externalId })

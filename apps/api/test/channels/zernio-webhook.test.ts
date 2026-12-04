@@ -134,3 +134,37 @@ describe('descarga de archivos', () => {
     expect(await fails(reply(403))).toBe('media_unavailable');
   });
 });
+
+describe('estados de entrega (ADR-82, 82.3)', () => {
+  // La forma de `message.read` es la observada con una cuenta real de Messenger (2026-12-04), sin datos; `delivered` y `failed` vienen de la documentación (sin validar)
+  const status = (event: string, o: { direction?: string; platformMessageId?: string | null; error?: unknown } = {}) => ({
+    id: 'evt-9',
+    event,
+    statusAt: '2026-12-04T10:00:00.000Z',
+    timestamp: AT.toISOString(),
+    account: { accountId: 'cuenta1', platform: 'facebook' },
+    conversation: { id: 'conv1' },
+    message: { id: 'msg1', platform: 'facebook', direction: o.direction ?? 'outgoing', ...(o.platformMessageId === null ? {} : { platformMessageId: o.platformMessageId ?? 'm_abc' }) },
+    ...(o.error ? { error: o.error } : {}),
+  });
+
+  it('entregado, leído y no entregado llegan como estado del mensaje nuestro, con la hora del aviso', () => {
+    for (const [event, state] of [['message.delivered', 'delivered'], ['message.read', 'read'], ['message.failed', 'failed']] as const) {
+      const parsed = parseZernioMessage(status(event), AT);
+      expect(parsed.events[0]).toMatchObject({ phoneNumberId: 'cuenta1', messages: [], statuses: [{ externalId: 'm_abc', state, at: new Date('2026-12-04T10:00:00.000Z') }] });
+    }
+  });
+
+  it('de un fallo solo queda el código: nunca el texto del proveedor', () => {
+    const [s] = parseZernioMessage(status('message.failed', { error: { code: 131047, message: 'Se escribió a +593999000111' } }), AT).events[0]!.statuses;
+    expect(s!.error).toEqual({ code: '131047', title: 'la red social no pudo entregar el mensaje' });
+    const [odd] = parseZernioMessage(status('message.failed', { error: { code: 'texto con espacios y +593' } }), AT).events[0]!.statuses;
+    expect(odd!.error!.code).toBe('sin_codigo');
+  });
+
+  it('el acuse de un mensaje que NOS enviaron, o sin identificador, se ignora', () => {
+    expect(parseZernioMessage(status('message.read', { direction: 'incoming' }), AT)).toMatchObject({ events: [], ignored: 'receipt' });
+    expect(parseZernioMessage(status('message.read', { platformMessageId: null }), AT)).toMatchObject({ events: [], ignored: 'malformed' });
+  });
+});
+

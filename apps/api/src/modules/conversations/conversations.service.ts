@@ -50,6 +50,8 @@ export type EditResult = 'updated' | 'unchanged' | 'unknown';
 
 /** El texto de una corrección, acotado al largo de la columna. */
 const clipBody = (t: string): string => t.slice(0, 8000);
+/** Hasta cuánto antes se busca el mensaje nuestro del que un aviso puede ser la segunda parte (un archivo con texto enviado por Zernio). */
+const ECHO_LOOKBACK_MS = 2 * 24 * 60 * 60 * 1000;
 
 /** Orden de los estados de un mensaje enviado: nunca se retrocede (los avisos pueden llegar desordenados). */
 const RANK: Readonly<Record<string, number>> = { queued: 0, sent: 1, delivered: 2, read: 3 };
@@ -224,6 +226,15 @@ export class ConversationsService {
   async ingestDeviceMessage(tx: TenantTx, channelAccountId: string, m: NormalizedMessage, ctx: { now: Date; timeZone: string; mayWait: boolean }): Promise<'created' | 'duplicate' | 'wait'> {
     const [seen] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.channelAccountId, channelAccountId), eq(messages.externalId, m.externalId))).limit(1);
     if (seen) return 'duplicate';
+    // Zernio (ADR-82): un archivo con texto sale como dos mensajes y el segundo identificador queda en `meta.echo_ids` del nuestro
+    if (m.origin === 'external') {
+      const [part] = await tx
+        .select({ id: messages.id })
+        .from(messages)
+        .where(and(eq(messages.channelAccountId, channelAccountId), eq(messages.direction, 'out'), gt(messages.sentAt, new Date(m.sentAt.getTime() - ECHO_LOOKBACK_MS)), sql`${messages.meta} @> ${JSON.stringify({ echo_ids: [m.externalId] })}::jsonb`))
+        .limit(1);
+      if (part) return 'duplicate';
+    }
     if (ctx.mayWait) {
       const [inFlight] = await tx
         .select({ id: messages.id })

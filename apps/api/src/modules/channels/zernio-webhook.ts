@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { InboundKind, NormalizedInboundEvent, NormalizedMessage, NormalizedReferral } from '../conversations';
+import type { DeliveryState, InboundKind, NormalizedInboundEvent, NormalizedMessage, NormalizedReferral } from '../conversations';
 import { bsuidOf } from './bsuid';
 import type { IgnoredReason } from './evolution-webhook';
 import { readLocation } from './location';
@@ -13,6 +13,8 @@ import { deepStripNul } from './meta-webhook';
 export const ZERNIO_SIGNATURE_HEADER = 'x-zernio-signature';
 /** Los avisos que traen un mensaje: lo que escribe el cliente y lo que sale de la cuenta (escrito en la app de Meta, en el teléfono o por la API). */
 export const ZERNIO_MESSAGE_EVENTS: readonly string[] = ['message.received', 'message.sent'];
+/** Los avisos del estado de un mensaje que salió de la cuenta (82.3). `failed` solo llega de WhatsApp. */
+export const ZERNIO_STATUS_EVENTS: Readonly<Record<string, DeliveryState>> = { 'message.delivered': 'delivered', 'message.read': 'read', 'message.failed': 'failed' };
 export const ZERNIO_DISCONNECT_EVENT = 'account.disconnected';
 /** Más archivos que esto en un mismo mensaje se ignoran. */
 export const MAX_ZERNIO_ATTACHMENTS = 10;
@@ -166,6 +168,18 @@ function contentsOf(baseId: string, message: Json, metadata: Json): Content[] {
   return [{ kind: 'unsupported', text: null, media: null, extra: {} }];
 }
 
+/** Un aviso de entregado, leído o fallido → el estado del mensaje nuestro con ese identificador de Meta. Del error solo se guarda su código: el texto del proveedor no se copia. */
+function statusOf(data: Json, envelope: ZernioEnvelope, state: DeliveryState, receivedAt: Date): ParsedZernio {
+  const message = obj(data['message']);
+  if (str(message['direction'], 20) === 'incoming') return none('receipt');
+  const externalId = str(message['platformMessageId'], MAX_MESSAGE_ID);
+  if (!externalId) return none('malformed');
+  const raw = obj(data['error'] ?? message['error'])['code'];
+  const code = (typeof raw === 'string' || typeof raw === 'number') && /^[A-Za-z0-9_]{1,40}$/.test(String(raw)) ? String(raw) : 'sin_codigo';
+  const status = { externalId, state, at: dateOf(data['statusAt'] ?? data['timestamp'], receivedAt), error: state === 'failed' ? { code, title: 'la red social no pudo entregar el mensaje' } : null };
+  return { events: [{ phoneNumberId: envelope.accountId, messages: [], statuses: [status], reactions: [] }], ignored: null };
+}
+
 /**
  * Un aviso `message.received` o `message.sent` → tipos normalizados. El «número» del evento es la cuenta social. `message.sent` es de SALIDA y se marca `external` (se escribió fuera de la
  * plataforma): si es el eco de un envío nuestro, su identificador ya existirá y no se duplica. Con varios archivos salen varios mensajes (`…#2`, `…#3`).
@@ -174,6 +188,7 @@ export function parseZernioMessage(body: unknown, receivedAt: Date): ParsedZerni
   if (!isObj(body)) return none('malformed');
   const data = deepStripNul(body);
   const envelope = readZernioEnvelope(data);
+  if (envelope && Object.hasOwn(ZERNIO_STATUS_EVENTS, envelope.event)) return statusOf(data, envelope, ZERNIO_STATUS_EVENTS[envelope.event]!, receivedAt);
   if (!envelope || !ZERNIO_MESSAGE_EVENTS.includes(envelope.event)) return none('unsupported');
   const message = obj(data['message']);
   const conversation = obj(data['conversation']);
