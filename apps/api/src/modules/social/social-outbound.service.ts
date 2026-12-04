@@ -1,0 +1,31 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+import { socialAccounts, type TenantTx } from '../../db';
+import { PlatformCredentialsReader } from '../platform';
+import { SOCIAL_SERVICE } from './social-connection.service';
+import { SOCIAL_PROVIDER, SocialError, type SocialMessagingProvider, type SocialSendInput, type SocialSent } from './social.ports';
+
+/**
+ * Lo que el despachador de la Bandeja necesita para escribir por una cuenta conectada con Zernio (ADR-82, 82.3): por qué cuenta sale (de la empresa, bajo su RLS) y el envío con la clave de la
+ * PLATAFORMA, que se lee aquí y no sale de este módulo. No registra textos, enlaces ni identificadores del cliente.
+ */
+@Injectable()
+export class SocialOutboundService {
+  constructor(
+    @Inject(PlatformCredentialsReader) private readonly platform: PlatformCredentialsReader,
+    @Inject(SOCIAL_PROVIDER) private readonly provider: SocialMessagingProvider,
+  ) {}
+
+  /** La cuenta social de un canal de la Bandeja, solo si está conectada; null si se desconectó o pide volver a autorizar. */
+  async accountOf(tx: TenantTx, channelAccountId: string): Promise<string | null> {
+    const [row] = await tx.select({ externalAccountId: socialAccounts.externalAccountId, status: socialAccounts.status }).from(socialAccounts).where(eq(socialAccounts.channelAccountId, channelAccountId)).limit(1);
+    return row && row.status === 'connected' ? row.externalAccountId : null;
+  }
+
+  /** Envía FUERA de toda transacción. Lanza `SocialError`. */
+  async send(input: SocialSendInput): Promise<SocialSent> {
+    const apiKey = (await this.platform.active(SOCIAL_SERVICE))?.values['api_key'];
+    if (!apiKey) throw new SocialError('not_configured');
+    return this.provider.sendMessage(apiKey, input);
+  }
+}

@@ -30,7 +30,7 @@ export class FakeStorage implements StorageAdapter {
 
   signedUrl(key: string, options: SignedUrlOptions): Promise<string> {
     if (this.down) return Promise.reject(new StorageError('unavailable', 'El almacenamiento no responde'));
-    const expires = Math.floor(Date.now() / 1000) + options.expiresInSeconds;
+    const expires = Math.floor((options.signingDate?.getTime() ?? Date.now()) / 1000) + options.expiresInSeconds;
     const q = new URLSearchParams({ expires: String(expires), type: options.contentType, disposition: options.disposition, ...(options.filename ? { filename: options.filename } : {}) });
     return Promise.resolve(`https://fake-storage.test/${key}?${q.toString()}`);
   }

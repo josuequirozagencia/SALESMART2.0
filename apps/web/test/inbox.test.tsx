@@ -800,20 +800,62 @@ describe('Inbox · plantillas de WhatsApp', () => {
 });
 
 describe('Inbox · cuentas conectadas con Zernio (ADR-82)', () => {
-  const messenger = (): Conversation =>
-    conv({ channel: { id: 'chz', name: 'Messenger · Página Norte', state: 'active', kind: 'social', network: 'facebook' }, contact: { id: 'k1', name: 'Pedro Gómez', phone: null }, can: { reply: false, note: true, accept: false, take: false, close: true, transfer: false, share: false } });
+  const social = (network: 'facebook' | 'instagram' | 'whatsapp', over: Partial<Conversation> = {}): Conversation =>
+    conv({ channel: { id: 'chz', name: 'Cuenta Norte', state: 'active', kind: 'social', network }, contact: { id: 'k1', name: 'Pedro Gómez', phone: null }, ...over });
+  const closed = (hoursAgo: number, humanHours?: number): Partial<Conversation> => ({
+    last_inbound_at: ago(hoursAgo * HOUR),
+    window: { open: false, expires_at: ago((hoursAgo - 24) * HOUR), ...(humanHours ? { human_until: new Date(Date.now() + humanHours * HOUR).toISOString() } : {}) },
+  });
 
-  it('la lista dice la red y el hilo explica que por ahora solo llegan: sin plantillas, adjuntos ni programar', async () => {
-    mockApi(server(world({ convs: [messenger()], messages: { c1: [msg({ text: 'Claro, te cuento', direction: 'out', sender_type: 'human', author: null, extra: { origin: 'external' } })] } })));
+  it('dentro de las 24 h se responde desde aquí: adjuntar y programar sí, plantillas no; lo escrito fuera se rotula', async () => {
+    const w = world({ convs: [social('facebook')], messages: { c1: [msg({ text: 'Claro, te cuento', direction: 'out', sender_type: 'human', author: null, extra: { origin: 'external' } })] } });
+    mockApi(server(w));
     renderApp('/inbox/c1');
-    expect(await screen.findByText(/Por ahora los mensajes de Messenger solo llegan a Sales Smart/)).toBeInTheDocument();
-    // El hilo carga aparte del aviso del redactor: se espera al mensaje
     const log = within(await screen.findByRole('log', { name: 'Mensajes' }));
     expect(await log.findByText('Claro, te cuento')).toBeInTheDocument();
     expect(log.getByText(/Fuera de Sales Smart/)).toBeInTheDocument();
     expect(screen.queryByText(/Desde el teléfono/)).not.toBeInTheDocument();
-    for (const name of ['Plantillas', 'Biblioteca', 'Adjuntar archivo', 'Programar mensaje']) expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Adjuntar archivo' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Programar mensaje' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Plantillas' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/solo puede escribirle una persona/)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Mensaje' }), 'Con gusto');
+    await userEvent.click(screen.getByRole('button', { name: 'Enviar' }));
+    await waitFor(() => expect(w.posts).toEqual([{ path: '/conversations/c1/messages', body: { text: 'Con gusto' } }]));
     expect(screen.getAllByText('Messenger').length).toBeGreaterThan(0);
+  });
+
+  it('Messenger pasadas las 24 h y antes de 7 días: una persona escribe a mano, con el aviso y sin programar', async () => {
+    mockApi(server(world({ convs: [social('facebook', closed(30, 130))] })));
+    renderApp('/inbox/c1');
+    expect(await screen.findByText(/solo puede escribirle una persona, a mano/)).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Mensaje' })).toBeEnabled();
+    expect(screen.getByText(/Solo a mano: quedan 5 días/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Programar mensaje' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Plantillas' })).not.toBeInTheDocument();
+  });
+
+  it('Messenger pasados los 7 días: solo queda la nota interna', async () => {
+    mockApi(server(world({ convs: [social('facebook', closed(8 * 24))] })));
+    renderApp('/inbox/c1');
+    expect(await screen.findByText(/Pasaron más de 7 días desde el último mensaje del cliente/)).toBeInTheDocument();
+    expect(screen.getByText('Plazo de 7 días cerrado')).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Nota interna' })).toBeEnabled();
+    expect(screen.queryByRole('textbox', { name: 'Mensaje' })).not.toBeInTheDocument();
+  });
+
+  it('WhatsApp por Zernio pasadas las 24 h: explica que las plantillas aún no están disponibles y no las ofrece', async () => {
+    mockApi(server(world({ convs: [social('whatsapp', closed(30))] })));
+    renderApp('/inbox/c1');
+    expect(await screen.findByText(/por esta conexión las plantillas aún no están disponibles/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Plantillas' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Nota interna' })).toBeEnabled();
+  });
+
+  it('con la cuenta desconectada se explica dónde arreglarlo', async () => {
+    mockApi(server(world({ convs: [social('instagram', { channel: { id: 'chz', name: 'Cuenta Norte', state: 'disabled', kind: 'social', network: 'instagram' }, can: { reply: false, note: true, accept: false, take: false, close: true, transfer: false, share: false } })] })));
+    renderApp('/inbox/c1');
+    expect(await screen.findByText(/La cuenta conectada de esta conversación está desconectada/)).toBeInTheDocument();
   });
 });
 

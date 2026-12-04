@@ -5,10 +5,12 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
 import { AttachmentsService } from '../attachments';
-import { PREVIOUS_FAILED_TEXT, previousMessageFailed, isReceiveOnly, RECEIVE_ONLY_TEXT } from '../conversations';
+import { networkOf, PREVIOUS_FAILED_TEXT, previousMessageFailed } from '../conversations';
 import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
 import { QrOutboundService } from '../qr';
 import { RealtimeService } from '../realtime';
+import { SOCIAL_CHANNEL_PROVIDER, SocialError, SocialOutboundService } from '../social';
+import { attemptSocial, prepareSocial, SOCIAL_ERROR_TEXT, SOCIAL_RATE_GIVE_UP_MS, SOCIAL_RETRYABLE, socialFailureCode, type SocialPlan } from './social-send';
 
 /** Mientras un envío está en curso el mensaje queda «reservado» este tiempo: si el proceso muere a mitad, otra pasada lo retoma. Debe superar el tiempo máximo de espera al proveedor. */
 export const SEND_LEASE_MS = 60_000;
@@ -49,7 +51,7 @@ const ERROR_TEXT: Readonly<Record<string, string>> = {
   ghl_no_contact: 'Este contacto no está vinculado a un contacto de GoHighLevel: no hay a quién escribirle por ahí',
   ghl_type_unknown: 'No sabemos por qué canal de GoHighLevel escribirle: incluye message_type en el Workflow o elige un canal por omisión en Configuración › GoHighLevel',
   ghl_unsupported: 'Por ahora, por GoHighLevel solo se pueden enviar mensajes de texto',
-  social_pending: RECEIVE_ONLY_TEXT,
+  ...SOCIAL_ERROR_TEXT,
   ghl_rejected: 'GoHighLevel rechazó el mensaje (revisa que el contacto exista allá y que el token tenga permiso de conversaciones)',
 };
 const CHANNEL_OFF = 'La conexión de WhatsApp está desactivada o desconectada. Actívala y vuelve a intentar';
@@ -86,6 +88,8 @@ interface SendPlan {
   ghl?: GhlSendPlan | null;
   /** Si es una respuesta citada (v13 S3.3): el mensaje citado (con el id que le dio el proveedor). */
   replyTo?: QuotedMessage | null;
+  /** Si el canal es una cuenta conectada con Zernio (ADR-82, 82.3). */
+  social?: SocialPlan | null;
 }
 
 /**
@@ -111,6 +115,8 @@ export class OutboundDispatcher {
     @Optional() @Inject(GhlOutboundService) private readonly ghl?: GhlOutboundService,
     // WhatsApp por QR (M9.6): su envío tiene sus propias reglas (sesión caída que espera, calentamiento); los canales QR van por aquí
     @Optional() @Inject(QrOutboundService) private readonly qr?: QrOutboundService,
+    // Messenger, Instagram y WhatsApp por Zernio (ADR-82); sin él (pruebas de otros módulos) esos mensajes fallan con su motivo
+    @Optional() @Inject(SocialOutboundService) private readonly social?: SocialOutboundService,
   ) {}
 
   /** Intenta enviar UN mensaje ahora (si está pendiente y le toca). No lanza por un fallo del proveedor: lo anota en el mensaje. */
@@ -153,9 +159,15 @@ export class OutboundDispatcher {
 
     let sentId: string | null = null;
     let code: string | null = null;
+    let extra: { echoIds: readonly string[]; textFailed: boolean } | null = null;
+    let retryAfterSeconds: number | undefined;
     try {
       const credentials = { accessToken: plan.accessToken };
-      if (plan.ghl) {
+      if (plan.social) {
+        const sent = await attemptSocial(this.social!, plan.social, plan.messageId);
+        sentId = sent.messageIds[0];
+        extra = { echoIds: sent.messageIds.slice(1), textFailed: sent.textFailed };
+      } else if (plan.ghl) {
         sentId = (await this.ghl!.send(plan.ghl, plan.text)).id;
       } else if (plan.media) {
         sentId = (await this.provider.sendMedia(credentials, plan.phoneNumberId, { to: plan.to, kind: plan.media.kind, bytes: plan.media.bytes, mimeType: plan.media.mimeType, filename: plan.media.filename, caption: plan.media.caption })).externalId;
@@ -164,21 +176,33 @@ export class OutboundDispatcher {
       }
     } catch (e) {
       if (e instanceof WhatsAppProviderError) code = e.code;
-      else if (e instanceof GhlError) {
+      else if (e instanceof SocialError) {
+        code = socialFailureCode(e);
+        retryAfterSeconds = e.retryAfterSeconds;
+      } else if (e instanceof GhlError) {
         // Un token rechazado pide reconectar (queda a la vista en Configuración); un fallo pasajero se reintenta; el resto es definitivo
         code = e.credentials ? 'ghl_credentials' : e.retryable ? 'unavailable' : 'ghl_rejected';
         if (e.credentials) await this.ghl?.tokenRejected(e).catch(() => undefined);
       } else code = 'unavailable';
-      this.log.warn({ message_id: plan.messageId, attempts: plan.attempts, code }, plan.ghl ? 'envío por GoHighLevel no salió' : 'envío de WhatsApp no salió');
+      if (plan.social) this.log.warn({ message_id: plan.messageId, attempts: plan.attempts, code, ...(e instanceof SocialError && e.providerCode ? { provider_code: e.providerCode } : {}) }, 'envío por Zernio no salió');
+      else this.log.warn({ message_id: plan.messageId, attempts: plan.attempts, code }, plan.ghl ? 'envío por GoHighLevel no salió' : 'envío de WhatsApp no salió');
     }
 
     const done = new Date();
     if (sentId !== null) {
-      await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sentId, dispatchedAt: done, nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
+      if (plan.social) await this.markSocialSent(plan, sentId, extra!, done);
+      else await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sentId, dispatchedAt: done, nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
       return { outcome: 'sent' };
     }
     const failure = code ?? 'unavailable';
-    if (failure !== 'attachment_data' && failure !== 'storage_unavailable' && isRetryableError(failure as WhatsAppErrorCode) && plan.attempts < SEND_MAX_ATTEMPTS) {
+    // El proveedor pide esperar (429): se respeta su plazo SIN gastar un intento, salvo que el mensaje lleve ya demasiado en cola
+    if (plan.social && failure === 'social_rate' && done.getTime() - plan.social.queuedAt.getTime() < SOCIAL_RATE_GIVE_UP_MS) {
+      const wait = Math.min(Math.max(retryAfterSeconds ?? 60, 15), 15 * 60) * 1000;
+      await this.db.withTenant((tx) => tx.update(messages).set({ nextAttemptAt: new Date(done.getTime() + wait), attempts: Math.max(plan.attempts - 1, 0) }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
+      return { outcome: 'retry', code: failure };
+    }
+    const retryable = plan.social ? SOCIAL_RETRYABLE.has(failure) : failure !== 'attachment_data' && failure !== 'storage_unavailable' && isRetryableError(failure as WhatsAppErrorCode);
+    if (retryable && plan.attempts < SEND_MAX_ATTEMPTS) {
       await this.db.withTenant((tx) => tx.update(messages).set({ nextAttemptAt: new Date(done.getTime() + backoffMs(plan.attempts)) }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
       return { outcome: 'retry', code: failure };
     }
@@ -194,6 +218,26 @@ export class OutboundDispatcher {
       }
     });
     return { outcome: 'failed', code: failure };
+  }
+
+  /**
+   * Anota lo que salió por Zernio. Un archivo con texto puede haber salido como dos mensajes: el segundo identificador se guarda para reconocer su eco. Si el eco llegó tan tarde que ya está
+   * registrado como «escrito fuera», el mensaje queda enviado sin identificador (nunca se vuelve a enviar).
+   */
+  private async markSocialSent(plan: SendPlan, sentId: string, extra: { echoIds: readonly string[]; textFailed: boolean }, done: Date): Promise<void> {
+    await this.db.withTenant(async (tx) => {
+      const [taken] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.channelAccountId, plan.channelAccountId), eq(messages.externalId, sentId))).limit(1);
+      const meta = { ...(extra.echoIds.length > 0 ? { echo_ids: extra.echoIds } : {}), ...(extra.textFailed ? { text_failed: true } : {}) };
+      const rows = await tx
+        .update(messages)
+        .set({ status: 'sent', externalId: taken ? null : sentId, dispatchedAt: done, nextAttemptAt: null, error: null, meta: sql`${messages.meta} || ${JSON.stringify(meta)}::jsonb` })
+        .where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued')))
+        .returning({ conversationId: messages.conversationId });
+      if (extra.textFailed && rows[0]) {
+        await tx.insert(messages).values({ conversationId: rows[0].conversationId, channelAccountId: plan.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: 'El archivo salió, pero la red social no aceptó el texto que lo acompañaba: envíalo en otro mensaje.', status: 'internal', sentAt: done });
+        this.realtime?.touchHere(rows[0].conversationId, {});
+      }
+    });
   }
 
   /**
@@ -238,7 +282,7 @@ export class OutboundDispatcher {
             sql`NOT EXISTS (SELECT 1 FROM messages o WHERE o.organization_id = ${messages.organizationId} AND o.conversation_id = ${messages.conversationId} AND o.direction = 'out' AND o.status = 'queued' AND (o.sent_at, o.id) < (${messages.sentAt}, ${messages.id}))`,
           ),
         )
-        .returning({ id: messages.id, conversationId: messages.conversationId, channelAccountId: messages.channelAccountId, body: messages.body, attempts: messages.attempts, kind: messages.kind, meta: messages.meta, replyToMessageId: messages.replyToMessageId });
+        .returning({ id: messages.id, conversationId: messages.conversationId, channelAccountId: messages.channelAccountId, body: messages.body, attempts: messages.attempts, kind: messages.kind, meta: messages.meta, replyToMessageId: messages.replyToMessageId, senderType: messages.senderType, sentAt: messages.sentAt });
       const m = rows[0];
       if (!m) return { kind: 'skipped' as const };
 
@@ -249,6 +293,8 @@ export class OutboundDispatcher {
           channelStatus: channelAccounts.status,
           channelDeletedAt: channelAccounts.deletedAt,
           provider: channelAccounts.provider,
+          settings: channelAccounts.settings,
+          lastInboundAt: conversations.lastInboundAt,
           sealed: channelAccounts.credentialsSealed,
           phoneNumberId: whatsappAccounts.phoneNumberId,
           numberActive: whatsappAccounts.active,
@@ -259,7 +305,7 @@ export class OutboundDispatcher {
         .where(eq(conversations.id, m.conversationId))
         .limit(1);
 
-      const fail = async (code: 'previous_failed' | 'channel_off' | 'credentials' | 'no_recipient' | 'bsuid_no_phone' | 'template_data' | 'attachment_data' | 'ghl_credentials' | 'ghl_no_contact' | 'ghl_type_unknown' | 'ghl_unsupported' | 'social_pending', text: string) => {
+      const fail = async (code: string, text: string) => {
         await tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: text, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` }).where(eq(messages.id, m.id));
         return { kind: 'failed' as const, code };
       };
@@ -267,8 +313,13 @@ export class OutboundDispatcher {
       // V26 · 26.0: un mensaje que acompaña a otro no sale solo
       if (await previousMessageFailed(tx, m.meta)) return fail('previous_failed', PREVIOUS_FAILED_TEXT);
 
-      // El puente de Zernio todavía solo recibe (ADR-82 82.2): nada debe quedar esperando en cola para siempre
-      if (ctx && isReceiveOnly(ctx.provider)) return fail('social_pending', RECEIVE_ONLY_TEXT);
+      // Messenger, Instagram y WhatsApp por Zernio (ADR-82, 82.3): sin credenciales por canal; las reglas de la ventana se deciden AQUÍ, en el momento de enviar
+      if (ctx?.provider === SOCIAL_CHANNEL_PROVIDER) {
+        if (ctx.channelDeletedAt !== null || ctx.channelStatus !== 'active' || !this.social) return fail('social_account', ERROR_TEXT['social_account']!);
+        const prep = await prepareSocial(tx, this.social, m, { peerId: ctx.peerId, network: networkOf(ctx.provider, ctx.settings), lastInboundAt: ctx.lastInboundAt }, now);
+        if (!prep.ok) return fail(prep.code, prep.text ?? ERROR_TEXT[prep.code]!);
+        return { kind: 'plan' as const, plan: { messageId: m.id, channelAccountId: m.channelAccountId, attempts: m.attempts, text: m.body ?? '', to: '', phoneNumberId: '', accessToken: '', template: null, media: null, social: prep.plan, attInfo: null } };
+      }
 
       // GoHighLevel (M7.4): sin número de WhatsApp ni token propio del canal; se escribe por la API de GHL con la conexión de la empresa
       if (ctx?.provider === 'ghl') {
@@ -315,6 +366,18 @@ export class OutboundDispatcher {
     });
     if (result.kind !== 'plan') return result;
     const plan = result.plan;
+    if (plan.social) {
+      const social = plan.social;
+      if (social.file) {
+        try {
+          social.url = await this.files.providerLink(social.file.storageKey, social.file.kind, social.file.mimeType, social.file.filename, social.queuedAt);
+        } catch {
+          await this.db.withTenant((tx) => tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: STORAGE_UNAVAILABLE, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: 'storage_unavailable' })}::jsonb` }).where(eq(messages.id, plan.messageId)));
+          return { kind: 'failed', code: 'storage_unavailable' as const };
+        }
+      }
+      return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: '', phoneNumberId: '', accessToken: '', template: null, media: null, social } };
+    }
     if (plan.ghl) return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: '', phoneNumberId: '', accessToken: '', template: null, media: null, ghl: plan.ghl } };
     if (plan.attInfo) {
       let mediaBytes: Buffer;

@@ -15,11 +15,11 @@ export const SOCIAL_CARDS: ReadonlyArray<{ platform: SocialPlatform; name: strin
   { platform: 'whatsapp', name: 'WhatsApp vía Zernio', description: 'WhatsApp oficial de Meta conectado a través de nuestro proveedor Zernio.', words: ['whatsapp', 'zernio'] },
 ];
 
-/** Hasta que se active el envío (82.3) hay que decirlo: los mensajes entran a la Bandeja, pero se responden desde la aplicación de Meta. */
-export const SOCIAL_PENDING_NOTE = 'Los mensajes nuevos llegan a la Bandeja. Responder desde Sales Smart llegará en una próxima actualización: por ahora contesta desde la aplicación de Meta.';
+/** Qué se puede hacer por estas cuentas y los plazos que pone Meta (ADR-82). */
+export const SOCIAL_WINDOW_NOTE = 'Los mensajes llegan a la Bandeja y se responden desde aquí. Meta pone el plazo: 24 h desde el último mensaje del cliente; en Messenger e Instagram, hasta 7 días solo una persona, a mano. Las plantillas de WhatsApp por esta vía aún no están disponibles.';
 
 const OUTCOMES: Record<string, { kind: 'ok' | 'info' | 'error'; text: string }> = {
-  connected: { kind: 'ok', text: `Cuenta conectada. ${SOCIAL_PENDING_NOTE}` },
+  connected: { kind: 'ok', text: `Cuenta conectada. ${SOCIAL_WINDOW_NOTE}` },
   denied: { kind: 'info', text: 'No se conectó: se canceló la autorización.' },
   invalid: { kind: 'error', text: 'El enlace de autorización venció o no es válido. Vuelve a intentarlo.' },
   mismatch: { kind: 'error', text: 'No pudimos confirmar la cuenta autorizada. Pulsa «Actualizar cuentas» o vuelve a intentarlo.' },
@@ -111,7 +111,7 @@ export function SocialCards({ match, onError }: { match: (...words: string[]) =>
                       {accounts.map((a) => <AccountRow key={a.id} account={a} canReconnect={available} onReconnect={() => setDialog({ platform: c.platform, accountId: a.id })} onError={onError} />)}
                     </ul>
                   ) : null}
-                  {accounts.length > 0 ? <span className="text-muted">{SOCIAL_PENDING_NOTE}</span> : null}
+                  {accounts.length > 0 ? <span className="text-muted">{SOCIAL_WINDOW_NOTE}</span> : null}
                   {available && full ? <span className="text-muted">Llegaste al máximo de {data!.limit} cuentas conectadas por esta vía.</span> : null}
                 </div>
               ) : undefined
@@ -172,7 +172,7 @@ function SocialConnectDialog({ platform, accountId, onClose }: { platform: Socia
           ))}
         </fieldset>
       ) : null}
-      <p className="text-[12.5px] text-muted">{SOCIAL_PENDING_NOTE}</p>
+      <p className="text-[12.5px] text-muted">{SOCIAL_WINDOW_NOTE}</p>
       {error ? <Alert>{error}</Alert> : null}
       <div className="flex justify-end gap-2">
         <Button onClick={onClose}>Cancelar</Button>

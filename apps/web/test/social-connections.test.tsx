@@ -43,13 +43,13 @@ describe('Configuración › Conexiones › cuentas sociales (ADR-82)', () => {
     expect(screen.queryByText(/TikTok/i)).not.toBeInTheDocument();
   });
 
-  it('antes de salir explica que Zernio procesa los mensajes y que aún no se responde desde aquí; luego lleva a la autorización', async () => {
+  it('antes de salir explica que Zernio procesa los mensajes y los plazos de Meta; luego lleva a la autorización', async () => {
     const api = mockApi(server(overview()).routes);
     renderApp('/settings/connections');
     await userEvent.click(await screen.findByRole('button', { name: 'Conectar Messenger' }));
     const d = within(await screen.findByRole('dialog', { name: 'Conectar Messenger' }));
     expect(d.getByText(/Zernio procesa y guarda los mensajes/)).toBeInTheDocument();
-    expect(d.getByText(/Responder desde Sales Smart llegará en una próxima actualización/)).toBeInTheDocument();
+    expect(d.getByText(/Meta pone el plazo: 24 h desde el último mensaje del cliente/)).toBeInTheDocument();
     expect(d.queryByRole('radio')).not.toBeInTheDocument();
     await userEvent.click(d.getByRole('button', { name: 'Continuar a la autorización' }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith(AUTH_URL));

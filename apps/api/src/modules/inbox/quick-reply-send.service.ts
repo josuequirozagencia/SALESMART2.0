@@ -143,7 +143,7 @@ export class QuickReplySendService {
     if (/\{\{[^{}]*\}\}/.test(text)) throw new ValidationError([{ path: 'text', code: 'unresolved_variable', message: 'Completa los datos entre llaves antes de enviar' }]);
     if (wanted.length === 0 && text === '') throw new ValidationError([{ path: 'text', code: 'required', message: 'Escribe un mensaje' }]);
     if (wanted.length > 0 && channel.provider === 'ghl') throw new ConflictError('CHANNEL_NO_MEDIA', 'GoHighLevel no admite archivos: envía solo el texto');
-    assertWindowOpen(c.lastInboundAt, new Date(), channel.provider);
+    assertWindowOpen(c.lastInboundAt, new Date(), channel, true);
     const found = await this.library.forLinks(tx, wanted);
     // En el orden de la respuesta, no en el de la petición
     const rows = reply.assetIds.filter((id) => wanted.includes(id)).map((id) => {

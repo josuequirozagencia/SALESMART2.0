@@ -1,7 +1,7 @@
 /**
  * Puerto del proveedor que conecta las cuentas de Facebook, Instagram y WhatsApp de cada empresa (ADR-82: Zernio como puente hasta la conexión directa con Meta). El núcleo no conoce a Zernio:
  * solo estos tipos. La clave es de la PLATAFORMA y llega como argumento (la lee el servicio de «Proveedores»); ningún adaptador la guarda ni la registra.
- * Los mensajes entran por el webhook (82.2; su formato lo lee `channels/zernio-webhook`); aquí solo está la descarga de sus archivos. El envío se añade en 82.3.
+ * Los mensajes entran por el webhook (82.2; su formato lo lee `channels/zernio-webhook`); aquí están la descarga de sus archivos y el envío (82.3).
  */
 export const SOCIAL_PROVIDER = Symbol('SOCIAL_PROVIDER');
 
@@ -13,6 +13,8 @@ export type WhatsappOnboarding = 'coexistence' | 'api';
 
 /** Identificadores que se aceptan de un proveedor (van en direcciones y en la base): nada que pueda cambiar una ruta. */
 export const SOCIAL_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
+/** La forma de un identificador de conversación: va en la dirección, así que nada de barras ni de «..». */
+export const SOCIAL_CONVERSATION_SHAPE = /^(?!\.{1,2}$)[A-Za-z0-9_.:=-]{1,200}$/;
 
 export interface SocialAccountInfo {
   readonly accountId: string;
@@ -36,6 +38,9 @@ export type SocialErrorCode =
   | 'not_found'
   | 'rejected' // el proveedor rechazó el pedido (datos o permisos)
   | 'unavailable' // no respondió o falló
+  | 'in_progress' // el mismo envío (misma llave) está en curso
+  | 'thread_not_owned' // otra aplicación de la página tiene el control de la conversación
+  | 'attachment_fetch' // el proveedor no pudo bajar el archivo que le dimos
   | 'media_unavailable' // el archivo ya no está (enlace vencido)
   | 'media_too_large'
   | 'media_blocked'; // la dirección del archivo no es de un origen admitido
@@ -45,10 +50,36 @@ export class SocialError extends Error {
   constructor(
     readonly code: SocialErrorCode,
     readonly retryAfterSeconds?: number,
+    /** El código corto del proveedor (letras, números y `_`), solo para el registro del servidor. */
+    readonly providerCode?: string,
   ) {
     super(`proveedor social: ${code}`);
     this.name = 'SocialError';
   }
+}
+
+export type SocialAttachmentType = 'image' | 'video' | 'audio' | 'file';
+
+export interface SocialSendInput {
+  readonly accountId: string;
+  /** La conversación en el proveedor: a ella se le responde. */
+  readonly conversationId: string;
+  readonly text: string | null;
+  /** Un archivo, por un enlace firmado de vida corta que el proveedor descarga. */
+  readonly attachment: { readonly url: string; readonly type: SocialAttachmentType; readonly name: string | null } | null;
+  /** El mensaje que se cita (solo WhatsApp). */
+  readonly replyToId: string | null;
+  /** Messenger e Instagram pasadas las 24 h: etiqueta «agente humano» de Meta. Solo para lo que una persona escribió en ese momento. */
+  readonly humanAgent: boolean;
+  /** Repetir el mismo envío con la misma llave no manda dos mensajes. */
+  readonly idempotencyKey: string;
+}
+
+export interface SocialSent {
+  /** Los identificadores de Meta de lo enviado; en Messenger e Instagram un archivo con texto sale como DOS mensajes (primero el archivo). */
+  readonly messageIds: readonly [string, ...string[]];
+  /** El archivo salió pero el texto no. */
+  readonly textFailed: boolean;
 }
 
 export interface SocialMessagingProvider {
@@ -63,6 +94,8 @@ export interface SocialMessagingProvider {
   disconnectAccount(apiKey: string, accountId: string): Promise<void>;
   /** Baja un archivo que mandó un cliente desde el enlace del aviso: solo orígenes admitidos y hasta `maxBytes`. */
   downloadMedia(apiKey: string, url: string, maxBytes: number): Promise<{ bytes: Buffer; mimeType: string | null }>;
+  /** Escribe en una conversación (82.3). Solo texto y un archivo; las plantillas de WhatsApp llegan en 82.4. */
+  sendMessage(apiKey: string, input: SocialSendInput): Promise<SocialSent>;
 }
 
 /** Sin proveedor (`ZERNIO_PROVIDER=none`): todo responde «no configurado». */
@@ -81,6 +114,9 @@ export class NoSocialProvider implements SocialMessagingProvider {
     return Promise.reject(new SocialError('not_configured'));
   }
   downloadMedia(): Promise<never> {
+    return Promise.reject(new SocialError('not_configured'));
+  }
+  sendMessage(): Promise<never> {
     return Promise.reject(new SocialError('not_configured'));
   }
 }

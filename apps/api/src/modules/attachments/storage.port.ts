@@ -12,6 +12,8 @@ export interface SignedUrlOptions {
   readonly disposition: 'inline' | 'attachment';
   /** Nombre con el que se descarga. */
   readonly filename: string | null;
+  /** Desde cuándo se firma (por omisión, ahora). Con la misma fecha la URL sale IDÉNTICA: lo necesita un envío que se repite con la misma llave. */
+  readonly signingDate?: Date;
 }
 
 export interface StorageAdapter {

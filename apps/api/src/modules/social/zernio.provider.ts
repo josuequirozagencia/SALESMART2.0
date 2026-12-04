@@ -1,8 +1,11 @@
 import { downloadSocialMedia, type DownloadedFile } from './media-download';
-import { SOCIAL_ID_SHAPE, SocialError, type SocialAccountInfo, type SocialMessagingProvider, type SocialPlatform, type WhatsappOnboarding } from './social.ports';
+import { SOCIAL_CONVERSATION_SHAPE, SOCIAL_ID_SHAPE, SocialError, type SocialAccountInfo, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding } from './social.ports';
 
 const BASE_URL = 'https://zernio.com/api/v1';
 const TIMEOUT_MS = 15_000;
+/** Enviar puede tardar más: el proveedor baja el archivo y Meta lo procesa. Debe quedar por debajo de la reserva del despachador. */
+const SEND_TIMEOUT_MS = 30_000;
+const MAX_MESSAGE_ID = 400;
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Json) : {});
@@ -88,13 +91,45 @@ export class ZernioProvider implements SocialMessagingProvider {
     return downloadSocialMedia(apiKey, url, maxBytes, this.fetchImpl);
   }
 
-  private async send(apiKey: string, method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {}): Promise<{ status: number; body: unknown; retryAfter: number | undefined }> {
+  async sendMessage(apiKey: string, input: SocialSendInput): Promise<SocialSent> {
+    if (!SOCIAL_ID_SHAPE.test(input.accountId) || !SOCIAL_CONVERSATION_SHAPE.test(input.conversationId)) throw new SocialError('rejected');
+    const body = {
+      accountId: input.accountId,
+      ...(input.text !== null ? { message: input.text } : {}),
+      ...(input.attachment ? { attachmentUrl: input.attachment.url, attachmentType: input.attachment.type, ...(input.attachment.name ? { attachmentName: input.attachment.name } : {}) } : {}),
+      ...(input.replyToId ? { replyTo: input.replyToId } : {}),
+      ...(input.humanAgent ? { messagingType: 'MESSAGE_TAG', messageTag: 'HUMAN_AGENT' } : {}),
+    };
+    const res = await this.send(apiKey, 'POST', `/inbox/conversations/${encodeURIComponent(input.conversationId)}/messages`, { body, headers: { 'Idempotency-Key': input.idempotencyKey }, timeoutMs: SEND_TIMEOUT_MS });
+    this.expectSent(res);
+    const data = obj(obj(res.body)['data']);
+    const ids = [data['messageId'], ...(Array.isArray(data['messageIds']) ? (data['messageIds'] as unknown[]) : [])].filter((v): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_MESSAGE_ID);
+    const [first, ...rest] = [...new Set(ids)];
+    // Sin identificador no se puede reconocer el eco: se reintenta con la misma llave, que devuelve la misma respuesta sin enviar otra vez
+    if (!first) throw new SocialError('unavailable');
+    return { messageIds: [first, ...rest], textFailed: Boolean(data['partialFailure']) };
+  }
+
+  private expectSent(res: { status: number; body: unknown; retryAfter: number | undefined }): void {
+    if (res.status >= 200 && res.status < 300) return;
+    const raw = obj(res.body)['code'];
+    const code = typeof raw === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(raw) ? raw : undefined;
+    if (res.status === 409) throw new SocialError(code === 'not_thread_owner' ? 'thread_not_owned' : 'in_progress', undefined, code);
+    if (res.status === 422 && code === 'attachment_fetch_failed') throw new SocialError('attachment_fetch', undefined, code);
+    try {
+      this.expectOk(res);
+    } catch (e) {
+      throw e instanceof SocialError ? new SocialError(e.code, e.retryAfterSeconds, code) : e;
+    }
+  }
+
+  private async send(apiKey: string, method: string, path: string, opts: { body?: unknown; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<{ status: number; body: unknown; retryAfter: number | undefined }> {
     let r: Response;
     try {
       r = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method,
         redirect: 'error',
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(opts.timeoutMs ?? this.timeoutMs),
         headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json', ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}), ...(opts.headers ?? {}) },
         ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
       });

@@ -2,7 +2,7 @@ import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { channelAccounts, contacts, conversationParticipants, conversations, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import { TenantContext } from '../../tenant';
-import { conversationVisibleTo, isReceiveOnly, RECEIVE_ONLY_CODE, RECEIVE_ONLY_TEXT } from '../conversations';
+import { allowsHumanAgent, conversationVisibleTo, DAY_MS, hasWindow, HUMAN_AGENT_MS, networkOf, sendPolicy, windowClosedText, type SocialNetwork } from '../conversations';
 
 /**
  * Quién consulta y qué puede hacer (M5.4/M5.5, ADR-14/16/50). Lo arma el controlador con los permisos VERIFICADOS del principal; la persona sale de TenantContext.
@@ -53,7 +53,7 @@ export type ChannelState = 'active' | 'disabled' | 'removed';
 
 export interface Loaded {
   c: ConversationRow;
-  channel: { name: string; state: ChannelState; provider: string };
+  channel: { name: string; state: ChannelState; provider: string; /** Solo las cuentas conectadas con Zernio (ADR-82). */ network: SocialNetwork | null };
   contactName: string;
   /** Si la persona NO es la dueña, su permiso como colaboradora. */
   collab: Collab;
@@ -67,7 +67,7 @@ export const channelState = (status: string, deletedAt: Date | null): ChannelSta
  */
 export async function loadConversation(tx: TenantTx, scope: InboxScope, id: string, lock = false): Promise<Loaded> {
   const q = tx
-    .select({ c: conversations, channelName: channelAccounts.name, channelStatus: channelAccounts.status, channelDeletedAt: channelAccounts.deletedAt, channelProvider: channelAccounts.provider, contactName: contacts.name, collab: collabOf(scope.userId) })
+    .select({ c: conversations, channelName: channelAccounts.name, channelStatus: channelAccounts.status, channelDeletedAt: channelAccounts.deletedAt, channelProvider: channelAccounts.provider, channelSettings: channelAccounts.settings, contactName: contacts.name, collab: collabOf(scope.userId) })
     .from(conversations)
     .innerJoin(contacts, and(eq(contacts.organizationId, conversations.organizationId), eq(contacts.id, conversations.contactId)))
     .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, conversations.organizationId), eq(channelAccounts.id, conversations.channelAccountId)))
@@ -75,7 +75,7 @@ export async function loadConversation(tx: TenantTx, scope: InboxScope, id: stri
     .limit(1);
   const [row] = await (lock ? q.for('update', { of: conversations }) : q);
   if (!row) throw new NotFoundError();
-  return { c: row.c, channel: { name: row.channelName, state: channelState(row.channelStatus, row.channelDeletedAt), provider: row.channelProvider }, contactName: row.contactName, collab: row.c.ownerId === scope.userId ? null : row.collab };
+  return { c: row.c, channel: { name: row.channelName, state: channelState(row.channelStatus, row.channelDeletedAt), provider: row.channelProvider, network: networkOf(row.channelProvider, row.channelSettings) }, contactName: row.contactName, collab: row.c.ownerId === scope.userId ? null : row.collab };
 }
 
 /** Lo que esta persona puede hacer con una conversación en su estado actual. Una sola fuente para la interfaz (`can`) y para las acciones. */
@@ -102,13 +102,13 @@ export interface Abilities {
 
 const OPEN_OWNED = new Set(['pending', 'working', 'waiting']);
 
-export function abilities(scope: InboxScope, c: Pick<ConversationRow, 'status' | 'ownerId'>, channel: ChannelState, collab: Collab = null, provider = 'meta_cloud'): Abilities {
+export function abilities(scope: InboxScope, c: Pick<ConversationRow, 'status' | 'ownerId'>, channel: ChannelState, collab: Collab = null): Abilities {
   const mine = c.ownerId === scope.userId;
   // viewAll (administrador/super_admin) puede responder cualquier conversación abierta, igual que el dueño
   const speaks = mine || scope.viewAll ? OPEN_OWNED.has(c.status) : collab === 'reply' && (c.status === 'working' || c.status === 'waiting');
   const open = c.status !== 'closed';
   return {
-    reply: scope.canReply && speaks && channel === 'active' && !isReceiveOnly(provider),
+    reply: scope.canReply && speaks && channel === 'active',
     note: scope.canReply,
     accept: scope.canReply && (mine || scope.viewAll) && c.status === 'pending',
     take: scope.canReply && scope.viewAll && c.status === 'unassigned',
@@ -129,9 +129,14 @@ export function assertCanReply(scope: InboxScope, c: Pick<ConversationRow, 'stat
     if (collab !== 'reply') throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación, o quien la comparte con permiso para responder, puede responder');
     if (c.status === 'pending') throw new ConflictError('CONVERSATION_NOT_ACCEPTED', 'Quien tiene asignada la conversación aún no la acepta: podrás responder cuando lo haga');
   }
-  if (channel !== 'active') throw new ConflictError('CHANNEL_DISABLED', provider === 'evolution' ? 'La conexión de WhatsApp por QR está desactivada o fue borrada: el administrador debe revisarla en Configuración › Conexiones' : provider === 'ghl' ? 'La conexión con GoHighLevel está desconectada o su token fue rechazado: el administrador debe revisarla en Configuración › GoHighLevel' : 'La conexión de WhatsApp de esta conversación está desactivada o desconectada');
-  if (isReceiveOnly(provider)) throw new ConflictError(RECEIVE_ONLY_CODE, RECEIVE_ONLY_TEXT);
+  if (channel !== 'active') throw new ConflictError('CHANNEL_DISABLED', CHANNEL_DISABLED_TEXT[provider] ?? 'La conexión de WhatsApp de esta conversación está desactivada o desconectada');
 }
+
+const CHANNEL_DISABLED_TEXT: Readonly<Record<string, string>> = {
+  evolution: 'La conexión de WhatsApp por QR está desactivada o fue borrada: el administrador debe revisarla en Configuración › Conexiones',
+  ghl: 'La conexión con GoHighLevel está desconectada o su token fue rechazado: el administrador debe revisarla en Configuración › GoHighLevel',
+  zernio: 'La cuenta conectada de esta conversación está desconectada o hay que volver a autorizarla: el administrador debe revisarla en Configuración › Conexiones',
+};
 
 /** Cómo se relaciona la persona con la conversación (para la interfaz). */
 export type MyAccess = 'owner' | 'collaborator_reply' | 'collaborator_view' | 'supervisor';
@@ -142,24 +147,29 @@ export function myAccessOf(scope: InboxScope, c: Pick<ConversationRow, 'ownerId'
   return 'supervisor';
 }
 
-/** WhatsApp oficial solo admite mensajes libres dentro de las 24 h siguientes al último mensaje del cliente. */
-export const WINDOW_MS = 24 * 60 * 60 * 1000;
+/** WhatsApp oficial solo admite mensajes libres dentro de las 24 h siguientes al último mensaje del cliente (Messenger e Instagram tienen además la ventana de la persona: ver `channel-capabilities`). */
+export const WINDOW_MS = DAY_MS;
+
+export { hasWindow };
 
 export interface WindowState {
+  /** ¿Se puede escribir texto libre de cualquier forma (persona, programado, agente o regla)? */
   open: boolean;
   expires_at: string | null;
+  /** Solo Messenger e Instagram (ADR-82): hasta cuándo puede escribir una PERSONA, a mano. */
+  human_until?: string;
 }
 
-/** ¿El canal tiene la ventana de 24 h de WhatsApp oficial? GoHighLevel no (cada canal de GHL tiene sus propias reglas y GHL las aplica). */
-export const hasWindow = (provider: string): boolean => provider !== 'ghl' && provider !== 'evolution';
-
-export function windowOf(lastInboundAt: Date | null, now: Date, provider = 'meta_cloud'): WindowState {
+export function windowOf(lastInboundAt: Date | null, now: Date, provider = 'meta_cloud', network: SocialNetwork | null = null): WindowState {
   if (!hasWindow(provider)) return { open: true, expires_at: null };
   if (!lastInboundAt) return { open: false, expires_at: null };
-  const end = new Date(lastInboundAt.getTime() + WINDOW_MS);
-  return { open: end.getTime() > now.getTime(), expires_at: end.toISOString() };
+  const end = new Date(lastInboundAt.getTime() + DAY_MS);
+  const human = allowsHumanAgent(provider, network) ? new Date(lastInboundAt.getTime() + HUMAN_AGENT_MS) : null;
+  return { open: end.getTime() > now.getTime(), expires_at: end.toISOString(), ...(human && human.getTime() > now.getTime() ? { human_until: human.toISOString() } : {}) };
 }
 
-export function assertWindowOpen(lastInboundAt: Date | null, now: Date, provider = 'meta_cloud'): void {
-  if (!windowOf(lastInboundAt, now, provider).open) throw new ConflictError('WINDOW_CLOSED', 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada');
+/** 409 `WINDOW_CLOSED` si no se puede escribir texto libre. `typedByPerson`: lo está escribiendo una persona ahora mismo (no un programado, el agente ni una regla). */
+export function assertWindowOpen(lastInboundAt: Date | null, now: Date, channel: { provider: string; network?: SocialNetwork | null }, typedByPerson = false): void {
+  const facts = { provider: channel.provider, network: channel.network ?? null, lastInboundAt, now };
+  if (sendPolicy({ ...facts, typedByPerson }) === 'closed') throw new ConflictError('WINDOW_CLOSED', windowClosedText(facts));
 }

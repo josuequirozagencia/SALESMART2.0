@@ -15,4 +15,4 @@ export { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-web
 export type { ChannelView } from './connections.service';
 export { metaWebhookPath, type MetaAppView } from './meta-app.service';
 export { parseEvolutionWebhook, parseStoredEvolution, phoneFromJid, lidFromJid, adReferralOf, adThumbnailOf, MAX_AD_THUMBNAIL_BYTES, redactEvolutionPayload, verifyEvolutionToken, type EvolutionConnection, type EvolutionConnectionState, type IgnoredReason, type ParsedEvolution } from './evolution-webhook';
-export { parseZernioMessage, readZernioEnvelope, verifyZernioSignature, zernioDisconnectionIntentional, ZERNIO_SIGNATURE_HEADER, ZERNIO_MESSAGE_EVENTS, ZERNIO_DISCONNECT_EVENT, MAX_ZERNIO_ATTACHMENTS, type ZernioEnvelope, type ParsedZernio } from './zernio-webhook';
+export { parseZernioMessage, readZernioEnvelope, verifyZernioSignature, zernioDisconnectionIntentional, ZERNIO_SIGNATURE_HEADER, ZERNIO_MESSAGE_EVENTS, ZERNIO_STATUS_EVENTS, ZERNIO_DISCONNECT_EVENT, MAX_ZERNIO_ATTACHMENTS, type ZernioEnvelope, type ParsedZernio } from './zernio-webhook';

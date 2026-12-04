@@ -35,7 +35,12 @@ function WindowNote({ c, onlyWarn = false }: { c: Conversation; onlyWarn?: boole
   const now = useNow(60_000);
   if (c.status === 'closed' || !c.can.reply || !c.window.expires_at) return null;
   const left = Date.parse(c.window.expires_at) - now;
-  if (left <= 0) return <Pill kind="warn">Ventana de 24 h cerrada</Pill>;
+  if (left <= 0) {
+    // Messenger e Instagram (ADR-82): hasta los 7 días todavía puede escribir una persona
+    const human = c.window.human_until ? Date.parse(c.window.human_until) - now : 0;
+    if (human > 0) return <Pill kind="warn">Solo a mano: quedan {timeLeft(human)}</Pill>;
+    return <Pill kind="warn">{c.channel.kind === 'social' && c.channel.network !== 'whatsapp' ? 'Plazo de 7 días cerrado' : 'Ventana de 24 h cerrada'}</Pill>;
+  }
   // En el chat móvil (v10b) solo se avisa cuando la ventana está por cerrarse: lo demás ocupaba una fila entera
   if (onlyWarn && left >= 3 * 3_600_000) return null;
   return <Pill kind={left < 3 * 3_600_000 ? 'warn' : 'muted'}>Puedes escribir libremente: quedan {timeLeft(left)}</Pill>;
@@ -255,7 +260,7 @@ function avatarFor(m: ChatMessage, first: boolean, contactName: string, photos: 
 /** ¿Se puede responder citando este mensaje? Solo uno que ya salió o llegó (el proveedor necesita su identificador), de una conversación en la que se puede escribir, abierta, con la ventana
  *  de 24 h abierta y que no sea de GoHighLevel (no tiene citas). El servidor lo vuelve a verificar. */
 export function canQuote(c: Conversation, m: ChatMessage): boolean {
-  return !m.is_note && m.status !== 'queued' && m.status !== 'failed' && c.status !== 'closed' && c.can.reply && c.window.open && c.channel.kind !== 'ghl';
+  return !m.is_note && m.status !== 'queued' && m.status !== 'failed' && c.status !== 'closed' && c.can.reply && c.window.open && c.channel.kind !== 'ghl' && (c.channel.kind !== 'social' || c.channel.network === 'whatsapp');
 }
 
 /** Salta al mensaje citado y lo remarca un instante. Si no está cargado en el hilo, no hace nada. */

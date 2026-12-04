@@ -14,7 +14,7 @@ import { readDraft, writeDraft } from './draftStore';
 import { SuggestButton, SuggestionCard, useReplySuggestion } from './ReplySuggestion';
 import { EmojiPicker } from './EmojiPicker';
 import { mentionAt, mentionIdsIn, suggestMentions, type Picked } from './mentions';
-import { channelTag, kindLabel } from './inboxFormat';
+import { closedWindowText, humanOnly, kindLabel } from './inboxFormat';
 import { quoteWho } from './MessageBubble';
 import { ScheduleDialog } from './ScheduleDialog';
 import { SheetButton } from './SheetButton';
@@ -36,13 +36,15 @@ const UNFILLED = /\{\{\s*[A-Za-z0-9_.]+\s*\}\}/g;
 export function replyBlock(c: Conversation): string | null {
   if (c.status === 'closed') return 'La conversación está finalizada. Si el cliente escribe de nuevo, se abrirá otra.';
   if (c.status === 'unassigned') return c.can.take ? 'Esta conversación aún no tiene asesor. Asígnatela para poder responder.' : 'Esta conversación aún no tiene asesor.';
-  // ADR-82 82.2: las cuentas conectadas con Zernio por ahora solo reciben
-  if (!c.can.reply && c.channel.kind === 'social' && c.channel.state === 'active') return `Por ahora los mensajes de ${channelTag(c.channel)} solo llegan a Sales Smart: responde desde la aplicación de Meta mientras activamos el envío desde aquí. Las notas internas sí funcionan.`;
-  if (!c.can.reply && c.channel.state !== 'active') return c.channel.kind === 'ghl' ? 'La conexión con GoHighLevel está desconectada o su token fue rechazado: el administrador debe revisarla en Configuración › GoHighLevel.' : 'La conexión de WhatsApp de esta conversación está desactivada o desconectada.';
+  if (!c.can.reply && c.channel.state !== 'active') {
+    if (c.channel.kind === 'ghl') return 'La conexión con GoHighLevel está desconectada o su token fue rechazado: el administrador debe revisarla en Configuración › GoHighLevel.';
+    if (c.channel.kind === 'social') return 'La cuenta conectada de esta conversación está desconectada o hay que volver a autorizarla: el administrador debe revisarla en Configuración › Conexiones.';
+    return 'La conexión de WhatsApp de esta conversación está desactivada o desconectada.';
+  }
   if (!c.can.reply && c.my_access === 'collaborator_view') return 'Te compartieron esta conversación solo para ver y dejar notas: no puedes escribirle al cliente.';
   if (!c.can.reply && c.my_access === 'collaborator_reply' && c.status === 'pending') return `${c.owner?.name ?? 'Quien la tiene'} aún no acepta la conversación: podrás responder cuando lo haga.`;
   if (!c.can.reply) return c.owner ? `Solo ${c.owner.name} puede responder esta conversación.` : 'No puedes responder esta conversación.';
-  if (!c.window.open) return 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada: usa el botón «Plantillas».';
+  if (!c.window.open && !humanOnly(c)) return closedWindowText(c);
   return null;
 }
 
@@ -312,6 +314,7 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
   return (
     <div className={`grid grid-cols-[minmax(0,1fr)] gap-2 border-t border-line px-3 ${mobile ? 'pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5' : 'py-2.5'} ${noteMode ? 'bg-warn-soft' : 'bg-surface'}`}>
       {block ? <p role="status" className="text-[12.5px] text-muted">{block}</p> : null}
+      {block === null && !noteMode && humanOnly(c) ? <p role="status" className="text-[12.5px] font-semibold text-warn">Pasaron más de 24 horas: hasta que se cumplan 7 días solo puede escribirle una persona, a mano. No se puede programar.</p> : null}
       {mobile && noteMode && c.can.note ? (
         <p role="status" className="flex items-center gap-2 text-[12.5px] font-semibold text-warn">
           <span className="min-w-0 flex-1">Nota interna · solo la ve tu equipo</span>
@@ -327,7 +330,7 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
         </div>
           ) : null}
           {c.channel.kind === 'ghl' || c.channel.kind === 'qr' || c.channel.kind === 'social' ? null : <button type="button" onClick={() => setPicker(true)} className={`rounded-full border px-3 py-1 text-[12.5px] font-semibold ${c.window.open ? 'border-line text-muted hover:text-fg' : 'border-accent bg-accent text-accent-ink'}`}>Plantillas</button>}
-          {libraryAccess && c.channel.kind !== 'ghl' && c.channel.kind !== 'social' ? <button type="button" onClick={() => setLibrary(true)} className="rounded-full border border-line px-3 py-1 text-[12.5px] font-semibold text-muted hover:text-fg">Biblioteca</button> : null}
+          {libraryAccess && c.channel.kind !== 'ghl' ? <button type="button" onClick={() => setLibrary(true)} className="rounded-full border border-line px-3 py-1 text-[12.5px] font-semibold text-muted hover:text-fg">Biblioteca</button> : null}
           <button type="button" onClick={() => setManage(true)} className="rounded-full border border-line px-3 py-1 text-[12.5px] font-semibold text-muted hover:text-fg">Respuestas rápidas</button>
         </div>
       ) : null}
@@ -505,7 +508,7 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
                 <SheetButton icon="plus" disabled={!!block || !!pendingAttachment || voice.recording} onClick={() => { setSheet(false); setAttaching(true); }}>Documento o archivo</SheetButton>
               </>
             ) : null}
-            {c.can.reply && c.channel.kind !== 'ghl' && c.channel.kind !== 'qr' ? <SheetButton icon="form" {...(c.window.open ? {} : { primary: true, hint: 'La ventana de 24 h está cerrada: solo puedes escribir con una plantilla' })} onClick={() => { setSheet(false); setPicker(true); }}>Plantillas</SheetButton> : null}
+            {c.can.reply && c.channel.kind !== 'ghl' && c.channel.kind !== 'qr' && c.channel.kind !== 'social' ? <SheetButton icon="form" {...(c.window.open ? {} : { primary: true, hint: 'La ventana de 24 h está cerrada: solo puedes escribir con una plantilla' })} onClick={() => { setSheet(false); setPicker(true); }}>Plantillas</SheetButton> : null}
             {!noteMode && !pendingAttachment && suggestion.available ? <SheetButton icon="bot" disabled={suggestion.pending} hint="La IA prepara un borrador que tú revisas y envías" onClick={() => { setSheet(false); suggestion.run(); }}>Sugerir respuesta</SheetButton> : null}
             {c.can.reply && libraryAccess && c.channel.kind !== 'ghl' ? <SheetButton icon="image" disabled={!!block || !!pendingAttachment} hint="Archivos de tu empresa: catálogos, fotos, PDF" onClick={() => { setSheet(false); setLibrary(true); }}>Biblioteca</SheetButton> : null}
             {c.can.reply ? <SheetButton icon="bolt" onClick={() => { setSheet(false); setManage(true); }}>Respuestas rápidas</SheetButton> : null}

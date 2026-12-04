@@ -870,14 +870,14 @@ export interface Conversation {
   participants: Participant[];
   my_access: MyAccess;
   queue: { id: string; name: string; color: string } | null;
-  /** `kind`: 'ghl' = canal de GoHighLevel (sin ventana de 24 h ni plantillas ni adjuntos); 'social' = cuenta conectada con Zernio (ADR-82; `network` dice cuál; por ahora solo recibe); omitido o 'whatsapp' = WhatsApp. */
+  /** `kind`: 'ghl' = canal de GoHighLevel (sin ventana de 24 h ni plantillas ni adjuntos); 'social' = cuenta conectada con Zernio (ADR-82; `network` dice cuál; sin plantillas todavía); omitido o 'whatsapp' = WhatsApp. */
   channel: { id: string; name: string; state: 'active' | 'disabled' | 'removed'; kind?: 'whatsapp' | 'ghl' | 'qr' | 'social'; network?: SocialPlatform; /** Solo WhatsApp por QR: `open` · `connecting` (no es una caída) · `down` (hay que volver a escanear el QR). */ session?: 'open' | 'connecting' | 'down' };
   tags: ContactTag[];
   /** ¿La destacó con la estrella quien consulta? (personal). */
   favorite?: boolean;
   last_message: { direction: 'in' | 'out'; kind: string; preview: string; status: string; at: string } | null;
-  /** Ventana de 24 h de WhatsApp oficial para escribir libremente al cliente. */
-  window: { open: boolean; expires_at: string | null };
+  /** Ventana de 24 h de Meta para escribir libremente al cliente. `human_until` (solo Messenger e Instagram, ADR-82): pasadas las 24 h, hasta cuándo puede escribir una persona, a mano. */
+  window: { open: boolean; expires_at: string | null; human_until?: string };
   /** Lo que la persona puede hacer; es solo ayuda de presentación, el servidor vuelve a verificarlo. */
   can: { reply: boolean; note: boolean; accept: boolean; take: boolean; close: boolean; transfer: boolean; share: boolean; delete?: boolean; set_queue?: boolean };
   /** El cronómetro de respuesta; null si no hay nada que medir (sin asignar, o finalizada sin respuesta). */
