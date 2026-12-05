@@ -1,6 +1,6 @@
 // ADR-82 82.2 y 82.3 — Entrada y salida de los mensajes de Messenger, Instagram y WhatsApp por Zernio. Ruta cubierta (el registro de endpoints exige que este archivo la escriba tal cual):
 //   POST /v1/integrations/zernio/webhook  (pública: firma HMAC del cuerpo exacto; la empresa se decide SOLO por la cuenta social)
-// Los avisos tienen la forma documentada por Zernio y observada en el spike de Messenger. Instagram y WhatsApp NO están validados contra avisos reales.
+// Los avisos tienen la forma documentada por Zernio y observada en el spike de Messenger y, para el texto de WhatsApp, en staging (V30). Instagram NO está validado contra avisos reales.
 import 'reflect-metadata';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
@@ -29,6 +29,7 @@ import { TenantContext } from '../../src/tenant';
 import { APP_LOGGER } from '../../src/tokens';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
+import * as real from './whatsapp-real.fixtures';
 
 @Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, ChannelsModule, QueuesModule, OpportunitiesModule, AttributionModule.register(), TemplatesModule, InboxModule, AppointmentsModule, AiModule, SocialModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
@@ -700,5 +701,50 @@ describe('Zernio · lo que sale (ADR-82, 82.3)', () => {
     const refused = await json<{ error: { details: Array<{ code: string }> } }>(await book([1440], 'cita-zernio-0001'), 400);
     expect(refused.error.details.map((d) => d.code)).toContain('no_templates');
     await json(await book([], 'cita-zernio-0002'), 201);
+  });
+});
+
+describe('Zernio · WhatsApp con la forma real de los avisos (V30)', () => {
+  it('conversation.started y account.connected se aceptan sin guardar nada ni contarse como no compatibles', async () => {
+    await configurePlatform();
+    const a = await link(T.alice, 'whatsapp');
+    await received(real.accountConnected(a));
+    await received(real.conversationStarted(a));
+    for (const table of ['webhook_events', 'webhook_ignored', 'conversations', 'contacts']) expect(await count(table, ORG_A), table).toBe(0);
+  });
+
+  it('entra el mensaje, lo escrito en Zernio no se duplica y los estados avanzan sin retroceder', async () => {
+    await configurePlatform();
+    const a = await link(T.alice, 'whatsapp');
+    await received(real.conversationStarted(a));
+    await received(real.received(a, 1, 'hola'));
+    const [conv] = await listConvs(T.alice);
+    expect(conv).toMatchObject({ unread_count: 1, contact: { name: 'Cliente Prueba', phone: `+${real.CUSTOMER_DIGITS}` }, channel: { id: a.channelId, kind: 'social', network: 'whatsapp' } });
+    expect(await rows(`SELECT value FROM contact_identities WHERE organization_id = $1 AND kind = 'wa_bsuid'`, [ORG_A])).toEqual([{ value: real.CUSTOMER_BSUID }]);
+
+    // Lo escrito desde la bandeja de Zernio entra una vez, como respuesta de una persona
+    const written = real.sent(a, 2, 'respuesta desde Zernio');
+    await received(written);
+    await received(written);
+    expect(await count('messages', ORG_A)).toBe(2);
+    expect((await thread(T.alice, conv!.id)).find((m) => m.direction === 'out')).toMatchObject({ sender_type: 'human', text: 'respuesta desde Zernio', extra: { origin: 'external' } });
+
+    // Lo nuestro: su eco no crea otro mensaje
+    await json(await call('POST', `/conversations/${conv!.id}/take`, T.alice));
+    await json(await call('POST', `/conversations/${conv!.id}/messages`, T.alice, { text: 'desde Sales Smart' }), 201);
+    const ours = fake.sent[0]!.messageIds[0]!;
+    expect(fake.sent[0]).toMatchObject({ accountId: a.accountId, conversationId: real.CONVERSATION_ID });
+    await received(real.sent(a, 3, 'desde Sales Smart', ours));
+    expect(await count('messages', ORG_A)).toBe(3);
+
+    const state = async () => (await rows<{ status: string }>(`SELECT status FROM messages WHERE organization_id = $1 AND external_id = $2`, [ORG_A, ours]))[0]!.status;
+    await received(real.status(a, 4, 'message.delivered', ours));
+    await received(real.status(a, 5, 'message.delivered', ours)); // llegan dos
+    expect(await state()).toBe('delivered');
+    await received(real.status(a, 6, 'message.read', ours));
+    await received(real.status(a, 7, 'message.delivered', ours));
+    expect(await state()).toBe('read');
+    expect(await count('messages', ORG_A)).toBe(3);
+    expect(await count('contacts', ORG_A)).toBe(1);
   });
 });

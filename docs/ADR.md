@@ -3656,4 +3656,6 @@ Dependencia de un tercero (caída, precios, condiciones); los mensajes de los cl
 
 **Registro de cada aviso:** el resultado va en el texto (`aviso de Zernio: stored | duplicate | test | disconnected | unknown_account(sin_ruta|ruta_sin_ficha|cuenta_desconectada) | mismatch | ignored(<motivo>)`), con `event`, la empresa cuando se conoce y los últimos 8 caracteres del id de la cuenta en Zernio (`account_tail`; entero, el redactor podría borrar sus tramos de cifras). `unknown_account`, `mismatch` e `ignored(malformed|no_phone)` salen como advertencia. El webhook sigue respondiendo 200. Nunca textos, teléfonos, nombres ni cuerpos.
 
+**WhatsApp con avisos reales:** el lector entendió sin cambios la forma de `message.received`, `message.sent` y `message.delivered` observada en staging; quedan como pruebas (con datos inventados). `conversation.started` y `account.connected` se aceptan sin contarse como «no compatibles» (`ignored(sin_mensaje)`). Sin validar: archivos, audios, anuncios, `message.read` y `message.failed` de WhatsApp, y que el identificador que devuelve nuestro envío sea el del eco.
+
 **Sin migración ni rutas nuevas. Sin validar contra Zernio real** (falta reconectar el número de pruebas con la corrección desplegada).

@@ -6,8 +6,8 @@ import type { IgnoredReason } from '../channels';
  */
 export type SocialInboundOutcome = 'stored' | 'duplicate' | 'disconnected' | 'ignored' | 'unknown_account' | 'mismatch' | 'test';
 
-/** `sin_ruta`: nadie tiene la cuenta. `ruta_sin_ficha` y `cuenta_desconectada`: la empresa de la ruta no la tiene conectada. `sin_canal`: no tiene conexión en la bandeja. */
-export type SocialInboundDetail = 'sin_ruta' | 'ruta_sin_ficha' | 'cuenta_desconectada' | 'sin_canal' | IgnoredReason;
+/** `sin_ruta`: nadie tiene la cuenta. `ruta_sin_ficha` y `cuenta_desconectada`: la empresa de la ruta no la tiene conectada. `sin_canal`: no tiene conexión en la bandeja. `sin_mensaje`: un aviso esperado que no trae nada que guardar. */
+export type SocialInboundDetail = 'sin_ruta' | 'ruta_sin_ficha' | 'cuenta_desconectada' | 'sin_canal' | 'sin_mensaje' | IgnoredReason;
 
 export interface SocialNoticeLine {
   readonly level: 'info' | 'warn';
