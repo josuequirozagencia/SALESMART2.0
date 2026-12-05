@@ -3654,4 +3654,6 @@ Dependencia de un tercero (caída, precios, condiciones); los mensajes de los cl
 - «Actualizar cuentas» devuelve la ruta a las cuentas conectadas de la empresa que no la tengan o la tengan desalineada (auditado como `route: repaired`). Nunca quita una ruta activa de otra empresa ni revive una cuenta desconectada.
 - La tarea periódica de reconciliación **no se construye**: no habría corregido esta causa y no se ha visto ningún regreso perdido. Se revisa si aparece uno.
 
+**Registro de cada aviso:** el resultado va en el texto (`aviso de Zernio: stored | duplicate | test | disconnected | unknown_account(sin_ruta|ruta_sin_ficha|cuenta_desconectada) | mismatch | ignored(<motivo>)`), con `event`, la empresa cuando se conoce y los últimos 8 caracteres del id de la cuenta en Zernio (`account_tail`; entero, el redactor podría borrar sus tramos de cifras). `unknown_account`, `mismatch` e `ignored(malformed|no_phone)` salen como advertencia. El webhook sigue respondiendo 200. Nunca textos, teléfonos, nombres ni cuerpos.
+
 **Sin migración ni rutas nuevas. Sin validar contra Zernio real** (falta reconectar el número de pruebas con la corrección desplegada).
