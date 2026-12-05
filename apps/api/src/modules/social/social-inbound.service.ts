@@ -5,7 +5,7 @@ import { ForbiddenError, ServiceUnavailableError, ValidationError } from '../../
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
-import { errorLabel, parseZernioMessage, readZernioEnvelope, verifyZernioSignature, WebhookEventsJob, WebhookEventsService, ZERNIO_DISCONNECT_EVENT, ZERNIO_MESSAGE_EVENTS, ZERNIO_STATUS_EVENTS, zernioDisconnectionIntentional, type ZernioEnvelope } from '../channels';
+import { errorLabel, parseZernioMessage, readZernioEnvelope, verifyZernioSignature, WebhookEventsJob, WebhookEventsService, ZERNIO_DISCONNECT_EVENT, ZERNIO_MESSAGE_EVENTS, ZERNIO_SILENT_EVENTS, ZERNIO_STATUS_EVENTS, zernioDisconnectionIntentional, type ZernioEnvelope } from '../channels';
 import { OrgDirectoryService, SocialRoutesService, type SocialRoute } from '../organizations';
 import { PlatformCredentialsReader } from '../platform';
 import { ensureSocialChannel, lockSocial } from './social-channels';
@@ -63,6 +63,7 @@ export class SocialInboundService {
     const isMessage = ZERNIO_MESSAGE_EVENTS.includes(envelope.event);
     const isStatus = Object.hasOwn(ZERNIO_STATUS_EVENTS, envelope.event);
     const parsed = isMessage || isStatus ? parseZernioMessage(body, now) : null;
+    const silent = ZERNIO_SILENT_EVENTS.includes(envelope.event);
     const found = await this.db.withTenant(async (tx): Promise<Found> => {
       await lockSocial(tx);
       // La ficha se busca por la cuenta de Zernio dentro de la empresa de la ruta (única por empresa, bajo RLS): no depende del identificador de ficha que guarde la ruta
@@ -75,7 +76,7 @@ export class SocialInboundService {
       if (envelope.event === ZERNIO_DISCONNECT_EVENT) return { row, channelId: null };
       // Una cuenta conectada antes de que existiera la Bandeja social recibe su canal con el primer aviso
       const channelId = isMessage ? await ensureSocialChannel(tx, row) : row.channelAccountId;
-      const ignored = parsed ? parsed.ignored : ('unsupported' as const);
+      const ignored = parsed ? parsed.ignored : silent ? null : ('unsupported' as const);
       if (channelId && ignored) await this.events.countIgnored(tx, channelId, ignored, now);
       return { row, channelId };
     });
@@ -84,7 +85,7 @@ export class SocialInboundService {
       await this.connections.providerDisconnected(found.row.id, zernioDisconnectionIntentional(body));
       return { outcome: 'disconnected', drain: false };
     }
-    if (!parsed) return { outcome: 'ignored', detail: 'unsupported', drain: false };
+    if (!parsed) return { outcome: 'ignored', detail: silent ? 'sin_mensaje' : 'unsupported', drain: false };
     if (parsed.events.length === 0) return { outcome: 'ignored', detail: parsed.ignored ?? 'unsupported', drain: false };
     if (!found.channelId) return { outcome: 'ignored', detail: 'sin_canal', drain: false };
     // La identidad del aviso es su `id`: un reintento de Zernio no se guarda dos veces (y el mensaje, además, es único por canal)

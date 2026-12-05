@@ -7,7 +7,7 @@ import { deepStripNul } from './meta-webhook';
 
 /**
  * Formato de los avisos de Zernio (ADR-82, 82.2). Funciones PURAS: sin red ni base de datos. Escritas sobre su documentación pública y el spike de Messenger (`spikes/zernio/INFORME.md`);
- * **Instagram y WhatsApp no se han validado con avisos reales**. Tolerante: lo que no tiene la forma mínima se descarta y se cuenta, nunca tumba el aviso. El núcleo solo ve tipos normalizados.
+ * de **WhatsApp** se probó con la forma real de los avisos de texto (V30); **Instagram no se ha validado con avisos reales**. Tolerante: lo que no tiene la forma mínima se descarta y se cuenta, nunca tumba el aviso. El núcleo solo ve tipos normalizados.
  */
 
 export const ZERNIO_SIGNATURE_HEADER = 'x-zernio-signature';
@@ -16,6 +16,8 @@ export const ZERNIO_MESSAGE_EVENTS: readonly string[] = ['message.received', 'me
 /** Los avisos del estado de un mensaje que salió de la cuenta (82.3). `failed` solo llega de WhatsApp. */
 export const ZERNIO_STATUS_EVENTS: Readonly<Record<string, DeliveryState>> = { 'message.delivered': 'delivered', 'message.read': 'read', 'message.failed': 'failed' };
 export const ZERNIO_DISCONNECT_EVENT = 'account.disconnected';
+/** Avisos esperados que no traen nada que guardar: se aceptan sin contarlos como «no compatibles». */
+export const ZERNIO_SILENT_EVENTS: readonly string[] = ['conversation.started', 'account.connected'];
 /** Más archivos que esto en un mismo mensaje se ignoran. */
 export const MAX_ZERNIO_ATTACHMENTS = 10;
 

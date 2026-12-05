@@ -19,6 +19,7 @@ describe('registro de los avisos de Zernio', () => {
     ['ignored', 'receipt', 'info', 'aviso de Zernio: ignored(receipt)'],
     ['ignored', 'group', 'info', 'aviso de Zernio: ignored(group)'],
     ['ignored', 'sin_canal', 'info', 'aviso de Zernio: ignored(sin_canal)'],
+    ['ignored', 'sin_mensaje', 'info', 'aviso de Zernio: ignored(sin_mensaje)'],
   ];
   it.each(cases)('%s %s', (outcome, detail, level, message) => {
     expect(socialNoticeLine(outcome, detail)).toEqual({ level, message });
