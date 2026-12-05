@@ -870,7 +870,7 @@ export interface Conversation {
   participants: Participant[];
   my_access: MyAccess;
   queue: { id: string; name: string; color: string } | null;
-  /** `kind`: 'ghl' = canal de GoHighLevel (sin ventana de 24 h ni plantillas ni adjuntos); 'social' = cuenta conectada con Zernio (ADR-82; `network` dice cuál; sin plantillas todavía); omitido o 'whatsapp' = WhatsApp. */
+  /** `kind`: 'ghl' = canal de GoHighLevel (sin ventana de 24 h ni plantillas ni adjuntos); 'social' = cuenta conectada con Zernio (ADR-82; `network` dice cuál; plantillas solo en WhatsApp); omitido o 'whatsapp' = WhatsApp. */
   channel: { id: string; name: string; state: 'active' | 'disabled' | 'removed'; kind?: 'whatsapp' | 'ghl' | 'qr' | 'social'; network?: SocialPlatform; /** Solo WhatsApp por QR: `open` · `connecting` (no es una caída) · `down` (hay que volver a escanear el QR). */ session?: 'open' | 'connecting' | 'down' };
   tags: ContactTag[];
   /** ¿La destacó con la estrella quien consulta? (personal). */
@@ -1106,6 +1106,26 @@ export interface TemplateList {
   items: Template[];
   synced_at: string | null;
   sync_error: string | null;
+}
+/** Una conexión de WhatsApp que puede tener plantillas (82.4a): oficial (`meta`) o cuenta conectada con Zernio. `connected: false`: se ven las que había. */
+export interface TemplateChannel {
+  id: string;
+  name: string;
+  via: 'meta' | 'zernio';
+  detail: string | null;
+  connected: boolean;
+  synced_at: string | null;
+  sync_error: string | null;
+}
+/** Una plantilla nueva tal como la pide el servidor (82.4a). */
+export interface NewTemplateInput {
+  name: string;
+  language: string;
+  category: 'utility' | 'marketing';
+  header: { text: string; example?: string } | null;
+  body: { text: string; examples: string[] };
+  footer: string | null;
+  buttons: Array<{ type: 'quick_reply' | 'url' | 'phone'; text: string; url?: string; phone?: string }>;
 }
 export interface TemplateSync {
   synced_at: string;

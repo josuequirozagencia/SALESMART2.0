@@ -2,6 +2,8 @@
 // escriba cada una tal cual):
 //   GET /v1/channels/:id/templates
 //   POST /v1/channels/:id/templates/sync
+//   POST /v1/channels/:id/templates
+//   GET /v1/whatsapp-templates/channels
 //   GET /v1/conversations/:id/templates
 //   POST /v1/conversations/:id/template
 import 'reflect-metadata';
@@ -302,6 +304,54 @@ describe('sincronización', () => {
 });
 
 // ═════════════════════════════════════════════════════════════════════════════
+describe('crear una plantilla (ADR-82, 82.4a)', () => {
+  const nueva = { name: 'aviso_de_prueba', language: 'es', category: 'utility', header: { text: 'Hola {{1}}', example: 'Ana' }, body: { text: 'Tu pedido {{1}} ya está listo.', examples: ['A-15'] }, footer: 'Barbería Norte', buttons: [{ type: 'url', text: 'Ver', url: 'https://barberia.example/pedido' }, { type: 'quick_reply', text: 'Gracias' }] };
+  interface Created { id: string; name: string; status: string; sendable: boolean; header: { text: string }; buttons: Array<{ type: string }>; variables: Array<{ id: string; example: string | null }> }
+
+  it('la manda al proveedor, queda en revisión con sus ejemplos, aparece en la lista y la sincronización no la duplica; la auditoría no lleva el texto', async () => {
+    const r = await call('POST', `/channels/${channelA}/templates`, T.alice, nueva);
+    const body = await r.text();
+    expect(r.status, body).toBe(201);
+    const t = JSON.parse(body) as Created;
+    expect(t).toMatchObject({ name: 'aviso_de_prueba', status: 'pending', sendable: false, header: { text: 'Hola {{1}}' } });
+    expect(t.buttons.map((b) => b.type)).toEqual(['quick_reply', 'url']);
+    expect(t.variables.map((v) => [v.id, v.example])).toEqual([['header:1', 'Ana'], ['body:1', 'A-15']]);
+    expect((await call('POST', `/channels/${channelA}/templates/sync`, T.alice)).status).toBe(200);
+    const list = await json<{ items: Created[] }>(await call('GET', `/channels/${channelA}/templates`, T.alice));
+    expect(list.items.filter((x) => x.name === 'aviso_de_prueba')).toMatchObject([{ id: t.id, status: 'pending' }]);
+    const audit = (await admin.query(`SELECT new_value FROM audit_logs WHERE organization_id = $1 AND entity_type = 'message_template'`, [ORG_A])).rows;
+    expect(audit).toHaveLength(1);
+    expect(JSON.stringify(audit)).not.toContain('pedido');
+  });
+
+  it('valida campo por campo antes de hablar con Meta (400); nombre repetido 409; un rechazo de Meta llega con su motivo y no guarda nada', async () => {
+    const bad = await call('POST', `/channels/${channelA}/templates`, T.alice, { name: 'Con Mayúsculas', language: 'es', category: 'utility', body: { text: '{{1}} empieza con variable {{3}}', examples: [] } });
+    expect(bad.status).toBe(400);
+    expect((await json<{ error: { details: Array<{ path: string }> } }>(bad)).error.details.map((d) => d.path)).toEqual(['name', 'body.text']);
+    expect((await call('POST', `/channels/${channelA}/templates/sync`, T.alice)).status).toBe(200);
+    const repeated = await call('POST', `/channels/${channelA}/templates`, T.alice, { ...nueva, name: 'bienvenida' });
+    expect(repeated.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(repeated)).error.code).toBe('TEMPLATE_EXISTS');
+    const refused = await call('POST', `/channels/${channelA}/templates`, T.alice, { ...nueva, name: 'negada', body: { text: 'Esto [rechazar] no pasa.', examples: [] } });
+    expect(refused.status).toBe(409);
+    expect((await json<{ error: { code: string; message: string } }>(refused)).error).toMatchObject({ code: 'TEMPLATE_REJECTED', message: expect.stringContaining('no cumple las políticas') as unknown });
+    expect((await admin.query(`SELECT count(*)::int AS n FROM message_templates WHERE name = 'negada'`)).rows[0]).toEqual({ n: 0 });
+  });
+
+  it('sin sesión 401; el asesor 403; A↔B: B no crea en la conexión de A (404) ni la ve en su panel', async () => {
+    expect((await call('POST', `/channels/${channelA}/templates`, undefined, nueva)).status).toBe(401);
+    expect((await call('GET', '/whatsapp-templates/channels')).status).toBe(401);
+    expect((await call('POST', `/channels/${channelA}/templates`, T.carol, nueva)).status).toBe(403);
+    expect((await call('GET', '/whatsapp-templates/channels', T.carol)).status).toBe(403);
+    expect((await call('POST', `/channels/${channelA}/templates`, T.bob, nueva)).status).toBe(404);
+    expect((await call('POST', `/channels/${NOBODY}/templates`, T.alice, nueva)).status).toBe(404);
+    const of = async (token: string) => (await json<{ items: Array<{ id: string; via: string }> }>(await call('GET', '/whatsapp-templates/channels', token))).items.map((c) => c.id);
+    expect(await of(T.alice)).toEqual([channelA]);
+    expect(await of(T.bob)).toEqual([channelB]);
+    expect((await admin.query('SELECT count(*)::int AS n FROM message_templates')).rows[0]).toEqual({ n: 0 });
+  });
+});
+
 describe('selector de la conversación', () => {
   it('muestra las plantillas de la conexión de la conversación y sincroniza solo si nunca se hizo o lo último tiene más de 10 minutos', async () => {
     const conv = await mkConv();

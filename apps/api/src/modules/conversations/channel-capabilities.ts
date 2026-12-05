@@ -2,7 +2,7 @@
  * Qué admite cada conexión para ESCRIBIR al cliente. Funciones PURAS: la usan el redactor (permisos y avisos), el despachador (que decide al momento de enviar) y los mensajes automáticos,
  * para que todos digan lo mismo.
  *  - WhatsApp oficial (Meta): mensajes libres solo dentro de las 24 h del último mensaje del cliente; fuera, plantillas.
- *  - Puente de Zernio (ADR-82): WhatsApp, 24 h y sin plantillas todavía (llegan en 82.4). Messenger e Instagram, 24 h libres y, hasta 7 días, solo lo que una PERSONA escribe en ese momento
+ *  - Puente de Zernio (ADR-82): WhatsApp, 24 h y fuera de ellas plantillas desde la Bandeja (82.4a). Messenger e Instagram, 24 h libres y, hasta 7 días, solo lo que una PERSONA escribe en ese momento
  *    (etiqueta «agente humano» de Meta): nunca el agente de IA, las automatizaciones, los programados ni los seguimientos.
  *  - GoHighLevel y WhatsApp por QR: sin ventana (cada uno tiene sus propias reglas).
  */
@@ -21,7 +21,7 @@ export const networkOf = (provider: string, settings: Record<string, unknown>): 
 /** ¿El canal tiene la ventana de 24 h de Meta? */
 export const hasWindow = (provider: string): boolean => provider !== 'ghl' && provider !== 'evolution';
 
-/** ¿Se pueden enviar plantillas de WhatsApp? Hoy solo por la conexión oficial (las de Zernio llegan en 82.4). */
+/** ¿Pueden los envíos AUTOMÁTICOS (recordatorios de citas) usar plantillas? Hoy solo por la conexión oficial; por Zernio las envía una persona desde la Bandeja (82.4a). */
 export const supportsTemplates = (provider: string): boolean => provider === 'meta_cloud';
 
 export const allowsHumanAgent = (provider: string, network: SocialNetwork | null): boolean => provider === 'zernio' && (network === 'facebook' || network === 'instagram');
@@ -45,6 +45,5 @@ export function windowClosedText(i: { provider: string; network: SocialNetwork |
       ? 'Pasaron más de 7 días desde el último mensaje del cliente: Meta ya no permite escribirle hasta que vuelva a escribir'
       : 'Pasaron más de 24 horas desde el último mensaje del cliente: hasta los 7 días solo puede escribirle una persona, a mano';
   }
-  if (i.provider === 'zernio') return 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada, y por esta conexión las plantillas aún no están disponibles';
   return 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada';
 }

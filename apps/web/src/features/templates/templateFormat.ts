@@ -27,3 +27,20 @@ export function valuesOf(vars: readonly TemplateVariable[], params: Readonly<Rec
 export const MAX_VALUE: Record<TemplateVariable['part'], number> = { header: 60, body: 1024, button: 500 };
 
 export const hasVariables = (t: Template): boolean => t.variables.length > 0;
+
+/** Los idiomas que se ofrecen al crear una plantilla (los mismos que admite el servidor). */
+export const LANGUAGE_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  ['es', 'Español'],
+  ['es_AR', 'Español (Argentina)'],
+  ['es_ES', 'Español (España)'],
+  ['es_MX', 'Español (México)'],
+  ['en', 'Inglés'],
+  ['en_US', 'Inglés (Estados Unidos)'],
+  ['pt_BR', 'Portugués (Brasil)'],
+];
+
+/** El nombre mientras se escribe, ya en la forma que admite Meta: minúsculas, sin tildes y con guion bajo en lugar de lo demás. */
+export const nameFrom = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9_]+/g, '_').replace(/^[_0-9]+/, '');
+
+/** Los números de las variables `{{1}}`, `{{2}}`… de un texto, sin repetir y en orden. */
+export const variableNumbers = (text: string): number[] => [...new Set([...text.matchAll(/\{\{\s*([1-9][0-9]?)\s*\}\}/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);

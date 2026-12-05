@@ -71,10 +71,11 @@ export const NETWORK_LABEL: Record<string, string> = { facebook: 'Messenger', in
 export const channelTag = (channel: { kind?: string; network?: string }): string | null => (channel.kind === 'qr' ? 'QR' : channel.kind === 'ghl' ? 'GoHighLevel' : channel.kind === 'social' ? (NETWORK_LABEL[channel.network ?? ''] ?? 'Zernio') : null);
 /** Messenger e Instagram (ADR-82): pasadas las 24 h, una persona todavía puede escribir a mano hasta `human_until` (nunca el agente, las reglas ni lo programado). */
 export const humanOnly = (c: { window: { open: boolean; human_until?: string } }, now = Date.now()): boolean => !c.window.open && !!c.window.human_until && Date.parse(c.window.human_until) > now;
+/** ¿Por esta conexión se pueden enviar plantillas? WhatsApp oficial y WhatsApp por Zernio (82.4a); no por QR, GoHighLevel, Messenger ni Instagram. */
+export const usesTemplates = (channel: { kind?: string; network?: string }): boolean => channel.kind !== 'ghl' && channel.kind !== 'qr' && (channel.kind !== 'social' || channel.network === 'whatsapp');
 /** Por qué el plazo de Meta ya no deja escribir texto libre, según el canal. */
 export function closedWindowText(c: { channel: { kind?: string; network?: string } }): string {
   if (c.channel.kind === 'social' && c.channel.network !== 'whatsapp') return 'Pasaron más de 7 días desde el último mensaje del cliente: Meta ya no permite escribirle hasta que vuelva a escribir.';
-  if (c.channel.kind === 'social') return 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada, y por esta conexión las plantillas aún no están disponibles.';
   return 'Pasaron más de 24 horas desde el último mensaje del cliente: WhatsApp solo permite escribirle con una plantilla aprobada: usa el botón «Plantillas».';
 }
 /** Quién escribió un mensaje saliente que no salió de Sales Smart: la etiqueta de la burbuja; null si salió de aquí. */

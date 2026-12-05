@@ -47,6 +47,24 @@ export async function socialProviderContract(make: () => SocialHarness): Promise
   expect((await provider.sendMessage(KEY, { ...input, idempotencyKey: '01890000-0000-7000-8000-0000000000a2' })).messageIds[0]).not.toBe(sent.messageIds[0]);
   await expect(provider.sendMessage(KEY, { ...input, conversationId: '..' })).rejects.toBeInstanceOf(SocialError);
 
+  // 4c) plantillas (82.4a): listar normaliza; crear la deja en revisión y aparece en la lista; repetirla se rechaza con explicación; una aprobada se envía sola
+  const before = await provider.listTemplates(KEY, accountId);
+  const approved = before.find((t) => t.name === 'recordatorio_cita')!;
+  expect(approved).toMatchObject({ language: 'es', status: 'approved', parameterFormat: 'positional' });
+  expect(before.find((t) => t.name === 'seguimiento_nombrado')).toMatchObject({ parameterFormat: 'named' });
+  const draft = { name: 'nueva_del_contrato', language: 'es', category: 'utility' as const, header: null, body: { text: 'Hola {{1}}, ya está listo.', examples: ['Ana'] }, footer: null, buttons: [] };
+  const created = await provider.createTemplate(KEY, accountId, draft);
+  expect(created).toMatchObject({ status: 'pending', category: 'utility' });
+  expect((await provider.listTemplates(KEY, accountId)).find((t) => t.name === draft.name)).toMatchObject({ status: 'pending' });
+  const again = await provider.createTemplate(KEY, accountId, draft).catch((e: unknown) => e);
+  expect(again).toBeInstanceOf(SocialError);
+  expect(again).toMatchObject({ code: 'rejected' });
+  expect((again as SocialError).detail).toBeTruthy();
+  expect((again as Error).message).not.toContain(KEY);
+  const template = { name: approved.name, language: 'es', components: [{ type: 'body' as const, subType: null, index: null, parameters: ['Ana', 'viernes', '10:00'].map((text) => ({ name: null, text })) }] };
+  const templated = await provider.sendMessage(KEY, { ...input, text: null, template, idempotencyKey: '01890000-0000-7000-8000-0000000000a3' });
+  expect(templated.messageIds).toHaveLength(1);
+
   // 5) desconectar la quita; repetirlo no es un error
   await provider.disconnectAccount(KEY, accountId);
   expect(await provider.listAccounts(KEY, profileId)).toEqual([]);

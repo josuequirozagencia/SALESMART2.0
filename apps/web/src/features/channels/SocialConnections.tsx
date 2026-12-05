@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { friendlyError } from '../../lib/errors';
 import type { SocialAccount, SocialOverview, SocialPlatform } from '../../lib/types';
 import { Alert, Button } from '../../ui/controls';
@@ -16,7 +16,7 @@ export const SOCIAL_CARDS: ReadonlyArray<{ platform: SocialPlatform; name: strin
 ];
 
 /** Qué se puede hacer por estas cuentas y los plazos que pone Meta (ADR-82). */
-export const SOCIAL_WINDOW_NOTE = 'Los mensajes llegan a la Bandeja y se responden desde aquí. Meta pone el plazo: 24 h desde el último mensaje del cliente; en Messenger e Instagram, hasta 7 días solo una persona, a mano. Las plantillas de WhatsApp por esta vía aún no están disponibles.';
+export const SOCIAL_WINDOW_NOTE = 'Los mensajes llegan a la Bandeja y se responden desde aquí. Meta pone el plazo: 24 h desde el último mensaje del cliente; en Messenger e Instagram, hasta 7 días solo una persona, a mano. En WhatsApp, pasadas las 24 h solo sale una plantilla aprobada.';
 
 const OUTCOMES: Record<string, { kind: 'ok' | 'info' | 'error'; text: string }> = {
   connected: { kind: 'ok', text: `Cuenta conectada. ${SOCIAL_WINDOW_NOTE}` },
@@ -76,6 +76,7 @@ function AccountRow({ account: a, canReconnect, onReconnect, onError }: { accoun
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
+          {a.platform === 'whatsapp' && a.channel ? <Link to={`/settings/templates?channel=${a.channel.id}`} aria-label={`Plantillas de ${name}`} className="inline-flex items-center justify-center rounded-[11px] border border-line bg-surface px-3 py-1.5 text-[12.5px] font-semibold hover:bg-surface2 max-md:min-h-[44px]">Plantillas</Link> : null}
           {a.status === 'needs_reconnect' ? <Button variant="primary" className={SMALL} aria-label={`Reconectar ${name}`} disabled={!canReconnect} onClick={onReconnect}>Reconectar</Button> : null}
           <Button className={SMALL} aria-label={`Desconectar ${name}`} onClick={() => setConfirm(true)}>Desconectar</Button>
         </div>

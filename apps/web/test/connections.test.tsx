@@ -315,7 +315,7 @@ describe('Plantillas de una conexión (M5.6a)', () => {
     mockApi(s.routes);
     renderApp('/settings/connections');
     const d = await openDialog();
-    expect(await d.findByText('Esta conexión no tiene plantillas todavía.')).toBeInTheDocument();
+    expect(await d.findByText(/Esta conexión no tiene plantillas todavía/)).toBeInTheDocument();
     expect(d.getByText('Aún no se han sincronizado.')).toBeInTheDocument();
     expect(d.getByText(/La última sincronización falló: Meta rechazó el token/)).toBeInTheDocument();
     await userEvent.click(d.getByRole('button', { name: 'Sincronizar ahora' }));

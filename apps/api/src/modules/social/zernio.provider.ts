@@ -1,3 +1,4 @@
+import { createComponents, createdTemplate, keysInTemplate, normalizeMetaTemplate, providerReason, sendComponents, type CreatedTemplate, type NewTemplate, type NormalizedTemplate } from '../channels';
 import { downloadSocialMedia, type DownloadedFile } from './media-download';
 import { SOCIAL_CONVERSATION_SHAPE, SOCIAL_ID_SHAPE, SocialError, type SocialAccountInfo, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding } from './social.ports';
 
@@ -93,8 +94,11 @@ export class ZernioProvider implements SocialMessagingProvider {
 
   async sendMessage(apiKey: string, input: SocialSendInput): Promise<SocialSent> {
     if (!SOCIAL_ID_SHAPE.test(input.accountId) || !SOCIAL_CONVERSATION_SHAPE.test(input.conversationId)) throw new SocialError('rejected');
+    if (input.template && (input.text !== null || input.attachment)) throw new SocialError('rejected'); // una plantilla va sola
+    const template = input.template ? { elements: [{ name: input.template.name, language: input.template.language, ...(input.template.components.length > 0 ? { components: sendComponents(input.template.components) } : {}) }] } : null;
     const body = {
       accountId: input.accountId,
+      ...(template ? { template } : {}),
       ...(input.text !== null ? { message: input.text } : {}),
       ...(input.attachment ? { attachmentUrl: input.attachment.url, attachmentType: input.attachment.type, ...(input.attachment.name ? { attachmentName: input.attachment.name } : {}) } : {}),
       ...(input.replyToId ? { replyTo: input.replyToId } : {}),
@@ -108,6 +112,31 @@ export class ZernioProvider implements SocialMessagingProvider {
     // Sin identificador no se puede reconocer el eco: se reintenta con la misma llave, que devuelve la misma respuesta sin enviar otra vez
     if (!first) throw new SocialError('unavailable');
     return { messageIds: [first, ...rest], textFailed: Boolean(data['partialFailure']) };
+  }
+
+  async listTemplates(apiKey: string, accountId: string): Promise<readonly NormalizedTemplate[]> {
+    if (!SOCIAL_ID_SHAPE.test(accountId)) throw new SocialError('rejected');
+    const res = await this.send(apiKey, 'GET', `/whatsapp/templates?${new URLSearchParams({ accountId }).toString()}`);
+    this.expectOk(res);
+    const list = obj(res.body)['templates'];
+    if (!Array.isArray(list)) throw new SocialError('unavailable'); // una forma inesperada no debe leerse como «no hay plantillas» (las borraría)
+    return list.map((raw) => normalizeMetaTemplate(withFormat(raw))).filter((t): t is NormalizedTemplate => t !== null);
+  }
+
+  async createTemplate(apiKey: string, accountId: string, template: NewTemplate): Promise<CreatedTemplate> {
+    if (!SOCIAL_ID_SHAPE.test(accountId)) throw new SocialError('rejected');
+    const body = { accountId, name: template.name, language: template.language, category: template.category.toUpperCase(), components: createComponents(template, 'lower') };
+    const res = await this.send(apiKey, 'POST', '/whatsapp/templates', { body, timeoutMs: SEND_TIMEOUT_MS });
+    if (res.status < 200 || res.status >= 300) {
+      // Meta puede llegar como 4xx reenviado o como 502 con su explicación; sin ella, un 5xx es una caída
+      const platformError = obj(res.body)['platformError'];
+      const reason = providerReason(platformError) ?? (res.status === 400 ? providerReason({ message: obj(res.body)['error'] }) : null);
+      if (reason && ![401, 402, 429].includes(res.status)) throw new SocialError('rejected', undefined, undefined, reason);
+      this.expectOk(res);
+    }
+    const created = createdTemplate(obj(res.body)['template'], template.category);
+    if (!created) throw new SocialError('unavailable');
+    return created;
   }
 
   private expectSent(res: { status: number; body: unknown; retryAfter: number | undefined }): void {
@@ -154,6 +183,14 @@ export class ZernioProvider implements SocialMessagingProvider {
     if (s >= 500) throw new SocialError('unavailable');
     throw new SocialError('rejected');
   }
+}
+
+/** Zernio no informa `parameter_format` al listar: si alguna variable lleva nombre en vez de número, la plantilla es de variables con nombre. */
+function withFormat(raw: unknown): unknown {
+  const t = obj(raw);
+  if (typeof t['parameter_format'] === 'string' || !Array.isArray(t['components'])) return raw;
+  const named = (t['components'] as unknown[]).some((c) => keysInTemplate(obj(c)['text']).some((k) => !/^[0-9]+$/.test(k)));
+  return named ? { ...t, parameter_format: 'NAMED' } : raw;
 }
 
 function isHttps(url: string): boolean {

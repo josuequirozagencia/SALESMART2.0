@@ -1,5 +1,5 @@
 import { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-webhook';
-import { WhatsAppProviderError, type SendReactionInput, type DownloadedMedia, type MediaKind, type SendMediaInput, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendTemplateInput, type SendTextInput, type SentMessage, type TemplateSendComponent, type WhatsAppCredentials, type WhatsAppErrorCode, type WhatsAppProvider, type MetaAppCredentials, type MetaAppInfo } from './whatsapp.port';
+import { WhatsAppProviderError, type CreatedTemplate, type NewTemplate, type SendReactionInput, type DownloadedMedia, type MediaKind, type SendMediaInput, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendTemplateInput, type SendTextInput, type SentMessage, type TemplateSendComponent, type WhatsAppCredentials, type WhatsAppErrorCode, type WhatsAppProvider, type MetaAppCredentials, type MetaAppInfo } from './whatsapp.port';
 
 /** Token que el fake da por válido (solo desarrollo y pruebas; la configuración prohíbe el fake en producción). */
 export const FAKE_WHATSAPP_TOKEN = 'fake-valid-token';
@@ -48,6 +48,28 @@ export const FAKE_TEMPLATES: readonly NormalizedTemplate[] = [
   { ...base, externalId: 'tpl-9', name: 'pausada_calidad', language: 'es', category: 'marketing', status: 'paused', header: null, body: { text: 'Hoy tenemos una oferta para ti.', examples: ex({}) } },
   { ...base, externalId: 'tpl-10', name: 'bienvenida', language: 'en_US', category: 'utility', status: 'approved', header: null, body: { text: 'Hello, thanks for writing to us.', examples: ex({}) } },
 ];
+
+/** Con esta marca en el cuerpo, el simulador rechaza la plantilla como lo haría Meta (también lo usa el simulador de Zernio). */
+export const FAKE_TEMPLATE_REFUSED = '[rechazar]';
+export function fakeRefusal(existing: readonly NormalizedTemplate[], t: NewTemplate): string | null {
+  if (t.body.text.includes(FAKE_TEMPLATE_REFUSED)) return 'El texto de la plantilla no cumple las políticas';
+  return existing.some((x) => x.name === t.name && x.language === t.language) ? 'Ya existe contenido en este idioma para esa plantilla' : null;
+}
+/** La plantilla recién creada tal como la listaría el proveedor: en revisión. */
+export function fakeCreated(externalId: string, t: NewTemplate): NormalizedTemplate {
+  return {
+    ...base,
+    externalId,
+    name: t.name,
+    language: t.language,
+    category: t.category,
+    status: 'pending',
+    header: t.header ? { format: 'text', text: t.header.text, examples: ex(t.header.example !== null ? { '1': t.header.example } : {}) } : null,
+    body: { text: t.body.text, examples: ex(Object.fromEntries(t.body.examples.map((v, i) => [String(i + 1), v]))) },
+    footer: t.footer,
+    buttons: t.buttons.map((b) => ({ type: b.type, text: b.text, url: b.url, phone: b.phone })),
+  };
+}
 
 /** Cuántas variables distintas lleva un texto de plantilla. */
 const variablesIn = (text: string | null | undefined): Set<string> => new Set([...(text ?? '').matchAll(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g)].map((m) => m[1]!));
@@ -150,6 +172,18 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
     if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
     if (wabaId.startsWith(FAKE_UNKNOWN_PREFIX)) return Promise.reject(new WhatsAppProviderError('number_not_found', 'El proveedor no encontró la cuenta de WhatsApp Business'));
     return Promise.resolve(this.templates.map((t) => ({ ...t })));
+  }
+
+  createTemplate(credentials: WhatsAppCredentials, wabaId: string, template: NewTemplate): Promise<CreatedTemplate> {
+    if (wabaId === FAKE_UNAVAILABLE_ID) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
+    if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
+    if (wabaId.startsWith(FAKE_UNKNOWN_PREFIX)) return Promise.reject(new WhatsAppProviderError('number_not_found', 'El proveedor no encontró la cuenta de WhatsApp Business'));
+    const refused = fakeRefusal(this.templates, template);
+    if (refused) return Promise.reject(new WhatsAppProviderError('rejected', 'El proveedor no aceptó la plantilla', refused));
+    this.counter += 1;
+    const externalId = `tpl-nueva-${this.counter}`;
+    this.templates.push(fakeCreated(externalId, template));
+    return Promise.resolve({ externalId, status: 'pending', category: template.category });
   }
 
   sendTemplate(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTemplateInput): Promise<SentMessage> {

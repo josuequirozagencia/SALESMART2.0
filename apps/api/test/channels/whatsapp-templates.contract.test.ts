@@ -69,6 +69,21 @@ function contract(name: string, make: () => Subject): void {
       expect(await code(s.provider.listTemplates({ accessToken: s.validToken }, s.unavailableWaba))).toBe('unavailable');
     });
 
+    it('createTemplate la deja en revisión; repetirla se rechaza con la explicación de Meta; token y caída son códigos propios', async () => {
+      const s = make();
+      const draft = { name: 'nueva_del_contrato', language: 'es', category: 'utility' as const, header: null, body: { text: 'Hola {{1}}, ya está listo.', examples: ['Ana'] }, footer: null, buttons: [] };
+      const created = await s.provider.createTemplate({ accessToken: s.validToken }, s.wabaId, draft);
+      expect(created).toMatchObject({ status: 'pending', category: 'utility' });
+      expect(created.externalId.length).toBeGreaterThan(3);
+      const again = await s.provider.createTemplate({ accessToken: s.validToken }, s.wabaId, draft).catch((e: unknown) => e);
+      expect(again).toMatchObject({ code: 'rejected' });
+      expect((again as WhatsAppProviderError).detail).toBeTruthy();
+      expect((again as Error).message).not.toContain(s.validToken);
+      expect(await code(s.provider.createTemplate({ accessToken: s.badToken }, s.wabaId, draft))).toBe('invalid_token');
+      expect(await code(s.provider.createTemplate({ accessToken: s.validToken }, s.unavailableWaba, draft))).toBe('unavailable');
+      expect(await code(s.provider.createTemplate({ accessToken: s.validToken }, s.unknownWaba, draft))).toBe('number_not_found');
+    });
+
     it('sendTemplate devuelve el identificador del mensaje', async () => {
       const s = make();
       const sent = await s.provider.sendTemplate({ accessToken: s.validToken }, s.phoneId, s.send.ok);
@@ -169,6 +184,7 @@ let server: Server;
 let origin = '';
 const seen: string[] = [];
 const sentBodies: Array<Record<string, unknown>> = [];
+const createdBodies: Array<Record<string, unknown>> = [];
 /** Resultado simulado según el destino: [estado HTTP, código de error de Meta]. */
 const FAIL_BY_TO: Record<string, [number, number]> = { '593000000011': [400, 132001], '593000000012': [400, 132000], '593000000002': [400, 131026], '593000000003': [400, 130429], '593000000004': [503, 2], '593000000005': [400, 131000] };
 
@@ -193,6 +209,22 @@ function handler(req: IncomingMessage, res: ServerResponse): void {
     const more = start + PAGE_SIZE < RAW.length;
     // `next` trae una URL de Meta: el adaptador NO debe seguirla (solo reenvía el cursor)
     return send(200, { data, paging: { cursors: { before: 'b', after: more ? 'cursor-2' : 'cursor-end' }, ...(more ? { next: 'https://evil.example/steal?token=1' } : {}) } });
+  }
+  const creating = /^\/v26.0\/(\d+)\/message_templates$/.exec(url)?.[1];
+  if (creating && req.method === 'POST') {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      if (creating === '99999999') return send(503, { error: { code: 2, message: 'servicio no disponible' } });
+      if (auth === `Bearer ${BAD}`) return send(400, { error: { code: 190, message: 'Session has expired' } });
+      if (auth !== `Bearer ${VALID}`) return send(401, { error: { message: 'sin credencial' } });
+      if (creating.startsWith('00000')) return send(404, { error: { code: 100, message: 'Object with ID does not exist' } });
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+      if (createdBodies.some((b) => b['name'] === body['name'])) return send(400, { error: { code: 100, error_subcode: 2388024, message: 'Invalid parameter', error_user_title: 'Ya existe', error_user_msg: 'Ya hay contenido en este idioma' } });
+      createdBodies.push(body);
+      return send(200, { id: '900100200', status: 'PENDING', category: body['category'] });
+    });
+    return;
   }
   const target = /^\/v26.0\/(\d+)\/messages$/.exec(url)?.[1];
   if (target && req.method === 'POST') {
