@@ -3658,4 +3658,8 @@ Dependencia de un tercero (caída, precios, condiciones); los mensajes de los cl
 
 **WhatsApp con avisos reales:** el lector entendió sin cambios la forma de `message.received`, `message.sent` y `message.delivered` observada en staging; quedan como pruebas (con datos inventados). `conversation.started` y `account.connected` se aceptan sin contarse como «no compatibles» (`ignored(sin_mensaje)`). Sin validar: archivos, audios, anuncios, `message.read` y `message.failed` de WhatsApp, y que el identificador que devuelve nuestro envío sea el del eco.
 
-**Sin migración ni rutas nuevas. Sin validar contra Zernio real** (falta reconectar el número de pruebas con la corrección desplegada).
+**Sin migración ni rutas nuevas.**
+
+**Validado contra Zernio y WhatsApp reales (staging, 2026-12-05, con la corrección y el registro desplegados):** tras reconectar la cuenta, la ruta y la ficha coinciden; 3 mensajes de texto del cliente entraron en una sola conversación (contacto con teléfono en E.164 y su BSUID); 2 respuestas escritas en Sales Smart quedaron «entregadas»; **el eco `message.sent` de lo enviado no creó otro mensaje** (el identificador del envío es el del eco); los 9 avisos de mensajes y entregas se procesaron al primer intento.
+
+**Sigue sin validar contra Zernio real:** lo escrito desde la bandeja de Zernio, `message.read` y `message.failed` de WhatsApp, archivos, audios y anuncios. El doble regreso de la conexión solo está reproducido en pruebas.
