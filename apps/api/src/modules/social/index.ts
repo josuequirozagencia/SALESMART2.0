@@ -7,3 +7,4 @@ export { allowedMediaUrl, downloadSocialMedia, type DownloadedFile } from './med
 export { SocialInboundService, type SocialInboundOutcome } from './social-inbound.service';
 export { SocialOutboundService } from './social-outbound.service';
 export { ensureSocialChannel, SOCIAL_CHANNEL_PROVIDER } from './social-channels';
+export { socialNoticeLine, accountTail, type SocialNoticeLine, type SocialInboundDetail } from './social-inbound-log';

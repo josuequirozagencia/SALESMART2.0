@@ -6,10 +6,11 @@ import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
+import type { AppLogger } from '../../src/logger';
 import { AiModule } from '../../src/modules/ai';
 import { AppointmentsModule } from '../../src/modules/appointments';
 import { AttributionModule } from '../../src/modules/attribution';
@@ -25,6 +26,7 @@ import { FakeSocialProvider, SOCIAL_PROVIDER, SocialModule, type SocialOverview,
 import { TemplatesModule } from '../../src/modules/templates';
 import { Argon2idHasher } from '../../src/security';
 import { TenantContext } from '../../src/tenant';
+import { APP_LOGGER } from '../../src/tokens';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 
@@ -299,6 +301,60 @@ describe('Zernio · la ruta y la ficha de una cuenta no se separan (V30)', () =>
     expect(await count('conversations', ORG_A)).toBe(0);
     expect(await count('conversations', ORG_B)).toBe(0);
     expect(await count('webhook_events', ORG_B)).toBe(0);
+  });
+});
+
+describe('Zernio · cada aviso deja su resultado en el registro (V30)', () => {
+  type Line = { level: 'info' | 'warn'; fields: Record<string, unknown>; message: string; org: string | undefined };
+  async function logged(fn: () => Promise<void>): Promise<Line[]> {
+    const log = app.get<AppLogger>(APP_LOGGER, { strict: false });
+    const lines: Line[] = [];
+    const spies = (['info', 'warn'] as const).map((level) =>
+      vi.spyOn(log, level).mockImplementation(((fields: Record<string, unknown>, message: string) => {
+        if (String(message).startsWith('aviso de Zernio:')) lines.push({ level, fields, message, org: TenantContext.currentOrNull()?.organizationId });
+      }) as never),
+    );
+    try {
+      await fn();
+    } finally {
+      for (const s of spies) s.mockRestore();
+    }
+    return lines;
+  }
+
+  it('guardado, repetido, cuenta desconocida y perfil ajeno: se distinguen, con la empresa cuando se conoce y sin datos del cliente', async () => {
+    await configurePlatform();
+    const a = await link(T.alice, 'whatsapp');
+    const body = notice(a, { participant: '593987001122', sender: { id: '593987001122', phoneNumber: '+593987001122', name: 'Marta' }, text: 'dato privado del cliente' });
+    const lines = await logged(async () => {
+      await received(body);
+      await received(body);
+      await received(notice({ ...a, accountId: 'cuentadesconocida' }));
+      await received(notice(a, { profile: { id: 'otroperfil' } }));
+    });
+    expect(lines.map((l) => [l.level, l.message, l.org])).toEqual([
+      ['info', 'aviso de Zernio: stored', ORG_A],
+      ['info', 'aviso de Zernio: duplicate', ORG_A],
+      ['warn', 'aviso de Zernio: unknown_account(sin_ruta)', undefined],
+      ['warn', 'aviso de Zernio: mismatch', ORG_A],
+    ]);
+    expect(lines[0]!.fields).toEqual({ event: 'message.received', account_tail: a.accountId.slice(-8), outcome: 'stored' });
+    const text = JSON.stringify(lines);
+    for (const secret of ['dato privado', '987001122', 'Marta']) expect(text).not.toContain(secret);
+  });
+
+  it('una ruta sin ficha y un mensaje de WhatsApp sin quién lo envía salen como advertencia', async () => {
+    await configurePlatform();
+    const a = await link(T.alice, 'whatsapp');
+    const lines = await logged(async () => {
+      await received(notice(a, { participant: 'no es un teléfono', sender: { id: 'x' } }));
+      await admin.query(`UPDATE social_accounts SET external_account_id = 'otra-cuenta' WHERE id = $1`, [a.socialId]);
+      await received(notice(a));
+    });
+    expect(lines.map((l) => [l.level, l.message])).toEqual([
+      ['warn', 'aviso de Zernio: ignored(no_phone)'],
+      ['warn', 'aviso de Zernio: unknown_account(ruta_sin_ficha)'],
+    ]);
   });
 });
 
