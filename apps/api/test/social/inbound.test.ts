@@ -615,7 +615,7 @@ describe('Zernio · lo que sale (ADR-82, 82.3)', () => {
 
   it('los rechazos quedan a la vista con su explicación', async () => {
     const { id } = await mine();
-    for (const [failure, code, text] of [['thread_not_owned', 'social_thread', '«Zernio» como aplicación predeterminada'],['unauthorized', 'social_credentials', 'administrador de la plataforma'], ['rejected', 'social_rejected', 'rechazó']] as const) {
+    for (const [failure, code, text] of [['thread_not_owned', 'social_thread', '«Social Media Connector» (así aparece Zernio)'],['unauthorized', 'social_credentials', 'administrador de la plataforma'], ['rejected', 'social_rejected', 'rechazó']] as const) {
       fake.failNext = failure;
       await json(await reply(id, failure), 201);
       const m = (await outRows(id)).find((x) => x.body === failure)!;
