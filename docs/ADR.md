@@ -3642,3 +3642,16 @@ Las conversaciones y los contactos se quedan en Sales Smart. WhatsApp: se descon
 ### Riesgos
 
 Dependencia de un tercero (caída, precios, condiciones); los mensajes de los clientes pasan por Zernio; el consentimiento de Meta muestra la app de Zernio; el límite de pedidos es compartido; la documentación de los avisos está incompleta.
+
+### Enmienda V30 — La ruta y la ficha de una cuenta no se separan (PROPUESTA, 2026-12-05)
+
+**Qué pasó (staging, 2026-12-05):** al conectar un número de WhatsApp, el navegador llamó **dos veces** a la dirección de regreso (0,3 s de diferencia; canceló la primera, pero el servidor la procesó igual). Cada petición generó su identificador de ficha; quedó una sola ficha con el de una y la ruta `social_routes` con el de la otra. Todos los avisos de esa cuenta encontraban la empresa, no encontraban la ficha y se descartaban como `unknown_account` con un 200. «Actualizar cuentas» no lo reparaba. Confirmado contra la base y los registros de Railway; la causa de la doble llamada del navegador no se conoce.
+
+**Decisión:**
+
+- La empresa de un aviso se sigue decidiendo **solo** por `social_routes`. Dentro de esa empresa (bajo RLS) la ficha se busca por la **cuenta de Zernio**, que es única por empresa, no por el identificador de ficha que guarde la ruta.
+- Al registrar, después de guardar, la ruta se deja apuntando a la ficha guardada. Un reclamo que choca al insertar la ruta se vuelve a leer una vez: si la ganó la misma empresa, sigue siendo correcto; si fue otra, `account_taken` como antes.
+- «Actualizar cuentas» devuelve la ruta a las cuentas conectadas de la empresa que no la tengan o la tengan desalineada (auditado como `route: repaired`). Nunca quita una ruta activa de otra empresa ni revive una cuenta desconectada.
+- La tarea periódica de reconciliación **no se construye**: no habría corregido esta causa y no se ha visto ningún regreso perdido. Se revisa si aparece uno.
+
+**Sin migración ni rutas nuevas. Sin validar contra Zernio real** (falta reconectar el número de pruebas con la corrección desplegada).

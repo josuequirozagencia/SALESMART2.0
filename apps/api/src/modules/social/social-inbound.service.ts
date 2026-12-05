@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { Database, socialAccounts, socialProfiles } from '../../db';
 import { ForbiddenError, ServiceUnavailableError, ValidationError } from '../../errors';
 import type { AppLogger } from '../../logger';
@@ -62,7 +62,8 @@ export class SocialInboundService {
     const parsed = isMessage || isStatus ? parseZernioMessage(body, now) : null;
     const found = await this.db.withTenant(async (tx) => {
       await lockSocial(tx);
-      const [row] = await tx.select().from(socialAccounts).where(and(eq(socialAccounts.id, route.socialAccountId), eq(socialAccounts.externalAccountId, envelope.accountId))).limit(1);
+      // La ficha se busca por la cuenta de Zernio dentro de la empresa de la ruta (única por empresa, bajo RLS): no depende del identificador de ficha que guarde la ruta
+      const [row] = await tx.select().from(socialAccounts).where(eq(socialAccounts.externalAccountId, envelope.accountId)).limit(1);
       if (!row || row.status === 'disconnected') return 'unknown_account' as const;
       const [profile] = await tx.select().from(socialProfiles).where(eq(socialProfiles.id, row.profileId)).limit(1);
       // El aviso no puede declarar otro perfil que el de la cuenta: ni el de Zernio ni nuestro identificador

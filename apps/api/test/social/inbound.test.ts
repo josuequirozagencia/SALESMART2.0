@@ -2,7 +2,7 @@
 //   POST /v1/integrations/zernio/webhook  (pública: firma HMAC del cuerpo exacto; la empresa se decide SOLO por la cuenta social)
 // Los avisos tienen la forma documentada por Zernio y observada en el spike de Messenger. Instagram y WhatsApp NO están validados contra avisos reales.
 import 'reflect-metadata';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
@@ -19,7 +19,7 @@ import { ChannelsModule } from '../../src/modules/channels';
 import { ContactsModule } from '../../src/modules/contacts';
 import { InboxModule, OutboundDispatcher } from '../../src/modules/inbox';
 import { OpportunitiesModule } from '../../src/modules/opportunities';
-import { OrganizationsModule } from '../../src/modules/organizations';
+import { OrganizationsModule, SocialRoutesService } from '../../src/modules/organizations';
 import { QueuesModule } from '../../src/modules/queues';
 import { FakeSocialProvider, SOCIAL_PROVIDER, SocialModule, type SocialOverview, type SocialPlatform } from '../../src/modules/social';
 import { TemplatesModule } from '../../src/modules/templates';
@@ -199,6 +199,106 @@ describe('Zernio · la puerta de entrada', () => {
     await received(notice(a, { profile: { id: 'otroperfil' } }));
     expect(await count('webhook_events', ORG_A)).toBe(0);
     expect(await count('conversations', ORG_A)).toBe(0);
+  });
+});
+
+// V30 (2026-12-05, staging): el navegador llamó dos veces al regreso, la ruta quedó con el identificador de ficha de una petición y la ficha con el de la otra, y todos los avisos se descartaron
+describe('Zernio · la ruta y la ficha de una cuenta no se separan (V30)', () => {
+  const gate = (): { open: () => void; wait: Promise<void> } => {
+    let open!: () => void;
+    const wait = new Promise<void>((r) => (open = r));
+    return { open, wait };
+  };
+  const routeAndRow = async (accountId: string) => ({
+    route: (await rows<{ social_account_id: string; organization_id: string; active: boolean }>(`SELECT social_account_id, organization_id, active FROM social_routes WHERE external_account_id = $1`, [accountId]))[0]!,
+    accounts: await rows<{ id: string }>(`SELECT id FROM social_accounts WHERE external_account_id = $1`, [accountId]),
+  });
+
+  it('dos regresos a la vez dejan una sola ficha, la ruta apuntando a ella, y sus avisos entran', async () => {
+    await configurePlatform();
+    const { url } = await json<{ url: string }>(await call('POST', '/social/connect', T.alice, { platform: 'whatsapp' }));
+    const { accountId, redirect } = fake.authorize(url);
+    const routes = app.get(SocialRoutesService, { strict: false });
+    const original = routes.claim.bind(routes);
+    // Orden forzado: los dos leen «no hay ficha», reclaman uno tras otro y el primero guarda la ficha antes de que el segundo siga
+    const first = gate();
+    const second = gate();
+    let calls = 0;
+    routes.claim = async (c) => {
+      calls += 1;
+      if (calls === 1) {
+        const r = await original(c);
+        first.open();
+        await second.wait;
+        return r;
+      }
+      await first.wait;
+      const r = await original(c);
+      second.open();
+      for (let i = 0; i < 200 && (await routeAndRow(accountId)).accounts.length === 0; i += 1) await new Promise((done) => setTimeout(done, 25));
+      return r;
+    };
+    const back = () => fetch(`${base}${redirect.pathname.replace('/v1', '')}${redirect.search}`, { redirect: 'manual' });
+    try {
+      const results = await Promise.all([back(), back()]);
+      expect(results.map((r) => new URL(r.headers.get('location')!).searchParams.get('social'))).toEqual(['connected', 'connected']);
+    } finally {
+      routes.claim = original;
+    }
+    const state = await routeAndRow(accountId);
+    expect(state.accounts).toHaveLength(1);
+    expect(state.route).toEqual({ social_account_id: state.accounts[0]!.id, organization_id: ORG_A, active: true });
+
+    const row = (await rows<{ profile_id: string; zernio_profile_id: string; channel_account_id: string }>(`SELECT p.id AS profile_id, p.zernio_profile_id, s.channel_account_id FROM social_accounts s JOIN social_profiles p ON p.id = s.profile_id WHERE s.external_account_id = $1`, [accountId]))[0]!;
+    const linked: Linked = { accountId, socialId: state.accounts[0]!.id, channelId: row.channel_account_id, zernioProfileId: row.zernio_profile_id, profileId: row.profile_id, platform: 'whatsapp' };
+    await received(notice(linked, { participant: '593987001122', sender: { id: '593987001122', phoneNumber: '+593987001122', name: 'Marta' } }));
+    expect(await count('conversations', ORG_A)).toBe(1);
+  });
+
+  it('dos reclamos de una ruta nueva en el mismo instante: en una empresa los dos valen; entre dos empresas gana una', async () => {
+    const routes = app.get(SocialRoutesService, { strict: false });
+    const claim = (org: string, externalAccountId: string) => TenantContext.run({ organizationId: org }, () => routes.claim({ externalAccountId, socialAccountId: randomUUID(), platform: 'whatsapp', platformUserId: null }));
+    for (let i = 0; i < 5; i += 1) {
+      expect(await Promise.all([claim(ORG_A, `igual-${i}`), claim(ORG_A, `igual-${i}`)])).toEqual(['ok', 'ok']);
+      expect((await Promise.all([claim(ORG_A, `cruce-${i}`), claim(ORG_B, `cruce-${i}`)])).sort()).toEqual(['account_taken', 'ok']);
+    }
+  });
+
+  it('el aviso entra aunque la ruta guarde otro identificador de ficha, y «Actualizar cuentas» la deja bien', async () => {
+    await configurePlatform();
+    const a = await link(T.alice);
+    await admin.query(`UPDATE social_routes SET social_account_id = gen_random_uuid() WHERE external_account_id = $1`, [a.accountId]);
+    await received(notice(a));
+    expect(await count('conversations', ORG_A)).toBe(1);
+
+    await json(await call('POST', '/social/refresh', T.alice));
+    expect((await routeAndRow(a.accountId)).route).toEqual({ social_account_id: a.socialId, organization_id: ORG_A, active: true });
+    expect(await rows(`SELECT new_value FROM audit_logs WHERE entity_id = $1 AND field = 'route'`, [a.socialId])).toEqual([{ new_value: 'repaired' }]);
+    await json(await call('POST', '/social/refresh', T.alice));
+    expect(await rows(`SELECT count(*)::int AS n FROM audit_logs WHERE entity_id = $1 AND field = 'route'`, [a.socialId])).toEqual([{ n: 1 }]);
+  });
+
+  it('una cuenta conectada que se quedó sin ruta la recupera con «Actualizar cuentas»', async () => {
+    await configurePlatform();
+    const a = await link(T.alice);
+    await admin.query(`UPDATE social_routes SET active = false WHERE external_account_id = $1`, [a.accountId]);
+    await received(notice(a));
+    expect(await count('conversations', ORG_A)).toBe(0);
+    await json(await call('POST', '/social/refresh', T.alice));
+    await received(notice(a));
+    expect(await count('conversations', ORG_A)).toBe(1);
+  });
+
+  it('A↔B: «Actualizar cuentas» nunca quita la ruta a otra empresa, y ningún aviso llega a quien no tiene la ficha', async () => {
+    await configurePlatform();
+    const a = await link(T.alice);
+    await admin.query(`UPDATE social_routes SET organization_id = $2 WHERE external_account_id = $1`, [a.accountId, ORG_B]);
+    await json(await call('POST', '/social/refresh', T.alice));
+    expect((await routeAndRow(a.accountId)).route).toMatchObject({ organization_id: ORG_B, active: true });
+    await received(notice(a));
+    expect(await count('conversations', ORG_A)).toBe(0);
+    expect(await count('conversations', ORG_B)).toBe(0);
+    expect(await count('webhook_events', ORG_B)).toBe(0);
   });
 });
 

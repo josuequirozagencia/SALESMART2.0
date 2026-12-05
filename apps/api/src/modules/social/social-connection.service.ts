@@ -215,12 +215,12 @@ export class SocialConnectionService {
     }
 
     let replaced: AccountRow[] = [];
-    let saved: boolean;
+    let savedId: string | null;
     try {
-      saved = await this.db.withTenant(async (tx) => {
+      savedId = await this.db.withTenant(async (tx) => {
         await lockSocial(tx);
         const rows = await tx.select().from(socialAccounts);
-        if (!fits(rows)) return false;
+        if (!fits(rows)) return null;
         replaced = replacedOf(rows);
         for (const r of replaced) await this.markDisconnected(tx, r, 'replaced');
         const now = new Date();
@@ -232,17 +232,19 @@ export class SocialConnectionService {
         // Su canal en la Bandeja (82.2): se crea o se vuelve a encender
         const [row] = await tx.select().from(socialAccounts).where(eq(socialAccounts.id, current?.id ?? rowId)).limit(1);
         await ensureSocialChannel(tx, row!);
-        return true;
+        return row!.id;
       });
     } catch (e) {
       if (isNew) await this.routes.release(info.accountId);
       throw e;
     }
-    if (!saved) {
+    if (savedId === null) {
       await this.routes.release(info.accountId);
       await this.dropAtProvider(apiKey, info.accountId);
       return 'limit';
     }
+    // Con dos registros a la vez (el navegador llama dos veces al regreso) la ficha es una sola, pero la ruta puede haber quedado con el identificador del otro (V30)
+    await this.routes.point(info.accountId, savedId);
     for (const r of replaced) {
       await this.routes.release(r.externalAccountId);
       await this.dropAtProvider(apiKey, r.externalAccountId);
@@ -260,6 +262,7 @@ export class SocialConnectionService {
       const listed = await this.call(() => this.provider.listAccounts(apiKey, profile.zernioProfileId));
       const rows = await this.accountRows();
       const gone: AccountRow[] = [];
+      const kept: AccountRow[] = [];
       await this.db.withTenant(async (tx) => {
         await lockSocial(tx);
         for (const row of rows.filter((r) => r.profileId === profile.id && isLive(r))) {
@@ -273,10 +276,12 @@ export class SocialConnectionService {
           const [updated] = await tx.update(socialAccounts).set({ status, username: info.username, displayName: info.displayName, lastCheckAt: new Date(), updatedAt: new Date() }).where(eq(socialAccounts.id, row.id)).returning();
           // Las cuentas conectadas antes de la Bandeja social reciben aquí su canal
           await ensureSocialChannel(tx, updated!);
+          kept.push(updated!);
           if (status !== row.status) await writeAudit(tx, { entityType: 'social_account', entityId: row.id, field: 'status', oldValue: row.status, newValue: status, source: 'automation' });
         }
       });
       for (const row of gone) await this.routes.release(row.externalAccountId);
+      for (const row of kept) await this.repairRoute(row);
       // Cuentas autorizadas que aún no conocemos (se cerró la ventana antes de volver). Las que una persona desconectó aquí no se resucitan solas
       for (const info of listed) {
         if (!info.active || !isPlatform(info.platform) || rows.some((r) => r.externalAccountId === info.accountId)) continue;
@@ -284,6 +289,28 @@ export class SocialConnectionService {
       }
     }
     return this.overview();
+  }
+
+  /**
+   * Una cuenta viva de la empresa debe tener su ruta activa y apuntando a su ficha: sin ruta, sus avisos se descartan (V30). Si otra empresa tiene la cuenta o la página, no se toca.
+   */
+  private async repairRoute(row: AccountRow): Promise<void> {
+    const { organizationId } = TenantContext.current();
+    const route = await this.routes.resolve(row.externalAccountId);
+    if (route?.organizationId === organizationId && route.socialAccountId === row.id) return;
+    const claimed = await this.routes.claim({ externalAccountId: row.externalAccountId, socialAccountId: row.id, platform: row.platform, platformUserId: row.platformUserId });
+    if (claimed !== 'ok') {
+      this.log.warn({ org_id: organizationId, code: claimed }, 'una cuenta social conectada no pudo recuperar su ruta');
+      return;
+    }
+    // Si una persona la desconectó mientras tanto, la ruta no se queda activa
+    const current = (await this.accountRows()).find((r) => r.id === row.id);
+    if (!current || !isLive(current)) {
+      await this.routes.release(row.externalAccountId);
+      return;
+    }
+    await this.db.withTenant((tx) => writeAudit(tx, { entityType: 'social_account', entityId: row.id, field: 'route', oldValue: null, newValue: 'repaired', source: 'automation' }));
+    this.log.warn({ org_id: organizationId }, 'ruta de una cuenta social reparada');
   }
 
   /**
