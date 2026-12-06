@@ -178,6 +178,7 @@ export class OutboundDispatcher {
       if (e instanceof WhatsAppProviderError) code = e.code;
       else if (e instanceof SocialError) {
         code = socialFailureCode(e);
+        if (plan.social?.template && code === 'social_rejected') code = 'social_template';
         retryAfterSeconds = e.retryAfterSeconds;
       } else if (e instanceof GhlError) {
         // Un token rechazado pide reconectar (queda a la vista en Configuración); un fallo pasajero se reintenta; el resto es definitivo

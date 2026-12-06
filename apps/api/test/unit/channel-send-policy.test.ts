@@ -42,7 +42,7 @@ describe('ADR-82 82.3 · cuándo se puede escribir texto libre', () => {
     expect(windowOf(ago(HUMAN_AGENT_MS), NOW, 'zernio', 'facebook').human_until).toBeUndefined();
   });
 
-  it('la red solo existe en las cuentas de Zernio; las plantillas, solo en WhatsApp oficial; cada cierre se explica', () => {
+  it('la red solo existe en las cuentas de Zernio; las plantillas automáticas, solo en WhatsApp oficial; cada cierre se explica', () => {
     expect(networkOf('zernio', { platform: 'instagram' })).toBe('instagram');
     expect(networkOf('zernio', { platform: 'tiktok' })).toBeNull();
     expect(networkOf('meta_cloud', { platform: 'instagram' })).toBeNull();
@@ -50,7 +50,7 @@ describe('ADR-82 82.3 · cuándo se puede escribir texto libre', () => {
     const text = (provider: string, network: SocialNetwork | null, age: number) => windowClosedText({ provider, network, lastInboundAt: ago(age), now: NOW });
     expect(text('zernio', 'facebook', 2 * DAY_MS)).toContain('una persona');
     expect(text('zernio', 'facebook', HUMAN_AGENT_MS)).toContain('7 días');
-    expect(text('zernio', 'whatsapp', 2 * DAY_MS)).toContain('aún no están disponibles');
+    expect(text('zernio', 'whatsapp', 2 * DAY_MS)).toBe(text('meta_cloud', null, 2 * DAY_MS));
     expect(text('meta_cloud', null, 2 * DAY_MS)).toContain('plantilla aprobada');
   });
 });

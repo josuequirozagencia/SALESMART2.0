@@ -844,11 +844,11 @@ describe('Inbox · cuentas conectadas con Zernio (ADR-82)', () => {
     expect(screen.queryByRole('textbox', { name: 'Mensaje' })).not.toBeInTheDocument();
   });
 
-  it('WhatsApp por Zernio pasadas las 24 h: explica que las plantillas aún no están disponibles y no las ofrece', async () => {
+  it('WhatsApp por Zernio pasadas las 24 h: manda a «Plantillas», como el WhatsApp oficial (82.4a)', async () => {
     mockApi(server(world({ convs: [social('whatsapp', closed(30))] })));
     renderApp('/inbox/c1');
-    expect(await screen.findByText(/por esta conexión las plantillas aún no están disponibles/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Plantillas' })).not.toBeInTheDocument();
+    expect(await screen.findByText(/solo permite escribirle con una plantilla aprobada: usa el botón «Plantillas»/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Plantillas' })).toBeEnabled();
     expect(screen.getByRole('textbox', { name: 'Nota interna' })).toBeEnabled();
   });
 

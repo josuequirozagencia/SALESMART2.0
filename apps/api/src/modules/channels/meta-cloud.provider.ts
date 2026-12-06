@@ -1,7 +1,7 @@
 import { GRAPH_VERSION } from '../../meta/graph-version';
-import { normalizeMetaTemplate } from './meta-templates';
+import { createComponents, createdTemplate, normalizeMetaTemplate, providerReason, sendComponents } from './meta-templates';
 import { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-webhook';
-import { WhatsAppProviderError, type DownloadedMedia, type MetaAppCredentials, type MetaAppInfo, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendMediaInput, type SendReactionInput, type SendTemplateInput, type SendTextInput, type SentMessage, type WhatsAppCredentials, type WhatsAppProvider } from './whatsapp.port';
+import { WhatsAppProviderError, type CreatedTemplate, type DownloadedMedia, type NewTemplate, type MetaAppCredentials, type MetaAppInfo, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendMediaInput, type SendReactionInput, type SendTemplateInput, type SendTextInput, type SentMessage, type WhatsAppCredentials, type WhatsAppProvider } from './whatsapp.port';
 
 export interface MetaCloudOptions {
   /** Origen de la Graph API (se cambia en las pruebas por un servidor simulado). */
@@ -233,15 +233,39 @@ export class MetaCloudProvider implements WhatsAppProvider {
     return out;
   }
 
+  async createTemplate(credentials: WhatsAppCredentials, wabaId: string, template: NewTemplate): Promise<CreatedTemplate> {
+    if (!ID_RE.test(wabaId)) throw new WhatsAppProviderError('number_not_found', 'El identificador de la cuenta de WhatsApp Business no es válido');
+    if (!TEMPLATE_NAME_RE.test(template.name) || !TEMPLATE_LANG_RE.test(template.language)) throw new WhatsAppProviderError('rejected', 'El nombre o el idioma de la plantilla no son válidos');
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${this.base}/${this.version}/${wabaId}/message_templates`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${credentials.accessToken}`, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ name: template.name, language: template.language, category: template.category.toUpperCase(), components: createComponents(template, 'upper') }),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch {
+      throw new WhatsAppProviderError('unavailable', 'No pudimos conectar con Meta');
+    }
+    const body = (await res.json().catch(() => null)) as { error?: { code?: unknown } } | null;
+    if (!res.ok) {
+      const code = typeof body?.error?.code === 'number' ? body.error.code : null;
+      if (res.status === 401 || code === 190) throw new WhatsAppProviderError('invalid_token', 'Meta rechazó el token');
+      if (res.status === 429 || (code !== null && RATE_CODES.has(code))) throw new WhatsAppProviderError('rate_limited', 'Meta limitó las consultas por ahora');
+      if (res.status >= 500) throw new WhatsAppProviderError('unavailable', 'Meta no pudo atender la solicitud');
+      if (res.status === 404) throw new WhatsAppProviderError('number_not_found', 'Meta no encontró la cuenta de WhatsApp Business con este token');
+      throw new WhatsAppProviderError('rejected', 'Meta no aceptó la plantilla', providerReason(body?.error) ?? undefined);
+    }
+    const created = createdTemplate(body, template.category);
+    if (!created) throw new WhatsAppProviderError('unavailable', 'Meta respondió con un formato inesperado');
+    return created;
+  }
+
   async sendTemplate(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTemplateInput): Promise<SentMessage> {
     if (!ID_RE.test(phoneNumberId)) throw new WhatsAppProviderError('number_not_found', 'El identificador del número no es válido');
     if (!TO_RE.test(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
     if (!TEMPLATE_NAME_RE.test(input.name) || !TEMPLATE_LANG_RE.test(input.language)) throw new WhatsAppProviderError('template_unavailable', 'El nombre o el idioma de la plantilla no son válidos');
-    const components = input.components.map((c) => ({
-      type: c.type,
-      ...(c.subType !== null ? { sub_type: c.subType, index: String(c.index ?? 0) } : {}),
-      parameters: c.parameters.map((p) => ({ type: 'text', text: p.text, ...(p.name !== null ? { parameter_name: p.name } : {}) })),
-    }));
+    const components = sendComponents(input.components);
     let res: Response;
     try {
       res = await this.fetchFn(`${this.base}/${this.version}/${phoneNumberId}/messages`, {

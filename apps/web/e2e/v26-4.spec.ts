@@ -60,7 +60,7 @@ async function fixture(request: APIRequestContext, tag: string): Promise<Fixture
   const queue = (await ok<{ id: string }>(await request.post(`${apiBase}/v1/queues`, { headers: json(token), data: { name: 'Tienda' } }), 201)).id;
   const product = (await ok<{ id: string }>(await request.post(`${apiBase}/v1/queues/${queue}/products`, { headers: json(token), data: { name: 'Corte de cabello', price: '12.50', description: 'Incluye lavado' } }), 201)).id;
   await ok(await request.put(`${apiBase}/v1/queues/${queue}/products/${product}/photos`, { headers: json(token), data: { asset_ids: assets } }));
-  const channel = (await ok<{ id: string }>(await request.post(`${apiBase}/v1/channels`, { headers: json(token), data: { name: 'Línea 26.4', waba_id: '1234567890123', phone_number_id: `10901234264${String(Math.floor(Math.random() * 90) + 10)}`, access_token: 'fake-valid-token' } }), 201)).id;
+  const channel = (await ok<{ id: string }>(await request.post(`${apiBase}/v1/channels`, { headers: json(token), data: { name: 'Línea 26.4', waba_id: '1234567890123', phone_number_id: `${Date.now()}${Math.floor(Math.random() * 1000)}`, access_token: 'fake-valid-token' } }), 201)).id;
   await ok(await request.put(`${apiBase}/v1/queues/${queue}/connections`, { headers: json(token), data: { connections: [{ kind: 'channel', id: channel }], move_removed_to: null } }));
   const agent = (await ok<{ id: string }>(await request.post(`${apiBase}/v1/agents`, { headers: json(token), data: { name: 'Vendedora' } }), 201)).id;
   await ok(await request.patch(`${apiBase}/v1/agents/${agent}`, { headers: json(token), data: { personality: 'Atiende con amabilidad.', active: true, share_products_enabled: true } }));

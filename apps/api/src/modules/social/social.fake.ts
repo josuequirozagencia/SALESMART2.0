@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { FAKE_TEMPLATES, fakeCreated, fakeRefusal, type CreatedTemplate, type NewTemplate, type NormalizedTemplate } from '../channels';
 import { allowedMediaUrl, type DownloadedFile } from './media-download';
 import { SOCIAL_CONVERSATION_SHAPE, SocialError, type SocialAccountInfo, type SocialErrorCode, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding } from './social.ports';
 
@@ -25,6 +26,8 @@ export class FakeSocialProvider implements SocialMessagingProvider {
   failNext: SocialErrorCode | null = null;
   /** Lo «enviado», en orden: una llave repetida no vuelve a enviar y devuelve lo mismo. */
   sent: Array<SocialSendInput & { messageIds: readonly string[] }> = [];
+  /** Las plantillas que «tiene» cada cuenta de WhatsApp; la primera vez, las de ejemplo. */
+  readonly templatesByAccount = new Map<string, NormalizedTemplate[]>();
   /** Si es true, el siguiente envío de archivo con texto dice que el texto no salió. */
   textFailsNext = false;
   private seq = 0;
@@ -37,7 +40,30 @@ export class FakeSocialProvider implements SocialMessagingProvider {
     this.failNext = null;
     this.sent = [];
     this.textFailsNext = false;
+    this.templatesByAccount.clear();
     this.seq = 0;
+  }
+
+  templatesOf(accountId: string): NormalizedTemplate[] {
+    let list = this.templatesByAccount.get(accountId);
+    if (!list) this.templatesByAccount.set(accountId, (list = [...FAKE_TEMPLATES]));
+    return list;
+  }
+
+  listTemplates(apiKey: string, accountId: string): Promise<readonly NormalizedTemplate[]> {
+    return this.run('listTemplates', apiKey, { accountId }, () => this.templatesOf(accountId).map((t) => ({ ...t })));
+  }
+
+  createTemplate(apiKey: string, accountId: string, template: NewTemplate): Promise<CreatedTemplate> {
+    return this.run('createTemplate', apiKey, { accountId }, () => {
+      const list = this.templatesOf(accountId);
+      const refused = fakeRefusal(list, template);
+      if (refused) throw new SocialError('rejected', undefined, undefined, refused);
+      this.seq += 1;
+      const externalId = `tpl-zernio-${this.seq}`;
+      list.push(fakeCreated(externalId, template));
+      return { externalId, status: 'pending', category: template.category };
+    });
   }
 
   private run<T>(op: string, apiKey: string, detail: Record<string, string | undefined>, fn: () => T): Promise<T> {
@@ -92,7 +118,11 @@ export class FakeSocialProvider implements SocialMessagingProvider {
   sendMessage(apiKey: string, input: SocialSendInput): Promise<SocialSent> {
     // Del envío no se anota ni el texto ni el enlace en `calls`
     return this.run('sendMessage', apiKey, { accountId: input.accountId }, () => {
-      if (!SOCIAL_CONVERSATION_SHAPE.test(input.conversationId) || (input.text === null && !input.attachment)) throw new SocialError('rejected');
+      if (!SOCIAL_CONVERSATION_SHAPE.test(input.conversationId) || (input.text === null && !input.attachment && !input.template)) throw new SocialError('rejected');
+      if (input.template) {
+        const t = this.templatesOf(input.accountId).find((x) => x.name === input.template!.name && x.language === input.template!.language);
+        if (!t || t.status !== 'approved') throw new SocialError('rejected');
+      }
       const before = this.sent.find((m) => m.idempotencyKey === input.idempotencyKey);
       if (before) return { messageIds: before.messageIds as [string, ...string[]], textFailed: false };
       this.seq += 1;

@@ -63,7 +63,9 @@ export function friendlyError(e: unknown, fallback = 'No pudimos completar la ac
     // Empresas, notas y tareas (ADR-48): el servidor ya redacta el motivo
     case 'COMPANY_EXISTS': case 'COMPANY_LIMIT': case 'NOTE_NOT_YOURS': case 'TASK_NOT_YOURS': case 'TASK_SCOPE': case 'TASK_ASSIGNEE_NOT_ALLOWED': return e.message;
     // Conexiones de canales (ADR-50): el servidor ya redacta el motivo (sin datos secretos)
-    case 'CHANNEL_EXISTS': case 'CHANNEL_NUMBER_IN_USE': case 'CHANNEL_LIMIT': case 'CHANNEL_TOKEN_INVALID': case 'CHANNEL_NUMBER_NOT_FOUND': case 'CHANNEL_PROVIDER_UNAVAILABLE': case 'CHANNEL_CREDENTIALS_UNREADABLE': case 'CHANNEL_VAULT_UNAVAILABLE': case 'CHANNEL_QUEUE_NOT_FOUND': case 'QUEUE_NOT_FOUND': return e.message;
+    case 'CHANNEL_EXISTS': case 'CHANNEL_NUMBER_IN_USE': case 'CHANNEL_LIMIT': case 'CHANNEL_TOKEN_INVALID': case 'CHANNEL_NUMBER_NOT_FOUND': case 'CHANNEL_PROVIDER_UNAVAILABLE': case 'CHANNEL_CREDENTIALS_UNREADABLE': case 'CHANNEL_VAULT_UNAVAILABLE': case 'CHANNEL_QUEUE_NOT_FOUND': case 'QUEUE_NOT_FOUND': case 'CHANNEL_DISCONNECTED': return e.message;
+    // Plantillas de WhatsApp (82.4a): el servidor ya redacta el motivo (incluido el de Meta)
+    case 'TEMPLATE_REJECTED': case 'TEMPLATE_EXISTS': return e.message;
     // App de Meta propia de la empresa (ADR-80): el servidor ya redacta el motivo (sin el App Secret)
     case 'META_APP_INVALID': case 'META_APP_BUSY': return e.message;
     // Colas y reparto (ADR-07): el servidor ya redacta el motivo

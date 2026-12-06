@@ -14,7 +14,7 @@ import { readDraft, writeDraft } from './draftStore';
 import { SuggestButton, SuggestionCard, useReplySuggestion } from './ReplySuggestion';
 import { EmojiPicker } from './EmojiPicker';
 import { mentionAt, mentionIdsIn, suggestMentions, type Picked } from './mentions';
-import { closedWindowText, humanOnly, kindLabel } from './inboxFormat';
+import { closedWindowText, humanOnly, kindLabel, usesTemplates } from './inboxFormat';
 import { quoteWho } from './MessageBubble';
 import { ScheduleDialog } from './ScheduleDialog';
 import { SheetButton } from './SheetButton';
@@ -329,7 +329,7 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
           <button type="button" aria-pressed={noteMode} onClick={() => setMode('note')} className={`rounded-full border px-3 py-1 text-[12.5px] font-semibold ${noteMode ? 'border-warn bg-warn-soft text-warn' : 'border-line text-muted hover:text-fg'}`}>Nota interna</button>
         </div>
           ) : null}
-          {c.channel.kind === 'ghl' || c.channel.kind === 'qr' || c.channel.kind === 'social' ? null : <button type="button" onClick={() => setPicker(true)} className={`rounded-full border px-3 py-1 text-[12.5px] font-semibold ${c.window.open ? 'border-line text-muted hover:text-fg' : 'border-accent bg-accent text-accent-ink'}`}>Plantillas</button>}
+          {!usesTemplates(c.channel) ? null : <button type="button" onClick={() => setPicker(true)} className={`rounded-full border px-3 py-1 text-[12.5px] font-semibold ${c.window.open ? 'border-line text-muted hover:text-fg' : 'border-accent bg-accent text-accent-ink'}`}>Plantillas</button>}
           {libraryAccess && c.channel.kind !== 'ghl' ? <button type="button" onClick={() => setLibrary(true)} className="rounded-full border border-line px-3 py-1 text-[12.5px] font-semibold text-muted hover:text-fg">Biblioteca</button> : null}
           <button type="button" onClick={() => setManage(true)} className="rounded-full border border-line px-3 py-1 text-[12.5px] font-semibold text-muted hover:text-fg">Respuestas rápidas</button>
         </div>
@@ -508,7 +508,7 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
                 <SheetButton icon="plus" disabled={!!block || !!pendingAttachment || voice.recording} onClick={() => { setSheet(false); setAttaching(true); }}>Documento o archivo</SheetButton>
               </>
             ) : null}
-            {c.can.reply && c.channel.kind !== 'ghl' && c.channel.kind !== 'qr' && c.channel.kind !== 'social' ? <SheetButton icon="form" {...(c.window.open ? {} : { primary: true, hint: 'La ventana de 24 h está cerrada: solo puedes escribir con una plantilla' })} onClick={() => { setSheet(false); setPicker(true); }}>Plantillas</SheetButton> : null}
+            {c.can.reply && usesTemplates(c.channel) ? <SheetButton icon="form" {...(c.window.open ? {} : { primary: true, hint: 'La ventana de 24 h está cerrada: solo puedes escribir con una plantilla' })} onClick={() => { setSheet(false); setPicker(true); }}>Plantillas</SheetButton> : null}
             {!noteMode && !pendingAttachment && suggestion.available ? <SheetButton icon="bot" disabled={suggestion.pending} hint="La IA prepara un borrador que tú revisas y envías" onClick={() => { setSheet(false); suggestion.run(); }}>Sugerir respuesta</SheetButton> : null}
             {c.can.reply && libraryAccess && c.channel.kind !== 'ghl' ? <SheetButton icon="image" disabled={!!block || !!pendingAttachment} hint="Archivos de tu empresa: catálogos, fotos, PDF" onClick={() => { setSheet(false); setLibrary(true); }}>Biblioteca</SheetButton> : null}
             {c.can.reply ? <SheetButton icon="bolt" onClick={() => { setSheet(false); setManage(true); }}>Respuestas rápidas</SheetButton> : null}

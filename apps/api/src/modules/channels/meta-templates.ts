@@ -1,4 +1,4 @@
-import type { NormalizedTemplate, TemplateButton, TemplateButtonType, TemplateCategory, TemplateHeaderFormat, TemplateStatus } from './whatsapp.port';
+import type { CreatedTemplate, NewTemplate, NormalizedTemplate, TemplateButton, TemplateButtonType, TemplateCategory, TemplateHeaderFormat, TemplateSendComponent, TemplateStatus } from './whatsapp.port';
 
 /** Nombre de una plantilla en Meta: minúsculas, dígitos y guion bajo. */
 const NAME_RE = /^[a-z0-9_]{1,512}$/;
@@ -94,3 +94,53 @@ export function normalizeMetaTemplate(raw: unknown): NormalizedTemplate | null {
     rejectedReason: str(t['rejected_reason'], 300),
   };
 }
+
+/**
+ * Los componentes para CREAR una plantilla, con los ejemplos que Meta exige. La Graph API escribe los tipos en mayúsculas; Zernio los documenta en minúsculas.
+ */
+export function createComponents(t: NewTemplate, casing: 'upper' | 'lower'): Array<Record<string, unknown>> {
+  const k = (v: string): string => (casing === 'upper' ? v.toUpperCase() : v);
+  const out: Array<Record<string, unknown>> = [];
+  if (t.header) out.push({ type: k('header'), format: k('text'), text: t.header.text, ...(t.header.example !== null ? { example: { header_text: [t.header.example] } } : {}) });
+  out.push({ type: k('body'), text: t.body.text, ...(t.body.examples.length > 0 ? { example: { body_text: [[...t.body.examples]] } } : {}) });
+  if (t.footer !== null) out.push({ type: k('footer'), text: t.footer });
+  if (t.buttons.length > 0) {
+    out.push({
+      type: k('buttons'),
+      buttons: t.buttons.map((b) => (b.type === 'url' ? { type: k('url'), text: b.text, url: b.url } : b.type === 'phone' ? { type: k('phone_number'), text: b.text, phone_number: b.phone } : { type: k('quick_reply'), text: b.text })),
+    });
+  }
+  return out;
+}
+
+/** Los componentes de un ENVÍO de plantilla en la forma de la Cloud API (la usan el adaptador de Meta y el de Zernio, que la reenvía tal cual). */
+export function sendComponents(components: readonly TemplateSendComponent[]): Array<Record<string, unknown>> {
+  return components.map((c) => ({
+    type: c.type,
+    ...(c.subType !== null ? { sub_type: c.subType, index: String(c.index ?? 0) } : {}),
+    parameters: c.parameters.map((p) => ({ type: 'text', text: p.text, ...(p.name !== null ? { parameter_name: p.name } : {}) })),
+  }));
+}
+
+/** Lo que el proveedor dice de una plantilla recién creada; sin identificador válido, `null`. Un estado o categoría que no vienen quedan «en revisión» y como se pidió. */
+export function createdTemplate(raw: unknown, requested: NewTemplate['category']): CreatedTemplate | null {
+  const t = obj(raw);
+  const externalId = typeof t?.['id'] === 'number' ? String(t['id']) : str(t?.['id'], 100);
+  if (!externalId) return null;
+  return {
+    externalId,
+    status: STATUS[str(t?.['status'], 30)?.toUpperCase() ?? ''] ?? 'pending',
+    category: CATEGORY[str(t?.['category'], 30)?.toUpperCase() ?? ''] ?? requested,
+  };
+}
+
+/** La explicación de Meta de por qué no aceptó una plantilla, para quien la escribió: una línea, sin caracteres de control y acotada. */
+export function providerReason(error: unknown): string | null {
+  const e = obj(error);
+  const text = str(e?.['error_user_msg'], 600) ?? str(e?.['error_user_title'], 600) ?? str(e?.['message'], 600);
+  const clean = text?.replace(/\p{Cc}+/gu, ' ').trim().slice(0, 300);
+  return clean ? clean : null;
+}
+
+/** Las variables (`{{1}}`, `{{nombre}}`) de un texto de plantilla. */
+export const keysInTemplate = (text: unknown): string[] => (typeof text === 'string' ? [...text.matchAll(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g)].map((m) => m[1]!) : []);

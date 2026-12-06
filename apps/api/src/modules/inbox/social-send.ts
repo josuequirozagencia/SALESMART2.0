@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { messageAttachments, messages, type TenantTx } from '../../db';
+import type { TemplateSendComponent } from '../channels';
 import { sendPolicy, windowClosedText, type SocialNetwork } from '../conversations';
 import type { AttachmentKind } from '../attachments';
 import { SOCIAL_CONVERSATION_SHAPE, type SocialAttachmentType, type SocialError, type SocialOutboundService, type SocialSent } from '../social';
@@ -22,6 +23,7 @@ export const SOCIAL_ERROR_TEXT: Readonly<Record<string, string>> = {
   social_payment: 'La plataforma no puede enviar por esta conexión en este momento: avisa al administrador de la plataforma',
   social_not_found: 'La conversación ya no está disponible en la red social: espera a que el cliente vuelva a escribir',
   social_rejected: 'La red social rechazó el mensaje (puede estar fuera del plazo permitido, o el cliente no admite este tipo de mensaje)',
+  social_template: 'WhatsApp no aceptó la plantilla: sincroniza las plantillas para ver si sigue aprobada y revisa en Meta que la cuenta de WhatsApp tenga un método de pago y la empresa esté verificada',
   social_thread: 'Otra aplicación conectada a la página tiene el control de esta conversación: respóndele desde ella, o en Meta deja «Social Media Connector» (así aparece Zernio) como aplicación predeterminada y permítele tomar el control de las conversaciones',
   social_attachment: 'La red social no pudo descargar el archivo tras varios intentos. Inténtalo de nuevo en unos minutos',
   social_unavailable: 'No pudimos entregarlo tras varios intentos. Inténtalo de nuevo en unos minutos',
@@ -60,6 +62,8 @@ export interface SocialPlan {
   humanAgent: boolean;
   replyToId: string | null;
   file: { storageKey: string; kind: AttachmentKind; mimeType: string; filename: string | null; type: SocialAttachmentType; name: string | null } | null;
+  /** Una plantilla aprobada de WhatsApp (82.4a): va sola y no depende de la ventana de 24 h. */
+  template: { name: string; language: string; components: readonly TemplateSendComponent[] } | null;
   /** El enlace firmado del archivo; se pone fuera de la transacción. */
   url?: string;
   queuedAt: Date;
@@ -89,6 +93,13 @@ export async function prepareSocial(
   if (!accountId || !conv.network) return { ok: false, code: 'social_account' };
   if (!SOCIAL_CONVERSATION_SHAPE.test(conv.peerId)) return { ok: false, code: 'social_not_found' };
 
+  if (m.kind === 'template') {
+    if (conv.network !== 'whatsapp') return { ok: false, code: 'social_unsupported' };
+    const t = m.meta['template'] as { name?: unknown; language?: unknown; send?: unknown } | undefined;
+    if (!t || typeof t.name !== 'string' || typeof t.language !== 'string' || !Array.isArray(t.send)) return { ok: false, code: 'template_data' };
+    return { ok: true, plan: { accountId, conversationId: conv.peerId, text: null, humanAgent: false, replyToId: null, file: null, template: { name: t.name, language: t.language, components: t.send as TemplateSendComponent[] }, queuedAt: m.sentAt } };
+  }
+
   const attachmentType = ATTACHMENT_TYPE[m.kind];
   if (m.kind !== 'text' && !attachmentType) return { ok: false, code: 'social_unsupported' };
 
@@ -114,7 +125,7 @@ export async function prepareSocial(
     replyToId = q?.externalId ?? null;
   }
   const text = file && file.kind === 'audio' ? null : m.body;
-  return { ok: true, plan: { accountId, conversationId: conv.peerId, text, humanAgent: policy === 'human_agent', replyToId, file, queuedAt: m.sentAt } };
+  return { ok: true, plan: { accountId, conversationId: conv.peerId, text, humanAgent: policy === 'human_agent', replyToId, file, template: null, queuedAt: m.sentAt } };
 }
 
 export function attemptSocial(social: SocialOutboundService, plan: SocialPlan, messageId: string): Promise<SocialSent> {
@@ -125,6 +136,7 @@ export function attemptSocial(social: SocialOutboundService, plan: SocialPlan, m
     attachment: plan.file ? { url: plan.url!, type: plan.file.type, name: plan.file.name } : null,
     replyToId: plan.replyToId,
     humanAgent: plan.humanAgent,
+    template: plan.template,
     idempotencyKey: messageId,
   });
 }

@@ -3,6 +3,8 @@
  * solo estos tipos. La clave es de la PLATAFORMA y llega como argumento (la lee el servicio de «Proveedores»); ningún adaptador la guarda ni la registra.
  * Los mensajes entran por el webhook (82.2; su formato lo lee `channels/zernio-webhook`); aquí están la descarga de sus archivos y el envío (82.3).
  */
+import type { CreatedTemplate, NewTemplate, NormalizedTemplate, TemplateSendComponent } from '../channels';
+
 export const SOCIAL_PROVIDER = Symbol('SOCIAL_PROVIDER');
 
 export const SOCIAL_PLATFORMS = ['facebook', 'instagram', 'whatsapp'] as const;
@@ -52,6 +54,8 @@ export class SocialError extends Error {
     readonly retryAfterSeconds?: number,
     /** El código corto del proveedor (letras, números y `_`), solo para el registro del servidor. */
     readonly providerCode?: string,
+    /** Solo al CREAR una plantilla: la explicación de Meta, para mostrársela a quien la escribió. No se registra. */
+    readonly detail?: string,
   ) {
     super(`proveedor social: ${code}`);
     this.name = 'SocialError';
@@ -73,6 +77,8 @@ export interface SocialSendInput {
   readonly humanAgent: boolean;
   /** Repetir el mismo envío con la misma llave no manda dos mensajes. */
   readonly idempotencyKey: string;
+  /** Una plantilla aprobada de WhatsApp (82.4a): va sola, sin texto ni archivo, y sale dentro o fuera de las 24 h. */
+  readonly template?: { readonly name: string; readonly language: string; readonly components: readonly TemplateSendComponent[] } | null;
 }
 
 export interface SocialSent {
@@ -94,8 +100,12 @@ export interface SocialMessagingProvider {
   disconnectAccount(apiKey: string, accountId: string): Promise<void>;
   /** Baja un archivo que mandó un cliente desde el enlace del aviso: solo orígenes admitidos y hasta `maxBytes`. */
   downloadMedia(apiKey: string, url: string, maxBytes: number): Promise<{ bytes: Buffer; mimeType: string | null }>;
-  /** Escribe en una conversación (82.3). Solo texto y un archivo; las plantillas de WhatsApp llegan en 82.4. */
+  /** Escribe en una conversación (82.3): texto, un archivo o, en WhatsApp, una plantilla aprobada (82.4a). */
   sendMessage(apiKey: string, input: SocialSendInput): Promise<SocialSent>;
+  /** Las plantillas de una cuenta de WhatsApp, de cualquier estado (82.4a). */
+  listTemplates(apiKey: string, accountId: string): Promise<readonly NormalizedTemplate[]>;
+  /** Crea una plantilla en la cuenta de WhatsApp; Meta la revisa. `rejected` con `detail` si no la aceptó. */
+  createTemplate(apiKey: string, accountId: string, template: NewTemplate): Promise<CreatedTemplate>;
 }
 
 /** Sin proveedor (`ZERNIO_PROVIDER=none`): todo responde «no configurado». */
@@ -117,6 +127,12 @@ export class NoSocialProvider implements SocialMessagingProvider {
     return Promise.reject(new SocialError('not_configured'));
   }
   sendMessage(): Promise<never> {
+    return Promise.reject(new SocialError('not_configured'));
+  }
+  listTemplates(): Promise<never> {
+    return Promise.reject(new SocialError('not_configured'));
+  }
+  createTemplate(): Promise<never> {
     return Promise.reject(new SocialError('not_configured'));
   }
 }

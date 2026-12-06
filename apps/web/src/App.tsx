@@ -26,6 +26,7 @@ import { ConnectionsPage } from './features/channels/ConnectionsPage';
 import { QueuesPage } from './features/queues/QueuesPage';
 import { UsersPage } from './features/team/UsersPage';
 import { QuickRepliesPage } from './features/quick-replies/QuickRepliesPage';
+import { TemplatesPage } from './features/templates/TemplatesPage';
 import { SlaPage } from './features/sla/SlaPage';
 import { ContactsPage } from './features/contacts/ContactsPage';
 import { ClientCompaniesPage } from './features/crm/CompaniesPage';
@@ -170,6 +171,7 @@ export function App() {
         <Route path="/settings/appearance" element={<AppearancePage />} />
         <Route path="/settings/notifications" element={<NotificationsSettingsPage />} />
         <Route path="/settings/quick-replies" element={<QuickRepliesPage />} />
+        <Route path="/settings/templates" element={<TemplatesPage />} />
       </Route>
       <Route path="/platform/companies" element={<PlatformGate>{(me, out) => <PlatformShell me={me} onLogout={out}><CompaniesPage /></PlatformShell>}</PlatformGate>} />
       <Route path="/platform/agencies" element={<PlatformGate>{(me, out) => <PlatformShell me={me} onLogout={out}><AgenciesPage /></PlatformShell>}</PlatformGate>} />

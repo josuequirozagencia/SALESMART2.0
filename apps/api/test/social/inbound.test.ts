@@ -23,7 +23,7 @@ import { OpportunitiesModule } from '../../src/modules/opportunities';
 import { OrganizationsModule, SocialRoutesService } from '../../src/modules/organizations';
 import { QueuesModule } from '../../src/modules/queues';
 import { FakeSocialProvider, SOCIAL_PROVIDER, SocialModule, type SocialOverview, type SocialPlatform } from '../../src/modules/social';
-import { TemplatesModule } from '../../src/modules/templates';
+import { TemplatesModule, TemplatesSyncJob } from '../../src/modules/templates';
 import { Argon2idHasher } from '../../src/security';
 import { TenantContext } from '../../src/tenant';
 import { APP_LOGGER } from '../../src/tokens';
@@ -56,7 +56,7 @@ let T: Record<'alice' | 'bob' | 'root', string>;
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE social_routes, social_accounts, social_profiles, provider_credentials, provider_selection, platform_audit, message_attachments, messages, conversations, webhook_events, webhook_ignored, agent_channels, agents, queue_distribution_state, queue_members, channel_accounts, queues, contact_touch_events, contact_identities, contact_tags, contact_phones, contacts, tags, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE message_templates, social_routes, social_accounts, social_profiles, provider_credentials, provider_selection, platform_audit, message_attachments, messages, conversations, webhook_events, webhook_ignored, agent_channels, agents, queue_distribution_state, queue_members, channel_accounts, queues, contact_touch_events, contact_identities, contact_tags, contact_phones, contacts, tags, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) {
     await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'America/Guayaquil')`, [id, kind, name]);
   }
@@ -568,14 +568,107 @@ describe('Zernio · lo que sale (ADR-82, 82.3)', () => {
     expect(fake.sent).toHaveLength(1);
   });
 
-  it('WhatsApp por Zernio: pasadas las 24 h no sale nada y se explica que aún no hay plantillas', async () => {
+  it('WhatsApp por Zernio: pasadas las 24 h el texto libre no sale y se explica que hace falta una plantilla', async () => {
     const { id } = await mine('whatsapp', WA);
     await inboundAgo(id, 30);
     const e = await errorMessage(await reply(id, 'Hola'), 409);
     expect(e.code).toBe('WINDOW_CLOSED');
-    expect(e.message).toContain('las plantillas aún no están disponibles');
-    expect((await json<{ items: unknown[] }>(await call('GET', `/conversations/${id}/templates`, T.alice))).items).toEqual([]);
+    expect(e.message).toContain('plantilla aprobada');
     expect(fake.sent).toEqual([]);
+  });
+
+  interface Tpl { id: string; name: string; language: string; status: string; sendable: boolean; rejected_reason: string | null }
+  interface Tpls { items: Tpl[]; synced_at: string | null; sync_error: string | null }
+  const offered = async (id: string, token = T.alice) => json<Tpls>(await call('GET', `/conversations/${id}/templates`, token));
+  const nuevaPlantilla = { name: 'aviso_promo', language: 'es', category: 'marketing', body: { text: 'Hola {{1}}, tenemos una promoción para ti.', examples: ['Marta'] }, footer: 'Barbería Norte' };
+
+  it('82.4a · WhatsApp por Zernio ofrece las plantillas de SU cuenta y una persona las envía pasadas las 24 h: sale sola, una vez, y su eco no la duplica', async () => {
+    const { a, id } = await mine('whatsapp', WA);
+    await inboundAgo(id, 30);
+    const list = await offered(id);
+    expect(list.sync_error).toBeNull();
+    expect(list.synced_at).not.toBeNull();
+    const cita = list.items.find((t) => t.name === 'recordatorio_cita')!;
+    expect(cita).toMatchObject({ status: 'approved', sendable: true });
+    expect(fake.calls.find((c) => c.op === 'listTemplates')).toMatchObject({ apiKey: API_KEY, detail: { accountId: a.accountId } });
+
+    const sent = await json<{ status: string; kind: string }>(await call('POST', `/conversations/${id}/template`, T.alice, { template_id: cita.id, params: { 'body:1': 'Marta', 'body:2': 'viernes', 'body:3': '10:00' } }), 201);
+    expect(sent).toMatchObject({ kind: 'template', status: 'sent' });
+    expect(fake.sent).toHaveLength(1);
+    const [m] = await outRows(id);
+    expect(fake.sent[0]).toMatchObject({ accountId: a.accountId, conversationId: 'conv-593987001122', text: null, attachment: null, humanAgent: false, idempotencyKey: m!.id, template: { name: 'recordatorio_cita', language: 'es', components: [{ type: 'body', parameters: [{ text: 'Marta' }, { text: 'viernes' }, { text: '10:00' }] }] } });
+    expect(m).toMatchObject({ status: 'sent', external_id: fake.sent[0]!.messageIds[0] });
+    expect(m!.body).toContain('Hola Marta');
+
+    const echo = notice(a, { ...WA, event: 'message.sent' });
+    await received({ ...echo, message: { ...(echo['message'] as Record<string, unknown>), platformMessageId: fake.sent[0]!.messageIds[0] } });
+    expect(await outRows(id)).toHaveLength(1);
+  });
+
+  it('82.4a · si WhatsApp rechaza la plantilla el mensaje queda fallido con la explicación; una caída se reintenta con la misma llave', async () => {
+    const { id } = await mine('whatsapp', WA);
+    await inboundAgo(id, 30);
+    const cita = (await offered(id)).items.find((t) => t.name === 'bienvenida' && t.language === 'es')!;
+    fake.failNext = 'rejected';
+    await json(await call('POST', `/conversations/${id}/template`, T.alice, { template_id: cita.id, params: {} }), 201);
+    const [first] = await outRows(id);
+    expect(first).toMatchObject({ status: 'failed', meta: { error_code: 'social_template' } });
+    expect(first!.error).toContain('método de pago');
+
+    fake.failNext = 'unavailable';
+    await json(await call('POST', `/messages/${first!.id}/retry`, T.alice), 200);
+    expect((await outRows(id))[0]).toMatchObject({ status: 'queued', attempts: 1 });
+    await runQueue(10);
+    expect((await outRows(id))[0]).toMatchObject({ status: 'sent' });
+    expect(fake.sent.map((s) => s.idempotencyKey)).toEqual([first!.id]);
+  });
+
+  it('82.4a · el panel lista la cuenta de WhatsApp, crea una plantilla que queda en revisión y muestra el motivo si Meta no la acepta; A↔B', async () => {
+    const { a, id } = await mine('whatsapp', WA);
+    const mia = await json<{ items: Array<{ id: string; via: string; connected: boolean; name: string }> }>(await call('GET', '/whatsapp-templates/channels', T.alice));
+    expect(mia.items).toMatchObject([{ id: a.channelId, via: 'zernio', connected: true }]);
+    expect((await json<{ items: unknown[] }>(await call('GET', '/whatsapp-templates/channels', T.bob))).items).toEqual([]);
+
+    const creada = await json<Tpl>(await call('POST', `/channels/${a.channelId}/templates`, T.alice, nuevaPlantilla), 201);
+    expect(creada).toMatchObject({ name: 'aviso_promo', status: 'pending', sendable: false });
+    expect(fake.calls.find((c) => c.op === 'createTemplate')).toMatchObject({ apiKey: API_KEY, detail: { accountId: a.accountId } });
+    const sync = await json<{ total: number }>(await call('POST', `/channels/${a.channelId}/templates/sync`, T.alice));
+    expect(sync.total).toBeGreaterThan(5);
+    expect((await json<Tpls>(await call('GET', `/channels/${a.channelId}/templates`, T.alice))).items.filter((t) => t.name === 'aviso_promo')).toHaveLength(1);
+    // En revisión no se puede enviar todavía
+    expect((await errorMessage(await call('POST', `/conversations/${id}/template`, T.alice, { template_id: creada.id, params: { 'body:1': 'Marta' } }), 409)).code).toBe('TEMPLATE_NOT_AVAILABLE');
+
+    const rechazada = await errorMessage(await call('POST', `/channels/${a.channelId}/templates`, T.alice, { ...nuevaPlantilla, name: 'otra', body: { text: 'Esto [rechazar] Meta lo niega.', examples: [] } }), 409);
+    expect(rechazada.code).toBe('TEMPLATE_REJECTED');
+    expect(rechazada.message).toContain('no cumple las políticas');
+
+    for (const r of [await call('GET', `/channels/${a.channelId}/templates`, T.bob), await call('POST', `/channels/${a.channelId}/templates`, T.bob, nuevaPlantilla), await call('POST', `/channels/${a.channelId}/templates/sync`, T.bob), await call('GET', `/conversations/${id}/templates`, T.bob)]) expect(r.status).toBe(404);
+    expect(await count('message_templates', ORG_B)).toBe(0);
+    const audit = await rows<{ new_value: unknown }>(`SELECT new_value FROM audit_logs WHERE organization_id = $1 AND entity_type = 'message_template'`, [ORG_A]);
+    expect(audit).toHaveLength(1);
+    expect(JSON.stringify(audit)).not.toContain('promoción');
+  });
+
+  it('82.4a · una cuenta desconectada muestra lo que había y no deja sincronizar ni crear; Messenger e Instagram no tienen plantillas', async () => {
+    const { a, id } = await mine('whatsapp', WA);
+    expect((await offered(id)).items.length).toBeGreaterThan(5);
+    await json(await call('DELETE', `/social/accounts/${a.socialId}`, T.alice));
+    const after = await json<Tpls>(await call('GET', `/channels/${a.channelId}/templates`, T.alice));
+    expect(after.items.length).toBeGreaterThan(5);
+    expect((await errorMessage(await call('POST', `/channels/${a.channelId}/templates/sync`, T.alice), 409)).code).toBe('CHANNEL_DISCONNECTED');
+    expect((await errorMessage(await call('POST', `/channels/${a.channelId}/templates`, T.alice, nuevaPlantilla), 409)).code).toBe('CHANNEL_DISCONNECTED');
+
+    const page = await link(T.alice, 'facebook');
+    expect((await call('GET', `/channels/${page.channelId}/templates`, T.alice)).status).toBe(404);
+    expect((await call('POST', `/channels/${page.channelId}/templates`, T.alice, nuevaPlantilla)).status).toBe(404);
+    expect((await json<{ items: Array<{ id: string }> }>(await call('GET', '/whatsapp-templates/channels', T.alice))).items.map((c) => c.id)).toEqual([a.channelId]);
+  });
+
+  it('82.4a · la tarea periódica sincroniza las cuentas de WhatsApp conectadas con Zernio', async () => {
+    const { a } = await mine('whatsapp', WA);
+    expect(await app.get(TemplatesSyncJob, { strict: false }).run()).toBe(1);
+    expect(await count('message_templates', ORG_A)).toBeGreaterThan(5);
+    expect((await json<Tpls>(await call('GET', `/channels/${a.channelId}/templates`, T.alice))).synced_at).not.toBeNull();
   });
 
   it('lo programado nunca usa «agente humano»: «Enviar ahora» pasadas las 24 h no sale', async () => {

@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { socialAccounts, type TenantTx } from '../../db';
+import type { CreatedTemplate, NewTemplate, NormalizedTemplate } from '../channels';
 import { PlatformCredentialsReader } from '../platform';
 import { SOCIAL_SERVICE } from './social-connection.service';
 import { SOCIAL_PROVIDER, SocialError, type SocialMessagingProvider, type SocialSendInput, type SocialSent } from './social.ports';
@@ -24,8 +25,22 @@ export class SocialOutboundService {
 
   /** Envía FUERA de toda transacción. Lanza `SocialError`. */
   async send(input: SocialSendInput): Promise<SocialSent> {
+    return this.provider.sendMessage(await this.apiKey(), input);
+  }
+
+  /** Las plantillas de una cuenta de WhatsApp (82.4a). Fuera de toda transacción. */
+  async listTemplates(accountId: string): Promise<readonly NormalizedTemplate[]> {
+    return this.provider.listTemplates(await this.apiKey(), accountId);
+  }
+
+  /** Crea una plantilla en esa cuenta (82.4a). Fuera de toda transacción. */
+  async createTemplate(accountId: string, template: NewTemplate): Promise<CreatedTemplate> {
+    return this.provider.createTemplate(await this.apiKey(), accountId, template);
+  }
+
+  private async apiKey(): Promise<string> {
     const apiKey = (await this.platform.active(SOCIAL_SERVICE))?.values['api_key'];
     if (!apiKey) throw new SocialError('not_configured');
-    return this.provider.sendMessage(apiKey, input);
+    return apiKey;
   }
 }

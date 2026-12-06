@@ -431,6 +431,9 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   // Plantillas de WhatsApp (M5.6a, ADR-50). Pruebas: test/templates/templates.test.ts (A↔B, permisos, sincronización, selector de la conversación, envío con variables, errores de Meta)
   { route: 'GET /v1/channels/:id/templates', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
   { route: 'POST /v1/channels/:id/templates/sync', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
+  // Panel y creación de plantillas (ADR-82, 82.4a). Pruebas: test/templates/templates.test.ts (oficial) y test/social/inbound.test.ts (Zernio), ambas con A↔B
+  { route: 'POST /v1/channels/:id/templates', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
+  { route: 'GET /v1/whatsapp-templates/channels', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
   { route: 'GET /v1/conversations/:id/templates', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
   { route: 'POST /v1/conversations/:id/template', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
   // Respuestas rápidas con variables (M5.6b, ADR-50). Pruebas: test/quick-replies/quick-replies.test.ts (A↔B, personales y compartidas, permisos, variables, resolución en la conversación)

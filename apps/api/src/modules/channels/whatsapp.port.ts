@@ -36,6 +36,8 @@ export class WhatsAppProviderError extends Error {
   constructor(
     readonly code: WhatsAppErrorCode,
     message: string,
+    /** Solo al CREAR una plantilla: la explicación de Meta, para mostrársela a quien la escribió. No se registra. */
+    readonly detail?: string,
   ) {
     super(message);
     this.name = 'WhatsAppProviderError';
@@ -138,6 +140,37 @@ export interface SendTemplateInput {
   readonly components: readonly TemplateSendComponent[];
 }
 
+// ── Crear plantillas (ADR-82, 82.4a) ────────────────────────────────────────
+
+export interface NewTemplateButton {
+  readonly type: 'quick_reply' | 'url' | 'phone';
+  readonly text: string;
+  /** Solo `url` (sin variables). */
+  readonly url: string | null;
+  /** Solo `phone`, en formato internacional («+593…»). */
+  readonly phone: string | null;
+}
+
+/** Una plantilla por crear, ya validada: variables posicionales (`{{1}}`…) con un ejemplo cada una. Se envía a Meta para que la revise. */
+export interface NewTemplate {
+  readonly name: string;
+  readonly language: string;
+  readonly category: 'marketing' | 'utility';
+  /** Encabezado de texto, con a lo sumo la variable `{{1}}`; `example` solo si la lleva. */
+  readonly header: { readonly text: string; readonly example: string | null } | null;
+  /** `examples[i]` es el ejemplo de la variable `{{i+1}}`. */
+  readonly body: { readonly text: string; readonly examples: readonly string[] };
+  readonly footer: string | null;
+  readonly buttons: readonly NewTemplateButton[];
+}
+
+/** Lo que responde el proveedor al crearla: queda en revisión (`pending`) hasta que Meta decida. */
+export interface CreatedTemplate {
+  readonly externalId: string;
+  readonly status: TemplateStatus;
+  readonly category: TemplateCategory;
+}
+
 // ── Archivos adjuntos (M5.6d) ───────────────────────────────────────────────
 
 export type MediaKind = 'image' | 'video' | 'audio' | 'document' | 'sticker';
@@ -186,6 +219,8 @@ export interface WhatsAppProvider {
   sendText(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTextInput): Promise<SentMessage>;
   /** Todas las plantillas de la cuenta de WhatsApp Business (`wabaId`), de cualquier estado. Lanza `WhatsAppProviderError` si no se pudo. */
   listTemplates(credentials: WhatsAppCredentials, wabaId: string): Promise<readonly NormalizedTemplate[]>;
+  /** Crea una plantilla en la cuenta de WhatsApp Business; Meta la revisa. Lanza `WhatsAppProviderError` (`rejected` con `detail` si Meta no la aceptó). */
+  createTemplate(credentials: WhatsAppCredentials, wabaId: string, template: NewTemplate): Promise<CreatedTemplate>;
   /**
    * Reacciona con un emoji a un mensaje que el cliente mandó (M5.8). No es un mensaje: el proveedor solo avisa `sent`. Meta no la entrega si el mensaje tiene más de 30 días, fue
    * borrado o es otra reacción. Lanza `WhatsAppProviderError` (mensaje seguro) si no se pudo. **Sin validar contra Meta real** (y quitarla con un emoji vacío).

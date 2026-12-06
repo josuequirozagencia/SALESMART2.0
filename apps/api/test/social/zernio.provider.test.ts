@@ -1,5 +1,6 @@
 // ADR-82 82.1 — Contrato del puerto social y adaptador de Zernio contra un servidor simulado (SIN VALIDAR contra Zernio real).
 import { describe, expect, it } from 'vitest';
+import { FAKE_TEMPLATES } from '../../src/modules/channels';
 import { FakeSocialProvider, SocialError, ZernioProvider } from '../../src/modules/social';
 import { KEY, REDIRECT, socialProviderContract } from './social.contract';
 
@@ -19,6 +20,15 @@ function simulatedZernio() {
   let seq = 0;
   let forced: Response | null = null;
   const sentByKey = new Map<string, unknown>();
+  // Las plantillas como las lista Zernio: tipos en mayúsculas y sin `parameter_format`
+  const templates: Array<Record<string, unknown>> = FAKE_TEMPLATES.filter((t) => t.status === 'approved').map((t) => ({
+    id: t.externalId,
+    name: t.name,
+    language: t.language,
+    status: 'APPROVED',
+    category: t.category.toUpperCase(),
+    components: [{ type: 'BODY', text: t.body!.text }],
+  }));
   const json = (status: number, body: unknown, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
   const fetchImpl = (async (input: string | URL | Request, init: RequestInit = {}) => {
@@ -56,6 +66,15 @@ function simulatedZernio() {
       const before = accounts.length;
       accounts = accounts.filter((a) => a['_id'] !== del[1]);
       return before === accounts.length ? json(404, { error: 'no', code: 'account_not_found' }) : json(200, { message: 'ok' });
+    }
+    if (path === '/whatsapp/templates' && method === 'GET') return json(200, { success: true, templates });
+    if (path === '/whatsapp/templates' && method === 'POST') {
+      if (templates.some((t) => t['name'] === body!['name'] && t['language'] === body!['language'])) {
+        return json(502, { error: 'Meta rejected the request', code: 'platform_api_error', platformError: { error_user_msg: 'Ya existe contenido en este idioma' } });
+      }
+      const t = { id: `tpl${++seq}`, name: body!['name'], language: body!['language'], status: 'PENDING', category: body!['category'], components: body!['components'] };
+      templates.push(t);
+      return json(200, { success: true, template: { id: t.id, name: t.name, status: t.status, category: t.category, language: t.language } });
     }
     if (method === 'POST' && /^\/inbox\/conversations\/[^/]+\/messages$/.test(path)) {
       const key = headers['idempotency-key']!;
@@ -175,6 +194,60 @@ describe('ADR-82 · adaptador de Zernio', () => {
     const e = await down.listAccounts(KEY, 'p1').catch((x: unknown) => x);
     expect(e).toMatchObject({ code: 'unavailable' });
     expect((e as Error).message).not.toContain(KEY);
+  });
+});
+
+describe('ADR-82 82.4a · plantillas por Zernio', () => {
+  const draft = { name: 'con_todo', language: 'es', category: 'marketing' as const, header: { text: 'Hola {{1}}', example: 'Ana' }, body: { text: 'Tu código es {{1}} hoy.', examples: ['A1'] }, footer: 'Barbería', buttons: [{ type: 'quick_reply' as const, text: 'Sí', url: null, phone: null }, { type: 'url' as const, text: 'Ver', url: 'https://ejemplo.test/x', phone: null }, { type: 'phone' as const, text: 'Llamar', url: null, phone: '+593987654321' }] };
+
+  it('crea con la cuenta, la categoría en mayúsculas, los tipos en minúsculas y los ejemplos', async () => {
+    const z = simulatedZernio();
+    await z.provider.createTemplate(KEY, 'acc1', draft);
+    expect(z.seen.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/whatsapp/templates' });
+    expect(z.seen.at(-1)!.body).toEqual({
+      accountId: 'acc1',
+      name: 'con_todo',
+      language: 'es',
+      category: 'MARKETING',
+      components: [
+        { type: 'header', format: 'text', text: 'Hola {{1}}', example: { header_text: ['Ana'] } },
+        { type: 'body', text: 'Tu código es {{1}} hoy.', example: { body_text: [['A1']] } },
+        { type: 'footer', text: 'Barbería' },
+        { type: 'buttons', buttons: [{ type: 'quick_reply', text: 'Sí' }, { type: 'url', text: 'Ver', url: 'https://ejemplo.test/x' }, { type: 'phone_number', text: 'Llamar', phone_number: '+593987654321' }] },
+      ],
+    });
+  });
+
+  it('un rechazo de Meta (4xx reenviado o 502 con explicación) llega con su motivo; un 502 sin ella es una caída; la clave de plataforma mala no se lee como rechazo', async () => {
+    const z = simulatedZernio();
+    const fail = async (status: number, body: unknown) => {
+      z.fail(status, body);
+      return z.provider.createTemplate(KEY, 'acc1', draft).catch((e: unknown) => e as SocialError);
+    };
+    expect(await fail(400, { error: 'x', platformError: { error_user_title: 'Nombre en uso' } })).toMatchObject({ code: 'rejected', detail: 'Nombre en uso' });
+    expect(await fail(400, { error: 'components[0].text is required' })).toMatchObject({ code: 'rejected', detail: 'components[0].text is required' });
+    expect(await fail(502, { error: 'x', platformError: { error_user_msg: 'Texto\nno permitido' } })).toMatchObject({ code: 'rejected', detail: 'Texto no permitido' });
+    expect(await fail(502, { error: 'gateway' })).toMatchObject({ code: 'unavailable' });
+    expect(await fail(401, { error: 'bad key', platformError: { message: 'no' } })).toMatchObject({ code: 'unauthorized' });
+    expect(await fail(429, {})).toMatchObject({ code: 'rate_limited' });
+  });
+
+  it('una lista con forma inesperada no se lee como «no hay plantillas»; las variables con nombre se reconocen', async () => {
+    const z = simulatedZernio();
+    z.fail(200, { success: true });
+    await expect(z.provider.listTemplates(KEY, 'acc1')).rejects.toMatchObject({ code: 'unavailable' });
+    z.answer(new Response(JSON.stringify({ templates: [{ id: '1', name: 'con_nombre', language: 'es', status: 'IN_APPEAL', category: 'UTILITY', components: [{ type: 'BODY', text: 'Hola {{cliente}}' }] }] }), { status: 200 }));
+    expect(await z.provider.listTemplates(KEY, 'acc1')).toMatchObject([{ parameterFormat: 'named', status: 'pending' }]);
+  });
+
+  it('la plantilla viaja en `template.elements` con la llave de idempotencia, sin texto', async () => {
+    const z = simulatedZernio();
+    const base = { accountId: 'acc1', conversationId: 'conv-1', attachment: null, replyToId: null, humanAgent: false, idempotencyKey: 'k1' };
+    const template = { name: 'promo', language: 'es', components: [{ type: 'button' as const, subType: 'url' as const, index: 1, parameters: [{ name: null, text: 'abc' }] }] };
+    await z.provider.sendMessage(KEY, { ...base, text: null, template });
+    expect(z.seen.at(-1)!.body).toEqual({ accountId: 'acc1', template: { elements: [{ name: 'promo', language: 'es', components: [{ type: 'button', sub_type: 'url', index: '1', parameters: [{ type: 'text', text: 'abc' }] }] }] } });
+    expect(z.seen.at(-1)!.headers['idempotency-key']).toBe('k1');
+    await expect(z.provider.sendMessage(KEY, { ...base, text: 'Hola', template })).rejects.toMatchObject({ code: 'rejected' });
   });
 });
 

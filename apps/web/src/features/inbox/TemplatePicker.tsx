@@ -146,7 +146,7 @@ export function TemplatePicker({ c, onClose }: { c: Conversation; onClose: () =>
       {q.data?.sync_error ? <Alert kind="info">No se pudieron actualizar las plantillas con Meta ({q.data.sync_error}). Se muestran las últimas que se tenían.</Alert> : null}
       {q.isSuccess ? (
         <div className="grid max-h-[46vh] gap-3 overflow-y-auto pr-1">
-          {sendable.length === 0 ? <p className="rounded-xl border border-dashed border-line p-4 text-center text-[13px] text-muted">{items.length === 0 ? 'Esta conexión aún no tiene plantillas. Se crean y aprueban en Meta; luego se sincronizan aquí.' : 'No hay plantillas que coincidan.'}</p> : null}
+          {sendable.length === 0 ? <p className="rounded-xl border border-dashed border-line p-4 text-center text-[13px] text-muted">{items.length === 0 ? 'Esta conexión aún no tiene plantillas. El administrador las crea en Configuración › Plantillas; cuando Meta las aprueba aparecen aquí.' : 'No hay plantillas que coincidan.'}</p> : null}
           <ul aria-label="Plantillas" className="grid gap-2">
             {sendable.map((t) => (
               <li key={t.id} className="grid gap-1.5 rounded-xl border border-line p-3">

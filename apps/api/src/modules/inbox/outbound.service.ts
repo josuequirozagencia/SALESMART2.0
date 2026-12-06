@@ -117,10 +117,10 @@ export class OutboundService {
     const found = await this.db.withTenant(async (tx) => {
       const { c, channel, collab } = await loadConversation(tx, scope, conversationId);
       assertCanReply(scope, c, channel.state, collab, channel.provider);
-      return { channelId: c.channelAccountId, provider: channel.provider };
+      return { channelId: c.channelAccountId, provider: channel.provider, network: channel.network };
     });
-    // GoHighLevel no tiene plantillas de WhatsApp (M7.4) y las de las cuentas de Zernio llegan en 82.4: lista vacía en vez de consultar a Meta por un canal que no es suyo
-    if (found.provider === 'ghl' || found.provider === 'zernio') return { items: [], synced_at: null, sync_error: null };
+    // GoHighLevel (M7.4), Messenger e Instagram no tienen plantillas de WhatsApp: lista vacía en vez de consultar por un canal que no las admite
+    if (found.provider === 'ghl' || (found.provider === 'zernio' && found.network !== 'whatsapp')) return { items: [], synced_at: null, sync_error: null };
     return this.templates.forChannel(found.channelId);
   }
 
