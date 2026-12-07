@@ -283,8 +283,6 @@ export class OutboundDispatcher {
             eq(messages.direction, 'out'),
             sql`${messages.kind} <> 'note'`,
             lte(messages.nextAttemptAt, now),
-            // El orden de escritura se respeta: no sale antes que otro mensaje anterior de su conversación que siga en cola
-            sql`NOT EXISTS (SELECT 1 FROM messages o WHERE o.organization_id = ${messages.organizationId} AND o.conversation_id = ${messages.conversationId} AND o.direction = 'out' AND o.status = 'queued' AND (o.sent_at, o.id) < (${messages.sentAt}, ${messages.id}))`,
           ),
         )
         .returning({ id: messages.id, conversationId: messages.conversationId, channelAccountId: messages.channelAccountId, body: messages.body, attempts: messages.attempts, kind: messages.kind, meta: messages.meta, replyToMessageId: messages.replyToMessageId, senderType: messages.senderType, sentAt: messages.sentAt });

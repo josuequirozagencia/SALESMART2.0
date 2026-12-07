@@ -798,15 +798,13 @@ describe('envío: fallos y reintentos', () => {
     expect(ch.items[0]!.last_error).toMatch(/rechaz/);
   });
 
-  it('un mensaje no sale antes que otro anterior de su conversación que siga en cola', async () => {
+  it('un mensaje sale aunque otro anterior de su conversación siga en cola: un mensaje atascado no bloquea la conversación', async () => {
     const c = await mkConv({ owner: IDS.carol });
     const a = await mkMsg(c.id, { dir: 'out', status: 'queued', at: ago(2 * MIN), text: 'primero', attempts: 1, nextAttemptAt: new Date(Date.now() + HOUR) });
     const b = await mkMsg(c.id, { dir: 'out', status: 'queued', at: ago(MIN), text: 'segundo', nextAttemptAt: ago(MIN) });
-    expect(await dispatch(b)).toEqual({ outcome: 'skipped' });
-    expect(fake().outbox).toEqual([]);
-    await admin.query(`UPDATE messages SET status = 'failed', next_attempt_at = NULL WHERE id = $1`, [a]); // el primero ya no está en cola
     expect(await dispatch(b)).toEqual({ outcome: 'sent' });
     expect(fake().outbox.map((x) => x.text)).toEqual(['segundo']);
+    expect(await msgRow(a)).toMatchObject({ status: 'queued' }); // el anterior sigue esperando su propio reintento
   });
 
   it('dos envíos simultáneos del mismo mensaje: solo uno sale', async () => {
