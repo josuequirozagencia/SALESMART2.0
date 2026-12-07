@@ -85,6 +85,39 @@ export class FakeAiProvider implements AIProvider {
 
   /** Marca para las pruebas en navegador (no pueden programar el fake): «[fotos:P1]» en el último mensaje del cliente hace que pida las fotos de ese producto, si tiene la herramienta. */
   private marked(request: ChatRequest): { text?: string; toolCalls?: ToolCall[] } | undefined {
+    return this.markedAgenda(request) ?? this.markedPhotos(request);
+  }
+
+  /**
+   * Marcas de agenda para las pruebas en navegador (V28 PR 8): «[agendar:T1]» consulta las horas libres de ese tipo y agenda la primera; «[mover:A1]» consulta y mueve esa cita a la segunda hora
+   * libre; «[cancelar:A1]» la cancela con un motivo. Solo si el agente tiene las herramientas.
+   */
+  private markedAgenda(request: ChatRequest): { text?: string; toolCalls?: ToolCall[] } | undefined {
+    const names = new Set((request.tools ?? []).map((t) => t.name));
+    const lastUser = [...request.messages].reverse().find((m) => m.role === 'user');
+    const said = lastUser ? messageText(lastUser) : '';
+    const results = request.messages.filter((m) => m.role === 'tool').map((m) => messageText(m));
+    const call = (name: string, args: unknown): { toolCalls: ToolCall[] } => ({ toolCalls: [{ id: `fake_${name}_${results.length}`, name, arguments: JSON.stringify(args) }] });
+    const slots = (text: string): string[] => [...text.matchAll(/- (\d{4}-\d{2}-\d{2}T[\d:.]+Z) →/g)].map((m) => m[1]!);
+    const book = /\[agendar:(T\d{1,2})\]/.exec(said)?.[1];
+    // La vuelta final del turno se pide SIN herramientas, pero con sus resultados a la vista: ahí solo se contesta
+    if (book && (names.has('book_appointment') || results.length >= 2)) {
+      if (results.length === 0) return call('check_availability', { appointment_type: book, days: 3 });
+      if (results.length === 1) return call('book_appointment', { appointment_type: book, starts_at: slots(results[0]!)[0] });
+      return { text: 'Listo, tu cita quedó agendada.' };
+    }
+    const move = /\[mover:(A\d{1,2})\]/.exec(said)?.[1];
+    if (move && (names.has('reschedule_appointment') || results.length >= 2)) {
+      if (results.length === 0) return call('check_availability', { appointment_type: 'T1', days: 3 });
+      if (results.length === 1) return call('reschedule_appointment', { appointment: move, starts_at: slots(results[0]!)[1] });
+      return { text: 'Listo, moví tu cita.' };
+    }
+    const cancel = /\[cancelar:(A\d{1,2})\]/.exec(said)?.[1];
+    if (cancel && (names.has('cancel_appointment') || results.length >= 1)) return results.length === 0 ? call('cancel_appointment', { appointment: cancel, reason: 'Ya no la necesito' }) : { text: 'Listo, cancelé tu cita.' };
+    return undefined;
+  }
+
+  private markedPhotos(request: ChatRequest): { text?: string; toolCalls?: ToolCall[] } | undefined {
     if (!request.tools?.some((t) => t.name === 'share_product_photos')) return undefined;
     const lastUser = [...request.messages].reverse().find((m) => m.role === 'user');
     const code = lastUser ? /\[fotos:(P\d{1,2})\]/.exec(messageText(lastUser))?.[1] : undefined;
