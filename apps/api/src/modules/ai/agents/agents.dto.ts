@@ -47,6 +47,11 @@ export const updateAgentSchema = z
     share_products_enabled: z.boolean(),
     /** El pie de la foto lleva el precio referencial del catálogo. */
     share_prices: z.boolean(),
+    /** El agente puede agendar citas por la agenda de la empresa (V28 PR 6, ADR-79). Sin tipos de cita permitidos no hace nada. */
+    agenda_enabled: z.boolean(),
+    /** `owner` = la agenda personal de quien atiende la conversación; `shared` = una agenda compartida (con `agenda_id`). */
+    agenda_mode: z.enum(['owner', 'shared']),
+    agenda_id: z.uuid().nullable(),
   })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'No hay nada que cambiar');
@@ -54,6 +59,10 @@ export type UpdateAgentDto = z.infer<typeof updateAgentSchema>;
 
 export const setDocumentsSchema = z.strictObject({ document_ids: z.array(z.uuid()).max(200) });
 export type SetDocumentsDto = z.infer<typeof setDocumentsSchema>;
+
+/** Los tipos de cita que el agente puede agendar (V28 PR 6). Cada uno debe permitir además que la IA agende (en Configuración › Citas). */
+export const setAppointmentTypesSchema = z.strictObject({ type_ids: z.array(z.uuid()).max(50) });
+export type SetAppointmentTypesDto = z.infer<typeof setAppointmentTypesSchema>;
 
 export const setChannelsSchema = z.strictObject({ channel_ids: z.array(z.uuid()).max(20) });
 export type SetChannelsDto = z.infer<typeof setChannelsSchema>;

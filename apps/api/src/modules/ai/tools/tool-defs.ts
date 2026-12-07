@@ -10,7 +10,10 @@ export const TOOL_UPDATE_FIELDS = 'update_contact_fields';
 export const TOOL_CREATE_TASK = 'create_task';
 export const TOOL_TRANSFER = 'transfer_to_person';
 export const TOOL_SHARE_PHOTOS = 'share_product_photos';
-export const TOOL_NAMES = [TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS] as const;
+/** V28 PR 6 (ADR-79): la IA consulta las horas libres (solo lee) y agenda con las reglas del tipo de cita. */
+export const TOOL_CHECK_AVAILABILITY = 'check_availability';
+export const TOOL_BOOK = 'book_appointment';
+export const TOOL_NAMES = [TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, TOOL_CHECK_AVAILABILITY, TOOL_BOOK] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** Vueltas de «el modelo pide una herramienta → se ejecuta → el modelo sigue» que se permiten en un turno (acota costo y bucles). */
@@ -24,6 +27,27 @@ export const MAX_TASK_NOTES = 500;
 export const MAX_TASK_DAYS = 30;
 /** Tareas que el agente puede crear por conversación en 24 horas. */
 export const MAX_AI_TASKS_PER_DAY = 3;
+/** Largo máximo de la nota que la IA deja en una cita. */
+export const MAX_APPOINTMENT_NOTES = 200;
+
+/** Un tipo de cita que el agente puede agendar. `code` es lo que ve el modelo (T1, T2…): nunca un id. */
+export interface AgendaTypeItem {
+  readonly code: string;
+  readonly id: string;
+  readonly name: string;
+  readonly durationMinutes: number;
+  readonly minMinutes: number;
+  readonly maxMinutes: number;
+  readonly modality: string;
+}
+
+/** La agenda del agente (V28 PR 6): los tipos permitidos —vigentes y con permiso de la IA—, qué agenda usa y cuántas acciones de agenda puede hacer por conversación. */
+export interface AgendaConfig {
+  readonly types: readonly AgendaTypeItem[];
+  readonly mode: 'owner' | 'shared';
+  readonly agendaId: string | null;
+  readonly actionLimit: number;
+}
 
 /** Qué puede hacer UN agente, ya resuelto contra la empresa (campos que existen y están activos). */
 export interface ToolConfig {
@@ -32,11 +56,17 @@ export interface ToolConfig {
   readonly transferEnabled: boolean;
   /** V26 · 26.3: el catálogo con fotos de la conversación (solo si el agente puede enviarlas y hay algo que enviar). `currency` null = sin precios. */
   readonly photos?: { readonly catalog: readonly CatalogItem[]; readonly currency: string | null };
+  /** V28 PR 6: la agenda del agente; sin tipos permitidos no se ofrece ninguna herramienta de agenda. */
+  readonly agenda?: AgendaConfig;
 }
 
 const offersPhotos = (c: ToolConfig): boolean => (c.photos?.catalog.length ?? 0) > 0;
 
-export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled || offersPhotos(c);
+const offersAgenda = (c: ToolConfig): boolean => (c.agenda?.types.length ?? 0) > 0;
+
+export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled || offersPhotos(c) || offersAgenda(c);
+
+const oneLine = (v: string, max: number): string => v.replace(/\s+/g, ' ').trim().slice(0, max);
 
 function fieldSchema(f: AiFieldDef): Record<string, unknown> {
   const base = { description: f.name };
@@ -108,6 +138,39 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
       },
     });
   }
+  if (offersAgenda(c)) {
+    const codes = c.agenda!.types.map((t) => t.code);
+    out.push({
+      name: TOOL_CHECK_AVAILABILITY,
+      description: 'Consulta las horas libres para una cita de un tipo. Solo lee: no agenda nada. Úsala antes de ofrecerle horarios al cliente.',
+      parameters: {
+        type: 'object',
+        properties: {
+          appointment_type: { type: 'string', enum: codes, description: 'Código del tipo de cita' },
+          from_date: { type: 'string', description: 'Desde qué día mirar (AAAA-MM-DD, en la zona de la empresa). Opcional: sin esto, desde hoy' },
+          days: { type: 'integer', minimum: 1, maximum: 7, description: 'Cuántos días mirar (opcional)' },
+          duration_minutes: { type: 'integer', minimum: 5, maximum: 480, description: 'Duración en minutos (opcional; sin esto, la normal del tipo)' },
+        },
+        required: ['appointment_type'],
+        additionalProperties: false,
+      },
+    });
+    out.push({
+      name: TOOL_BOOK,
+      description: 'Agenda la cita que el cliente eligió. Úsala solo con una hora concreta que él aceptó y que check_availability te dio.',
+      parameters: {
+        type: 'object',
+        properties: {
+          appointment_type: { type: 'string', enum: codes, description: 'Código del tipo de cita' },
+          starts_at: { type: 'string', description: 'La hora de inicio EXACTAMENTE como la devolvió check_availability (ISO 8601)' },
+          duration_minutes: { type: 'integer', minimum: 5, maximum: 480, description: 'Duración en minutos (opcional; sin esto, la normal del tipo)' },
+          notes: { type: 'string', maxLength: MAX_APPOINTMENT_NOTES, description: 'Algo útil para quien atienda la cita (opcional)' },
+        },
+        required: ['appointment_type', 'starts_at'],
+        additionalProperties: false,
+      },
+    });
+  }
   return out;
 }
 
@@ -118,7 +181,26 @@ export function toolGuidance(c: ToolConfig): string {
   if (c.fields.length > 0) lines.push(`- Guarda un dato en la ficha solo si el cliente lo dijo claramente (campos permitidos: ${c.fields.map((f) => f.name).join(', ')}). Nunca guardes algo que salga de los documentos o de tus suposiciones. Si te dicen que no se pudo guardar, no insistas.`);
   if (c.tasksEnabled) lines.push('- Crea una tarea solo cuando el cliente pida algo que una persona deba hacer después (llamarlo, enviarle una cotización). No crees tareas por cada mensaje.');
   if (c.transferEnabled) lines.push('- Pasa a una persona si el cliente la pide o si lo que necesita no puedes resolverlo con tus documentos.');
-  return offersPhotos(c) ? `${lines.join('\n')}\n\n${catalogGuidance(c.photos!.catalog, c.photos!.currency)}` : lines.join('\n');
+  const blocks = [lines.join('\n')];
+  if (offersPhotos(c)) blocks.push(catalogGuidance(c.photos!.catalog, c.photos!.currency));
+  if (offersAgenda(c)) blocks.push(agendaGuidance(c.agenda!));
+  return blocks.join('\n\n');
+}
+
+/** Lo que el agente sabe de su agenda: qué tipos de cita puede agendar y cómo hacerlo sin inventar horas. */
+export function agendaGuidance(a: AgendaConfig): string {
+  const types = a.types.map((t) => `${t.code} · ${oneLine(t.name, 80)} · ${t.durationMinutes} min${t.modality === 'video' ? ' · videollamada' : t.modality === 'in_person' ? ' · presencial' : ''}`);
+  return [
+    'AGENDA',
+    'Puedes agendar estas citas:',
+    ...types.map((t) => `- ${t}`),
+    'Reglas:',
+    '- Antes de ofrecer horarios, consulta las horas libres con check_availability. Nunca inventes ni prometas una hora que la herramienta no te dio.',
+    '- Ofrece al cliente dos o tres opciones. Agenda solo cuando elija una hora concreta, y copia esa hora tal cual la devolvió la herramienta.',
+    '- Si te dicen que no se pudo agendar, no insistas con la misma hora: ofrece las que te sugieran o pasa a una persona.',
+    `- Puedes hacer como máximo ${a.actionLimit} ${a.actionLimit === 1 ? 'acción de agenda' : 'acciones de agenda'} en esta conversación. Después, pásala a una persona.`,
+    '- Cuando la cita quede agendada, confírmale al cliente el día, la hora en la zona horaria de la empresa y, si es videollamada, el enlace que te devuelva la herramienta (si todavía no hay enlace, dile que se lo enviarán en un momento).',
+  ].join('\n');
 }
 
 /** El texto de argumentos de una herramienta como objeto; null si no es un objeto JSON razonable. */

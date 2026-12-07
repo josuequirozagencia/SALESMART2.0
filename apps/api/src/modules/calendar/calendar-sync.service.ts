@@ -280,6 +280,47 @@ export class CalendarSyncService {
       .catch(() => undefined);
   }
 
+  // ------------------------------------------------------------------ sincronizar ya (la IA da el enlace en su respuesta)
+
+  /**
+   * Reconcilia YA una cita y espera, hasta `timeoutMs`, a que la reunión de Meet esté lista o falle (V28, PR 6: la IA agenda una videollamada y necesita el enlace para contestar). Usa el mismo camino de la
+   * tarea (el id del evento es determinista: si la tarea coincide no se duplica nada) y la misma reserva (`processingStartedAt`). Nunca falla: si no se logró a tiempo devuelve `pending` y la tarea sigue sola.
+   */
+  async syncNow(appointmentId: string, timeoutMs: number): Promise<{ state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null }> {
+    const deadline = Date.now() + timeoutMs;
+    const read = (): Promise<{ state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null }> =>
+      this.db.withTenant(async (tx) => {
+        const [l] = await tx.select({ state: appointmentCalendarEvents.meetingState, url: appointmentCalendarEvents.meetingUrl }).from(appointmentCalendarEvents).where(eq(appointmentCalendarEvents.appointmentId, appointmentId)).limit(1);
+        return l ? { state: l.state as 'none' | 'pending' | 'ready' | 'failed', url: meetUrlOf(l.url) } : { state: 'none', url: null };
+      });
+    try {
+      const auth = await this.connection.authorize();
+      if (!auth.ok) return await read();
+      const timeZone = (await this.directory.current()).timeZone;
+      while (Date.now() < deadline) {
+        const now = new Date();
+        const id = await this.db.withTenant(async (tx) => {
+          const rows = await tx
+            .update(appointmentCalendarEvents)
+            .set({ processingStartedAt: now })
+            .where(and(eq(appointmentCalendarEvents.appointmentId, appointmentId), eq(appointmentCalendarEvents.syncState, 'pending'), or(isNull(appointmentCalendarEvents.processingStartedAt), lt(appointmentCalendarEvents.processingStartedAt, new Date(now.getTime() - SYNC_LEASE_MS)))))
+            .returning({ id: appointmentCalendarEvents.id });
+          return rows[0]?.id ?? null;
+        });
+        if (id) await this.processOne(id, now, auth, timeZone);
+        const cur = await read();
+        if (cur.state === 'ready' || cur.state === 'failed') return cur;
+        const left = deadline - Date.now();
+        if (left <= 0) break;
+        await new Promise((r) => setTimeout(r, Math.min(1_000, left)));
+      }
+      return await read();
+    } catch (e) {
+      this.log.warn({ err: e instanceof Error ? e.name : 'desconocido', appointment_id: appointmentId }, 'no se pudo sincronizar la cita con Google Calendar al instante');
+      return { state: 'pending', url: null };
+    }
+  }
+
   // ------------------------------------------------------------------ para la pantalla
 
   async stats(): Promise<SyncStats> {

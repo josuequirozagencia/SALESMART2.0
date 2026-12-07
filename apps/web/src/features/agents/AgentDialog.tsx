@@ -242,6 +242,13 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const [shareProducts, setShareProducts] = useState(a.share_products_enabled ?? false);
   const [sharePrices, setSharePrices] = useState(a.share_prices ?? false);
   const shareable = o.shareable_products ?? 0;
+  // V28 PR 6: la agenda del agente
+  const [agendaOn, setAgendaOn] = useState(a.agenda_enabled ?? false);
+  const [agendaMode, setAgendaMode] = useState<'owner' | 'shared'>(a.agenda_mode ?? 'owner');
+  const [agendaId, setAgendaId] = useState(a.agenda_id ?? '');
+  const [typeIds, setTypeIds] = useState<string[]>(a.appointment_type_ids ?? []);
+  const agendaOptions = o.agenda ?? { agendas: [], types: [] };
+  const toggleType = (id: string): void => setTypeIds((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
   const [readImages, setReadImages] = useState(a.read_images ?? false);
   const [listens, setListens] = useState(a.transcribe_audio ?? false);
   const canListen = o.transcription_available ?? false;
@@ -262,8 +269,14 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
       setError('El retraso de respuesta debe ser un número entero entre 0 y 600 segundos (10 minutos).');
       return;
     }
+    if (agendaOn && agendaMode === 'shared' && !agendaId) {
+      setError('Elige la agenda compartida que usará el agente, o usa la agenda de la persona que atiende.');
+      return;
+    }
     try {
-      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices } });
+      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices, agenda_enabled: agendaOn, agenda_mode: agendaMode, agenda_id: agendaMode === 'shared' ? agendaId : null } });
+      // Los tipos de cita solo se mandan si cambiaron (V28 PR 6)
+      if (JSON.stringify([...typeIds].sort()) !== JSON.stringify([...(a.appointment_type_ids ?? [])].sort())) await m.setAppointmentTypes.mutateAsync({ id: a.id, ids: typeIds });
       // Solo se mandan conexiones que existen y están vivas (las de `options`): una eliminada nunca debe viajar en el guardado (V29)
       await m.setChannels.mutateAsync({ id: a.id, ids: channels.filter((id) => o.channels.some((c) => c.id === id)) });
       setOk(true);
@@ -325,6 +338,45 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
           <input type="checkbox" role="switch" aria-label="Incluir el precio en el pie de la foto" checked={sharePrices} disabled={!shareProducts} onChange={(e) => setSharePrices(e.target.checked)} className="mt-1" />
           <span>Incluir el precio en el pie de la foto<span className="block text-[12.5px] font-normal text-muted">El agente también podrá decir ese precio del catálogo, siempre como referencial.</span></span>
         </label>
+      </section>
+      <section aria-label="Agenda" className="grid gap-2">
+        <h3 className="text-[13.5px] font-bold">Agenda de citas</h3>
+        <label className="flex items-start gap-2 text-[13.5px] font-semibold">
+          <input type="checkbox" role="switch" aria-label="Puede agendar citas" checked={agendaOn} onChange={(e) => setAgendaOn(e.target.checked)} className="mt-1" />
+          <span>Puede agendar citas
+            <span className="block text-[12.5px] font-normal text-muted">El agente consulta las horas libres y agenda la cita que el cliente elija, por el mismo camino que una persona: respeta el horario, la anticipación mínima y las demás reglas de cada tipo de cita, y nunca inventa una hora. Puede hacer un número limitado de acciones de agenda por conversación (lo fija la plataforma).</span>
+          </span>
+        </label>
+        {agendaOn ? (
+          <div className="grid gap-3 rounded-xl border border-line p-3">
+            <fieldset className="grid gap-1.5">
+              <legend className="text-[13.5px] font-semibold">¿En qué agenda?</legend>
+              <label className="flex items-start gap-2 text-[13.5px]"><input type="radio" name="agenda-mode" checked={agendaMode === 'owner'} onChange={() => setAgendaMode('owner')} className="mt-1" /><span>La agenda de la persona que atiende la conversación<span className="block text-[12.5px] text-muted">Si la conversación todavía no tiene responsable, el agente no ofrece horas y la pasa a una persona.</span></span></label>
+              <label className="flex items-start gap-2 text-[13.5px]"><input type="radio" name="agenda-mode" checked={agendaMode === 'shared'} onChange={() => setAgendaMode('shared')} className="mt-1" /><span>Una agenda compartida</span></label>
+              {agendaMode === 'shared' ? (
+                <Field label="Agenda compartida" hint={agendaOptions.agendas.length === 0 ? 'Aún no hay agendas compartidas: créalas en Configuración › Citas.' : undefined}>
+                  {(f) => <select {...f} className={selectCls} value={agendaId} onChange={(e) => setAgendaId(e.target.value)}><option value="">Elige una agenda</option>{agendaOptions.agendas.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}</select>}
+                </Field>
+              ) : null}
+            </fieldset>
+            <fieldset className="grid gap-1.5">
+              <legend className="text-[13.5px] font-semibold">Tipos de cita que puede agendar</legend>
+              {agendaOptions.types.length === 0 ? <p className="text-[12.5px] text-muted">Crea tipos de cita en Configuración › Citas.</p> : (
+                <ul aria-label="Tipos de cita" className="grid gap-1.5 sm:grid-cols-2">
+                  {agendaOptions.types.map((t) => (
+                    <li key={t.id}>
+                      <label className={`flex items-start gap-2 rounded-xl border border-line px-3 py-2 text-[13.5px] ${!t.ai_can_book && !typeIds.includes(t.id) ? 'opacity-60' : ''}`}>
+                        <input type="checkbox" className="mt-1" checked={typeIds.includes(t.id)} disabled={!t.ai_can_book && !typeIds.includes(t.id)} onChange={() => toggleType(t.id)} aria-label={`Puede agendar «${t.name}»`} />
+                        <span className="min-w-0 flex-1"><span className="block truncate font-semibold">{t.name}</span>{!t.ai_can_book ? <span className="block text-[12.5px] text-muted">La IA no puede agendarlo: actívalo en Configuración › Citas.</span> : null}</span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {typeIds.length === 0 ? <p className="text-[12.5px] text-muted">Sin ningún tipo elegido el agente no agenda nada.</p> : null}
+            </fieldset>
+          </div>
+        ) : null}
       </section>
       <section aria-label="Qué puede entender el cliente" className="grid gap-2">
         <h3 className="text-[13.5px] font-bold">Qué puede entender el agente de lo que envía el cliente</h3>

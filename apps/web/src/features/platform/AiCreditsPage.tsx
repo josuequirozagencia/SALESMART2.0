@@ -50,6 +50,7 @@ const LIMIT_FIELDS = [
   { key: 'shares_per_day', label: 'Fotos de productos que envían los agentes por día', hint: 'Las fotos del catálogo que un agente manda a los clientes.' },
 ] as const;
 const AUDIO_MAX = { min: 15, max: 300 } as const;
+const AGENDA_MAX = { min: 1, max: 20 } as const;
 const LIMIT_MAX = 10_000;
 
 /** Topes diarios de la IA: el mismo número para toda empresa, contado por empresa en las últimas 24 horas. */
@@ -57,6 +58,7 @@ function LimitsForm({ l }: { l: AiLimits }) {
   const set = useSetAiLimits();
   const [vals, setVals] = useState<Record<(typeof LIMIT_FIELDS)[number]['key'], string>>({ tests_per_day: String(l.tests_per_day), suggestions_per_day: String(l.suggestions_per_day), follow_ups_per_day: String(l.follow_ups_per_day), images_per_day: String(l.images_per_day), transcriptions_per_day: String(l.transcriptions_per_day), shares_per_day: String(l.shares_per_day) });
   const [audioMax, setAudioMax] = useState(String(l.audio_max_seconds));
+  const [agendaActions, setAgendaActions] = useState(String(l.agenda_actions_per_conversation));
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
   const submit = (e: FormEvent): void => {
@@ -70,8 +72,10 @@ function LimitsForm({ l }: { l: AiLimits }) {
     }
     const am = audioMax.trim();
     if (!/^\d{1,3}$/.test(am) || Number(am) < AUDIO_MAX.min || Number(am) > AUDIO_MAX.max) return setError(`«Duración máxima de un audio»: escribe un número entero de ${AUDIO_MAX.min} a ${AUDIO_MAX.max} segundos.`);
+    const aa = agendaActions.trim();
+    if (!/^\d{1,2}$/.test(aa) || Number(aa) < AGENDA_MAX.min || Number(aa) > AGENDA_MAX.max) return setError(`«Acciones de agenda por conversación»: escribe un número entero de ${AGENDA_MAX.min} a ${AGENDA_MAX.max}.`);
     setError(undefined);
-    set.mutate({ ...out, audio_max_seconds: Number(am) }, { onSuccess: () => setSaved(true), onError: (e2) => setError(friendlyError(e2, 'No pudimos guardar los límites.')) });
+    set.mutate({ ...out, audio_max_seconds: Number(am), agenda_actions_per_conversation: Number(aa) }, { onSuccess: () => setSaved(true), onError: (e2) => setError(friendlyError(e2, 'No pudimos guardar los límites.')) });
   };
   return (
     <form onSubmit={submit} noValidate aria-label="Límites diarios de la IA" className="grid gap-3 rounded-2xl border border-line bg-surface p-4">
@@ -81,6 +85,7 @@ function LimitsForm({ l }: { l: AiLimits }) {
         {LIMIT_FIELDS.map((f) => (
           <Field key={f.key} label={f.label} hint={f.hint}>{(a) => <Input {...a} inputMode="numeric" value={vals[f.key]} onChange={(e) => { setVals({ ...vals, [f.key]: e.target.value }); setSaved(false); }} />}</Field>
         ))}
+        <Field label="Acciones de agenda por conversación" hint="Cuántas veces un agente puede agendar, reprogramar o cancelar una cita en la misma conversación. De 1 a 20.">{(a) => <Input {...a} inputMode="numeric" value={agendaActions} onChange={(e) => { setAgendaActions(e.target.value); setSaved(false); }} />}</Field>
         <Field label="Duración máxima de un audio (segundos)" hint="Un audio más largo pasa a una persona. De 15 a 300.">{(a) => <Input {...a} inputMode="numeric" value={audioMax} onChange={(e) => { setAudioMax(e.target.value); setSaved(false); }} />}</Field>
       </div>
       {error ? <Alert>{error}</Alert> : null}

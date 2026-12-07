@@ -360,7 +360,7 @@ describe('Súper Admin: precio, margen, regalos y saldos', () => {
     expect(audit).toHaveLength(1);
     expect(audit[0].details).toMatchObject({ before: { tests_per_day: 100, suggestions_per_day: 50, follow_ups_per_day: 200 }, after: { tests_per_day: 30, suggestions_per_day: 80, follow_ups_per_day: 500 } });
     // los topes que ven los servicios cambian al instante en esta instancia
-    expect(await app.get(AiLimitsService).resolve()).toEqual({ testsPerDay: 30, suggestionsPerDay: 80, followUpsPerDay: 500, transcriptionsPerDay: 200, imagesPerDay: 300, audioMaxSeconds: 120, sharesPerDay: 300 });
+    expect(await app.get(AiLimitsService).resolve()).toEqual({ testsPerDay: 30, suggestionsPerDay: 80, followUpsPerDay: 500, transcriptionsPerDay: 200, imagesPerDay: 300, audioMaxSeconds: 120, sharesPerDay: 300, agendaActionsPerConversation: 2 });
     // v13 S5 (ADR-70): imágenes, transcripciones y duración del audio; si no vienen se conserva lo actual, y el audio va de 15 a 300 s
     expect(await call('GET', '/platform/ai/limits', T.root).then((r) => json(r))).toMatchObject({ transcriptions_per_day: 200, images_per_day: 300, audio_max_seconds: 120 });
     const media = await call('PUT', '/platform/ai/limits', T.root, { tests_per_day: 30, suggestions_per_day: 80, follow_ups_per_day: 500, images_per_day: 40, audio_max_seconds: 60 });

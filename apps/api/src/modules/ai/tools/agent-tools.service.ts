@@ -1,15 +1,19 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, gt, isNull, sql } from 'drizzle-orm';
-import { aiToolCalls, contacts, conversations, Database, tasks, type TenantTx } from '../../../db';
+import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { aiToolCalls, appointmentTypes, contacts, conversations, Database, tasks, type TenantTx } from '../../../db';
+import { ValidationError } from '../../../errors';
 import type { AppLogger } from '../../../logger';
 import { APP_LOGGER } from '../../../tokens';
+import { AiBookingService, formatWhen, type AiAgendaSetting, type AiRefused } from '../../appointments';
 import { writeAudit } from '../../audit';
 import { CustomValuesService } from '../../custom-fields';
+import { AiLimitsService } from '../../platform';
 import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
-import { MAX_AI_TASKS_PER_DAY, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, type ToolConfig, type ToolName } from './tool-defs';
+import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, type AgendaConfig, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
   readonly agentId: string;
@@ -24,6 +28,10 @@ export interface ToolContext {
   readonly photos?: PhotoTurn | null;
   /** V26 · 26.4: en el simulador, el catálogo del departamento elegido; aquí se anota lo que se habría enviado. */
   readonly preview?: PhotoPreview | null;
+  /** V28 PR 6: la hora del mensaje del cliente que se atiende: junto con la conversación y la hora elegida, forma la llave que impide agendar dos veces si el turno se reintenta. */
+  readonly turnAt?: Date | null;
+  /** V28 PR 6: el departamento (en el simulador, el elegido; en vivo, el de la conversación) para el horario de atención. */
+  readonly queueId?: string | null;
 }
 
 export type ToolOutcome = 'done' | 'unchanged' | 'rejected' | 'error' | 'simulated';
@@ -72,13 +80,31 @@ export class AgentToolsService {
     @Inject(TaskNoticesService) private readonly taskNotices: TaskNoticesService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
     @Inject(ProductShareService) private readonly share: ProductShareService,
+    @Inject(AiLimitsService) private readonly limits: AiLimitsService,
+    @Inject(AiBookingService) private readonly booking: AiBookingService,
   ) {}
 
   /** Qué puede hacer el agente: sus campos permitidos que siguen existiendo y activos, y sus interruptores. */
   async configFor(agentId: string): Promise<ToolConfig> {
     const s = await this.agents.runtimeSettings(agentId);
     const fields = s.captureFields.length > 0 ? await this.db.withTenant((tx) => this.custom.contactFields(tx, s.captureFields)) : [];
-    return { fields, tasksEnabled: s.tasksEnabled, transferEnabled: s.transferEnabled };
+    const agenda = await this.agendaConfig(s);
+    return { fields, tasksEnabled: s.tasksEnabled, transferEnabled: s.transferEnabled, ...(agenda ? { agenda } : {}) };
+  }
+
+  /** Los tipos de cita que el agente puede agendar HOY: los que tiene vinculados, siguen vigentes y permiten que la IA agende. Sin ninguno, no hay herramientas de agenda. */
+  private async agendaConfig(s: { agendaEnabled: boolean; agendaMode: 'owner' | 'shared'; agendaId: string | null; appointmentTypeIds: string[] }): Promise<AgendaConfig | null> {
+    if (!s.agendaEnabled || s.appointmentTypeIds.length === 0) return null;
+    const limit = (await this.limits.resolve()).agendaActionsPerConversation; // plataforma: ANTES de la transacción de negocio
+    const rows = await this.db.withTenant((tx) =>
+      tx
+        .select({ id: appointmentTypes.id, name: appointmentTypes.name, duration: appointmentTypes.durationMinutes, min: appointmentTypes.durationMinMinutes, max: appointmentTypes.durationMaxMinutes, modality: appointmentTypes.modality })
+        .from(appointmentTypes)
+        .where(and(inArray(appointmentTypes.id, s.appointmentTypeIds), isNull(appointmentTypes.archivedAt), eq(appointmentTypes.aiCanBook, true)))
+        .orderBy(asc(appointmentTypes.name), asc(appointmentTypes.id)),
+    );
+    if (rows.length === 0) return null;
+    return { types: rows.map((t, i) => ({ code: `T${i + 1}`, id: t.id, name: t.name, durationMinutes: t.duration, minMinutes: t.min, maxMinutes: t.max, modality: t.modality })), mode: s.agendaMode, agendaId: s.agendaId, actionLimit: limit };
   }
 
   async execute(cfg: ToolConfig, ctx: ToolContext, call: ToolCall): Promise<ToolResult> {
@@ -96,6 +122,10 @@ export class AgentToolsService {
           return await this.transfer(cfg, ctx, args);
         case TOOL_SHARE_PHOTOS:
           return await this.sharePhotos(cfg, ctx, args);
+        case TOOL_CHECK_AVAILABILITY:
+          return await this.checkAvailability(cfg, ctx, args);
+        case TOOL_BOOK:
+          return await this.bookAppointment(cfg, ctx, args);
       }
     } catch (e) {
       this.log.error({ err: e, tool, conversation_id: ctx.conversationId }, 'falló una herramienta del agente de IA'); // sin el contenido de la conversación
@@ -208,6 +238,96 @@ export class AgentToolsService {
     if (!cfg.photos || !ctx.photos || ctx.dryRun) return this.finish(ctx, TOOL_SHARE_PHOTOS, result(TOOL_SHARE_PHOTOS, 'rejected', 'en esta conversación no se pueden enviar fotos'));
     const r = await this.share.request(ctx.photos, args, ctx.now);
     return r.outcome === 'done' ? r : this.finish(ctx, TOOL_SHARE_PHOTOS, r);
+  }
+
+  // ------------------------------------------------------------------ agenda (V28 PR 6, ADR-79)
+
+  private agendaOf(cfg: ToolConfig): { agenda: AgendaConfig; setting: AiAgendaSetting } | null {
+    return cfg.agenda ? { agenda: cfg.agenda, setting: { mode: cfg.agenda.mode, agendaId: cfg.agenda.agendaId } } : null;
+  }
+
+  /** Dice qué hora es cada una en la zona de la empresa, con su valor exacto para que el modelo lo copie al agendar. */
+  private slotLines(slots: ReadonlyArray<{ startsAt: Date }>, timeZone: string): string[] {
+    return slots.map((s) => `- ${s.startsAt.toISOString()} → ${formatWhen(s.startsAt, timeZone)}`);
+  }
+
+  /** Solo lee: nunca escribe ni cuenta como acción de agenda. */
+  private async checkAvailability(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    const a = this.agendaOf(cfg);
+    if (!a) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'este agente no puede agendar citas'));
+    const type = a.agenda.types.find((t) => t.code === args['appointment_type']);
+    if (!type) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', `elige uno de estos tipos de cita: ${a.agenda.types.map((t) => t.code).join(', ')}`));
+    const days = args['days'] === undefined ? 3 : args['days'];
+    if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 7) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'los días deben ser un entero entre 1 y 7'));
+    const fromDay = args['from_date'];
+    if (fromDay !== undefined && (typeof fromDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fromDay))) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'la fecha debe tener el formato AAAA-MM-DD'));
+    const duration = args['duration_minutes'] === undefined ? null : args['duration_minutes'];
+    if (duration !== null && (typeof duration !== 'number' || !Number.isInteger(duration))) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'la duración debe ser un número entero de minutos'));
+    const saved = { appointment_type: type.name, days, ...(typeof fromDay === 'string' ? { from_date: fromDay } : {}), ...(duration !== null ? { duration_minutes: duration } : {}) };
+    let r;
+    try {
+      r = await this.booking.slots({ conversationId: ctx.conversationId, queueId: ctx.queueId ?? null, typeId: type.id, allowedTypeIds: a.agenda.types.map((t) => t.id), agenda: a.setting, fromDay: typeof fromDay === 'string' ? fromDay : null, days, durationMinutes: duration });
+    } catch (e) {
+      if (e instanceof ValidationError) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'esa fecha no existe', { args: saved }));
+      throw e;
+    }
+    if (r.status === 'refused') return this.finish(ctx, TOOL_CHECK_AVAILABILITY, this.refusal(TOOL_CHECK_AVAILABILITY, r, saved));
+    const outcome: ToolOutcome = ctx.dryRun ? 'simulated' : 'done';
+    const detail =
+      r.slots.length === 0
+        ? `No hay horas libres para «${r.typeName}» en esos días (zona horaria ${r.timeZone}). Prueba con otros días o pasa la conversación a una persona.`
+        : [`Horas libres para «${r.typeName}» (${r.durationMinutes} min; zona horaria de la empresa ${r.timeZone}). Copia la hora exacta del primer valor al agendar:`, ...this.slotLines(r.slots, r.timeZone)].join('\n');
+    return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, outcome, detail, { args: saved }));
+  }
+
+  /** El rechazo de la agenda, dicho al modelo; con las horas cercanas cuando la pedida no sirve. Si no hay con qué ofrecer horas, la conversación pasa a una persona. */
+  private refusal(tool: ToolName, r: AiRefused, args: Record<string, unknown>): ToolResult {
+    const near = r.alternatives.length > 0 ? `\nHoras libres cercanas (copia el valor exacto):\n${r.alternatives.map((d) => `- ${d.toISOString()}`).join('\n')}` : '';
+    return result(tool, 'rejected', `${r.message}${near}`, { args, transfer: r.transfer });
+  }
+
+  private async bookAppointment(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    const a = this.agendaOf(cfg);
+    if (!a) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', 'este agente no puede agendar citas'));
+    const type = a.agenda.types.find((t) => t.code === args['appointment_type']);
+    if (!type) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', `elige uno de estos tipos de cita: ${a.agenda.types.map((t) => t.code).join(', ')}`));
+    const raw = args['starts_at'];
+    const startsAt = typeof raw === 'string' && raw.length <= 40 ? new Date(raw) : null;
+    if (!startsAt || Number.isNaN(startsAt.getTime())) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', 'la hora de inicio no es válida: copia una de las que devolvió check_availability'));
+    const duration = args['duration_minutes'] === undefined ? null : args['duration_minutes'];
+    if (duration !== null && (typeof duration !== 'number' || !Number.isInteger(duration))) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', 'la duración debe ser un número entero de minutos'));
+    const notes = clean(args['notes'], MAX_APPOINTMENT_NOTES);
+    const saved = { appointment_type: type.name, starts_at: startsAt.toISOString(), ...(duration !== null ? { duration_minutes: duration } : {}) };
+    const allowedTypeIds = a.agenda.types.map((t) => t.id);
+
+    // Prueba (simulador): no se agenda nada; se comprueba contra las horas libres de verdad si esa hora serviría
+    if (ctx.dryRun || ctx.conversationId === null || ctx.contactId === null) {
+      const r = await this.booking.slots({ conversationId: null, queueId: ctx.queueId ?? null, typeId: type.id, allowedTypeIds, agenda: a.setting, from: startsAt, until: new Date(startsAt.getTime() + 60_000), days: 1, durationMinutes: duration, limit: 5 });
+      if (r.status === 'refused') return this.refusal(TOOL_BOOK, r, saved);
+      const free = r.slots.some((s) => s.startsAt.getTime() === startsAt.getTime());
+      return free ? result(TOOL_BOOK, 'simulated', `agendaría «${type.name}» el ${formatWhen(startsAt, r.timeZone)} (zona horaria ${r.timeZone})`, { args: saved }) : result(TOOL_BOOK, 'rejected', 'esa hora no está libre o no cumple las reglas del tipo de cita: consulta de nuevo con check_availability', { args: saved });
+    }
+
+    const { conversationId, contactId } = ctx;
+    // Tope de acciones de agenda por conversación (plataforma): lo que ya se hizo en esta conversación
+    const [done] = await this.db.withTenant((tx) => tx.select({ n: sql<number>`count(*)::int` }).from(aiToolCalls).where(and(eq(aiToolCalls.conversationId, conversationId), inArray(aiToolCalls.tool, [TOOL_BOOK, 'reschedule_appointment', 'cancel_appointment']), eq(aiToolCalls.outcome, 'done'))));
+    if ((done?.n ?? 0) >= a.agenda.actionLimit) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', `ya hiciste ${a.agenda.actionLimit} ${a.agenda.actionLimit === 1 ? 'acción de agenda' : 'acciones de agenda'} en esta conversación: pásala a una persona`, { args: saved, transfer: true }));
+
+    // La llave sale del turno, el tipo y la hora: reintentar el mismo turno con la misma elección no duplica (se resume para caber en el límite de la columna)
+    const key = `ai:${createHash('sha256').update(`${conversationId}:${(ctx.turnAt ?? ctx.now).getTime()}:${type.id}:${startsAt.getTime()}`).digest('hex').slice(0, 48)}`;
+    const r = await this.booking.book({ conversationId, agentId: ctx.agentId, key, typeId: type.id, allowedTypeIds, agenda: a.setting, startsAt, durationMinutes: duration, notes: notes || null });
+    if (r.status === 'refused') return this.finish(ctx, TOOL_BOOK, this.refusal(TOOL_BOOK, r, saved));
+    const when = formatWhen(r.startsAt, r.timeZone);
+    const lines = [`Cita agendada: «${r.typeName}» el ${when} (zona horaria ${r.timeZone}).`];
+    if (!r.withAdvisor) lines.push('Todavía no tiene asesor: el equipo la verá y se la asignará.');
+    if (r.video) {
+      if (r.video.state === 'ready' && r.video.url) lines.push(`Enlace de la videollamada: ${r.video.url}`);
+      else if (r.video.state === 'failed') lines.push('No se pudo crear la videollamada: una persona le enviará el enlace. No prometas un enlace.');
+      else lines.push('El enlace de la videollamada todavía no está listo: el sistema se lo enviará al cliente apenas llegue. No inventes un enlace.');
+    }
+    const out = result(TOOL_BOOK, r.created ? 'done' : 'unchanged', lines.join('\n'), { args: { ...saved, appointment_id: r.appointmentId }, summary: r.created ? `agendó la cita «${r.typeName}» para el ${when}` : null });
+    await this.db.withTenant((tx) => this.record(tx, ctx, conversationId, contactId, out, r.appointmentId));
+    return out;
   }
 
   // ------------------------------------------------------------------ registro

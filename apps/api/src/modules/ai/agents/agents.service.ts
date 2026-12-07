@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
-import { agentChannels, agentDocuments, agents, channelAccounts, Database, knowledgeDocuments, queues, type TenantTx } from '../../../db';
+import { agendas, agentAppointmentTypes, agentChannels, agentDocuments, agents, appointmentTypes, channelAccounts, Database, knowledgeDocuments, queues, type TenantTx } from '../../../db';
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../../../errors';
 import { TenantContext } from '../../../tenant';
 import { writeAudit } from '../../audit';
@@ -65,6 +65,11 @@ export interface AgentDetail extends AgentCard {
   audio_fallback_text: string | null;
   share_products_enabled: boolean;
   share_prices: boolean;
+  agenda_enabled: boolean;
+  agenda_mode: 'owner' | 'shared';
+  agenda_id: string | null;
+  /** Los tipos de cita que puede agendar (V28 PR 6). */
+  appointment_type_ids: string[];
   document_ids: string[];
   channel_ids: string[];
   /** Qué le falta para poder responder (la pantalla lo muestra como lista de pendientes). */
@@ -92,6 +97,8 @@ export interface AgentOptions {
   capture_options: Array<{ key: string; name: string; type: string }>;
   /** Productos activos con al menos una foto que el agente podría enviar (V26): sin ninguno, activar el envío no tiene efecto. */
   shareable_products: number;
+  /** Lo que se puede elegir para que el agente agende (V28 PR 6): las agendas compartidas vigentes y los tipos de cita (`ai_can_book` dice si la IA puede agendarlos). */
+  agenda: { agendas: Array<{ id: string; name: string }>; types: Array<{ id: string; name: string; modality: string; ai_can_book: boolean }> };
   documents: Array<{ id: string; name: string; status: string; chunk_count: number; active: boolean }>;
 }
 
@@ -136,9 +143,9 @@ export class AgentsService {
   async get(id: string): Promise<AgentDetail> {
     const out = await this.db.withTenant(async (tx) => {
       const r = await this.byId(tx, id, false);
-      return { row: r, ...(await this.relations(tx, id)) };
+      return { row: r, ...(await this.relations(tx, id)), typeIds: await this.typeIdsOf(tx, id) };
     });
-    return this.detail(out.row, out);
+    return this.detail(out.row, out, out.typeIds);
   }
 
   /** Todo lo que la pantalla necesita para armar el formulario: modelos, paleta, variables, conexiones (con su agente), colas y la biblioteca. */
@@ -155,6 +162,8 @@ export class AgentsService {
       const used = await tx.select({ channelId: agentChannels.channelId, agentId: agentChannels.agentId }).from(agentChannels);
       const agentOf = new Map(used.map((u) => [u.channelId, u.agentId]));
       const q = await tx.select({ id: queues.id, name: queues.name }).from(queues).where(isNull(queues.deletedAt)).orderBy(asc(queues.name));
+      const sharedAgendas = await tx.select({ id: agendas.id, name: agendas.name }).from(agendas).where(isNull(agendas.archivedAt)).orderBy(asc(agendas.name));
+      const types = await tx.select({ id: appointmentTypes.id, name: appointmentTypes.name, modality: appointmentTypes.modality, ai_can_book: appointmentTypes.aiCanBook }).from(appointmentTypes).where(isNull(appointmentTypes.archivedAt)).orderBy(asc(appointmentTypes.name));
       const docs = await tx.select({ id: knowledgeDocuments.id, name: knowledgeDocuments.name, status: knowledgeDocuments.status, chunk_count: knowledgeDocuments.chunkCount, active: knowledgeDocuments.active }).from(knowledgeDocuments).where(isNull(knowledgeDocuments.deletedAt)).orderBy(asc(knowledgeDocuments.name));
       return {
         models,
@@ -171,6 +180,7 @@ export class AgentsService {
         capture_options: labels.map((f) => ({ key: f.key, name: f.name, type: f.type })),
         documents: docs,
         shareable_products: await this.share.shareableCount(tx),
+        agenda: { agendas: sharedAgendas, types },
       };
     });
   }
@@ -219,6 +229,17 @@ export class AgentsService {
           const bad = patch.capture_fields.filter((k) => !active.has(k));
           if (bad.length > 0) throw new ValidationError([{ path: 'capture_fields', code: 'unknown_field', message: `Estos campos no existen o están archivados: ${bad.join(', ')}` }]);
         }
+        // V28 PR 6 (ADR-79, D12): la agenda del agente. `owner` no lleva agenda; `shared` exige una agenda vigente de la empresa
+        const modeAfter = patch.agenda_mode ?? cur.agendaMode;
+        const agendaAfter = modeAfter === 'owner' ? null : patch.agenda_id !== undefined ? patch.agenda_id : cur.agendaId;
+        if (modeAfter === 'owner' && patch.agenda_id) throw new ValidationError([{ path: 'agenda_id', code: 'not_allowed', message: 'Una agenda se elige solo cuando el agente usa una agenda compartida' }]);
+        if (modeAfter === 'shared') {
+          if (!agendaAfter) throw new ValidationError([{ path: 'agenda_id', code: 'required', message: 'Elige la agenda compartida que usará el agente' }]);
+          if (patch.agenda_mode !== undefined || patch.agenda_id !== undefined) {
+            const [ag] = await tx.select({ id: agendas.id }).from(agendas).where(and(eq(agendas.id, agendaAfter), isNull(agendas.archivedAt))).limit(1);
+            if (!ag) throw new ValidationError([{ path: 'agenda_id', code: 'not_found', message: 'La agenda no existe o está archivada' }]);
+          }
+        }
         await this.assertVariables(tx, { personality: patch.personality ?? cur.personality, objective: patch.objective ?? cur.objective, extra_info: patch.extra_info ?? cur.extraInfo });
         const next = { personality: patch.personality ?? cur.personality, objective: patch.objective ?? cur.objective };
         if (patch.active === true && !cur.active && next.personality.trim() === '' && next.objective.trim() === '') throw new ConflictError('AGENT_INCOMPLETE', 'Escribe la personalidad o el objetivo del agente antes de activarlo');
@@ -265,6 +286,11 @@ export class AgentsService {
         if (patch.audio_fallback_text !== undefined) note('audio_fallback_text', cur.audioFallbackText === null ? 'sin texto' : 'con texto', patch.audio_fallback_text === null ? 'sin texto' : 'con texto', () => (set.audioFallbackText = patch.audio_fallback_text ?? null));
         if (patch.share_products_enabled !== undefined) note('share_products_enabled', cur.shareProductsEnabled, patch.share_products_enabled, () => (set.shareProductsEnabled = patch.share_products_enabled!));
         if (patch.share_prices !== undefined) note('share_prices', cur.sharePrices, patch.share_prices, () => (set.sharePrices = patch.share_prices!));
+        if (patch.agenda_enabled !== undefined) note('agenda_enabled', cur.agendaEnabled, patch.agenda_enabled, () => (set.agendaEnabled = patch.agenda_enabled!));
+        if (patch.agenda_mode !== undefined || patch.agenda_id !== undefined) {
+          note('agenda_mode', cur.agendaMode, modeAfter, () => (set.agendaMode = modeAfter));
+          note('agenda_id', cur.agendaId, agendaAfter, () => (set.agendaId = agendaAfter));
+        }
         if (patch.transcribe_audio !== undefined) note('transcribe_audio', cur.transcribeAudio, patch.transcribe_audio, () => (set.transcribeAudio = patch.transcribe_audio!));
         if (changes.length === 0) return;
         await tx.update(agents).set(set).where(eq(agents.id, id));
@@ -282,6 +308,7 @@ export class AgentsService {
       const cur = await this.byId(tx, id, true);
       await tx.delete(agentChannels).where(eq(agentChannels.agentId, id));
       await tx.delete(agentDocuments).where(eq(agentDocuments.agentId, id));
+      await tx.delete(agentAppointmentTypes).where(eq(agentAppointmentTypes.agentId, id));
       await tx.update(agents).set({ deletedAt: new Date(), active: false, photoKey: null, updatedAt: new Date() }).where(eq(agents.id, id));
       await writeAudit(tx, { entityType: 'agent', entityId: id, field: 'deleted', oldValue: false, newValue: { deleted: true, name: cur.name }, source: 'manual' });
       return cur.photoKey;
@@ -308,6 +335,29 @@ export class AgentsService {
       if (ids.length > 0) await tx.insert(agentDocuments).values(ids.map((documentId) => ({ agentId: id, documentId })));
       await tx.update(agents).set({ updatedAt: new Date() }).where(eq(agents.id, id));
       await writeAudit(tx, { entityType: 'agent', entityId: id, field: 'documents', oldValue: before, newValue: after, source: 'manual' });
+    });
+    return this.get(id);
+  }
+
+  /**
+   * Reemplaza los tipos de cita que el agente puede agendar (V28 PR 6, ADR-79). Cada tipo debe existir, estar vigente y permitir que la IA agende (`ai_can_book`, se enciende en Configuración › Citas):
+   * ningún tipo creado antes de V28 lo permite por sí solo.
+   */
+  async setAppointmentTypes(id: string, typeIds: readonly string[]): Promise<AgentDetail> {
+    const ids = [...new Set(typeIds)];
+    await this.db.withTenant(async (tx) => {
+      await this.byId(tx, id, true);
+      const rows = ids.length === 0 ? [] : await tx.select({ id: appointmentTypes.id, name: appointmentTypes.name, ai: appointmentTypes.aiCanBook }).from(appointmentTypes).where(and(inArray(appointmentTypes.id, ids), isNull(appointmentTypes.archivedAt)));
+      if (rows.length !== ids.length) throw new ValidationError([{ path: 'type_ids', code: 'not_found', message: 'Alguno de los tipos de cita no existe o está archivado' }]);
+      const off = rows.filter((r) => !r.ai);
+      if (off.length > 0) throw new ConflictError('APPOINTMENT_TYPE_AI_OFF', `Estos tipos de cita no permiten que la IA agende: ${off.map((r) => `«${r.name}»`).join(', ')}. Actívalo en Configuración › Citas`);
+      const before = await this.typeIdsOf(tx, id);
+      const after = [...ids].sort();
+      if (before.join() === after.join()) return;
+      await tx.delete(agentAppointmentTypes).where(eq(agentAppointmentTypes.agentId, id));
+      if (ids.length > 0) await tx.insert(agentAppointmentTypes).values(ids.map((typeId) => ({ agentId: id, typeId })));
+      await tx.update(agents).set({ updatedAt: new Date() }).where(eq(agents.id, id));
+      await writeAudit(tx, { entityType: 'agent', entityId: id, field: 'appointment_types', oldValue: before, newValue: after, source: 'manual' });
     });
     return this.get(id);
   }
@@ -430,9 +480,9 @@ export class AgentsService {
   }
 
   /** Los ajustes que necesita el simulador (y, después, el agente en vivo): modelo, límites y cómo dividir. 404 si no existe. */
-  async runtimeSettings(id: string): Promise<{ id: string; name: string; model: string; temperature: number; maxTokens: number; maxChars: number; splitEnabled: boolean; splitBlocks: number; transferEnabled: boolean; audioFallbackText: string | null; alwaysOn: boolean; captureFields: string[]; tasksEnabled: boolean; suggestionsEnabled: boolean; readImages: boolean; transcribeAudio: boolean; transferQueueId: string | null; shareProductsEnabled: boolean; sharePrices: boolean }> {
-    const r = await this.db.withTenant((tx) => this.byId(tx, id, false));
-    return { id: r.id, name: r.name, model: r.model, temperature: Number(r.temperature), maxTokens: r.maxTokens, maxChars: r.maxChars, splitEnabled: r.splitEnabled, splitBlocks: r.splitBlocks, transferEnabled: r.transferEnabled, audioFallbackText: r.audioFallbackText, alwaysOn: r.alwaysOn, captureFields: r.captureFields, tasksEnabled: r.tasksEnabled, suggestionsEnabled: r.suggestionsEnabled, readImages: r.readImages, transcribeAudio: r.transcribeAudio, transferQueueId: r.transferQueueId, shareProductsEnabled: r.shareProductsEnabled, sharePrices: r.sharePrices };
+  async runtimeSettings(id: string): Promise<{ id: string; name: string; model: string; temperature: number; maxTokens: number; maxChars: number; splitEnabled: boolean; splitBlocks: number; transferEnabled: boolean; audioFallbackText: string | null; alwaysOn: boolean; captureFields: string[]; tasksEnabled: boolean; suggestionsEnabled: boolean; readImages: boolean; transcribeAudio: boolean; transferQueueId: string | null; shareProductsEnabled: boolean; sharePrices: boolean; agendaEnabled: boolean; agendaMode: 'owner' | 'shared'; agendaId: string | null; appointmentTypeIds: string[] }> {
+    const { r, typeIds } = await this.db.withTenant(async (tx) => ({ r: await this.byId(tx, id, false), typeIds: await this.typeIdsOf(tx, id) }));
+    return { id: r.id, name: r.name, model: r.model, temperature: Number(r.temperature), maxTokens: r.maxTokens, maxChars: r.maxChars, splitEnabled: r.splitEnabled, splitBlocks: r.splitBlocks, transferEnabled: r.transferEnabled, audioFallbackText: r.audioFallbackText, alwaysOn: r.alwaysOn, captureFields: r.captureFields, tasksEnabled: r.tasksEnabled, suggestionsEnabled: r.suggestionsEnabled, readImages: r.readImages, transcribeAudio: r.transcribeAudio, transferQueueId: r.transferQueueId, shareProductsEnabled: r.shareProductsEnabled, sharePrices: r.sharePrices, agendaEnabled: r.agendaEnabled, agendaMode: r.agendaMode as 'owner' | 'shared', agendaId: r.agendaId, appointmentTypeIds: typeIds };
   }
 
   // ------------------------------------------------------------------ interno
@@ -442,6 +492,11 @@ export class AgentsService {
     const [r] = await (lock ? q.for('update') : q);
     if (!r) throw new NotFoundError();
     return r;
+  }
+
+  /** Los tipos de cita vinculados al agente, ordenados (los vigentes y los archivados: quien los usa filtra). */
+  private async typeIdsOf(tx: TenantTx, id: string): Promise<string[]> {
+    return (await tx.select({ t: agentAppointmentTypes.typeId }).from(agentAppointmentTypes).where(eq(agentAppointmentTypes.agentId, id))).map((r) => r.t).sort();
   }
 
   private async relations(tx: TenantTx, id: string): Promise<{ channels: Array<{ id: string; name: string }>; documentIds: string[]; chunks: number }> {
@@ -454,7 +509,7 @@ export class AgentsService {
     return { id: r.id, name: r.name, role: r.role, photo_url: await this.photoUrl(r.photoKey), cover: r.cover as Cover, active: r.active, model: r.model, is_sample: r.isSample, channels: rel.channels, documents: rel.documentIds.length, chunks: rel.chunks, created_at: r.createdAt.toISOString() };
   }
 
-  private async detail(r: Row, rel: { channels: Array<{ id: string; name: string }>; documentIds: string[]; chunks: number }): Promise<AgentDetail> {
+  private async detail(r: Row, rel: { channels: Array<{ id: string; name: string }>; documentIds: string[]; chunks: number }, typeIds: string[] = []): Promise<AgentDetail> {
     return {
       ...(await this.card(r, rel)),
       temperature: Number(r.temperature),
@@ -478,6 +533,10 @@ export class AgentsService {
       audio_fallback_text: r.audioFallbackText,
       share_products_enabled: r.shareProductsEnabled,
       share_prices: r.sharePrices,
+      agenda_enabled: r.agendaEnabled,
+      agenda_mode: r.agendaMode as 'owner' | 'shared',
+      agenda_id: r.agendaId,
+      appointment_type_ids: typeIds,
       document_ids: rel.documentIds,
       channel_ids: rel.channels.map((c) => c.id),
       readiness: { instructions: r.personality.trim() !== '' || r.objective.trim() !== '', documents: rel.documentIds.length > 0, channel: rel.channels.length > 0 },

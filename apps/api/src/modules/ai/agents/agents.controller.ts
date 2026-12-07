@@ -5,7 +5,7 @@ import { AppError } from '../../../errors';
 import { ZodValidationPipe } from '../../../http';
 import { RequirePermission } from '../../../rbac';
 import { AgentTestService } from './agent-test.service';
-import { createAgentSchema, previewSchema, setChannelsSchema, setDocumentsSchema, testTurnSchema, updateAgentSchema, type CreateAgentDto, type PreviewDto, type SetChannelsDto, type SetDocumentsDto, type TestTurnDto, type UpdateAgentDto } from './agents.dto';
+import { createAgentSchema, previewSchema, setAppointmentTypesSchema, setChannelsSchema, setDocumentsSchema, testTurnSchema, updateAgentSchema, type CreateAgentDto, type PreviewDto, type SetAppointmentTypesDto, type SetChannelsDto, type SetDocumentsDto, type TestTurnDto, type UpdateAgentDto } from './agents.dto';
 import { AgentsService, MAX_PHOTO_BYTES } from './agents.service';
 
 const idParam = new ZodValidationPipe(z.uuid());
@@ -106,6 +106,13 @@ export class AgentsController {
   @Header('Cache-Control', 'no-store')
   setDocuments(@Param('id', idParam) id: string, @Body(new ZodValidationPipe(setDocumentsSchema)) b: SetDocumentsDto) {
     return this.agents.setDocuments(id, b.document_ids);
+  }
+
+  /** Los tipos de cita que este agente puede agendar (V28 PR 6). */
+  @Put(':id/appointment-types')
+  @Header('Cache-Control', 'no-store')
+  setAppointmentTypes(@Param('id', idParam) id: string, @Body(new ZodValidationPipe(setAppointmentTypesSchema)) b: SetAppointmentTypesDto) {
+    return this.agents.setAppointmentTypes(id, b.type_ids);
   }
 
   @Put(':id/channels')

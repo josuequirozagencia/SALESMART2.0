@@ -10,6 +10,7 @@ import { TaskNoticesModule } from '../task-notices';
 import { QueuesModule } from '../queues';
 import { SlaModule } from '../sla';
 import { OrganizationsModule } from '../organizations';
+import { AppointmentsModule } from '../appointments';
 import { PlatformModule } from '../platform';
 import { AiAdminService } from './ai-admin.service';
 import { AiCreditsService } from './ai-credits.service';
@@ -46,7 +47,7 @@ export function buildAiProvider(cfg: AppConfig): AIProvider {
 
 /** IA (M8, ADR-53): créditos (M8.1), conocimiento (M8.2), agentes (M8.3), simulador de prueba (M8.4) y agente en vivo en el Inbox (M8.5). */
 @Module({
-  imports: [OrganizationsModule, PlatformModule, AttachmentsModule, ContactsModule, CustomFieldsModule, RealtimeModule, SlaModule, QueuesModule, TaskNoticesModule, LibraryModule],
+  imports: [OrganizationsModule, PlatformModule, AppointmentsModule, AttachmentsModule, ContactsModule, CustomFieldsModule, RealtimeModule, SlaModule, QueuesModule, TaskNoticesModule, LibraryModule],
   controllers: [AiCreditsController, AiAdminController, KnowledgeController, AgentsController, ConversationAiController],
   providers: [
     AiCreditsService,
