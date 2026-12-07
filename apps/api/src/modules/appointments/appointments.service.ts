@@ -1,7 +1,7 @@
 import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import { uuidv7 } from '@sales-smart/shared';
 import { and, asc, eq, gte, inArray, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
-import { agendas, appointmentCalendarEvents, appointmentTypes, appointmentReminders, appointments, calendarConnections, channelAccounts, contacts, conversations, Database, messages, messageTemplates, type TenantTx } from '../../db';
+import { agendas, appointmentCalendarEvents, appointmentTypes, appointmentReminders, appointments, auditLogs, calendarConnections, channelAccounts, contacts, conversations, Database, messages, messageTemplates, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { AttributionService } from '../attribution';
 import { writeAudit } from '../audit';
@@ -86,6 +86,8 @@ export interface AppointmentView {
   video: { enabled: boolean; state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null; error: string | null };
   /** Cómo va el mensaje de confirmación al cliente; null si no se pidió. */
   confirmation: { state: 'pending' | 'sent' | 'sent_awaiting_link' | 'skipped'; reason: string | null } | null;
+  /** Quién hizo qué (V28 PR 7): cómo se creó y si la IA la reprogramó o la canceló (para «Creada/Reprogramada/Cancelada por IA»). */
+  origin: { created_via: 'manual' | 'ai' | 'automation' | 'form'; rescheduled_by_ai: boolean; cancelled_by_ai: boolean; reschedule_count: number };
 }
 export interface AppointmentOptions {
   timezone: string;
@@ -526,6 +528,7 @@ export class AppointmentsService implements OnModuleInit {
         };
         if (input.starts_at && startsAt.getTime() !== cur.startsAt.getTime()) {
           set.startsAt = startsAt;
+          set.rescheduleCount = cur.rescheduleCount + 1;
           audits.push({ field: 'starts_at', oldValue: cur.startsAt.toISOString(), newValue: startsAt.toISOString() });
         }
         change('duration_minutes', 'durationMinutes', cur.durationMinutes, input.duration_minutes);
@@ -576,6 +579,45 @@ export class AppointmentsService implements OnModuleInit {
         return (await this.viewMany(tx, [id], scope))[0]!;
       }),
     );
+  }
+
+  /**
+   * La IA reprograma una cita de su contacto (V28, PR 7). `cur` es la cita YA bloqueada por quien llama, que además comprobó sus permisos y reglas. Aquí está lo que es de la cita: la reserva atómica en la
+   * MISMA agenda y con el MISMO asesor (la IA nunca cambia al asesor), las reglas del tipo para la hora nueva, los recordatorios rehechos, el conteo de reprogramaciones, la auditoría con origen `ai`, Google,
+   * el hecho para las reglas y el aviso al asesor. Lanza lo mismo que agendar si la hora nueva no cabe.
+   */
+  async rescheduleAi(tx: TenantTx, p: { cur: Row; startsAt: Date; timeZone: string; queueId: string | null; facts: Pick<BookingFacts, 'provider' | 'source' | 'lastInboundAt'> | null; rules: BookingRules }): Promise<Row> {
+    const { cur } = p;
+    const now = new Date();
+    this.assertFuture(p.startsAt, now);
+    await this.booking.reserve(tx, { agendaId: cur.agendaId, ownerId: cur.ownerId, queueId: p.queueId, timeZone: p.timeZone, startsAt: p.startsAt, durationMinutes: cur.durationMinutes, excludeId: cur.id, force: false, canForce: false, rules: p.rules });
+    // Los recordatorios que salieron con una plantilla elegida por una persona se conservan; los demás, solo los que pueden salir sin plantilla con la hora nueva
+    const offsets = cur.reminderTemplateId ? cur.reminderOffsets : p.facts ? this.reminderPlan(p.facts, p.startsAt, cur.reminderOffsets, now) : [];
+    const [next] = await tx.update(appointments).set({ startsAt: p.startsAt, rescheduleCount: cur.rescheduleCount + 1, reminderOffsets: offsets, updatedAt: now }).where(eq(appointments.id, cur.id)).returning();
+    await this.cancelPending(tx, cur.id, 'rescheduled', now);
+    await this.insertReminders(tx, cur.id, offsets, p.startsAt, now);
+    await writeAudit(tx, { entityType: AUDIT, entityId: cur.id, field: 'starts_at', oldValue: cur.startsAt.toISOString(), newValue: p.startsAt.toISOString(), source: 'ai' });
+    await writeAudit(tx, { entityType: AUDIT, entityId: cur.id, field: 'reschedule_count', oldValue: cur.rescheduleCount, newValue: cur.rescheduleCount + 1, source: 'ai' });
+    await this.calendar?.markDirty(tx, cur.id, cur.calendarSync);
+    if (cur.conversationId) this.realtime?.touchHere(cur.conversationId);
+    await this.emit(tx, 'appointment_rescheduled', next!);
+    if (cur.ownerId) await this.notices.changed(tx, { appointmentId: cur.id, userId: cur.ownerId });
+    return next!;
+  }
+
+  /** La IA cancela una cita de su contacto (V28, PR 7): sin autor (`cancelled_by` nulo) y con el motivo. Lo que sigue es lo mismo que cuando cancela una persona. */
+  async cancelAi(tx: TenantTx, p: { cur: Row; reason: string }): Promise<Row> {
+    const { cur } = p;
+    const now = new Date();
+    const [next] = await tx.update(appointments).set({ status: 'cancelled', cancelledAt: now, cancelledBy: null, cancelReason: p.reason, updatedAt: now }).where(eq(appointments.id, cur.id)).returning();
+    await this.cancelPending(tx, cur.id, 'appointment_cancelled', now);
+    await this.closeConfirmation(tx, cur.id, 'appointment_cancelled');
+    await writeAudit(tx, { entityType: AUDIT, entityId: cur.id, field: 'status', oldValue: 'scheduled', newValue: 'cancelled', source: 'ai' });
+    await this.calendar?.markDirty(tx, cur.id, cur.calendarSync);
+    if (cur.conversationId) this.realtime?.touchHere(cur.conversationId);
+    await this.emit(tx, 'appointment_cancelled', next!);
+    if (cur.ownerId) await this.notices.changed(tx, { appointmentId: cur.id, userId: cur.ownerId });
+    return next!;
   }
 
   async complete(scope: AppointmentScope, id: string): Promise<AppointmentView> {
@@ -1027,6 +1069,14 @@ export class AppointmentsService implements OnModuleInit {
     const agendaIds = [...new Set(rows.flatMap((r) => (r.a.agendaId ? [r.a.agendaId] : [])))];
     const agendaInfo = new Map<string, { id: string; name: string }>();
     if (agendaIds.length > 0) for (const g of await tx.select({ id: agendas.id, name: agendas.name }).from(agendas).where(inArray(agendas.id, agendaIds))) agendaInfo.set(g.id, g);
+    // Reprogramada por la IA = el último cambio de hora de la cita lo hizo ella (se lee de la auditoría; sin columna propia)
+    const aiMoved = new Set<string>();
+    const moved = rows.filter((r) => r.a.rescheduleCount > 0).map((r) => r.a.id);
+    if (moved.length > 0) {
+      const last = new Map<string, string>();
+      for (const l of await tx.select({ id: auditLogs.entityId, source: auditLogs.source }).from(auditLogs).where(and(eq(auditLogs.entityType, AUDIT), eq(auditLogs.field, 'starts_at'), inArray(auditLogs.entityId, moved))).orderBy(asc(auditLogs.at), asc(auditLogs.id))) last.set(l.id, l.source);
+      for (const [id, source] of last) if (source === 'ai') aiMoved.add(id);
+    }
     const order = new Map(ids.map((id, i) => [id, i]));
     return rows
       .map((r): AppointmentView => {
@@ -1055,6 +1105,8 @@ export class AppointmentsService implements OnModuleInit {
           calendar: { enabled: a.calendarSync, state: !a.calendarSync ? 'off' : ((links.get(a.id) as AppointmentView['calendar']['state'] | undefined) ?? null) },
           video: a.status === 'cancelled' ? { enabled: a.videoCall, state: 'none', url: null, error: null } : this.videoView(a.videoCall, meetings.get(a.id)),
           confirmation: a.confirmationState ? { state: a.confirmationState as NonNullable<AppointmentView['confirmation']>['state'], reason: a.confirmationReason } : null,
+          // Una cita cancelada sin persona (`cancelled_by` nulo) la canceló la IA: ninguna otra cosa cancela sola
+          origin: { created_via: a.createdVia as AppointmentView['origin']['created_via'], rescheduled_by_ai: aiMoved.has(a.id), cancelled_by_ai: a.status === 'cancelled' && a.cancelledBy === null, reschedule_count: a.rescheduleCount },
         };
       })
       .sort((x, y) => (order.get(x.id) ?? 0) - (order.get(y.id) ?? 0));

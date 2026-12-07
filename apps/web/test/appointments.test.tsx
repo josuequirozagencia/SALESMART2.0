@@ -713,3 +713,31 @@ describe('Agendar · conexiones sin plantillas (cuentas de Zernio, ADR-82)', () 
     expect(w.posts[0]!.body).not.toHaveProperty('reminder_template_id');
   });
 });
+
+describe('Agenda · marcas «por IA» (V28 PR 7)', () => {
+  const origin = (over: Partial<NonNullable<Appointment['origin']>> = {}): NonNullable<Appointment['origin']> => ({ created_via: 'manual', rescheduled_by_ai: false, cancelled_by_ai: false, reschedule_count: 0, ...over });
+  const open = async (a: Appointment) => {
+    mockApi(server(world({ appt: a })));
+    renderApp('/agenda');
+    await openAna();
+    return within(await screen.findByRole('dialog', { name: 'Cita' }));
+  };
+
+  it('una cita creada y reprogramada por la IA lo dice en la lista y en el detalle', async () => {
+    const d = await open(appt({ origin: origin({ created_via: 'ai', rescheduled_by_ai: true, reschedule_count: 1 }) }));
+    expect(await d.findByText('Creada por IA')).toBeInTheDocument();
+    expect(d.getByText('Reprogramada por IA')).toBeInTheDocument();
+    expect(d.queryByText('Cancelada por IA')).toBeNull();
+  });
+
+  it('una cita cancelada por la IA lo dice; una de una persona no muestra ninguna marca', async () => {
+    const d = await open(appt({ status: 'cancelled', cancel_reason: 'Me mudo', origin: origin({ cancelled_by_ai: true }) }));
+    expect(await d.findByText('Cancelada por IA')).toBeInTheDocument();
+  });
+
+  it('sin intervención de la IA no hay marcas', async () => {
+    const d = await open(appt({ origin: origin() }));
+    await d.findByText(/Ana Torres/);
+    expect(d.queryByText(/por IA/)).toBeNull();
+  });
+});

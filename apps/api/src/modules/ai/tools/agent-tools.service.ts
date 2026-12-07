@@ -13,7 +13,7 @@ import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
-import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, type AgendaConfig, type ToolConfig, type ToolName } from './tool-defs';
+import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, type AgendaConfig, type ContactAppointmentItem, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
   readonly agentId: string;
@@ -107,6 +107,18 @@ export class AgentToolsService {
     return { types: rows.map((t, i) => ({ code: `T${i + 1}`, id: t.id, name: t.name, durationMinutes: t.duration, minMinutes: t.min, maxMinutes: t.max, modality: t.modality })), mode: s.agendaMode, agendaId: s.agendaId, actionLimit: limit };
   }
 
+  /**
+   * Las citas que el cliente de esta conversación ya tiene y el agente puede cambiar (PR 7). Se arma por conversación y se le da al modelo con códigos A1, A2… (nunca ids). Sin agenda en el agente, o en una
+   * prueba sin conversación, no hay ninguna y no se ofrece ninguna herramienta de cambio.
+   */
+  async appointmentsFor(cfg: ToolConfig, conversationId: string | null): Promise<ToolConfig> {
+    if (!cfg.agenda || conversationId === null) return cfg;
+    const { timeZone, items } = await this.booking.upcoming({ conversationId, allowedTypeIds: cfg.agenda.types.map((t) => t.id) });
+    if (items.length === 0) return cfg;
+    const appointments: ContactAppointmentItem[] = items.map((a, i) => ({ code: `A${i + 1}`, id: a.id, typeName: a.typeName, when: formatWhen(a.startsAt, timeZone), canReschedule: a.canReschedule, canCancel: a.canCancel, reasonRequired: a.reasonRequired }));
+    return { ...cfg, appointments };
+  }
+
   async execute(cfg: ToolConfig, ctx: ToolContext, call: ToolCall): Promise<ToolResult> {
     if (!(TOOL_NAMES as readonly string[]).includes(call.name)) return result(call.name.slice(0, 40), 'rejected', 'esa herramienta no existe');
     const tool = call.name as ToolName;
@@ -126,6 +138,10 @@ export class AgentToolsService {
           return await this.checkAvailability(cfg, ctx, args);
         case TOOL_BOOK:
           return await this.bookAppointment(cfg, ctx, args);
+        case TOOL_RESCHEDULE:
+          return await this.rescheduleAppointment(cfg, ctx, args);
+        case TOOL_CANCEL:
+          return await this.cancelAppointment(cfg, ctx, args);
       }
     } catch (e) {
       this.log.error({ err: e, tool, conversation_id: ctx.conversationId }, 'falló una herramienta del agente de IA'); // sin el contenido de la conversación
@@ -310,8 +326,8 @@ export class AgentToolsService {
 
     const { conversationId, contactId } = ctx;
     // Tope de acciones de agenda por conversación (plataforma): lo que ya se hizo en esta conversación
-    const [done] = await this.db.withTenant((tx) => tx.select({ n: sql<number>`count(*)::int` }).from(aiToolCalls).where(and(eq(aiToolCalls.conversationId, conversationId), inArray(aiToolCalls.tool, [TOOL_BOOK, 'reschedule_appointment', 'cancel_appointment']), eq(aiToolCalls.outcome, 'done'))));
-    if ((done?.n ?? 0) >= a.agenda.actionLimit) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', `ya hiciste ${a.agenda.actionLimit} ${a.agenda.actionLimit === 1 ? 'acción de agenda' : 'acciones de agenda'} en esta conversación: pásala a una persona`, { args: saved, transfer: true }));
+    const capped = await this.overLimit(ctx, TOOL_BOOK, conversationId, a.agenda.actionLimit, saved);
+    if (capped) return capped;
 
     // La llave sale del turno, el tipo y la hora: reintentar el mismo turno con la misma elección no duplica (se resume para caber en el límite de la columna)
     const key = `ai:${createHash('sha256').update(`${conversationId}:${(ctx.turnAt ?? ctx.now).getTime()}:${type.id}:${startsAt.getTime()}`).digest('hex').slice(0, 48)}`;
@@ -326,6 +342,62 @@ export class AgentToolsService {
       else lines.push('El enlace de la videollamada todavía no está listo: el sistema se lo enviará al cliente apenas llegue. No inventes un enlace.');
     }
     const out = result(TOOL_BOOK, r.created ? 'done' : 'unchanged', lines.join('\n'), { args: { ...saved, appointment_id: r.appointmentId }, summary: r.created ? `agendó la cita «${r.typeName}» para el ${when}` : null });
+    await this.db.withTenant((tx) => this.record(tx, ctx, conversationId, contactId, out, r.appointmentId));
+    return out;
+  }
+
+  /** Si la conversación ya llegó al tope de acciones de agenda (agendar, reprogramar o cancelar), el rechazo que se le dice al modelo; si no, null. */
+  private async overLimit(ctx: ToolContext, tool: ToolName, conversationId: string, limit: number, args: Record<string, unknown>): Promise<ToolResult | null> {
+    const [done] = await this.db.withTenant((tx) => tx.select({ n: sql<number>`count(*)::int` }).from(aiToolCalls).where(and(eq(aiToolCalls.conversationId, conversationId), inArray(aiToolCalls.tool, [TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL]), eq(aiToolCalls.outcome, 'done'))));
+    if ((done?.n ?? 0) < limit) return null;
+    return this.finish(ctx, tool, result(tool, 'rejected', `ya hiciste ${limit} ${limit === 1 ? 'acción de agenda' : 'acciones de agenda'} en esta conversación: pásala a una persona`, { args, transfer: true }));
+  }
+
+  /** La cita que el modelo nombró por su código, entre las del cliente que se le dieron. */
+  private pickAppointment(cfg: ToolConfig, code: unknown, need: 'canReschedule' | 'canCancel'): ContactAppointmentItem | null {
+    return (cfg.appointments ?? []).find((a) => a.code === code && a[need]) ?? null;
+  }
+
+  private async rescheduleAppointment(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    const a = this.agendaOf(cfg);
+    if (!a) return this.finish(ctx, TOOL_RESCHEDULE, result(TOOL_RESCHEDULE, 'rejected', 'este agente no puede agendar citas'));
+    const item = this.pickAppointment(cfg, args['appointment'], 'canReschedule');
+    if (!item) return this.finish(ctx, TOOL_RESCHEDULE, result(TOOL_RESCHEDULE, 'rejected', 'no encontré esa cita entre las del cliente: usa uno de los códigos de la lista'));
+    const raw = args['starts_at'];
+    const startsAt = typeof raw === 'string' && raw.length <= 40 ? new Date(raw) : null;
+    if (!startsAt || Number.isNaN(startsAt.getTime())) return this.finish(ctx, TOOL_RESCHEDULE, result(TOOL_RESCHEDULE, 'rejected', 'la hora nueva no es válida: copia una de las que devolvió check_availability'));
+    const saved = { appointment: item.typeName, starts_at: startsAt.toISOString() };
+    if (ctx.dryRun || ctx.conversationId === null || ctx.contactId === null) return result(TOOL_RESCHEDULE, 'simulated', `reprogramaría «${item.typeName}» para el ${startsAt.toISOString()}`, { args: saved });
+    const { conversationId, contactId } = ctx;
+    const capped = await this.overLimit(ctx, TOOL_RESCHEDULE, conversationId, a.agenda.actionLimit, saved);
+    if (capped) return capped;
+    const r = await this.booking.reschedule({ conversationId, appointmentId: item.id, allowedTypeIds: a.agenda.types.map((t) => t.id), startsAt });
+    if (r.status === 'refused') return this.finish(ctx, TOOL_RESCHEDULE, this.refusal(TOOL_RESCHEDULE, r, saved));
+    const before = formatWhen(r.previousStartsAt, r.timeZone);
+    const when = formatWhen(r.startsAt, r.timeZone);
+    const lines = [`Cita reprogramada: «${r.typeName}» pasó de ${before} a ${when} (zona horaria ${r.timeZone}).`];
+    if (r.video) lines.push('Es una videollamada: el enlace no cambia, sigue siendo el mismo. No inventes otro.');
+    lines.push('El asesor sigue siendo el mismo y los recordatorios se rehicieron con la hora nueva.');
+    const out = result(TOOL_RESCHEDULE, 'done', lines.join('\n'), { args: { ...saved, appointment_id: r.appointmentId }, summary: `reprogramó la cita «${r.typeName}» del ${before} al ${when}` });
+    await this.db.withTenant((tx) => this.record(tx, ctx, conversationId, contactId, out, r.appointmentId));
+    return out;
+  }
+
+  private async cancelAppointment(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    const a = this.agendaOf(cfg);
+    if (!a) return this.finish(ctx, TOOL_CANCEL, result(TOOL_CANCEL, 'rejected', 'este agente no puede agendar citas'));
+    const item = this.pickAppointment(cfg, args['appointment'], 'canCancel');
+    if (!item) return this.finish(ctx, TOOL_CANCEL, result(TOOL_CANCEL, 'rejected', 'no encontré esa cita entre las del cliente: usa uno de los códigos de la lista'));
+    const reason = clean(args['reason'], MAX_CANCEL_REASON);
+    const saved = { appointment: item.typeName, ...(reason !== '' ? { reason_given: true } : {}) };
+    if (ctx.dryRun || ctx.conversationId === null || ctx.contactId === null) return result(TOOL_CANCEL, 'simulated', `cancelaría «${item.typeName}»${item.reasonRequired && reason === '' ? ' (pediría antes el motivo)' : ''}`, { args: saved });
+    const { conversationId, contactId } = ctx;
+    const capped = await this.overLimit(ctx, TOOL_CANCEL, conversationId, a.agenda.actionLimit, saved);
+    if (capped) return capped;
+    const r = await this.booking.cancel({ conversationId, appointmentId: item.id, allowedTypeIds: a.agenda.types.map((t) => t.id), reason });
+    if (r.status === 'refused') return this.finish(ctx, TOOL_CANCEL, this.refusal(TOOL_CANCEL, r, saved));
+    const when = formatWhen(r.startsAt, r.timeZone);
+    const out = result(TOOL_CANCEL, 'done', `Cita cancelada: «${r.typeName}» del ${when} (zona horaria ${r.timeZone}). Los recordatorios pendientes se cancelaron. Si el cliente quiere otra, puedes consultar horas libres y agendarla.`, { args: { ...saved, appointment_id: r.appointmentId }, summary: `canceló la cita «${r.typeName}» del ${when}` });
     await this.db.withTenant((tx) => this.record(tx, ctx, conversationId, contactId, out, r.appointmentId));
     return out;
   }

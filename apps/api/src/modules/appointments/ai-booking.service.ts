@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { agendas, appointments, appointmentTypes, channelAccounts, contacts, conversations, Database, type TenantTx } from '../../db';
 import { ConflictError, ValidationError } from '../../errors';
 import { instantAt } from '../../time/zone';
@@ -24,7 +24,25 @@ export interface AiAgendaSetting {
 }
 
 /** Por qué la IA no puede agendar. `transfer` = la conversación debe pasar a una persona (no hay agenda con la que ofrecer horarios). */
-export type AiRefusal = 'no_agenda' | 'type_not_allowed' | 'conversation_closed' | 'channel_off' | 'consent_revoked' | 'max_active' | 'invalid_duration' | 'slot_unavailable' | 'busy' | 'video_unavailable' | 'invalid';
+export type AiRefusal =
+  | 'no_agenda'
+  | 'type_not_allowed'
+  | 'conversation_closed'
+  | 'channel_off'
+  | 'consent_revoked'
+  | 'max_active'
+  | 'invalid_duration'
+  | 'slot_unavailable'
+  | 'busy'
+  | 'video_unavailable'
+  | 'invalid'
+  // PR 7: cambiar una cita que el cliente ya tiene
+  | 'not_found'
+  | 'not_allowed'
+  | 'too_close'
+  | 'max_reschedules'
+  | 'reason_required'
+  | 'same_time';
 
 export interface AiRefused {
   readonly status: 'refused';
@@ -55,7 +73,22 @@ export type AiBookResult =
     }
   | AiRefused;
 
+/** Una cita del cliente que la IA podría cambiar, con lo que su tipo permite. */
+export interface AiContactAppointment {
+  readonly id: string;
+  readonly typeName: string;
+  readonly startsAt: Date;
+  readonly canReschedule: boolean;
+  readonly canCancel: boolean;
+  readonly reasonRequired: boolean;
+}
+
+export type AiRescheduleResult = { readonly status: 'rescheduled'; readonly appointmentId: string; readonly typeName: string; readonly previousStartsAt: Date; readonly startsAt: Date; readonly timeZone: string; readonly withAdvisor: boolean; readonly video: boolean } | AiRefused;
+export type AiCancelResult = { readonly status: 'cancelled'; readonly appointmentId: string; readonly typeName: string; readonly startsAt: Date; readonly timeZone: string } | AiRefused;
+
 const refused = (reason: AiRefusal, message: string, o: { transfer?: boolean; alternatives?: Date[] } = {}): AiRefused => ({ status: 'refused', reason, message, transfer: o.transfer ?? false, alternatives: o.alternatives ?? [] });
+
+const minutesText = (m: number): string => (m >= 120 && m % 60 === 0 ? `${m / 60} horas` : m === 60 ? '1 hora' : `${m} minutos`);
 
 type TypeRow = typeof appointmentTypes.$inferSelect;
 /** Las reglas de la IA: la anticipación es la mayor entre la general del tipo y la propia de la IA (D12). */
@@ -172,6 +205,112 @@ export class AiBookingService {
     const out = await this.appointments.bookAs(tx, { kind: 'ai', agentId: p.agentId }, p.key, input, facts, { type, agendaId: target.agendaId, timeZone, canForce: false, rules: rulesOf(type) });
     const row = out.appt ?? out.twin!;
     return done(row, type.name, out.appt !== null, Math.max(0, wanted.length - offsets.length));
+  }
+
+  // ------------------------------------------------------------------ citas que el cliente ya tiene (PR 7)
+
+  /**
+   * Las próximas citas del contacto de la conversación que el agente podría cambiar: de los tipos que tiene permitidos, vigentes, con alguna regla de IA que lo admita. Solo del contacto de ESTA
+   * conversación (nunca de otro) y solo las que aún no empezaron. El orden (hora y luego id) es el que les da su código A1, A2…
+   */
+  async upcoming(p: { conversationId: string; allowedTypeIds: readonly string[]; limit?: number }): Promise<{ timeZone: string; items: AiContactAppointment[] }> {
+    const timeZone = (await this.directory.current()).timeZone;
+    if (p.allowedTypeIds.length === 0) return { timeZone, items: [] };
+    const items = await this.db.withTenant(async (tx) => {
+      const conv = await this.conversation(tx, p.conversationId, false);
+      if (!conv || conv.contactDeleted) return [];
+      const rows = await tx
+        .select({ id: appointments.id, startsAt: appointments.startsAt, typeName: appointmentTypes.name, canReschedule: appointmentTypes.aiCanReschedule, canCancel: appointmentTypes.aiCanCancel, reasonRequired: appointmentTypes.aiCancelRequiresReason })
+        .from(appointments)
+        .innerJoin(appointmentTypes, and(eq(appointmentTypes.organizationId, appointments.organizationId), eq(appointmentTypes.id, appointments.typeId)))
+        .where(and(eq(appointments.contactId, conv.contactId), eq(appointments.status, 'scheduled'), gt(appointments.startsAt, new Date()), inArray(appointments.typeId, [...p.allowedTypeIds]), isNull(appointmentTypes.archivedAt)))
+        .orderBy(asc(appointments.startsAt), asc(appointments.id))
+        .limit(Math.min(p.limit ?? 5, 10));
+      return rows.filter((r) => r.canReschedule || r.canCancel);
+    });
+    return { timeZone, items };
+  }
+
+  /**
+   * Reprograma una cita que el cliente ya tiene. La cita tiene que ser de ESTE contacto y de un tipo que el agente tenga permitido (si no, «no encontré esa cita»: la misma respuesta para una cita de
+   * otro contacto, de otra empresa o inexistente). Reglas del tipo para la IA: puede reprogramar, anticipación mínima (la cita actual no puede estar más cerca), máximo de reprogramaciones y, para la hora
+   * nueva, las mismas reglas que al agendar. El asesor y la agenda no cambian.
+   */
+  async reschedule(p: { conversationId: string; appointmentId: string; allowedTypeIds: readonly string[]; startsAt: Date }): Promise<AiRescheduleResult> {
+    const timeZone = (await this.directory.current()).timeZone;
+    try {
+      const made = await this.db.withTenant((tx) => this.rescheduleIn(tx, p, timeZone));
+      if ('status' in made) return made;
+      return { status: 'rescheduled', appointmentId: made.id, typeName: made.typeName, previousStartsAt: made.previous, startsAt: made.startsAt, timeZone, withAdvisor: made.withAdvisor, video: made.video };
+    } catch (e) {
+      return this.explain(e);
+    }
+  }
+
+  private async rescheduleIn(tx: TenantTx, p: Parameters<AiBookingService['reschedule']>[0], timeZone: string): Promise<{ id: string; typeName: string; previous: Date; startsAt: Date; withAdvisor: boolean; video: boolean } | AiRefused> {
+    const conv = await this.conversation(tx, p.conversationId, true);
+    if (!conv) return refused('conversation_closed', 'La conversación ya no está disponible');
+    if (conv.contactDeleted) return refused('conversation_closed', 'El contacto ya no está disponible');
+    // Los recordatorios de la cita nueva salen por esta conversación: con el consentimiento retirado o la conexión apagada no se mueve nada por aquí
+    if (conv.consent === 'revoked') return refused('consent_revoked', 'El contacto pidió no recibir mensajes: la cita solo la puede cambiar una persona', { transfer: true });
+    if (conv.channelState !== 'active') return refused('channel_off', 'La conexión de esta conversación está desactivada: la cita solo la puede cambiar una persona', { transfer: true });
+    const found = await this.owned(tx, conv.contactId, p.appointmentId, p.allowedTypeIds);
+    if ('status' in found) return found;
+    const { cur, type } = found;
+    const now = Date.now();
+    if (!type.aiCanReschedule) return refused('not_allowed', `Las citas de «${type.name}» no se pueden reprogramar por aquí: pasa la conversación a una persona`, { transfer: true });
+    if (cur.startsAt.getTime() - now < type.aiMinNoticeMinutes * 60_000) return refused('too_close', `Falta menos de ${minutesText(type.aiMinNoticeMinutes)} para esa cita: ya no se puede cambiar por aquí, pasa la conversación a una persona`, { transfer: true });
+    if (cur.rescheduleCount >= type.aiMaxReschedules) return refused('max_reschedules', `Esa cita ya se cambió ${cur.rescheduleCount} ${cur.rescheduleCount === 1 ? 'vez' : 'veces'}, que es lo máximo por aquí: pasa la conversación a una persona`, { transfer: true });
+    if (cur.startsAt.getTime() === p.startsAt.getTime()) return refused('same_time', 'La cita ya está a esa hora: no hay nada que cambiar');
+    const next = await this.appointments.rescheduleAi(tx, { cur, startsAt: p.startsAt, timeZone, queueId: conv.queueId, facts: { provider: conv.provider, source: conv.source, lastInboundAt: conv.lastInboundAt }, rules: rulesOf(type) });
+    return { id: next.id, typeName: type.name, previous: cur.startsAt, startsAt: next.startsAt, withAdvisor: next.ownerId !== null, video: next.videoCall };
+  }
+
+  /**
+   * Cancela una cita que el cliente ya tiene (mismo alcance y mismas reglas de anticipación que reprogramar). Si el tipo exige motivo, sin él no se cancela y se le pide al cliente. No se puede deshacer.
+   * Cancelar no manda nada al cliente, así que sigue siendo posible con el consentimiento retirado.
+   */
+  async cancel(p: { conversationId: string; appointmentId: string; allowedTypeIds: readonly string[]; reason: string }): Promise<AiCancelResult> {
+    const timeZone = (await this.directory.current()).timeZone;
+    try {
+      const made = await this.db.withTenant((tx) => this.cancelIn(tx, p));
+      if ('status' in made) return made;
+      return { status: 'cancelled', appointmentId: made.id, typeName: made.typeName, startsAt: made.startsAt, timeZone };
+    } catch (e) {
+      return this.explain(e);
+    }
+  }
+
+  private async cancelIn(tx: TenantTx, p: Parameters<AiBookingService['cancel']>[0]): Promise<{ id: string; typeName: string; startsAt: Date } | AiRefused> {
+    const conv = await this.conversation(tx, p.conversationId, true);
+    if (!conv) return refused('conversation_closed', 'La conversación ya no está disponible');
+    if (conv.contactDeleted) return refused('conversation_closed', 'El contacto ya no está disponible');
+    const found = await this.owned(tx, conv.contactId, p.appointmentId, p.allowedTypeIds);
+    if ('status' in found) return found;
+    const { cur, type } = found;
+    if (!type.aiCanCancel) return refused('not_allowed', `Las citas de «${type.name}» no se pueden cancelar por aquí: pasa la conversación a una persona`, { transfer: true });
+    if (cur.startsAt.getTime() - Date.now() < type.aiMinNoticeMinutes * 60_000) return refused('too_close', `Falta menos de ${minutesText(type.aiMinNoticeMinutes)} para esa cita: ya no se puede cancelar por aquí, pasa la conversación a una persona`, { transfer: true });
+    const reason = p.reason.trim();
+    if (type.aiCancelRequiresReason && reason === '') return refused('reason_required', 'Para cancelar esta cita hace falta el motivo: pregúntale al cliente por qué la cancela y vuelve a intentarlo');
+    const next = await this.appointments.cancelAi(tx, { cur, reason: reason === '' ? 'Cancelada a pedido del cliente (agente de IA)' : reason });
+    return { id: next.id, typeName: type.name, startsAt: next.startsAt };
+  }
+
+  /**
+   * La cita, bloqueada, solo si es de este contacto, sigue agendada, no ha empezado y es de un tipo vigente que el agente tiene permitido. Todo lo demás responde igual («no encontré esa cita»): la IA no
+   * puede saber si existe una cita de otro contacto o de otra empresa.
+   */
+  private async owned(tx: TenantTx, contactId: string, appointmentId: string, allowed: readonly string[]): Promise<{ cur: typeof appointments.$inferSelect; type: TypeRow } | AiRefused> {
+    const missing = refused('not_found', 'No encontré esa cita entre las del cliente: usa uno de los códigos de la lista');
+    const [cur] = await tx
+      .select()
+      .from(appointments)
+      .where(and(eq(appointments.id, appointmentId), eq(appointments.contactId, contactId), eq(appointments.status, 'scheduled'), gt(appointments.startsAt, new Date())))
+      .for('update')
+      .limit(1);
+    if (!cur || !cur.typeId || !allowed.includes(cur.typeId)) return missing;
+    const [type] = await tx.select().from(appointmentTypes).where(and(eq(appointmentTypes.id, cur.typeId), isNull(appointmentTypes.archivedAt))).limit(1);
+    return type ? { cur, type } : missing;
   }
 
   /** Los errores de agendar, dichos como la IA los necesita (con las horas libres cercanas cuando la hora no sirve). */

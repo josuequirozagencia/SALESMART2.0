@@ -39,6 +39,8 @@ export interface Appointment {
   video?: { enabled: boolean; state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null; error: string | null };
   /** Mensaje de confirmación que se envió al agendar (`null` = no se pidió). */
   confirmation?: { state: 'pending' | 'sent' | 'sent_awaiting_link' | 'skipped'; reason: string | null } | null;
+  /** Quién hizo qué (V28 PR 7): cómo se creó y si la IA la reprogramó o la canceló. */
+  origin?: { created_via: 'manual' | 'ai' | 'automation' | 'form'; rescheduled_by_ai: boolean; cancelled_by_ai: boolean; reschedule_count: number };
 }
 export interface TemplateVariable { id: string; part: string; key: string }
 export interface AppointmentOptions {

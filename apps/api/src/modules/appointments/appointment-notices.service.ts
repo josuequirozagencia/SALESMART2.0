@@ -41,6 +41,12 @@ export class AppointmentNoticesService {
     this.sendAfterCommit('appointment_assigned', input.appointmentId, notices);
   }
 
+  /** «Cambió una de tus citas»: la IA reprogramó o canceló una cita con asesor. Dentro de la transacción del cambio; el envío en vivo y por push sale después de confirmar. */
+  async changed(tx: TenantTx, input: { appointmentId: string; userId: string }): Promise<void> {
+    const notices = await this.notifications.recordAppointment(tx, { type: 'appointment_changed', appointmentId: input.appointmentId, actorId: null, recipients: [input.userId] });
+    this.sendAfterCommit('appointment_changed', input.appointmentId, notices);
+  }
+
   /** La cita ya tiene asesor: los avisos «sin asesor» de la administración se dan por leídos solos (D «sin asesor»). Dentro de la transacción de la asignación. */
   async ownerFound(tx: TenantTx, appointmentId: string): Promise<void> {
     await this.notifications.resolveAppointment(tx, appointmentId, 'appointment_unassigned');

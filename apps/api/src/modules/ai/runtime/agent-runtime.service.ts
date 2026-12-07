@@ -253,7 +253,8 @@ export class AgentRuntimeService {
         .filter((m) => m.kind === 'text' && m.body && !pending.includes(m) && (m.direction === 'in' || m.status !== 'failed'))
         .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), text: m.body!.slice(0, 1500) }));
       // Herramientas del agente (M8.5b): se ejecutan en el servidor con lo que el agente tiene permitido
-      const base = await this.tools.configFor(job.agentId);
+      // V28 PR 7: más las citas que este cliente ya tiene y el agente puede cambiar (si su agenda lo permite)
+      const base = await this.tools.appointmentsFor(await this.tools.configFor(job.agentId), job.conversationId);
       // V26 · 26.3: si el agente puede enviar fotos y en esta conversación hay qué enviar, se le da el catálogo del departamento
       const photos = settings.shareProductsEnabled ? await this.share.open({ conversationId: job.conversationId, contactId: job.contactId, agentId: job.agentId, agentName: settings.name, sharePrices: settings.sharePrices, clientText: said, turnAt: newest }) : null;
       const config = photos ? { ...base, photos: { catalog: photos.catalog, currency: photos.currency } } : base;
