@@ -82,6 +82,24 @@ describe('Configuración › Plantillas', () => {
     expect(await screen.findByText('aviso_numero_1')).toBeInTheDocument();
   });
 
+  it('el botón «Compartir contacto» lleva el texto fijo de WhatsApp, se ve en la vista previa y viaja sin texto propio (ADR-81, 81.3)', async () => {
+    const s = server();
+    mockApi(s.routes);
+    renderApp('/settings/templates');
+    const d = await openForm();
+    await userEvent.type(box(d, 'Nombre'), 'pedir_telefono');
+    await userEvent.type(box(d, 'Mensaje'), 'Comparte tu número para seguir.');
+    await userEvent.click(d.getByRole('button', { name: 'Agregar botón' }));
+    const first = within(d.getByRole('group', { name: 'Botón 1' }));
+    await userEvent.selectOptions(first.getByRole('combobox', { name: 'Tipo' }), 'request_contact');
+    expect(first.getByRole('textbox', { name: 'Texto del botón' })).toHaveValue('Compartir contacto');
+    expect(first.getByRole('textbox', { name: 'Texto del botón' })).toHaveAttribute('readonly');
+    expect(within(d.getByRole('group', { name: 'Vista previa' })).getByText('Compartir contacto')).toBeInTheDocument();
+    await userEvent.click(d.getByRole('button', { name: 'Enviar a revisión de Meta' }));
+    expect(await screen.findByText(/quedó en revisión de Meta/)).toBeInTheDocument();
+    expect(s.bodies[0]).toMatchObject({ buttons: [{ type: 'request_contact', text: 'Compartir contacto' }] });
+  });
+
   it('cada error del servidor cae en su campo (también en el botón correcto) y un rechazo de Meta se muestra con su motivo', async () => {
     const s = server();
     s.reply = () => ({ status: 400, body: { error: { code: 'invalid_template', message: 'Revisa la plantilla', request_id: 'r', details: [{ path: 'body.text', code: 'x', message: 'Escribe el mensaje' }, { path: 'buttons.1.url', code: 'x', message: 'Escribe una dirección completa' }] } } });

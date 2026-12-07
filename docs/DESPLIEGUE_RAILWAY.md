@@ -88,6 +88,10 @@ Notas: una app de Meta tiene una sola dirección de aviso, así que **no puede s
 
 **Número de teléfono del cliente (ADR-81):** en Meta Business Suite › Configuración del negocio › Información del negocio conviene mantener activada la agenda de contactos de WhatsApp; ayuda a que sigan llegando los teléfonos cuando un cliente use nombre de usuario. Si aun así un mensaje llega sin teléfono, entra igual como contacto «sin teléfono»; responderle y pedirle el número llega en la rebanada 81.2. Después de desplegar la 81.1, la tarea `bsuid-recovery` recupera sola lo descartado en los últimos 30 días (en el registro: «avisos con mensajes sin teléfono puestos de nuevo en la cola»).
 
+**Plantilla con «Compartir contacto» (81.3):** en Configuración › Plantillas › «Nueva plantilla», el botón de tipo «Compartir contacto (pedir el teléfono)» crea la plantilla en Meta con `REQUEST_CONTACT_INFO`. Una vez aprobada se envía desde el Inbox como cualquier otra (sin variables en el botón).
+
+**VALIDAR (81.3):** que Meta acepte crear la plantilla con ese botón (probar con una cuenta propia, en utilidad y en marketing), que al enviarla el cliente vea el botón y que, al tocarlo, llegue el aviso `contacts` con `origin: contact_request` y el teléfono se agregue a la ficha.
+
 **VALIDAR (81.1):** con «webhook testing» del panel de Meta, un aviso sin `from`, un estado con `recipient_user_id` y un aviso de cambio de número.
 
 **VALIDAR con Meta real** (probado solo con Meta simulado): que Meta acepte el App ID y el secreto al guardar; que verifique la dirección; que tras `subscribed_apps` un mensaje real llegue; y que las empresas que usan la app de la plataforma sigan recibiendo sin cambios.

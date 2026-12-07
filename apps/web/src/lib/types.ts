@@ -1125,7 +1125,7 @@ export interface NewTemplateInput {
   header: { text: string; example?: string } | null;
   body: { text: string; examples: string[] };
   footer: string | null;
-  buttons: Array<{ type: 'quick_reply' | 'url' | 'phone'; text: string; url?: string; phone?: string }>;
+  buttons: Array<{ type: 'quick_reply' | 'url' | 'phone' | 'request_contact'; text: string; url?: string; phone?: string }>;
 }
 export interface TemplateSync {
   synced_at: string;

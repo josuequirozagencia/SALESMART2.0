@@ -49,6 +49,13 @@ describe('reglas de una plantilla nueva', () => {
     expect(paths({ buttons: Array.from({ length: 4 }, (_, i) => ({ type: 'quick_reply' as const, text: `R${i}` })) })).toEqual(['buttons']);
   });
 
+  it('«Compartir contacto» (ADR-81, 81.3): texto fijo de Meta, sin valores, uno solo, junto a los demás botones', () => {
+    const r = check({ buttons: [{ type: 'request_contact', text: 'lo que escriba' }, { type: 'quick_reply', text: 'Sí' }] });
+    expect(r).toMatchObject({ ok: true, value: { buttons: [{ type: 'quick_reply', text: 'Sí' }, { type: 'request_contact', text: 'Compartir contacto', url: null, phone: null }] } });
+    expect(check({ buttons: [{ type: 'request_contact', text: '' }] }).ok).toBe(true);
+    expect(paths({ buttons: [{ type: 'request_contact', text: '' }, { type: 'request_contact', text: '' }] })).toEqual(['buttons.1.type']);
+  });
+
   it('la forma de entrada es cerrada y los idiomas, una lista', () => {
     expect(createTemplateSchema.safeParse({ ...base, extra: 1 }).success).toBe(false);
     expect(createTemplateSchema.safeParse({ ...base, language: 'xx' }).success).toBe(false);

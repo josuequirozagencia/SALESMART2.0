@@ -109,6 +109,9 @@ function Content({ app, vaultOk, channels }: { app: MetaApp | null; vaultOk: boo
               </div>
             </li>
             <li>Escribe a tu número desde otro teléfono: en su tarjeta, «Último aviso de Meta» debe actualizarse.</li>
+            <li>
+              Para que Meta siga entregando el <b>teléfono</b> de quien use un nombre de usuario, en Meta Business Suite › Configuración del negocio › Información del negocio deja activada la <b>agenda de contactos de WhatsApp</b>. Si aun así llega alguien sin teléfono, Sales Smart se lo pide con el botón «Compartir contacto»; también puedes crear una plantilla con ese botón en Configuración › Plantillas.
+            </li>
           </ol>
 
           <div className="border-t border-line pt-3">
