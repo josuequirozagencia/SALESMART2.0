@@ -94,6 +94,12 @@ export function useInboxOptions() {
   return useQuery({ queryKey: ['inbox-options'], staleTime: 60_000, queryFn: () => api<InboxOptions>('/conversations/options') });
 }
 
+/** Pide el teléfono al cliente con el botón «Compartir contacto» (ADR-81, 81.2). */
+export function useRequestPhone(id: string) {
+  const refresh = useRefresh(id);
+  return useMutation({ mutationFn: () => api<ChatMessage>(`/conversations/${id}/request-phone`, { method: 'POST' }), onSettled: refresh });
+}
+
 function useRefresh(id: string) {
   const qc = useQueryClient();
   return () => Promise.all([qc.invalidateQueries({ queryKey: ['transfer-options', id] }), qc.invalidateQueries({ queryKey: ['conversation', id] }), qc.invalidateQueries({ queryKey: ['messages', id] }), qc.invalidateQueries({ queryKey: ['conversations'] })]);

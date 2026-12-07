@@ -83,6 +83,22 @@ function peopleOf(contacts: unknown): People {
   return { names, bsuids };
 }
 
+/**
+ * El teléfono que el cliente compartió con el botón «Compartir contacto» (ADR-81, 81.2): la tarjeta lleva `origin: contact_request`. Una tarjeta `other` (o sin origen) es un contacto cualquiera
+ * que el cliente mandó y puede ser de otra persona: no cuenta. Sin validar contra Meta real (la forma sale de documentación de terceros).
+ */
+function sharedPhoneOf(contacts: unknown): string | null {
+  for (const c of arr(contacts)) {
+    if (!isObj(c) || str(c['origin']) !== 'contact_request') continue;
+    for (const p of arr(c['phones'])) {
+      if (!isObj(p)) continue;
+      const phone = e164(p['wa_id']) ?? e164(p['phone']);
+      if (phone) return phone;
+    }
+  }
+  return null;
+}
+
 function parseMessage(m: Record<string, unknown>, people: People, now: Date): NormalizedMessage | null {
   const id = str(m['id']);
   const from = str(m['from']);
@@ -97,6 +113,7 @@ function parseMessage(m: Record<string, unknown>, people: People, now: Date): No
   let kind: InboundKind = 'unsupported';
   let text: string | null = null;
   let media: NormalizedMedia | null = null;
+  let shared: string | null = null;
   const extra: Record<string, unknown> = {};
 
   if (type === 'text') {
@@ -116,6 +133,7 @@ function parseMessage(m: Record<string, unknown>, people: People, now: Date): No
   } else if (type === 'contacts') {
     kind = 'contacts';
     extra['contacts_count'] = arr(m['contacts']).length;
+    shared = sharedPhoneOf(m['contacts']);
   } else if (type === 'interactive') {
     kind = 'interactive';
     const i = isObj(m['interactive']) ? m['interactive'] : {};
@@ -131,7 +149,7 @@ function parseMessage(m: Record<string, unknown>, people: People, now: Date): No
   const replyTo = isObj(m['context']) ? str(m['context']['id']) : null;
 
   const profileName = people.names.get(sender) ?? (bsuid ? (people.names.get(bsuid) ?? null) : null);
-  return { externalId: id, from: phone, fromRaw: sender, ...(bsuid ? { bsuid } : {}), profileName, kind, text, media, extra, sentAt: toDate(m['timestamp'], now), referral: referralOf(m['referral']), ...(replyTo ? { replyToExternalId: replyTo } : {}) };
+  return { externalId: id, from: phone, fromRaw: sender, ...(bsuid ? { bsuid } : {}), profileName, kind, text, media, extra, sentAt: toDate(m['timestamp'], now), referral: referralOf(m['referral']), ...(shared ? { sharedPhone: shared } : {}), ...(replyTo ? { replyToExternalId: replyTo } : {}) };
 }
 
 /** Largo máximo de una reacción (una secuencia de emoji con varios modificadores llega a ~25 unidades). */

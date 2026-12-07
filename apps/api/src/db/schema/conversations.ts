@@ -102,6 +102,8 @@ export const conversations = tenantTable(
     lastMessageAt: ts('last_message_at'),
     /** M5.5c: cuándo se le avisó al cliente que la cola estaba cerrada (el último aviso de fuera de horario): no se repite mientras no haya abierto la cola entre tanto. */
     outOfHoursNoticeAt: ts('out_of_hours_notice_at'),
+    /** ADR-81 (81.2): cuándo se le pidió el teléfono al cliente (el botón «Compartir contacto» de WhatsApp): el pedido automático sale una sola vez por conversación. */
+    phoneRequestedAt: ts('phone_requested_at'),
     /** Último mensaje del CLIENTE: de aquí sale la ventana de 24 h de WhatsApp oficial. */
     lastInboundAt: ts('last_inbound_at'),
     unreadCount: integer('unread_count').notNull().default(0),

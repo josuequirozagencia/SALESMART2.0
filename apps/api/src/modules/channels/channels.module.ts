@@ -12,6 +12,7 @@ import { ChannelsController } from './channels.controller';
 import { ConnectionsService } from './connections.service';
 import { MetaAppController } from './meta-app.controller';
 import { MetaAppService } from './meta-app.service';
+import { PhoneRequestController } from './phone-request.controller';
 import { MetaCloudProvider } from './meta-cloud.provider';
 import { MetaWebhookController } from './meta-webhook.controller';
 import { MetaWebhookService } from './meta-webhook.service';
@@ -26,7 +27,7 @@ import { WHATSAPP_PROVIDER } from './whatsapp.port';
  */
 @Module({
   imports: [OrganizationsModule, PlatformModule, ConversationsModule, ConnectionQueueModule],
-  controllers: [ChannelsController, MetaWebhookController, MetaAppController],
+  controllers: [ChannelsController, MetaWebhookController, MetaAppController, PhoneRequestController],
   providers: [
     ChannelVault,
     ConnectionsService,

@@ -1,5 +1,6 @@
+import { BSUID_RE } from './bsuid';
 import { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-webhook';
-import { WhatsAppProviderError, type CreatedTemplate, type NewTemplate, type SendReactionInput, type DownloadedMedia, type MediaKind, type SendMediaInput, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendTemplateInput, type SendTextInput, type SentMessage, type TemplateSendComponent, type WhatsAppCredentials, type WhatsAppErrorCode, type WhatsAppProvider, type MetaAppCredentials, type MetaAppInfo } from './whatsapp.port';
+import { WhatsAppProviderError, type CreatedTemplate, type NewTemplate, type RequestContactInfoInput, type SendReactionInput, type DownloadedMedia, type MediaKind, type SendMediaInput, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendTemplateInput, type SendTextInput, type SentMessage, type TemplateSendComponent, type WhatsAppCredentials, type WhatsAppErrorCode, type WhatsAppProvider, type MetaAppCredentials, type MetaAppInfo } from './whatsapp.port';
 
 /** Token que el fake da por válido (solo desarrollo y pruebas; la configuración prohíbe el fake en producción). */
 export const FAKE_WHATSAPP_TOKEN = 'fake-valid-token';
@@ -31,6 +32,9 @@ export interface FakeSent {
   /** Si fue un archivo: de qué tipo, cuánto pesó, su nombre y su pie. `text` es `[archivo] <tipo>` (más el pie, si lo hubo). */
   readonly media?: { readonly kind: MediaKind; readonly mimeType: string; readonly size: number; readonly filename: string | null; readonly caption: string | null; readonly bytes: Buffer };
 }
+
+/** Destino válido del fake: teléfono en dígitos o BSUID (ADR-81). */
+const validFakeTo = (to: string): boolean => /^[0-9]{8,15}$/.test(to) || BSUID_RE.test(to);
 
 const ex = (o: Record<string, string>): Readonly<Record<string, string>> => o;
 const base = { parameterFormat: 'positional', footer: null, buttons: [], unsupported: [], rejectedReason: null } as const;
@@ -84,6 +88,8 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
   /** Todo lo que se «envió» con éxito, en orden (las pruebas lo miran). */
   readonly outbox: FakeSent[] = [];
   /** Las reacciones que se «enviaron» con éxito, en orden. */
+  /** Los pedidos de teléfono que el fake «envió» (ADR-81, 81.2). */
+  readonly contactRequests: Array<{ phoneNumberId: string; to: string; text: string; externalId: string }> = [];
   readonly reactions: Array<{ phoneNumberId: string; to: string; targetExternalId: string; emoji: string; externalId: string }> = [];
   /** Las plantillas que «tiene» la cuenta de WhatsApp Business (las pruebas las cambian). */
   templates: NormalizedTemplate[] = [...FAKE_TEMPLATES];
@@ -108,7 +114,7 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
   sendText(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTextInput): Promise<SentMessage> {
     if (phoneNumberId === FAKE_UNAVAILABLE_ID) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
     // Mismas validaciones y mismo orden que el adaptador de Meta: destino y texto se revisan antes de «salir a la red»
-    if (!/^[0-9]{8,15}$/.test(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido'));
+    if (!validFakeTo(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido'));
     if (input.text === '' || input.text.length > 4096) return Promise.reject(new WhatsAppProviderError('rejected', 'El texto no es válido para WhatsApp'));
     if (input.replyTo && (input.replyTo.externalId === '' || input.replyTo.externalId.length > 256)) return Promise.reject(new WhatsAppProviderError('rejected', 'El mensaje citado no es válido para WhatsApp'));
     if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
@@ -124,9 +130,26 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
     return Promise.resolve({ externalId });
   }
 
+  requestContactInfo(credentials: WhatsAppCredentials, phoneNumberId: string, input: RequestContactInfoInput): Promise<SentMessage> {
+    if (phoneNumberId === FAKE_UNAVAILABLE_ID) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
+    if (!validFakeTo(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El destino no es válido'));
+    if (input.text.trim() === '' || input.text.length > 1024) return Promise.reject(new WhatsAppProviderError('rejected', 'El texto no es válido para WhatsApp'));
+    if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
+    if (phoneNumberId.startsWith(FAKE_UNKNOWN_PREFIX)) return Promise.reject(new WhatsAppProviderError('number_not_found', 'El proveedor no encontró el número de la conexión'));
+    const tag = Object.keys(FAKE_SEND_FAILURES).find((k) => input.text.startsWith(k));
+    if (tag) {
+      const [code, message] = FAKE_SEND_FAILURES[tag]!;
+      return Promise.reject(new WhatsAppProviderError(code, message));
+    }
+    this.counter += 1;
+    const externalId = `wamid.FAKE.${this.counter}`;
+    this.contactRequests.push({ phoneNumberId, to: input.to, text: input.text, externalId });
+    return Promise.resolve({ externalId });
+  }
+
   sendReaction(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendReactionInput): Promise<SentMessage> {
     if (phoneNumberId === FAKE_UNAVAILABLE_ID) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
-    if (!/^[0-9]{8,15}$/.test(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido'));
+    if (!validFakeTo(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido'));
     if (input.targetExternalId === '' || input.targetExternalId.length > 256 || input.emoji.length > 16) return Promise.reject(new WhatsAppProviderError('rejected', 'La reacción no es válida para WhatsApp'));
     if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
     if (phoneNumberId.startsWith(FAKE_UNKNOWN_PREFIX)) return Promise.reject(new WhatsAppProviderError('number_not_found', 'El proveedor no encontró el número de la conexión'));
@@ -139,7 +162,7 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
 
   sendMedia(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendMediaInput): Promise<SentMessage> {
     if (phoneNumberId === FAKE_UNAVAILABLE_ID) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
-    if (!/^[0-9]{8,15}$/.test(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido'));
+    if (!validFakeTo(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido'));
     if (input.bytes.length === 0) return Promise.reject(new WhatsAppProviderError('media_rejected', 'El archivo no es válido para WhatsApp'));
     if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
     if (phoneNumberId.startsWith(FAKE_UNKNOWN_PREFIX)) return Promise.reject(new WhatsAppProviderError('number_not_found', 'El proveedor no encontró el número de la conexión'));
@@ -188,7 +211,7 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
 
   sendTemplate(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTemplateInput): Promise<SentMessage> {
     if (phoneNumberId === FAKE_UNAVAILABLE_ID) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
-    if (!/^[0-9]{8,15}$/.test(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido'));
+    if (!validFakeTo(input.to)) return Promise.reject(new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido'));
     if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
     if (phoneNumberId.startsWith(FAKE_UNKNOWN_PREFIX)) return Promise.reject(new WhatsAppProviderError('number_not_found', 'El proveedor no encontró el número de la conexión'));
     const t = this.templates.find((x) => x.name === input.name && x.language === input.language);

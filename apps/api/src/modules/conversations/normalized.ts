@@ -74,6 +74,11 @@ export interface NormalizedMessage {
    * el teléfono u otra herramienta).
    */
   readonly origin?: 'contact' | 'device' | 'external';
+  /**
+   * El teléfono que el cliente COMPARTIÓ al contestar nuestro botón «Compartir contacto» (ADR-81, 81.2), en E.164 con «+». Solo sale de una tarjeta de contacto marcada por WhatsApp como
+   * `contact_request`: una tarjeta «other» puede ser el teléfono de otra persona y no cuenta.
+   */
+  readonly sharedPhone?: string;
   /** Si el mensaje CITA a otro (v13 S3.3): el identificador, en el proveedor, del mensaje citado. Ausente si no cita nada. */
   readonly replyToExternalId?: string;
 }

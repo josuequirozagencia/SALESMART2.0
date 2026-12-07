@@ -1,7 +1,8 @@
 import { GRAPH_VERSION } from '../../meta/graph-version';
+import { BSUID_RE } from './bsuid';
 import { createComponents, createdTemplate, normalizeMetaTemplate, providerReason, sendComponents } from './meta-templates';
 import { parseMetaWebhook, verifyMetaSignature, wrapMetaValue } from './meta-webhook';
-import { WhatsAppProviderError, type CreatedTemplate, type DownloadedMedia, type NewTemplate, type MetaAppCredentials, type MetaAppInfo, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type SendMediaInput, type SendReactionInput, type SendTemplateInput, type SendTextInput, type SentMessage, type WhatsAppCredentials, type WhatsAppProvider } from './whatsapp.port';
+import { WhatsAppProviderError, type CreatedTemplate, type DownloadedMedia, type NewTemplate, type MetaAppCredentials, type MetaAppInfo, type NormalizedTemplate, type NumberInfo, type ParsedWebhook, type RequestContactInfoInput, type SendMediaInput, type SendReactionInput, type SendTemplateInput, type SendTextInput, type SentMessage, type WhatsAppCredentials, type WhatsAppProvider } from './whatsapp.port';
 
 export interface MetaCloudOptions {
   /** Origen de la Graph API (se cambia en las pruebas por un servidor simulado). */
@@ -18,6 +19,10 @@ export interface MetaCloudOptions {
 const ID_RE = /^[0-9]{5,25}$/;
 /** Destino de un mensaje: E.164 sin «+» (8 a 15 dígitos). */
 const TO_RE = /^[0-9]{8,15}$/;
+/** Destino válido: teléfono en dígitos o BSUID (ADR-81). */
+const validTo = (to: string): boolean => TO_RE.test(to) || BSUID_RE.test(to);
+/** Un teléfono va en `to`; un BSUID, en `recipient` (ADR-81, 81.2; sin validar contra Meta real). */
+const recipientOf = (to: string): { to: string } | { recipient: string } => (BSUID_RE.test(to) ? { recipient: to } : { to });
 /** Largo máximo del texto de un mensaje de WhatsApp. */
 const MAX_TEXT = 4096;
 /** Códigos de error de la Cloud API que significan «ese destinatario no puede recibir»: número inválido o sin WhatsApp, fuera de la lista de prueba, no registrado. */
@@ -154,7 +159,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
   async sendText(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTextInput): Promise<SentMessage> {
     if (!ID_RE.test(phoneNumberId)) throw new WhatsAppProviderError('number_not_found', 'El identificador del número no es válido');
     // El destino va en el cuerpo: solo dígitos (E.164 sin «+»). Un texto vacío o más largo que el máximo de WhatsApp ni siquiera sale a la red
-    if (!TO_RE.test(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
+    if (!validTo(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
     if (input.text === '' || input.text.length > MAX_TEXT) throw new WhatsAppProviderError('rejected', 'El texto no es válido para WhatsApp');
     // Una respuesta citada lleva `context.message_id` con el id del mensaje citado (v13 S3.3; sin validar contra Meta real)
     if (input.replyTo && (input.replyTo.externalId === '' || input.replyTo.externalId.length > 256)) throw new WhatsAppProviderError('rejected', 'El mensaje citado no es válido para WhatsApp');
@@ -163,7 +168,26 @@ export class MetaCloudProvider implements WhatsAppProvider {
       res = await this.fetchFn(`${this.base}/${this.version}/${phoneNumberId}/messages`, {
         method: 'POST',
         headers: { authorization: `Bearer ${credentials.accessToken}`, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: input.to, ...(input.replyTo ? { context: { message_id: input.replyTo.externalId } } : {}), type: 'text', text: { preview_url: false, body: input.text } }),
+        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientOf(input.to), ...(input.replyTo ? { context: { message_id: input.replyTo.externalId } } : {}), type: 'text', text: { preview_url: false, body: input.text } }),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch {
+      throw new WhatsAppProviderError('unavailable', 'No pudimos conectar con Meta');
+    }
+    return this.sentOrThrow(res);
+  }
+
+  /** Pide el teléfono con el botón nativo «Compartir contacto». Sin validar contra Meta real. */
+  async requestContactInfo(credentials: WhatsAppCredentials, phoneNumberId: string, input: RequestContactInfoInput): Promise<SentMessage> {
+    if (!ID_RE.test(phoneNumberId)) throw new WhatsAppProviderError('number_not_found', 'El identificador del número no es válido');
+    if (!validTo(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El destino no es válido');
+    if (input.text.trim() === '' || input.text.length > 1024) throw new WhatsAppProviderError('rejected', 'El texto no es válido para WhatsApp');
+    let res: Response;
+    try {
+      res = await this.fetchFn(`${this.base}/${this.version}/${phoneNumberId}/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${credentials.accessToken}`, 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientOf(input.to), type: 'interactive', interactive: { type: 'request_contact_info', body: { text: input.text }, action: { name: 'request_contact_info' } } }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
@@ -175,14 +199,14 @@ export class MetaCloudProvider implements WhatsAppProvider {
   /** Reacciona a un mensaje del cliente: `type: reaction` con el id del mensaje y el emoji (vacío = quitar la reacción). Sin validar contra Meta real. */
   async sendReaction(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendReactionInput): Promise<SentMessage> {
     if (!ID_RE.test(phoneNumberId)) throw new WhatsAppProviderError('number_not_found', 'El identificador del número no es válido');
-    if (!TO_RE.test(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
+    if (!validTo(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
     if (input.targetExternalId === '' || input.targetExternalId.length > 256 || input.emoji.length > 16) throw new WhatsAppProviderError('rejected', 'La reacción no es válida para WhatsApp');
     let res: Response;
     try {
       res = await this.fetchFn(`${this.base}/${this.version}/${phoneNumberId}/messages`, {
         method: 'POST',
         headers: { authorization: `Bearer ${credentials.accessToken}`, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: input.to, type: 'reaction', reaction: { message_id: input.targetExternalId, emoji: input.emoji } }),
+        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientOf(input.to), type: 'reaction', reaction: { message_id: input.targetExternalId, emoji: input.emoji } }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
@@ -263,7 +287,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
 
   async sendTemplate(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTemplateInput): Promise<SentMessage> {
     if (!ID_RE.test(phoneNumberId)) throw new WhatsAppProviderError('number_not_found', 'El identificador del número no es válido');
-    if (!TO_RE.test(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
+    if (!validTo(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
     if (!TEMPLATE_NAME_RE.test(input.name) || !TEMPLATE_LANG_RE.test(input.language)) throw new WhatsAppProviderError('template_unavailable', 'El nombre o el idioma de la plantilla no son válidos');
     const components = sendComponents(input.components);
     let res: Response;
@@ -271,7 +295,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
       res = await this.fetchFn(`${this.base}/${this.version}/${phoneNumberId}/messages`, {
         method: 'POST',
         headers: { authorization: `Bearer ${credentials.accessToken}`, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: input.to, type: 'template', template: { name: input.name, language: { code: input.language }, ...(components.length > 0 ? { components } : {}) } }),
+        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientOf(input.to), type: 'template', template: { name: input.name, language: { code: input.language }, ...(components.length > 0 ? { components } : {}) } }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {
@@ -286,7 +310,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
    */
   async sendMedia(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendMediaInput): Promise<SentMessage> {
     if (!ID_RE.test(phoneNumberId)) throw new WhatsAppProviderError('number_not_found', 'El identificador del número no es válido');
-    if (!TO_RE.test(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
+    if (!validTo(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
     if (input.bytes.length === 0 || !/^[a-z]+\/[a-z0-9.+-]+$/.test(input.mimeType)) throw new WhatsAppProviderError('media_rejected', 'El archivo no es válido para WhatsApp');
     const form = new FormData();
     form.set('messaging_product', 'whatsapp');
@@ -309,7 +333,7 @@ export class MetaCloudProvider implements WhatsAppProvider {
       res = await this.fetchFn(`${this.base}/${this.version}/${phoneNumberId}/messages`, {
         method: 'POST',
         headers: { authorization: `Bearer ${credentials.accessToken}`, 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: input.to, type: input.kind, [input.kind]: media }),
+        body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', ...recipientOf(input.to), type: input.kind, [input.kind]: media }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {

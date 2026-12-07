@@ -6,7 +6,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
-import type { SocialNetwork } from '../conversations';
+import { PhoneRequestService, type SocialNetwork } from '../conversations';
 import { NotificationsService } from '../notifications';
 import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { QuickRepliesService, type ResolvedQuickReplyView } from '../quick-replies';
@@ -23,7 +23,7 @@ import { OutboundDispatcher } from './outbound-dispatcher.service';
 
 /** Lo que un envío humano pone en el mensaje: texto o plantilla ya armada. */
 interface Outgoing {
-  kind: 'text' | 'template';
+  kind: 'text' | 'template' | 'interactive';
   body: string;
   meta: Record<string, unknown>;
   /** ¿Solo se puede enviar dentro de las 24 h del último mensaje del cliente? (el texto sí; una plantilla, no). */
@@ -60,6 +60,7 @@ export class OutboundService {
     @Inject(MentionsService) private readonly mentions: MentionsService,
     @Inject(NotificationsService) private readonly notifications: NotificationsService,
     @Inject(MessageQuotesService) private readonly quotes: MessageQuotesService,
+    @Inject(PhoneRequestService) private readonly phoneRequests: PhoneRequestService,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
   ) {}
 
@@ -148,6 +149,17 @@ export class OutboundService {
       const p = this.templates.prepare(row, dto.params);
       const template = { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send };
       return { kind: 'template', body: renderedText(p.rendered), meta: { template }, needsWindow: false };
+    });
+  }
+
+  /**
+   * Pedir el teléfono al cliente con el botón nativo «Compartir contacto» (ADR-81, 81.2). Mismas reglas que responder (quién puede, abierta, conexión activa, dentro de las 24 h) y, como lo escribe una
+   * persona, detiene el SLA. 409 si la conexión no es WhatsApp oficial o el contacto ya tiene teléfono.
+   */
+  async requestPhone(access: InboxAccess, conversationId: string): Promise<MessageView> {
+    return this.send(scopeOf(access), conversationId, async (tx, c) => {
+      const text = await this.phoneRequests.prepareManual(tx, c, new Date());
+      return { kind: 'interactive', body: text, meta: { contact_request: true }, needsWindow: true };
     });
   }
 

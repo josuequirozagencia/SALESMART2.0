@@ -8,7 +8,6 @@ import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, 
 import { RealtimeService } from '../realtime';
 import { assertCanReply, assertWindowOpen, loadConversation, scopeOf, type InboxAccess } from './inbox.access';
 import type { ReactionDto } from './inbox.dto';
-import { BSUID_NO_PHONE_TEXT } from './outbound-dispatcher.service';
 
 /** Lo que se le muestra a la persona cuando la reacción no salió (sin datos del cliente ni del proveedor). */
 const ERROR_TEXT: Readonly<Record<string, string>> = {
@@ -69,9 +68,9 @@ export class ReactionsService {
       let to: string | null = phonePeer(c.peerId);
       if (!to) {
         const [p] = await tx.select({ e164: contactPhones.e164 }).from(contactPhones).where(and(eq(contactPhones.contactId, c.contactId), isNull(contactPhones.deletedAt), eq(contactPhones.isPrimary, true))).limit(1);
-        to = p ? p.e164.replace(/^\+/, '') : null;
+        to = p ? p.e164.replace(/^\+/, '') : bsuidOf(c.peerId);
       }
-      if (!to) throw new ConflictError('NO_RECIPIENT', bsuidOf(c.peerId) ? BSUID_NO_PHONE_TEXT : 'El contacto no tiene un teléfono al cual escribir');
+      if (!to) throw new ConflictError('NO_RECIPIENT', 'El contacto no tiene un teléfono al cual escribir');
       return { externalId: m.externalId, phoneNumberId: ctx.phoneNumberId, accessToken, to };
     });
 
