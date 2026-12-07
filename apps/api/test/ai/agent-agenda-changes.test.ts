@@ -151,7 +151,13 @@ beforeAll(async () => {
   base = `${await app.getUrl()}/v1`;
   ai = app.get<FakeAiProvider>(AI_PROVIDER);
 });
-afterAll(async () => { await app.close(); await admin.end(); process.env = saved; });
+afterAll(async () => {
+  await app.close();
+  // Otras pruebas (p. ej. la vista previa de eliminar empresa) cuentan los créditos de IA de la empresa A: que no queden monederos de esta prueba
+  await admin.query('TRUNCATE ai_tool_calls, ai_holds, ai_ledger, ai_wallets CASCADE');
+  await admin.end();
+  process.env = saved;
+});
 beforeEach(async () => {
   await seed();
   app.get(OrgDirectoryService).invalidate();
