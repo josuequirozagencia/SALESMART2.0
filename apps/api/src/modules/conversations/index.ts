@@ -1,4 +1,5 @@
 export { ConversationsModule } from './conversations.module';
+export { DEFAULT_PHONE_REQUEST_TEXT, MAX_PHONE_REQUEST_TEXT, PhoneRequestService, type PhoneRequestSettingsView } from './phone-request.service';
 export { AutoMessagesService, AUTO_MESSAGE_MAX_AGE_MS, type AutoMessageKind } from './auto-messages.service';
 export { ConversationsService, type IngestOptions, type IngestResult, type StatusResult, type ReactionResult } from './conversations.service';
 export { conversationVisibleTo } from './visibility';

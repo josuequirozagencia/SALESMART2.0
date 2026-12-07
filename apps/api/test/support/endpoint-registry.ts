@@ -187,6 +187,8 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'PUT /v1/channels/meta/app', kind: 'tenant', isolationTest: '../../channels/meta-app.test.ts' },
   { route: 'POST /v1/channels/meta/app/verify-token', kind: 'tenant', isolationTest: '../../channels/meta-app.test.ts' },
   { route: 'DELETE /v1/channels/meta/app', kind: 'tenant', isolationTest: '../../channels/meta-app.test.ts' },
+  { route: 'GET /v1/channels/meta/phone-request', kind: 'tenant', isolationTest: '../../channels/bsuid.test.ts' },
+  { route: 'PUT /v1/channels/meta/phone-request', kind: 'tenant', isolationTest: '../../channels/bsuid.test.ts' },
   // Webhook de Meta (M5.2, ADR-50): PÚBLICO; la credencial es la firma del aviso (HMAC con el secreto de la app de la plataforma), con límite de fallos por IP. Pruebas: test/channels/meta-webhook.test.ts
   { route: 'GET /v1/channels/meta/webhook', kind: 'public' },
   { route: 'POST /v1/channels/meta/webhook', kind: 'public' },
@@ -398,6 +400,8 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/conversations/:id', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },
   { route: 'GET /v1/conversations/:id/messages', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },
   { route: 'POST /v1/conversations/:id/messages', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },
+  // Pedir el teléfono con el botón «Compartir contacto» (ADR-81, 81.2). Pruebas: test/channels/bsuid.test.ts
+  { route: 'POST /v1/conversations/:id/request-phone', kind: 'tenant', isolationTest: '../../channels/bsuid.test.ts' },
   { route: 'PUT /v1/conversations/:id/messages/:messageId/reaction', kind: 'tenant', isolationTest: '../../inbox/reactions.test.ts' },
   { route: 'POST /v1/conversations/:id/notes', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },
   { route: 'POST /v1/conversations/:id/accept', kind: 'tenant', isolationTest: '../../inbox/inbox.test.ts' },

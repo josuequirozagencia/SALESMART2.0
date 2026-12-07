@@ -231,6 +231,19 @@ function contract(name: string, make: () => Subject): void {
       expect(provider.parseStored(r.events[0]!.raw).events[0]!.event).toEqual(e);
     });
 
+    it('una tarjeta de contacto con origin contact_request trae el teléfono compartido; una `other` o sin origen no (ADR-81, 81.2)', () => {
+      const { provider } = make();
+      const bsuid = 'EC.13491208655302741918';
+      const card = (id: string, origin?: string) => ({ from_user_id: bsuid, id, timestamp: '1760000000', type: 'contacts', contacts: [{ ...(origin ? { origin } : {}), name: { formatted_name: 'Ana' }, phones: [{ phone: '+593 98 421 7730', wa_id: '593984217730', type: 'CELL' }] }] });
+      const r = provider.parseWebhook(entryValue({ messaging_product: 'whatsapp', metadata: { display_phone_number: '15550006789', phone_number_id: '1090123456789' }, contacts: [{ profile: { name: 'Ana' }, user_id: bsuid }], messages: [card('c1', 'contact_request'), card('c2', 'other'), card('c3')] }));
+      const [asked, other, none] = r.events[0]!.event.messages;
+      expect(asked).toMatchObject({ kind: 'contacts', sharedPhone: '+593984217730' });
+      expect(other!.sharedPhone).toBeUndefined();
+      expect(none!.sharedPhone).toBeUndefined();
+      // el teléfono compartido no viaja en los datos propios del mensaje
+      expect(JSON.stringify(asked!.extra)).not.toContain('593984217730');
+    });
+
     it('un estado fallido trae el código y el título del error; sin error, valores por omisión', () => {
       const { provider } = make();
       const statuses = [{ id: 'a', status: 'failed', timestamp: '1760000000', errors: [{ code: 131047, title: 'Re-engagement message' }] }, { id: 'b', status: 'failed' }, { id: 'c', status: 'read', timestamp: 1760000001 }];
@@ -314,6 +327,35 @@ function contract(name: string, make: () => Subject): void {
       expect(await code(s.provider.sendReaction({ accessToken: s.validToken }, s.knownId, { ...ok, to: '+593984217730' }))).toBe('recipient_invalid');
       expect(await code(s.provider.sendReaction({ accessToken: s.validToken }, s.knownId, { ...ok, targetExternalId: '' }))).toBe('rejected');
       expect(await code(s.provider.sendReaction({ accessToken: s.validToken }, s.knownId, { ...ok, emoji: 'x'.repeat(17) }))).toBe('rejected');
+    });
+
+    it('un BSUID es un destino válido para texto, reacción y archivo; uno mal formado no (ADR-81, 81.2)', async () => {
+      const s = make();
+      const bsuid = 'EC.13491208655302741918';
+      const text = await s.provider.sendText({ accessToken: s.validToken }, s.knownId, { to: bsuid, text: 'Hola' });
+      expect(text.externalId.length).toBeGreaterThan(3);
+      const reaction = await s.provider.sendReaction({ accessToken: s.validToken }, s.knownId, { to: bsuid, targetExternalId: 'wamid.IN1', emoji: '{1F44D}' });
+      expect(reaction.externalId.length).toBeGreaterThan(3);
+      const media = await s.provider.sendMedia({ accessToken: s.validToken }, s.knownId, { ...s.media.ok, to: bsuid });
+      expect(media.externalId.length).toBeGreaterThan(3);
+      for (const to of ['ec.123', 'EC.', 'EC.abc def', 'EC.ENT.', 'ES-1234']) expect(await code(s.provider.sendText({ accessToken: s.validToken }, s.knownId, { to, text: 'hola' })), to).toBe('recipient_invalid');
+    });
+
+    it('requestContactInfo (ADR-81, 81.2) devuelve el identificador del proveedor, acepta teléfono o BSUID y traduce los fallos sin repetir el token, el destino ni el texto', async () => {
+      const s = make();
+      const ok = { to: 'EC.13491208655302741918', text: 'Para seguir, comparte tu número de teléfono.' };
+      const sent = await s.provider.requestContactInfo({ accessToken: s.validToken }, s.knownId, ok);
+      expect(sent.externalId.length).toBeGreaterThan(3);
+      expect((await s.provider.requestContactInfo({ accessToken: s.validToken }, s.knownId, { ...ok, to: '593984217730' })).externalId.length).toBeGreaterThan(3);
+      expect(await code(s.provider.requestContactInfo({ accessToken: s.badToken }, s.knownId, ok))).toBe('invalid_token');
+      expect(await code(s.provider.requestContactInfo({ accessToken: s.validToken }, s.unknownId, ok))).toBe('number_not_found');
+      expect(await code(s.provider.requestContactInfo({ accessToken: s.validToken }, s.unavailableId, ok))).toBe('unavailable');
+      expect(await code(s.provider.requestContactInfo({ accessToken: s.validToken }, s.knownId, { ...ok, to: '+593984217730' }))).toBe('recipient_invalid');
+      expect(await code(s.provider.requestContactInfo({ accessToken: s.validToken }, s.knownId, { ...ok, text: '' }))).toBe('rejected');
+      expect(await code(s.provider.requestContactInfo({ accessToken: s.validToken }, s.knownId, { ...ok, text: 'x'.repeat(1025) }))).toBe('rejected');
+      const err = await s.provider.requestContactInfo({ accessToken: s.badToken }, s.knownId, ok).catch((e: unknown) => e);
+      const shown = `${(err as Error).message} ${(err as Error).stack ?? ''}`;
+      for (const secret of [s.badToken, ok.to, ok.text]) expect(shown).not.toContain(secret);
     });
 
     it('sendMedia devuelve el identificador que el proveedor le dio al mensaje', async () => {
@@ -658,6 +700,21 @@ describe('MetaCloudProvider · detalles de la Graph API', () => {
     expect(sentBodies).toEqual([
       { messaging_product: 'whatsapp', recipient_type: 'individual', to: '593984217730', type: 'reaction', reaction: { message_id: 'wamid.IN1', emoji: '\u{1F44D}' } },
       { messaging_product: 'whatsapp', recipient_type: 'individual', to: '593984217730', type: 'reaction', reaction: { message_id: 'wamid.IN1', emoji: '' } },
+    ]);
+  });
+
+  it('un BSUID va en `recipient` (no en `to`) y el pedido de teléfono es un mensaje interactivo request_contact_info', async () => {
+    seen.length = 0;
+    sentBodies.length = 0;
+    const p = new MetaCloudProvider({ baseUrl: origin });
+    const bsuid = 'EC.13491208655302741918';
+    await p.sendText({ accessToken: VALID }, '1090123456789', { to: bsuid, text: 'Hola' });
+    await p.requestContactInfo({ accessToken: VALID }, '1090123456789', { to: bsuid, text: 'Comparte tu teléfono' });
+    await p.requestContactInfo({ accessToken: VALID }, '1090123456789', { to: '593984217730', text: 'Comparte tu teléfono' });
+    expect(sentBodies).toEqual([
+      { messaging_product: 'whatsapp', recipient_type: 'individual', recipient: bsuid, type: 'text', text: { preview_url: false, body: 'Hola' } },
+      { messaging_product: 'whatsapp', recipient_type: 'individual', recipient: bsuid, type: 'interactive', interactive: { type: 'request_contact_info', body: { text: 'Comparte tu teléfono' }, action: { name: 'request_contact_info' } } },
+      { messaging_product: 'whatsapp', recipient_type: 'individual', to: '593984217730', type: 'interactive', interactive: { type: 'request_contact_info', body: { text: 'Comparte tu teléfono' }, action: { name: 'request_contact_info' } } },
     ]);
   });
 

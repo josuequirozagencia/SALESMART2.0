@@ -142,6 +142,15 @@ export class InboxController {
     return this.outbound.reply(accessOf(req), id, b);
   }
 
+  /** Pide el teléfono al cliente con el botón «Compartir contacto» (ADR-81, 81.2): solo WhatsApp oficial, sin teléfono del contacto y dentro de las 24 h. */
+  @RequirePermission('inbox.reply')
+  @Post(':id/request-phone')
+  @HttpCode(201)
+  @Header('Cache-Control', 'no-store')
+  requestPhone(@Req() req: AuthedRequest, @Param('id', idParam) id: string) {
+    return this.outbound.requestPhone(accessOf(req), id);
+  }
+
   /** Reacciona a un mensaje del cliente con un emoji (o quita la reacción con `null`). Dentro de las 24 h y solo en WhatsApp oficial; no crea un mensaje. */
   @RequirePermission('inbox.reply')
   @Put(':id/messages/:messageId/reaction')

@@ -14,6 +14,7 @@ import { ChannelDialog } from './ChannelDialog';
 import { ConnectionCard, type ConnectionStatus } from './ConnectionCard';
 import { ConnectionHealth } from './ConnectionHealth';
 import { MetaAppDialog } from './MetaAppDialog';
+import { PhoneRequestDialog } from './PhoneRequestDialog';
 import { QrSection } from './QrSection';
 import { SOCIAL_CARDS, SocialCards, SocialOutcomeNotice } from './SocialConnections';
 import { TemplatesDialog } from './TemplatesDialog';
@@ -94,6 +95,7 @@ export function ConnectionsPage() {
   const calendar = useCalendarConnection();
   const metaApp = useMetaApp();
   const [appOpen, setAppOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
   const ownApp = metaApp.data?.app ?? null;
   const queueName = (id: string | null): string | null => (id ? (queues.data?.items.find((x) => x.id === id)?.name ?? null) : null);
   const [dialog, setDialog] = useState<{ channel?: Channel } | null>(null);
@@ -158,6 +160,7 @@ export function ConnectionsPage() {
                   >
                     <Button variant="primary" className={SMALL} disabled={!vaultOk} onClick={() => setDialog({})}>Conectar un número</Button>
                     {metaApp.isSuccess ? <Button className={SMALL} onClick={() => setAppOpen(true)}>App de Meta</Button> : null}
+                    <Button className={SMALL} onClick={() => setPhoneOpen(true)}>Pedir teléfono</Button>
                   </ConnectionCard>
                 ) : null}
                 {showQr ? (
@@ -199,6 +202,7 @@ export function ConnectionsPage() {
         </>
       ) : null}
 
+      {phoneOpen ? <PhoneRequestDialog onClose={() => setPhoneOpen(false)} /> : null}
       {appOpen ? <MetaAppDialog channels={items} onClose={() => setAppOpen(false)} /> : null}
       {templatesOf ? <TemplatesDialog channel={templatesOf} onClose={() => setTemplatesOf(null)} /> : null}
       {dialog ? <ChannelDialog {...(dialog.channel ? { channel: dialog.channel } : {})} onClose={() => setDialog(null)} /> : null}

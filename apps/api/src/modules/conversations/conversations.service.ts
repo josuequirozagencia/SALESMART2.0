@@ -9,6 +9,7 @@ import { AssignmentService, type AssignmentContext } from '../queues';
 import { RealtimeService } from '../realtime';
 import { SlaService } from '../sla';
 import { AutoMessagesService } from './auto-messages.service';
+import { PhoneRequestService } from './phone-request.service';
 import type { NormalizedEdit, NormalizedIdentityChange, NormalizedMessage, NormalizedReaction, NormalizedStatus } from './normalized';
 
 /** Tipos de mensaje entrante que traen un archivo para descargar (M5.6d). Vive aquí y no en `attachments`: ese módulo depende de `channels`, que depende de este (sería un ciclo). */
@@ -70,6 +71,7 @@ export class ConversationsService {
     @Inject(AssignmentService) private readonly assignment: AssignmentService,
     @Inject(SlaService) private readonly sla: SlaService,
     @Inject(AutoMessagesService) private readonly autoMessages: AutoMessagesService,
+    @Inject(PhoneRequestService) private readonly phoneRequests: PhoneRequestService,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
     @Optional() @Inject(DomainEventBus) private readonly events?: DomainEventBus,
   ) {}
@@ -84,6 +86,8 @@ export class ConversationsService {
     if (seen) return { duplicate: true, conversationId: null, contactCreated: false, conversationCreated: false };
 
     const contact = opts ? { id: opts.contactId, created: opts.contactCreated ?? false } : await this.contactOf(tx, m, m.profileName);
+    // El teléfono que el cliente compartió con el botón «Compartir contacto» (ADR-81, 81.2): se aprende solo si el contacto no tiene ninguno y NUNCA fusiona contactos
+    if (m.sharedPhone && !m.social) await this.contacts.learnSharedPhone(tx, contact.id, m.sharedPhone, opts?.audit ?? 'meta');
     // La etiqueta `Lead` ya no se pone sola al llegar alguien nuevo (2026-11-23): la coloca el asesor (`LeadMarkService`) y entonces sale el evento a Meta
     // Clic a un anuncio (M6.6): Meta trae el anuncio en el primer mensaje. Se graba el toque (primero y último, historial); un mensaje común de alguien nuevo deja solo su toque «primer mensaje»
     const clid = m.referral?.ctwaClid ?? null;
@@ -146,6 +150,8 @@ export class ConversationsService {
     if (!a.assigned && a.ownerId) await this.sla.startFollowup(tx, { id: conv.id, ownerId: a.ownerId, queueId: a.queueId }, { now: m.sentAt.getTime() <= assign.now.getTime() ? m.sentAt : assign.now, timeZone: assign.timeZone });
     // Saludo o aviso de fuera de horario de la cola (M5.5c): salen al cliente como mensaje automático, que no es una respuesta humana
     await this.autoMessages.afterInbound(tx, { conversationId: conv.id, channelAccountId, queueId: a.queueId, created: conv.created, receivedAt: m.sentAt.getTime() <= assign.now.getTime() ? m.sentAt : assign.now, inboundAt: m.sentAt, now: assign.now, timeZone: assign.timeZone });
+    // Quien escribe con un nombre de usuario y no tenemos su teléfono: se le pide UNA vez por conversación con el botón nativo «Compartir contacto» (ADR-81, 81.2)
+    if (!m.from && m.bsuid && !m.social) await this.phoneRequests.afterInbound(tx, { conversationId: conv.id, channelAccountId, contactId: contact.id, peerId: m.fromRaw, receivedAt: m.sentAt.getTime() <= assign.now.getTime() ? m.sentAt : assign.now, inboundAt: m.sentAt, now: assign.now });
     return { duplicate: false, conversationId: conv.id, contactCreated: contact.created, conversationCreated: conv.created };
   }
 

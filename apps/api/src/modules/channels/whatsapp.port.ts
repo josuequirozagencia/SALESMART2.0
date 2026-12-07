@@ -62,7 +62,7 @@ export interface QuotedMessage {
   readonly text: string | null;
 }
 
-/** Mensaje de texto a enviar. `to` es el teléfono de destino en dígitos (sin «+»), tal como lo informó el proveedor. `replyTo`: lo cita (v13 S3.3). */
+/** Mensaje de texto a enviar. `to` es el teléfono de destino en dígitos (sin «+») o, si el cliente no compartió su teléfono, su BSUID (ADR-81, 81.2). `replyTo`: lo cita (v13 S3.3). */
 export interface SendTextInput {
   readonly to: string;
   readonly text: string;
@@ -71,6 +71,7 @@ export interface SendTextInput {
 
 /** Reacción a un mensaje del cliente (M5.8). `emoji` vacío quita la reacción. `targetExternalId` es el identificador que el proveedor le dio al mensaje del cliente. */
 export interface SendReactionInput {
+  /** Teléfono en dígitos o BSUID. */
   readonly to: string;
   readonly targetExternalId: string;
   readonly emoji: string;
@@ -132,7 +133,7 @@ export interface TemplateSendComponent {
 }
 
 export interface SendTemplateInput {
-  /** Teléfono de destino en dígitos (sin «+»). */
+  /** Teléfono de destino en dígitos (sin «+») o BSUID. */
   readonly to: string;
   readonly name: string;
   readonly language: string;
@@ -177,7 +178,7 @@ export type MediaKind = 'image' | 'video' | 'audio' | 'document' | 'sticker';
 
 /** Un archivo a enviar: el adaptador lo sube al proveedor y manda el mensaje que lo referencia. `caption` no aplica al audio ni a los stickers. */
 export interface SendMediaInput {
-  /** Teléfono de destino en dígitos (sin «+»). */
+  /** Teléfono de destino en dígitos (sin «+») o BSUID. */
   readonly to: string;
   readonly kind: MediaKind;
   readonly bytes: Buffer;
@@ -185,6 +186,12 @@ export interface SendMediaInput {
   /** Solo documentos: el nombre con el que lo ve el cliente. */
   readonly filename: string | null;
   readonly caption: string | null;
+}
+
+/** Pedir el teléfono al cliente (ADR-81, 81.2): un mensaje con el botón nativo «Compartir contacto». `to` es el BSUID o el teléfono; `text` es lo que se ve sobre el botón. */
+export interface RequestContactInfoInput {
+  readonly to: string;
+  readonly text: string;
 }
 
 /** Un archivo que el cliente mandó, ya descargado del proveedor. */
@@ -230,6 +237,11 @@ export interface WhatsAppProvider {
   sendTemplate(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendTemplateInput): Promise<SentMessage>;
   /** Sube un archivo al proveedor y lo envía en un mensaje desde el número. Lanza `WhatsAppProviderError` (mensaje seguro: sin token, teléfono ni contenido) si no se pudo. */
   sendMedia(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendMediaInput): Promise<SentMessage>;
+  /**
+   * Pide al cliente que comparta su teléfono (ADR-81, 81.2): mensaje interactivo `request_contact_info`. Solo es válido dentro de las 24 h. Lanza `WhatsAppProviderError` (mensaje seguro) si
+   * no se pudo. **Sin validar contra Meta real** (la forma del cuerpo sale de documentación de terceros).
+   */
+  requestContactInfo(credentials: WhatsAppCredentials, phoneNumberId: string, input: RequestContactInfoInput): Promise<SentMessage>;
   /** Descarga un archivo que el cliente mandó. `maxBytes` acota lo que se acepta leer. Lanza `WhatsAppProviderError` (`media_unavailable` si ya no existe o supera el tope). */
   downloadMedia(credentials: WhatsAppCredentials, mediaId: string, maxBytes: number): Promise<DownloadedMedia>;
   /** ¿El aviso entrante lo firmó de verdad el proveedor? `rawBody` es el cuerpo EXACTO recibido; `appSecret`, el secreto de la aplicación de la plataforma. */

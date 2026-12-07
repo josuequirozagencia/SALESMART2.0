@@ -417,6 +417,29 @@ export class ContactsService {
   }
 
   /**
+   * El teléfono que el cliente COMPARTIÓ con el botón «Compartir contacto» (ADR-81, 81.2). Solo se aprende si el contacto no tiene ninguno: nunca se pisa un teléfono ya guardado, y si ese teléfono ya es de OTRO
+   * contacto vigente no se fusiona nada (queda constancia en la auditoría, una sola vez). `learned`: se guardó; `known`: ya lo tenía; `kept`: tenía otro y no se toca; `conflict`: es de otro contacto.
+   */
+  async learnSharedPhone(tx: TenantTx, contactId: string, phone: string, audit: AuditSource = 'meta'): Promise<'learned' | 'known' | 'kept' | 'conflict'> {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended((${`contact_phone:${phone}`}::text || ':' || app_org()::text), 0))`);
+    const owner = await this.repo.idByPhone(tx, phone);
+    if (owner === contactId) return 'known';
+    if (owner) {
+      const [seen] = await tx
+        .select({ id: auditLogs.id })
+        .from(auditLogs)
+        .where(and(eq(auditLogs.entityType, 'contact'), eq(auditLogs.entityId, contactId), eq(auditLogs.field, 'shared_phone_conflict'), sql`${auditLogs.newValue} ->> 'other_contact_id' = ${owner}`))
+        .limit(1);
+      if (!seen) await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'shared_phone_conflict', newValue: { other_contact_id: owner }, source: audit });
+      return 'conflict';
+    }
+    if (await this.repo.hasPhone(tx, contactId)) return 'kept';
+    await tx.insert(contactPhones).values({ contactId, e164: phone, isPrimary: true });
+    await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'phones', newValue: [phone], source: audit });
+    return 'learned';
+  }
+
+  /**
    * A quién se refiere un aviso de cambio de número o de identificador (ADR-81): por el BSUID anterior, por el nuevo si ya lo habíamos aplicado o, en un cambio de número, por el teléfono anterior. Guarda el
    * BSUID nuevo en ese contacto. El teléfono de la ficha NO cambia solo. null si no es nadie conocido.
    */

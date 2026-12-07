@@ -81,7 +81,7 @@ export function closedWindowText(c: { channel: { kind?: string; network?: string
 /** Quién escribió un mensaje saliente que no salió de Sales Smart: la etiqueta de la burbuja; null si salió de aquí. */
 export const outsideLabel = (origin: unknown): string | null => (origin === 'device' ? 'Desde el teléfono' : origin === 'external' ? 'Fuera de Sales Smart' : null);
 /** El rótulo de una burbuja: el del aviso si se sabe qué es; si no, el de su tipo. */
-export const bubbleLabel = (m: Pick<ChatMessage, 'kind' | 'extra'>): string => (typeof m.extra?.['notice'] === 'string' ? NOTICE_LABEL[m.extra['notice']] : undefined) ?? kindLabel(m.kind);
+export const bubbleLabel = (m: Pick<ChatMessage, 'kind' | 'extra'>): string => (m.extra?.['contact_request'] === true ? 'Pedido de teléfono' : typeof m.extra?.['notice'] === 'string' ? NOTICE_LABEL[m.extra['notice']] : undefined) ?? kindLabel(m.kind);
 /** La marca de un mensaje corregido por quien lo escribió; null si no se corrigió. */
 export const editedLabel = (m: Pick<ChatMessage, 'edited'>): string | null => (m.edited ? (m.edited.hidden ? 'Editado, ver en WhatsApp' : 'Editado') : null);
 

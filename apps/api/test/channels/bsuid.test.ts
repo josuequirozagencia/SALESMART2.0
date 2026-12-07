@@ -1,3 +1,7 @@
+// Rutas de 81.2 que esta suite ejercita (también con A↔B):
+//   GET /v1/channels/meta/phone-request
+//   PUT /v1/channels/meta/phone-request
+//   POST /v1/conversations/:id/request-phone
 // ADR-81 · 81.1 — WhatsApp oficial sin teléfono (nombres de usuario): guardar el BSUID de todos, no descartar ningún mensaje, reconocer a la persona, seguir los cambios de número y recuperar lo que ya se había descartado.
 import 'reflect-metadata';
 import { createHmac, randomBytes, createHash } from 'node:crypto';
@@ -11,7 +15,7 @@ import { configureApp, HttpModule } from '../../src/http';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { BSUID_RECOVERY_QUIET_RUNS, BsuidRecoveryJob, BsuidRecoveryService, ChannelsModule, FAKE_WHATSAPP_TOKEN, FakeWhatsAppProvider, WebhookEventsJob, WHATSAPP_PROVIDER } from '../../src/modules/channels';
 import { ContactsModule } from '../../src/modules/contacts';
-import { InboxModule } from '../../src/modules/inbox';
+import { InboxModule, OutboundDispatcher } from '../../src/modules/inbox';
 import { OrganizationsModule } from '../../src/modules/organizations';
 import { PlatformCredentialsReader } from '../../src/modules/platform';
 import { QueuesModule } from '../../src/modules/queues';
@@ -80,11 +84,18 @@ const contactsOf = async (org = ORG_A): Promise<ContactRow[]> =>
 interface ConvRow { id: string; contact_id: string; peer_id: string }
 const convs = async (org = ORG_A): Promise<ConvRow[]> => (await admin.query('SELECT id, contact_id, peer_id FROM conversations WHERE organization_id = $1 ORDER BY created_at, id', [org])).rows as ConvRow[];
 interface MsgRow { id: string; conversation_id: string; external_id: string | null; direction: string; kind: string; body: string | null; status: string; error: string | null; meta: Record<string, unknown> }
-const msgs = async (org = ORG_A): Promise<MsgRow[]> => (await admin.query('SELECT * FROM messages WHERE organization_id = $1 ORDER BY sent_at, id', [org])).rows as MsgRow[];
+/** Los mensajes de la conversación SIN los pedidos de teléfono (81.2), que se miran aparte en `requests()`. */
+const msgs = async (org = ORG_A): Promise<MsgRow[]> => (await admin.query("SELECT * FROM messages WHERE organization_id = $1 AND NOT (meta ? 'contact_request') ORDER BY sent_at, id", [org])).rows as MsgRow[];
+/** Los pedidos de teléfono («Compartir contacto») que se guardaron para enviar. */
+const requests = async (org = ORG_A): Promise<MsgRow[]> => (await admin.query("SELECT * FROM messages WHERE organization_id = $1 AND meta ? 'contact_request' ORDER BY sent_at, id", [org])).rows as MsgRow[];
+/** Envía lo que esté en cola (la tarea periódica lo hace sola en producción). */
+const flush = (org = ORG_A): Promise<number> => TenantContext.run({ organizationId: org }, () => app.get(OutboundDispatcher).runDue(new Date(Date.now() + 5_000)));
+const fake = () => app.get(WHATSAPP_PROVIDER) as FakeWhatsAppProvider;
 const audits = async (field: string): Promise<Array<{ entity_id: string; new_value: unknown }>> => (await admin.query('SELECT entity_id, new_value FROM audit_logs WHERE organization_id = $1 AND field = $2', [ORG_A, field])).rows;
 
 /** Toma la conversación y responde; devuelve el mensaje tal como quedó. */
 async function replyTo(conversationId: string, body: string): Promise<MsgRow> {
+  await flush();
   await call('POST', `/conversations/${conversationId}/take`, aliceToken);
   const r = await call('POST', `/conversations/${conversationId}/messages`, aliceToken, { text: body });
   expect(r.status, await r.clone().text()).toBeLessThan(300);
@@ -93,7 +104,7 @@ async function replyTo(conversationId: string, body: string): Promise<MsgRow> {
 const outbox = () => (app.get(WHATSAPP_PROVIDER) as FakeWhatsAppProvider).outbox;
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE messages, conversations, webhook_events, whatsapp_accounts, channel_accounts, channel_routes, contact_tags, contact_identities, contact_phones, contacts, tags, audit_logs, platform_audit, provider_credentials, provider_selection, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE contact_request_settings, messages, conversations, webhook_events, whatsapp_accounts, channel_accounts, channel_routes, contact_tags, contact_identities, contact_phones, contacts, tags, audit_logs, platform_audit, provider_credentials, provider_selection, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'UTC')`, [id, kind, name]);
   for (const [id, email] of [[IDS.alice, 'alice@a.test'], [IDS.bob, 'bob@b.test'], [IDS.root, 'root@plat.test']] as const) await admin.query(`INSERT INTO users(id,email,password_hash,status,email_verified_at) VALUES ($1,$2,$3,'active',now())`, [id, email, hash]);
   for (const [u, o, r] of [[IDS.alice, ORG_A, 'client_admin'], [IDS.bob, ORG_B, 'client_admin'], [IDS.root, IDS.platformOrg, 'super_admin']] as const) await admin.query(`INSERT INTO organization_members(id,user_id,organization_id,role) VALUES (gen_random_uuid(),$1,$2,$3)`, [u, o, r]);
@@ -119,6 +130,7 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await admin.end(); process.env = saved; });
 beforeEach(async () => {
   await seed();
+  fake().contactRequests.length = 0;
   app.get(PlatformCredentialsReader).invalidate();
   const root = await login('root@plat.test');
   expect((await call('PUT', '/platform/providers/whatsapp_official/meta_cloud/credentials', root, { values: { app_id: '1234567890', app_secret: APP_SECRET, verify_token: 'verify-token-de-prueba-0a1b2c3d4e5f' } })).status).toBe(200);
@@ -158,14 +170,12 @@ describe('mensajes sin teléfono (nombre de usuario)', () => {
     expect(await contactsOf()).toEqual([expect.objectContaining({ phones: [`+${ANA}`], identities: [BSUID] })]);
   });
 
-  it('al contacto sin teléfono no se le puede responder todavía: el mensaje queda con la explicación y no sale a ninguna parte; si luego llega su teléfono, lo aprende y ya sale', async () => {
+  it('al contacto sin teléfono SÍ se le responde: el mensaje sale a su identificador (BSUID), no a ningún número; con el teléfono ya conocido, sale al teléfono (ADR-81, 81.2)', async () => {
     await anonymous('wamid.N1');
     const conv = (await convs())[0]!.id;
-    const before = outbox().length;
-    const failed = await replyTo(conv, 'Primera respuesta');
-    expect(failed.status).toBe('failed');
-    expect(failed.error).toContain('WhatsApp no nos entregó el teléfono');
-    expect(outbox()).toHaveLength(before);
+    const first = await replyTo(conv, 'Primera respuesta');
+    expect(first.status).toBe('sent');
+    expect(outbox().at(-1)).toMatchObject({ to: BSUID, text: 'Primera respuesta' });
     await withPhone('wamid.N2');
     expect(await contactsOf()).toEqual([expect.objectContaining({ phones: [`+${ANA}`], identities: [BSUID] })]);
     expect((await replyTo(conv, 'Segunda respuesta')).status).toBe('sent');
@@ -282,5 +292,93 @@ describe('recuperar lo que se descartó antes (tarea de una sola vez)', () => {
     expect(await TenantContext.run({ organizationId: ORG_A }, () => recovery.run(new Date()))).toBe(0);
     expect((await msgs()).map((m) => m.external_id)).toEqual(['wamid.L2']);
     expect(await msgs(ORG_B)).toEqual([]);
+  });
+});
+
+describe('pedir el teléfono (81.2)', () => {
+  const DEFAULT_TEXT = 'Para atenderte mejor';
+  /** La tarjeta de contacto que WhatsApp entrega cuando el cliente toca «Compartir contacto» (`origin: contact_request`) o una cualquiera (`other`). */
+  const card = (id: string, origin: 'contact_request' | 'other', phone: string, bsuid = BSUID) =>
+    deliver({ contacts: [person({ bsuid })], messages: [{ from_user_id: bsuid, id, timestamp: String(NOW_S + 5), type: 'contacts', contacts: [{ origin, name: { formatted_name: 'Ana' }, phones: [{ phone: `+${phone}`, wa_id: phone, type: 'CELL' }] }] }] });
+  const settings = (token: string, body: unknown) => call('PUT', '/channels/meta/phone-request', token, body);
+
+  it('el primer mensaje de alguien sin teléfono dispara UN pedido automático: es un mensaje automático (no una respuesta humana), no mueve la conversación y sale con el botón nativo', async () => {
+    await anonymous('wamid.R1');
+    await anonymous('wamid.R2');
+    const asked = await requests();
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ direction: 'out', kind: 'interactive', status: 'queued', meta: { contact_request: true } });
+    expect(asked[0]!.body).toContain(DEFAULT_TEXT);
+    expect((await admin.query('SELECT sender_type FROM messages WHERE id = $1', [asked[0]!.id])).rows[0]).toEqual({ sender_type: 'automation' });
+    const [c] = (await admin.query('SELECT status, phone_requested_at FROM conversations WHERE organization_id = $1', [ORG_A])).rows as Array<{ status: string; phone_requested_at: Date | null }>;
+    expect(c!.status).not.toBe('waiting');
+    expect(c!.phone_requested_at).not.toBeNull();
+    expect(await flush()).toBe(1);
+    expect(fake().contactRequests).toEqual([expect.objectContaining({ to: BSUID, text: asked[0]!.body })]);
+    expect((await requests())[0]!.status).toBe('sent');
+  });
+
+  it('no se pide si ya tenemos el teléfono, ni si la empresa lo apagó, ni fuera de WhatsApp oficial; con texto propio, sale ese texto (A↔B: cada empresa tiene los suyos)', async () => {
+    await withPhone('wamid.R3');
+    expect(await requests()).toEqual([]);
+    expect((await settings(aliceToken, { auto_enabled: false })).status).toBe(200);
+    await anonymous('wamid.R4', { bsuid: BSUID_NEW });
+    expect(await requests()).toEqual([]);
+    expect((await settings(aliceToken, { auto_enabled: true, body: 'Pásanos tu número, por favor' })).status).toBe(200);
+    await anonymous('wamid.R5', { bsuid: 'EC.55550000111122223333' });
+    expect((await requests()).map((m) => m.body)).toEqual(['Pásanos tu número, por favor']);
+    // la otra empresa conserva los valores por omisión y su pedido usa el texto de siempre
+    expect(await (await call('GET', '/channels/meta/phone-request', bobToken)).json()).toMatchObject({ auto_enabled: true, body: null });
+    await anonymous('wamid.R6', { phoneId: PHONE_B });
+    expect((await requests(ORG_B))[0]!.body).toContain(DEFAULT_TEXT);
+    expect((await settings(aliceToken, { body: '' })).status).toBe(400);
+    expect((await settings(aliceToken, {})).status).toBe(400);
+  });
+
+  it('a mano: quien atiende lo pide con el botón; solo con la conexión oficial y sin teléfono; sin permiso o de otra empresa, no', async () => {
+    expect((await settings(aliceToken, { auto_enabled: false })).status).toBe(200);
+    await anonymous('wamid.R7');
+    const conv = (await convs())[0]!.id;
+    await call('POST', `/conversations/${conv}/take`, aliceToken);
+    expect((await call('POST', `/conversations/${conv}/request-phone`, bobToken)).status).toBe(404);
+    const r = await call('POST', `/conversations/${conv}/request-phone`, aliceToken);
+    expect(r.status, await r.clone().text()).toBe(201);
+    expect(fake().contactRequests.at(-1)).toMatchObject({ to: BSUID });
+    expect((await requests())[0]).toMatchObject({ status: 'sent', kind: 'interactive' });
+    // con el teléfono ya conocido no hay nada que pedir
+    await card('wamid.R8', 'contact_request', ANA);
+    const again = await call('POST', `/conversations/${conv}/request-phone`, aliceToken);
+    expect(again.status).toBe(409);
+    expect(((await again.json()) as { error: { code: string } }).error.code).toBe('CONTACT_HAS_PHONE');
+  });
+
+  it('el teléfono compartido con el botón se aprende; una tarjeta cualquiera (`other`) no cuenta; nunca se fusionan contactos', async () => {
+    await anonymous('wamid.R9');
+    await card('wamid.R10', 'other', '593911112222');
+    expect(await contactsOf()).toEqual([expect.objectContaining({ phones: [], identities: [BSUID] })]);
+    await card('wamid.R11', 'contact_request', ANA);
+    expect(await contactsOf()).toEqual([expect.objectContaining({ phones: [`+${ANA}`], identities: [BSUID] })]);
+    expect(await audits('phones')).not.toHaveLength(0);
+    // si el teléfono ya era de otra ficha: no se fusiona; queda constancia una sola vez
+    await anonymous('wamid.R12', { bsuid: BSUID_NEW });
+    await card('wamid.R13', 'contact_request', ANA, BSUID_NEW);
+    await card('wamid.R14', 'contact_request', ANA, BSUID_NEW);
+    const all = await contactsOf();
+    expect(all).toHaveLength(2);
+    expect(all.find((c) => c.identities.includes(BSUID_NEW))!.phones).toEqual([]);
+    expect(await audits('shared_phone_conflict')).toHaveLength(1);
+  });
+
+  it('lo que se descarta y se recupera de días atrás (histórico) no dispara pedidos', async () => {
+    const payload = JSON.stringify(value({ phoneId: PHONE_A, contacts: [person({ bsuid: BSUID })], messages: [text({ id: 'wamid.R15', bsuid: BSUID, body: 'viejo', ts: NOW_S - 3 * 86_400 })] }));
+    await admin.query(
+      `INSERT INTO webhook_events (organization_id, id, channel_account_id, phone_number_id, payload, payload_hash, status, attempts, received_at, processed_at, next_attempt_at) VALUES ($1, gen_random_uuid(), $2, $3, $4::jsonb, $5, 'done', 1, $6, $6, $6)`,
+      [ORG_A, channelA, PHONE_A, payload, createHash('sha256').update(payload).digest('hex'), new Date(Date.now() - 3 * 86_400_000)],
+    );
+    // el servicio (no la tarea, que ya pudo quedar «quieta» en pruebas anteriores) devuelve el aviso a la cola
+    expect(await TenantContext.run({ organizationId: ORG_A }, () => app.get(BsuidRecoveryService).run(new Date()))).toBe(1);
+    await app.get(WebhookEventsJob).run(new Date(Date.now() + 1000));
+    expect((await msgs()).map((m) => m.external_id)).toEqual(['wamid.R15']);
+    expect(await requests()).toEqual([]);
   });
 });

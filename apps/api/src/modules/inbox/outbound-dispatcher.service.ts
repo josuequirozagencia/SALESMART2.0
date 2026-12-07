@@ -90,6 +90,8 @@ interface SendPlan {
   replyTo?: QuotedMessage | null;
   /** Si el canal es una cuenta conectada con Zernio (ADR-82, 82.3). */
   social?: SocialPlan | null;
+  /** Si es el pedido del teléfono con el botón «Compartir contacto» (ADR-81, 81.2): se manda como mensaje interactivo en vez de texto. */
+  contactRequest?: boolean;
 }
 
 /**
@@ -171,6 +173,8 @@ export class OutboundDispatcher {
         sentId = (await this.ghl!.send(plan.ghl, plan.text)).id;
       } else if (plan.media) {
         sentId = (await this.provider.sendMedia(credentials, plan.phoneNumberId, { to: plan.to, kind: plan.media.kind, bytes: plan.media.bytes, mimeType: plan.media.mimeType, filename: plan.media.filename, caption: plan.media.caption })).externalId;
+      } else if (plan.contactRequest) {
+        sentId = (await this.provider.requestContactInfo(credentials, plan.phoneNumberId, { to: plan.to, text: plan.text })).externalId;
       } else {
         sentId = (plan.template ? await this.provider.sendTemplate(credentials, plan.phoneNumberId, { to: plan.to, name: plan.template.name, language: plan.template.language, components: plan.template.components }) : await this.provider.sendText(credentials, plan.phoneNumberId, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined })).externalId;
       }
@@ -336,13 +340,13 @@ export class OutboundDispatcher {
       const accessToken = secrets?.['access_token'];
       if (!accessToken) return fail('credentials', CREDENTIALS_UNREADABLE);
 
+      // A quien tiene teléfono se le escribe por su teléfono; a quien solo usa nombre de usuario, por su BSUID (ADR-81, 81.2)
       let to: string | null = phonePeer(ctx.peerId);
       if (!to) {
         const [p] = await tx.select({ e164: contactPhones.e164 }).from(contactPhones).where(and(eq(contactPhones.contactId, ctx.contactId), isNull(contactPhones.deletedAt), eq(contactPhones.isPrimary, true))).limit(1);
-        to = p ? p.e164.replace(/^\+/, '') : null;
+        to = p ? p.e164.replace(/^\+/, '') : bsuidOf(ctx.peerId);
       }
       const isMedia = m.kind === 'image' || m.kind === 'video' || m.kind === 'audio' || m.kind === 'document' || m.kind === 'sticker';
-      if (!to && bsuidOf(ctx.peerId)) return fail('bsuid_no_phone', BSUID_NO_PHONE_TEXT);
       if (!to || (!isMedia && m.body === null)) return fail('no_recipient', NO_RECIPIENT);
       // Una respuesta citada (v13 S3.3): se busca el id que el proveedor le dio al mensaje citado
       let replyTo: QuotedMessage | null = null;
@@ -363,7 +367,9 @@ export class OutboundDispatcher {
         if (!att || att.state !== 'ready' || !att.storageKey) return fail('attachment_data', ATTACHMENT_DATA);
         attInfo = { storageKey: att.storageKey, mimeType: att.mimeType, filename: att.filename, kind: att.kind as MediaKind };
       }
-      return { kind: 'plan' as const, plan: { messageId: m.id, channelAccountId: m.channelAccountId, attempts: m.attempts, text: m.body ?? '', to, phoneNumberId: ctx.phoneNumberId, accessToken, template, attInfo, replyTo } as unknown as SendPlan & { attInfo: typeof attInfo } };
+      const contactRequest = m.kind === 'interactive' && m.meta['contact_request'] === true;
+      if (contactRequest && m.body === null) return fail('no_recipient', NO_RECIPIENT);
+      return { kind: 'plan' as const, plan: { messageId: m.id, channelAccountId: m.channelAccountId, attempts: m.attempts, text: m.body ?? '', to, phoneNumberId: ctx.phoneNumberId, accessToken, template, attInfo, replyTo, contactRequest } as unknown as SendPlan & { attInfo: typeof attInfo } };
     });
     if (result.kind !== 'plan') return result;
     const plan = result.plan;
@@ -393,6 +399,6 @@ export class OutboundDispatcher {
       const captionable = mediaInfo.kind === 'image' || mediaInfo.kind === 'video' || mediaInfo.kind === 'document';
       return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: plan.to, phoneNumberId: plan.phoneNumberId, accessToken: plan.accessToken, template: null, media: { kind: mediaInfo.kind, mimeType: mediaInfo.mimeType, filename: mediaInfo.filename, bytes: mediaBytes, caption: captionable ? mediaInfo.caption : null } } };
     }
-    return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: plan.to, phoneNumberId: plan.phoneNumberId, accessToken: plan.accessToken, template: plan.template, media: null, replyTo: plan.replyTo ?? null } };
+    return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: plan.to, phoneNumberId: plan.phoneNumberId, accessToken: plan.accessToken, template: plan.template, media: null, replyTo: plan.replyTo ?? null, contactRequest: plan.contactRequest ?? false } };
   }
 }
