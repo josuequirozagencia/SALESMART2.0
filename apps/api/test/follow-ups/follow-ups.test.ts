@@ -424,7 +424,8 @@ describe('la cadena de seguimientos', () => {
 const JPEG_BYTES = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(400, 5)]);
 const PNG_BYTES = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(400, 5)]);
 const PDF_BYTES = Buffer.concat([Buffer.from('%PDF-1.4\n', 'latin1'), Buffer.alloc(600, 7)]);
-const OGG_BYTES = Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.alloc(400, 3)]);
+// Un OGG con cabecera Opus (como una nota de voz real): así no pasa por la conversión a OGG/Opus
+const OGG_BYTES = Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.alloc(20, 0), Buffer.from('OpusHead', 'latin1'), Buffer.alloc(380, 3)]);
 const MP4_BYTES = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypmp42', 'latin1'), Buffer.alloc(400, 1)]);
 
 interface FileView { id: string; kind: string; mime_type: string; filename: string; size_bytes: number; scan_status: string; step_position: number | null; sort_order: number }

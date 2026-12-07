@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACCEPTED_MIMES, baseMime, checkUpload, inlineAllowed, kindOfInbound, MAX_BYTES, MAX_UPLOAD_BYTES, outboundKind, safeFilename, sniff, storageKey } from '../../src/modules/attachments/attachment-rules';
+import { ACCEPTED_MIMES, baseMime, checkUpload, inlineAllowed, isOpusOgg, kindOfInbound, MAX_BYTES, MAX_UPLOAD_BYTES, outboundKind, safeFilename, sniff, storageKey } from '../../src/modules/attachments/attachment-rules';
 
 const MB = 1024 * 1024;
 const b = (...bytes: number[]): Buffer => Buffer.from(bytes);
@@ -169,5 +169,16 @@ describe('storageKey, inlineAllowed y kindOfInbound', () => {
   it('kindOfInbound solo reconoce los mensajes que traen archivo', () => {
     for (const k of ['image', 'video', 'audio', 'document', 'sticker'] as const) expect(kindOfInbound(k)).toBe(k);
     for (const k of ['text', 'location', 'contacts', 'interactive', 'button', 'unsupported', '']) expect(kindOfInbound(k), k).toBeNull();
+  });
+});
+
+describe('isOpusOgg (ADR-50: WhatsApp solo admite notas de voz OGG/Opus)', () => {
+  it('reconoce la cabecera OpusHead dentro del primer paquete', () => {
+    const b = Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.alloc(20, 0), Buffer.from('OpusHead', 'latin1'), Buffer.alloc(40, 1)]);
+    expect(isOpusOgg(b)).toBe(true);
+  });
+  it('rechaza un OGG sin cabecera Opus (p. ej. Vorbis)', () => {
+    const b = Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.alloc(20, 0), Buffer.from('\x01vorbis', 'latin1'), Buffer.alloc(40, 1)]);
+    expect(isOpusOgg(b)).toBe(false);
   });
 });

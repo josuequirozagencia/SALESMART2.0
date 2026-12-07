@@ -4,7 +4,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { AppError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
-import { baseMime, checkUpload, inlineAllowed, safeFilename, SENDABLE_AUDIO, storageKey, type AttachmentKind } from './attachment-rules';
+import { baseMime, checkUpload, inlineAllowed, isOpusOgg, safeFilename, SENDABLE_AUDIO, storageKey, type AttachmentKind } from './attachment-rules';
 import { VIRUS_SCANNER, ScanError, type VirusScanner } from './scanner';
 import { StorageError } from './storage.port';
 import { StorageGateway } from './storage.gateway';
@@ -49,7 +49,9 @@ export class AttachmentsService {
     let mime = baseMime(declaredContentType);
     let body = bytes;
     let check = checkUpload(mime, body, asFile);
-    if (check.ok && check.kind === 'audio' && !SENDABLE_AUDIO.has(mime)) {
+    // Un OGG que no lleva Opus (o cuya cabecera no se reconoce) también se convierte: sin esto Meta lo rechaza al enviarlo (131053)
+    const notOpus = mime === 'audio/ogg' && !isOpusOgg(body);
+    if (check.ok && check.kind === 'audio' && (!SENDABLE_AUDIO.has(mime) || notOpus)) {
       try {
         body = await this.transcoder.toOggOpus(body);
       } catch (e) {
