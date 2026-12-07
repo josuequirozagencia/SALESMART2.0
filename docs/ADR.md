@@ -3195,7 +3195,7 @@ Plantillas de marketing contra Meta real (nivel de mensajería y errores exactos
 
 ## ADR-75 — Biblioteca de archivos de la empresa y adjuntos en las automatizaciones (V21)
 
-**Estado:** PROPUESTO (las decisiones de producto las cerró el responsable el 2026-11-23; las precisiones de implementación esperan su aprobación). **Contexto:** hoy un archivo solo existe como adjunto de una conversación (`message_attachments`, ADR-50): se sube, se envía y los no enviados vencen a las 24 h. Las empresas necesitan tener a mano sus fotos de productos, catálogos y PDF, enviarlos desde el chat y que las automatizaciones los adjunten. Informe de la Fase A: `docs/V21_FASE_A_INFORME.md`.
+**Estado:** APROBADO (decisiones de producto cerradas por el responsable el 2026-11-23; precisiones de implementación APROBADAS el 2026-12-06, «Apruebo las 12»). **Contexto:** hoy un archivo solo existe como adjunto de una conversación (`message_attachments`, ADR-50): se sube, se envía y los no enviados vencen a las 24 h. Las empresas necesitan tener a mano sus fotos de productos, catálogos y PDF, enviarlos desde el chat y que las automatizaciones los adjunten. Informe de la Fase A: `docs/V21_FASE_A_INFORME.md`.
 
 **Decisión.**
 1. **Biblioteca** por empresa, tipo «Drive» sencillo: carpetas de **un solo nivel** (`media_folders`) y archivos (`media_assets`: imagen, video, audio, documento; con nombre, descripción y los usos «disponible para asesores» —por omisión sí— y «disponible para la IA» —por omisión no, **sin efecto hasta V22**—). Ningún borrado físico desde la aplicación: se **archiva**. Solo el administrador sube, renombra, mueve, marca usos y archiva; el asesor ve y envía lo marcado para asesores.
@@ -3213,9 +3213,9 @@ Plantillas de marketing contra Meta real (nivel de mensajería y errores exactos
 
 **Impacto.** Tablas de negocio `media_folders` y `media_assets` (RLS forzada, solo `app_rw` con SELECT/INSERT/UPDATE, sin DELETE); columna `organizations.storage_quota_bytes`; permisos `library.read` (administrador y asesor; entra en el techo de solo lectura) y `library.manage` (solo administrador; fuera del techo del asesor); la API `/v1/library/*`, `GET /v1/conversations/:id/library` y `POST /v1/conversations/:id/library/:assetId/send`; auditoría de subir, mover, marcar usos, archivar y enviar (sin contenido ni URL firmada); la exportación «Descargar todo» incluye las dos tablas y los archivos; la eliminación definitiva ya cubre `org/<id>/library/`.
 
-**Precisiones de implementación (PROPUESTAS).** Subida por cuerpo crudo igual que los adjuntos (`POST /v1/library/assets?name=&folder_id=`); la auditoría de la URL firmada solo registra la primera por persona y archivo cada hora; una carpeta con archivos vigentes no se archiva (409); archivar un archivo que usan automatizaciones activas pide confirmación (`?confirm=1`) y la respuesta lista cuáles son; el nombre de una carpeta es único entre las vigentes de la empresa; un archivo no cambia de tipo ni de contenido al editarlo (se sube otro).
+**Precisiones de implementación (APROBADAS el 2026-12-06).** Subida por cuerpo crudo igual que los adjuntos (`POST /v1/library/assets?name=&folder_id=`); la auditoría de la URL firmada solo registra la primera por persona y archivo cada hora; una carpeta con archivos vigentes no se archiva (409); archivar un archivo que usan automatizaciones activas pide confirmación (`?confirm=1`) y la respuesta lista cuáles son; el nombre de una carpeta es único entre las vigentes de la empresa; un archivo no cambia de tipo ni de contenido al editarlo (se sube otro).
 
-**21.3 — Archivos en las automatizaciones (2026-11-23; precisiones PROPUESTAS, sin migraciones).**
+**21.3 — Archivos en las automatizaciones (2026-11-23; precisiones APROBADAS el 2026-12-06, sin migraciones).**
 - **Modelo:** `send_text` gana `attachment: { asset_id }` y su texto pasa a opcional (hace falta uno de los dos). El editor guarda solo el id; el nombre y la miniatura se piden aparte con la URL firmada del archivo.
 - **Envío:** las mismas reglas que el texto (conversación ABIERTA más reciente, ventana de 24 h en WhatsApp oficial, consentimiento; nunca abre una conversación; por GoHighLevel solo texto, el paso se omite) más las del archivo. El objeto se **COPIA** a un `message_attachments` propio (se revisa otra vez: tipo por contenido, tamaño, antivirus) bajo una clave que sale de la ejecución y el paso (`UUID` derivado de `runId:paso`): reintentar sobrescribe el mismo objeto y no deja copias; si algo falla después de guardarlo, se borra. Imagen, video y documento llevan el texto como pie (hasta 1 024 caracteres); un audio no lleva pie: sale primero y el texto va como un segundo mensaje (`+1 ms`, así que la cola los envía en orden). Los dos son `sender_type = automation`: no cuentan como respuesta humana.
 - **Validación:** al guardar y al activar (mismo validador) un archivo archivado, de otra empresa, inexistente o —con `REQUIRE_VIRUS_SCAN` y sin revisar— sin antivirus se rechaza con 400 en `actions.N.attachment.asset_id`. Al ejecutar se vuelve a comprobar: si se archivó después, el paso **falla a la vista** (no se manda a medias).
@@ -3224,7 +3224,7 @@ Plantillas de marketing contra Meta real (nivel de mensajería y errores exactos
 - **Fuera de alcance (V21b y después):** «Descargar todo» con las tablas de la biblioteca y los planes de espacio extra.
 - **Sin validar:** envío real por Meta y Evolution, R2 y antivirus reales.
 
-**V21b — Planes de espacio extra (2026-11-23; precisiones PROPUESTAS; migración `0155`, con el `when` del diario fijado a mano en `1797100000000`).** El cobro es manual hasta elegir pasarela.
+**V21b — Planes de espacio extra (2026-11-23; precisiones APROBADAS el 2026-12-06; migración `0155`, con el `when` del diario fijado a mano en `1797100000000`).** El cobro es manual hasta elegir pasarela.
 - **Modelo:** `storage_plans` (catálogo de PLATAFORMA, solo `app_platform`; sin DELETE: se desactiva; ejemplos Extra S/M/L/XL de 5/20/50/100 GB a 3/8/15/25 USD), `storage_grants` (negocio, RLS forzada, **solo inserción**: cada concesión guarda una COPIA del nombre, bytes y precio del plan; anular = insertar una fila `kind = 'revoke'` enlazada, una por concesión; `Idempotency-Key` única por empresa; `origin = 'payment'` reservado para la pasarela) y `storage_requests` (negocio, RLS forzada, sin DELETE; una abierta por empresa: índice único parcial).
 - **Cupo efectivo = incluido + suma de las concesiones vigentes ahora y no anuladas.** Se deriva al consultar (`StorageQuotaService`, dentro de la transacción de la empresa); el uso sigue derivado de `media_assets`. El cupo incluido lo sigue fijando el Súper Admin en la ficha de la empresa; no hay un campo del cupo efectivo.
 - **Vencimiento:** pasada `ends_at` el cupo baja solo. Con el uso por encima del cupo no se borra ni se bloquea nada de lo ya subido (ver, descargar y enviar siguen); solo se rechazan subidas nuevas (`409 QUOTA_EXCEEDED`).
@@ -3237,7 +3237,7 @@ Plantillas de marketing contra Meta real (nivel de mensajería y errores exactos
 
 ## ADR-76 — Perfil de empresa, perfil de usuario y adjuntos en las respuestas rápidas (V25)
 
-**Estado:** decisiones APROBADAS por el responsable el 2026-11-27 (las doce del prompt V25 y las nueve recomendaciones de la Fase A, `docs/V25_FASE_A_INFORME.md`); precisiones de implementación PROPUESTAS. Tres rebanadas: **25.1 perfil de empresa (construida)** · 25.2 perfil de usuario · 25.3 adjuntos en respuestas rápidas.
+**Estado:** decisiones APROBADAS por el responsable el 2026-11-27 (las doce del prompt V25 y las nueve recomendaciones de la Fase A, `docs/V25_FASE_A_INFORME.md`); precisiones de implementación APROBADAS el 2026-12-06. Tres rebanadas: **25.1 perfil de empresa (construida)** · 25.2 perfil de usuario · 25.3 adjuntos en respuestas rápidas.
 
 ### Decisiones
 1. **Perfil de empresa:** lo edita el administrador del cliente; la agencia nivel «administrador» y el Súper Admin en «Soporte» por la misma ruta (`acting_as` en la auditoría). **No hay ruta nueva en la Consola** (hasta V25 nadie podía cambiar el nombre).
@@ -3249,13 +3249,13 @@ Plantillas de marketing contra Meta real (nivel de mensajería y errores exactos
 7. **Adjuntos (25.3):** hasta 3 archivos **elegidos de la biblioteca** (referencia); una respuesta compartida exige archivos «para asesores»; si un archivo ya no está disponible se rechaza todo el envío y la persona lo quita; un texto de más de 1 024 caracteres sale aparte antes de los archivos; el nombre del archivo no se muestra en el chat; de las respuestas personales solo se informa un conteo.
 8. **Tres migraciones:** `0159` (25.1), `0160` (25.2), `0161` (25.3).
 
-### Precisiones de la 25.1 (PROPUESTAS)
+### Precisiones de la 25.1 (APROBADAS, 2026-12-06)
 - Tabla `organization_profiles` (RLS forzada, sin DELETE, una fila por empresa creada al primer guardado). `GET|PATCH /v1/organization/profile`; `PATCH` cambia solo lo enviado, una cadena vacía borra el dato y la moneda o cualquier campo desconocido dan 400.
 - El `PATCH` usa dos transacciones: si la segunda fallara tras cambiar la identidad, queda un error en el registro con los campos sin auditar. La pantalla guarda por bloque.
 - La validación Zod vive en el módulo de la API (como el resto de los DTO), no en `packages/shared`.
 - Cambiar la zona olvida la memoria de 30 s de la zona; con varias instancias habría hasta 30 s de retraso. El nombre del calendario propio de Google no se renombra.
 
-### Precisiones de la 25.2 (PROPUESTAS)
+### Precisiones de la 25.2 (APROBADAS, 2026-12-06)
 - `GET|PATCH /v1/me/profile` con `@SelfService`: no acepta identificadores de usuario ni de empresa, ni el correo. La identidad la escribe solo `modules/auth`; el horario propio sale de `sla`.
 - **Constancia:** miembro en su empresa → `audit_logs` (`user.profile`, solo nombres de campos) y fila `profile_updated` en `member_history` si cambió el nombre; soporte o agencia dentro de un cliente → fila en `member_history` de su empresa de origen y nada en el cliente; Súper Admin en la Consola → auditoría de plataforma. El teléfono no se guarda en ninguna.
 - Límite de 20 cambios por persona cada 10 minutos, en memoria del proceso (se reinicia con cada despliegue), en lugar de una clase nueva de `signup_attempts`.
@@ -3263,7 +3263,7 @@ Plantillas de marketing contra Meta real (nivel de mensajería y errores exactos
 - Con la prueba vencida la interfaz muestra la pantalla de «vencida», así que el cliente no llega a «Mi perfil» aunque la API lo permita.
 - No se construyó una pantalla de historial del equipo.
 
-### Precisiones de la 25.3 (PROPUESTAS)
+### Precisiones de la 25.3 (APROBADAS, 2026-12-06)
 - Los archivos de una respuesta son **referencias** a la biblioteca (`quick_reply_assets`: el tope de 3 lo impone la base con posición 0–2 única). Una respuesta compartida exige archivos «para asesores».
 - `POST /v1/conversations/:id/quick-replies/:replyId/send` (`inbox.reply` + `library.read`): comprueba sin escribir, copia cada archivo fuera de la transacción y en UNA transacción revalida, guarda la llave y los mensajes con `sent_at` creciente; si algo falla no sale nada y las copias se borran. Repetir la llave devuelve los mismos mensajes (200).
 - Orden: el texto es pie del primer archivo que lo admite; con un audio primero, audio y luego texto aparte (como en las automatizaciones; los seguimientos del agente mandan el texto antes); un texto de más de 1 024 caracteres sale aparte antes de los archivos. Sin archivos, la web usa la ruta de texto de siempre.
@@ -3346,7 +3346,7 @@ Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nu
 
 ## ADR-79 — Agendas compartidas, tipos de cita y la IA que agenda (V28) — APROBADO (2026-12-01); precisiones de los PR 4, 4b, 5 y 5b APROBADAS el 2026-12-06; las del PR 6 PROPUESTAS
 
-> **Aprobado por el responsable el 2026-12-01 «con tus recomendaciones»** (D1 a D18 del informe [V28_FASE_A_INFORME.md](V28_FASE_A_INFORME.md)). Se construye por PR: 2 videollamada (hecho, ADR-67) · 3 núcleo de disponibilidad (hecho) · 4 agendas y tipos (hecho) · 4b pantalla y traspaso (hecho) · 5 reservas con disponibilidad (hecho) · **5b automatizaciones por citas (este)** · 6 a 8 la IA que agenda. Las **precisiones de implementación** de abajo están **PROPUESTAS**, pendientes del OK del responsable.
+> **Aprobado por el responsable el 2026-12-01 «con tus recomendaciones»** (D1 a D18 del informe [V28_FASE_A_INFORME.md](V28_FASE_A_INFORME.md)). Se construye por PR: 2 videollamada (hecho, ADR-67) · 3 núcleo de disponibilidad (hecho) · 4 agendas y tipos (hecho) · 4b pantalla y traspaso (hecho) · 5 reservas con disponibilidad (hecho) · **5b automatizaciones por citas (este)** · 6 a 8 la IA que agenda. Las **precisiones de implementación** de los PR 4, 4b, 5 y 5b están **APROBADAS** (2026-12-06, «Apruebo las 12»); las de los PR 6 a 8 se proponen en su propio PR.
 
 ### Decisión
 - Hay **dos clases de agenda**. La **personal** de cada asesor es implícita (una cita sin `agenda_id` pertenece a la de su asesor, capacidad 1, su horario propio o el del departamento o la empresa). Las **compartidas** (`agendas`) las crea el administrador: nombre, capacidad de 1 a 20 citas a la vez, descanso de 0 a 60 minutos después de cada cita y un horario que es **propio** (siete días de hasta tres tramos, la misma forma que `business_hours.days`) o **heredado** de un departamento o de la empresa; nunca los dos.
@@ -3365,7 +3365,7 @@ Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nu
 - A favor: el administrador define cómo se agenda sin tocar código; los mensajes por tipo dejan de ser un texto fijo; la IA y las personas comparten las mismas reglas.
 - En contra: hay que mantener dos horarios por agenda compartida (propio o heredado) y los tipos viejos nacen de los textos que ya existían (se revisan a mano); la rejilla de 15 minutos limita las horas que se ofrecen.
 
-### Precisiones del PR 4 (PROPUESTAS)
+### Precisiones del PR 4 (APROBADAS, 2026-12-06)
 - **Migración `0169`** (con el `when` del diario fijado a mano en `1798400000000`; la `0168` la tomó V29): tablas `agendas` y `appointment_types` (negocio, RLS forzada, `app_rw` con SELECT, INSERT y UPDATE y **sin DELETE**: se archivan), columnas nuevas de `appointments`, el permiso `agendas.manage` (solo el administrador; fuera del techo del asesor) y el relleno de tipos desde el `kind` de las citas que ya existen (un tipo por texto distinto sin distinguir mayúsculas, con las reglas por omisión y **sin permisos para la IA**; cada cita conserva su texto y gana su `type_id`). El relleno recorre **todas las empresas** leyendo `organizations`, no `appointments`: con RLS forzada y sin `app.org_id` esa lectura no ve ninguna fila y el relleno no haría nada (la misma lección de la `0168`).
 - **API** (`modules/agendas`, módulo hoja): `GET|POST /v1/agendas`, `PATCH /v1/agendas/:id`, `POST /v1/agendas/:id/archive|restore` y lo mismo en `/v1/appointment-types`. **Ver** exige `appointments.read` (quien agenda necesita verlos; el asesor los ve); **crear, editar, archivar y restaurar** exigen `agendas.manage`. Lo de otra empresa responde 404 igual que lo inexistente. La lista oculta lo archivado salvo `?include_archived=1`.
 - **Reglas:** nombre único entre los vigentes sin distinguir mayúsculas (409 `AGENDA_EXISTS`/`TYPE_EXISTS`); tope provisional de **50** agendas y **50** tipos vigentes por empresa (409 `AGENDA_LIMIT`/`TYPE_LIMIT`, contados bajo un bloqueo por empresa para que dos altas simultáneas no lo pasen); un cambio parcial se valida contra el **estado final** (la duración nunca queda fuera de la mínima y la máxima); los mensajes solo usan variables que existen (`{{primer_nombre}}`, `{{nombre}}`, `{{mi_nombre}}`, `{{empresa}}`, `{{fecha}}`, `{{hora}}`, `{{tipo}}`, `{{hecho}}`, `{{asesor}}`, `{{agenda}}`, `{{enlace_videollamada}}` y `{{contact.<campo>}}`; no `{{telefono}}`) y el enlace de la videollamada solo en un tipo de videollamada; una agenda no se archiva si un tipo vigente la usa por omisión (409 `AGENDA_IN_USE`) o tiene citas por venir (409 `AGENDA_HAS_APPOINTMENTS`); un tipo restaurado vuelve sin agenda por omisión si esa agenda se archivó mientras tanto.
@@ -3378,7 +3378,7 @@ Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nu
 - Datos: las citas existentes no cambian de texto ni de asesor; `owner_id` nulo se maneja en analítica y en la sincronización con Google Calendar.
 - Sin validar: la migración sobre los datos reales de staging (revisar los tipos creados antes de ofrecerlos a la IA) y el comportamiento con volumen.
 
-### Precisiones del PR 4b (PROPUESTAS)
+### Precisiones del PR 4b (APROBADAS, 2026-12-06)
 - **Sin migraciones.** Todo lo que sigue usa las columnas que dejó la `0169`.
 - **Traspaso de citas (D15).** `ContactsService.reassignOwner` anuncia el cambio por un aviso interno (`ContactOwnerChangedBus`, en `modules/contacts`, patrón de `TagChangeBus`) DENTRO de su transacción; `AppointmentsService` lo escucha y pasa al nuevo responsable las citas **abiertas** (`scheduled`) del contacto —las completadas y canceladas no se tocan—, con auditoría del mismo origen que el cambio (manual o automática), actualiza el evento de Google (`markDirty`: el asesor va en su descripción) y deja una **nota interna** en la conversación. Cada oyente corre en su `SAVEPOINT`: un fallo se registra y **nunca** impide el traspaso del contacto. Un solo gancho cubre los cuatro caminos (transferir/compartir, desactivar a una persona, reasignar por falta de respuesta y la acción `assign_user`). Si el nuevo responsable ya tenía otra cita a esa hora **no se bloquea**: la nota lo dice. **Desviación del informe:** el aviso a los administradores es la nota interna de la conversación, no una notificación de la campana (esa exige ampliar `notifications_type_valid`, que llega con la migración del PR 5b).
 - **Tipo y agenda al agendar.** `POST /v1/appointments` acepta `type_id` y `agenda_id`: el nombre del tipo es la cita (`kind`, que sigue guardándose), su duración es la de omisión (la enviada gana) y su texto de recordatorio se **COPIA** a la cita (D17); sin `agenda_id` se usa la del tipo y `agenda_id: null` deja la cita en la agenda personal aunque el tipo tenga una. Un tipo o agenda archivados, inexistentes o de otra empresa responden igual (400 `VALIDATION_ERROR`). **Las reglas del tipo** (duración mínima y máxima, anticipación, horizonte, citas activas por contacto) **no son topes para quien agenda a mano**: son de la disponibilidad y de las reservas automáticas (PR 5 en adelante); de lo contrario los tipos creados por la `0169` (un máximo de 1 cita activa por contacto) habrían cambiado el trabajo de los asesores sin que nadie lo decidiera. `GET /v1/appointments/options` y las citas devuelven `types`/`agendas` y `type`/`agenda`.
@@ -3386,7 +3386,7 @@ Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nu
 - **Pantalla** (solo administrador, pestaña «Citas» de Configuración): agendas (nombre, cupo, descanso y horario de la empresa, de un departamento o propio) y tipos (modalidad, agenda por omisión, duración y límites, mensajes y recordatorios que se proponen, y los permisos de la IA con un aviso de que **todavía no tienen efecto**). En «Agendar», con tipos en la empresa, el selector de tipo reemplaza la lista fija: elegir uno propone su duración, agenda, recordatorios, videollamada y confirmación (la persona puede cambiarlo todo); sin tipos sigue la lista de siempre. Un tipo sin recordatorios propuestos deja el «1 hora antes» de siempre como propuesta.
 - **Sin validar:** el traspaso con volumen y con Google Calendar real, y las pantallas en un navegador real y con lector de pantalla (hay pruebas de componentes, no E2E).
 
-### Precisiones del PR 5 (PROPUESTAS)
+### Precisiones del PR 5 (APROBADAS, 2026-12-06)
 - **Sin migraciones.**
 - **Qué se impide al agendar a mano.** Solo los **choques**: la persona que atiende ya tiene otra cita abierta a esa hora (`409 PERSON_BUSY`) o la agenda compartida llegó a su cupo, descanso incluido (`409 AGENDA_FULL`). El **horario de atención solo se muestra** (horas libres y un aviso si la hora elegida cae fuera): se sigue pudiendo agendar a cualquier hora, como hasta hoy; D14 habla del cupo, no del horario. La anticipación, el horizonte y los límites del tipo no se aplican a mano (PR 4b). Canceladas y completadas no ocupan; dos citas pegadas no chocan.
 - **Quién ocupa qué.** La agenda **personal** es la persona: cuentan todas sus citas abiertas, de cualquier agenda, con cupo 1. En una agenda **compartida** cuentan sus citas (cupo y descanso) y, además, la persona que atiende no puede tener otra cita a esa hora (D11). El horario que se muestra es el de la agenda compartida o, en la personal, el propio de la persona y, sin él, el del departamento de la conversación o la empresa; los feriados siempre cierran.
@@ -3398,7 +3398,7 @@ Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nu
 - **Fuera de este PR:** agendar en una agenda compartida sin responsable y su aviso (`appointment_unassigned`), que llegan con el PR 5b y la IA.
 - **Sin validar:** volumen y concurrencia reales, la variante con PgBouncer (la corre la CI), navegador real y lector de pantalla (hay pruebas de API y de componentes, sin E2E).
 
-### Precisiones del PR 5b (PROPUESTAS)
+### Precisiones del PR 5b (APROBADAS, 2026-12-06)
 - **Migración `0170`** (sin tablas nuevas): `notifications.appointment_id` (clave foránea compuesta y forma comprobada por `CHECK`), cuatro tipos de aviso (`appointment_unassigned|assigned|changed|clash`) y cuatro disparadores de automatización.
 - **Disparadores:** «Se agenda», «Se reprograma», «Se cancela» y «Se completa una cita», la agende quien la agende; se anuncian dentro de la transacción de la cita. Reprogramar es **cambiar la hora de inicio**: cambiar solo la duración no dispara. Las condiciones sobre la cita (tipo, agenda compartida o personal, con o sin asesor, quién la creó, estado) se evalúan con los datos del instante del hecho y **solo se admiten con un disparador de citas**.
 - **Acción «Asignar asesor a la cita»:** actúa sobre la cita que disparó la regla (también si la regla se ejecuta por «ejecutar otra automatización») y, con cualquier otro disparador, sobre la **próxima cita agendada** del contacto. Tres modos: una persona, **repartir en un departamento** o el responsable de la conversación.
@@ -3631,7 +3631,7 @@ Que los nombres de usuario ya estén activos en Ecuador; la forma real de los av
 
 **Validado el 2026-12-04 en staging:** el responsable registró el webhook; la firma funciona, la forma de los mensajes de Messenger coincide con el lector y `message.read` llega con `statusAt` y `message.platformMessageId`. Falta ver un mensaje real de una cuenta conectada desde Sales Smart aparecer en la Bandeja (el primero fue a una página conectada fuera de la app y se descartó, como corresponde).
 
-### Precisiones de 82.3 (PROPUESTAS, 2026-12-04)
+### Precisiones de 82.3 (APROBADAS, 2026-12-06)
 
 Sin migraciones ni rutas nuevas; reemplaza el «todavía solo recibe» de 82.2.
 
@@ -3659,7 +3659,7 @@ Las conversaciones y los contactos se quedan en Sales Smart. WhatsApp: se descon
 
 Dependencia de un tercero (caída, precios, condiciones); los mensajes de los clientes pasan por Zernio; el consentimiento de Meta muestra la app de Zernio; el límite de pedidos es compartido; la documentación de los avisos está incompleta.
 
-### Enmienda V30 — La ruta y la ficha de una cuenta no se separan (PROPUESTA, 2026-12-05)
+### Enmienda V30 — La ruta y la ficha de una cuenta no se separan (APROBADA, 2026-12-06)
 
 **Qué pasó (staging, 2026-12-05):** al conectar un número de WhatsApp, el navegador llamó **dos veces** a la dirección de regreso (0,3 s de diferencia; canceló la primera, pero el servidor la procesó igual). Cada petición generó su identificador de ficha; quedó una sola ficha con el de una y la ruta `social_routes` con el de la otra. Todos los avisos de esa cuenta encontraban la empresa, no encontraban la ficha y se descartaban como `unknown_account` con un 200. «Actualizar cuentas» no lo reparaba. Confirmado contra la base y los registros de Railway; la causa de la doble llamada del navegador no se conoce.
 
@@ -3680,7 +3680,7 @@ Dependencia de un tercero (caída, precios, condiciones); los mensajes de los cl
 
 **Sigue sin validar contra Zernio real:** lo escrito desde la bandeja de Zernio, `message.read` y `message.failed` de WhatsApp, archivos, audios y anuncios. El doble regreso de la conexión solo está reproducido en pruebas.
 
-### Precisiones de 82.4a — Plantillas: panel, creación y envío por Zernio (PROPUESTAS, 2026-12-05)
+### Precisiones de 82.4a — Plantillas: panel, creación y envío por Zernio (APROBADAS, 2026-12-06)
 
 Pedido del responsable al llevar su WhatsApp por Zernio a producción con campañas. Sin migraciones. Cambia el ADR-50 (M5.6a) en un punto: **las plantillas también se pueden crear desde Sales Smart**; quien las aprueba sigue siendo Meta.
 
