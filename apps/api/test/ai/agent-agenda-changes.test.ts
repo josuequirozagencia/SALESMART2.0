@@ -498,6 +498,25 @@ describe('tope de acciones y concurrencia', () => {
     expect(atTarget).toBe(1);
   });
 
+  it('un agente sin documentos que agenda y luego cancela NO pasa la conversación a una persona por «falta de respaldo»: una respuesta con una cita hecha de verdad tiene respaldo', async () => {
+    await admin.query(`UPDATE ai_limits SET agenda_actions_per_conversation = 5`);
+    app.get(AiLimitsService).invalidate();
+    const type = await mkType({ name: 'Consulta', ...reschedulable });
+    await agenticAgent([type]);
+    const conv = await mkConv();
+    const id = await mkAppt(conv, type, 30);
+    await inbound(conv.id, 'Cámbiala por favor');
+    modelReschedules();
+    await tick(later(2));
+    expect((await apptRow(id))['reschedule_count']).toBe(1);
+    await inbound(conv.id, 'Mejor cancélala', new Date(Date.now() + 5000));
+    ai.calls.length = 0;
+    modelCancels('A1', 'Ya no puedo');
+    await tick(later(8));
+    expect((await apptRow(id))['status']).toBe('cancelled');
+    expect(await state(conv.id)).toMatchObject({ status: 'active', unsupported_streak: 0 });
+  });
+
   it('el simulador «Probar» no ofrece reprogramar ni cancelar (no hay un cliente con citas) y no escribe nada', async () => {
     const type = await mkType({ name: 'Consulta', ...reschedulable });
     const agent = await agenticAgent([type]);
