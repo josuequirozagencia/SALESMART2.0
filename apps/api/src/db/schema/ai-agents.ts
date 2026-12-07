@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, foreignKey, index, integer, numeric, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
+import { agendas, appointmentTypes } from './agendas';
 import { channelAccounts } from './channels';
 import { conversations } from './conversations';
 import { tenantTable } from './helpers';
@@ -62,6 +63,11 @@ export const agents = tenantTable(
     shareProductsEnabled: boolean('share_products_enabled').notNull().default(false),
     /** El pie de la foto (y el catálogo que ve el modelo) incluye el precio referencial. */
     sharePrices: boolean('share_prices').notNull().default(false),
+    /** V28 · PR 6 (ADR-79): el agente puede consultar horas libres y agendar citas. Apagado por omisión. */
+    agendaEnabled: boolean('agenda_enabled').notNull().default(false),
+    /** `owner` = la agenda personal de quien atiende la conversación; `shared` = la agenda compartida `agendaId` (D12: la agenda del agente manda para la IA). */
+    agendaMode: text('agenda_mode').notNull().default('owner'),
+    agendaId: uuid('agenda_id'),
     /** Dato de ejemplo (M10.6, ADR-56 B5): lo crea el sistema al abrir la empresa; se puede editar y borrar como cualquier otro. */
     isSample: boolean('is_sample').notNull().default(false),
     /** Clave estable del ejemplo (única por empresa): hace idempotente su creación. */
@@ -72,6 +78,8 @@ export const agents = tenantTable(
     deletedAt: ts('deleted_at'),
   },
   (t) => [
+    foreignKey({ name: 'agents_agenda_fk', columns: [t['organizationId']!, t['agendaId']!], foreignColumns: [agendas.organizationId, agendas.id] }),
+    check('agents_agenda_mode_valid', sql`${t['agendaMode']!} IN ('owner', 'shared') AND ((${t['agendaMode']!} = 'shared') = (${t['agendaId']!} IS NOT NULL))`),
     foreignKey({ name: 'agents_transfer_queue_fk', columns: [t['organizationId']!, t['transferQueueId']!], foreignColumns: [queues.organizationId, queues.id] }),
     check('agents_reply_delay_valid', sql`${t['replyDelaySeconds']!} BETWEEN 0 AND 600`),
     check('agents_audio_fallback_len', sql`${t['audioFallbackText']!} IS NULL OR length(btrim(${t['audioFallbackText']!})) BETWEEN 1 AND 300`),
@@ -104,6 +112,22 @@ export const agentDocuments = tenantTable(
     foreignKey({ name: 'agent_documents_agent_fk', columns: [t['organizationId']!, t['agentId']!], foreignColumns: [agents.organizationId, agents.id] }),
     foreignKey({ name: 'agent_documents_document_fk', columns: [t['organizationId']!, t['documentId']!], foreignColumns: [knowledgeDocuments.organizationId, knowledgeDocuments.id] }),
     index('agent_documents_document_idx').on(t['organizationId']!, t['documentId']!),
+  ],
+);
+
+/** Tipos de cita que un agente puede agendar (V28 · PR 6, ADR-79). Siempre de la MISMA empresa; solo cuentan los tipos con la regla «la IA puede agendar». Tabla de enlace: se borra y se reescribe al cambiar la selección. */
+export const agentAppointmentTypes = tenantTable(
+  'agent_appointment_types',
+  {
+    agentId: uuid('agent_id').notNull(),
+    typeId: uuid('type_id').notNull(),
+    createdAt: ts('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t['organizationId']!, t['agentId']!, t['typeId']!], name: 'agent_appointment_types_pk' }),
+    foreignKey({ name: 'agent_appointment_types_agent_fk', columns: [t['organizationId']!, t['agentId']!], foreignColumns: [agents.organizationId, agents.id] }),
+    foreignKey({ name: 'agent_appointment_types_type_fk', columns: [t['organizationId']!, t['typeId']!], foreignColumns: [appointmentTypes.organizationId, appointmentTypes.id] }),
+    index('agent_appointment_types_type_idx').on(t['organizationId']!, t['typeId']!),
   ],
 );
 

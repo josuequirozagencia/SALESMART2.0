@@ -257,7 +257,7 @@ export class AgentRuntimeService {
       // V26 · 26.3: si el agente puede enviar fotos y en esta conversación hay qué enviar, se le da el catálogo del departamento
       const photos = settings.shareProductsEnabled ? await this.share.open({ conversationId: job.conversationId, contactId: job.contactId, agentId: job.agentId, agentName: settings.name, sharePrices: settings.sharePrices, clientText: said, turnAt: newest }) : null;
       const config = photos ? { ...base, photos: { catalog: photos.catalog, currency: photos.currency } } : base;
-      const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId: job.agentId, agentName: settings.name, conversationId: job.conversationId, contactId: job.contactId, dryRun: false, now, photos }, call) } : undefined;
+      const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId: job.agentId, agentName: settings.name, conversationId: job.conversationId, contactId: job.contactId, dryRun: false, now, photos, turnAt: newest, queueId: job.queueId }, call) } : undefined;
       const turn = await this.turns.run({ agentId: job.agentId, message: `${said.slice(0, 1000)}${mention}`, history, contactId: job.contactId, kind: 'use', ...(images.length > 0 ? { images } : {}), ...(tools ? { tools } : {}) });
       // Solo metadatos de lo que se leyó (nunca el contenido): cuenta para el tope diario
       await this.media.record(job.agentId, job.conversationId, settings.model, images, 'ok');

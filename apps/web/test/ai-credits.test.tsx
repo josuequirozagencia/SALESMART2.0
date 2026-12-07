@@ -65,8 +65,8 @@ describe('Configuración › Créditos IA (cliente)', () => {
 
 describe('Plataforma › Créditos IA (Súper Admin)', () => {
   const org = (over: Partial<AiOrg> = {}): AiOrg => ({ id: ORG_A, name: 'Barbería Norte', state: 'trial', balance: 1000, held: 0, granted: 1000, used: 0, margin_pct: '100.00', margin_override: false, ...over });
-  interface World { limits: { tests_per_day: number; suggestions_per_day: number; follow_ups_per_day: number; transcriptions_per_day: number; images_per_day: number; audio_max_seconds: number; shares_per_day: number; updated_at: string }; orgs: AiOrg[]; pricing: { usd_per_credit: string; global_margin_pct: string; updated_at: string }; calls: Record<string, Call[]>; ledger: PlatformLedgerItem[]; grantFails?: () => ReturnType<Handler> }
-  const world = (over: Partial<World> = {}): World => ({ limits: { tests_per_day: 100, suggestions_per_day: 50, follow_ups_per_day: 200, transcriptions_per_day: 200, images_per_day: 300, audio_max_seconds: 120, shares_per_day: 300, updated_at: AT }, orgs: [org(), org({ id: ORG_B, name: 'Estudio Luna', balance: 0, granted: 0 })], pricing: { usd_per_credit: '0.010000', global_margin_pct: '100.00', updated_at: AT }, calls: {}, ledger: [], ...over });
+  interface World { limits: { tests_per_day: number; suggestions_per_day: number; follow_ups_per_day: number; transcriptions_per_day: number; images_per_day: number; audio_max_seconds: number; shares_per_day: number; agenda_actions_per_conversation: number; updated_at: string }; orgs: AiOrg[]; pricing: { usd_per_credit: string; global_margin_pct: string; updated_at: string }; calls: Record<string, Call[]>; ledger: PlatformLedgerItem[]; grantFails?: () => ReturnType<Handler> }
+  const world = (over: Partial<World> = {}): World => ({ limits: { tests_per_day: 100, suggestions_per_day: 50, follow_ups_per_day: 200, transcriptions_per_day: 200, images_per_day: 300, audio_max_seconds: 120, shares_per_day: 300, agenda_actions_per_conversation: 2, updated_at: AT }, orgs: [org(), org({ id: ORG_B, name: 'Estudio Luna', balance: 0, granted: 0 })], pricing: { usd_per_credit: '0.010000', global_margin_pct: '100.00', updated_at: AT }, calls: {}, ledger: [], ...over });
   const rec = (w: World, k: string, c: Call): void => { (w.calls[k] ??= []).push(c); };
   function server(w: World): Record<string, Handler> {
     return {
@@ -146,7 +146,7 @@ describe('Plataforma › Créditos IA (Súper Admin)', () => {
     await userEvent.clear(form.getByLabelText('Seguimientos automáticos por día'));
     await userEvent.type(form.getByLabelText('Seguimientos automáticos por día'), '500');
     await userEvent.click(form.getByRole('button', { name: 'Guardar límites' }));
-    await waitFor(() => expect(w.calls['limits']![0]!.body).toEqual({ tests_per_day: 100, suggestions_per_day: 80, follow_ups_per_day: 500, images_per_day: 300, transcriptions_per_day: 200, shares_per_day: 300, audio_max_seconds: 120 }));
+    await waitFor(() => expect(w.calls['limits']![0]!.body).toEqual({ tests_per_day: 100, suggestions_per_day: 80, follow_ups_per_day: 500, images_per_day: 300, transcriptions_per_day: 200, shares_per_day: 300, audio_max_seconds: 120, agenda_actions_per_conversation: 2 }));
     expect(await form.findByText('Límites guardados.')).toBeInTheDocument();
   });
 

@@ -118,6 +118,8 @@ export const aiLimits = platformTable(
     imagesPerDay: integer('images_per_day').notNull().default(300),
     /** Duración máxima de un audio que el agente transcribe, en segundos (15 a 300). */
     audioMaxSeconds: integer('audio_max_seconds').notNull().default(120),
+    /** Acciones de agenda (agendar, reprogramar, cancelar) que el agente puede hacer por conversación en 24 horas (V28 · PR 6, D18). */
+    agendaActionsPerConversation: integer('agenda_actions_per_conversation').notNull().default(2),
     updatedAt: ts('updated_at').notNull().defaultNow(),
     updatedBy: uuid('updated_by'),
   },
@@ -128,6 +130,7 @@ export const aiLimits = platformTable(
     check('ai_limits_follow_ups_valid', sql`${t.followUpsPerDay} >= 1 AND ${t.followUpsPerDay} <= 10000`),
     check('ai_limits_transcriptions_valid', sql`${t.transcriptionsPerDay} >= 1 AND ${t.transcriptionsPerDay} <= 10000`),
     check('ai_limits_images_valid', sql`${t.imagesPerDay} >= 1 AND ${t.imagesPerDay} <= 10000`),
+    check('ai_limits_agenda_actions_valid', sql`${t.agendaActionsPerConversation} >= 1 AND ${t.agendaActionsPerConversation} <= 20`),
     check('ai_limits_shares_valid', sql`${t.sharesPerDay} >= 1 AND ${t.sharesPerDay} <= 10000`),
     check('ai_limits_audio_seconds_valid', sql`${t.audioMaxSeconds} >= 15 AND ${t.audioMaxSeconds} <= 300`),
   ],

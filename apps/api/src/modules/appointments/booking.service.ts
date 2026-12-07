@@ -4,7 +4,7 @@ import { agendas, appointments, withLockTimeout, type TenantTx } from '../../db'
 import { ConflictError, ForbiddenError, ValidationError } from '../../errors';
 import { addDays, instantAt, localDate, type LocalDate } from '../../time/zone';
 import { openWindows, SlaService, weekFromJson, type Calendar } from '../sla';
-import { clashOf, fits, freeSlots, nearestSlots, type AvailabilityInput, type BusyBlock } from './availability';
+import { clashOf, fits, freeSlots, nearestSlots, type AvailabilityInput, type BusyBlock, type NoFit, type Slot } from './availability';
 
 const MIN = 60_000;
 const DAY = 86_400_000;
@@ -28,6 +28,20 @@ export interface BookingTarget {
   readonly timeZone: string;
 }
 
+/** Las reglas del tipo de cita que se exigen en una reserva AUTOMÁTICA (la IA): anticipación mínima y horizonte. Además exigen horario de atención y rejilla de 15 minutos. */
+export interface BookingRules {
+  readonly minNoticeMinutes: number;
+  readonly horizonDays: number;
+}
+
+const NO_FIT_TEXT: Record<Exclude<NoFit, 'full' | 'person_busy'>, string> = {
+  invalid: 'Esa hora no es válida',
+  off_grid: 'Esa hora no cae en la rejilla de horas que se ofrecen (en punto, y cuarto, y media o menos cuarto)',
+  notice: 'Esa hora queda demasiado cerca: no alcanza la anticipación mínima para agendar',
+  horizon: 'Esa hora queda más lejos de lo que se permite agendar',
+  closed: 'Esa hora está fuera del horario de atención',
+};
+
 export interface BookingCheck extends BookingTarget {
   readonly startsAt: Date;
   readonly durationMinutes: number;
@@ -36,6 +50,8 @@ export interface BookingCheck extends BookingTarget {
   /** El administrador confirmó que se agende aunque no haya cupo (D14). */
   readonly force: boolean;
   readonly canForce: boolean;
+  /** Solo para reservas automáticas: además de los choques se exige horario, anticipación, horizonte y rejilla. A mano no se pasa (D14: solo choques). */
+  readonly rules?: BookingRules;
 }
 
 export interface DayAvailability {
@@ -72,7 +88,15 @@ export class BookingService {
     await this.lock(tx, [...(p.agendaId ? [`appt:agenda:${p.agendaId}`] : []), ...(p.ownerId ? [`appt:person:${p.ownerId}`] : [])]);
     if (afterLock && (await afterLock())) return null;
     const resource = await this.resource(tx, p.agendaId);
-    const input = await this.input(tx, p, resource, { from: p.startsAt, until: new Date(p.startsAt.getTime() + p.durationMinutes * MIN) }, p.durationMinutes, p.excludeId);
+    const input = await this.input(tx, p, resource, { from: p.startsAt, until: new Date(p.startsAt.getTime() + p.durationMinutes * MIN) }, p.durationMinutes, p.excludeId, p.rules);
+    if (p.rules) {
+      const fit = fits({ ...input, now: new Date() }, p.startsAt, { requireGrid: true });
+      if (!fit.ok && fit.reason !== 'full' && fit.reason !== 'person_busy') {
+        const message = NO_FIT_TEXT[fit.reason];
+        const options = await this.alternatives(tx, p, resource);
+        throw new ConflictError('SLOT_UNAVAILABLE', message, [{ path: 'starts_at', code: fit.reason, message }, ...options.map((d) => ({ path: 'alternatives', code: 'free', message: d.toISOString() }))]);
+      }
+    }
     const found = clashOf(input, p.startsAt);
     if (!found) return null;
     // En la agenda personal el «cupo» es la persona: llenarlo es que ya tiene otra cita
@@ -105,6 +129,13 @@ export class BookingService {
     if (!fits(base, p.startsAt).ok) return 'off_hours';
     const booked = await this.busy(tx, eq(appointments.ownerId, p.userId), { from: p.startsAt, until: new Date(p.startsAt.getTime() + p.durationMinutes * MIN) }, p.excludeId);
     return clashOf({ ...base, booked }, p.startsAt) ? 'busy' : 'ok';
+  }
+
+  /** Las horas libres (rejilla de 15 minutos) entre dos instantes con las reglas de un tipo: las más tempranas primero. Solo dice libre u ocupado. */
+  async slots(tx: TenantTx, target: BookingTarget, rules: BookingRules, durationMinutes: number, window: { from: Date; until: Date }, limit: number, now: Date): Promise<Slot[]> {
+    const resource = await this.resource(tx, target.agendaId);
+    const input = { ...(await this.input(tx, target, resource, { from: window.from, until: new Date(window.until.getTime() + durationMinutes * MIN) }, durationMinutes, undefined, rules)), now };
+    return freeSlots(input, { from: window.from, until: window.until, limit });
   }
 
   /** Las horas libres de un día (en la zona de la empresa) y sus tramos de atención. No dice nada de las citas que ocupan: solo libre u ocupado. */
@@ -141,7 +172,7 @@ export class BookingService {
     return (await this.sla.calendars(tx, t.timeZone)).forQueue(t.queueId);
   }
 
-  private async input(tx: TenantTx, t: BookingTarget, resource: Resource, window: { from: Date; until: Date }, durationMinutes: number, excludeId?: string): Promise<AvailabilityInput> {
+  private async input(tx: TenantTx, t: BookingTarget, resource: Resource, window: { from: Date; until: Date }, durationMinutes: number, excludeId?: string, rules?: BookingRules): Promise<AvailabilityInput> {
     const personal = t.agendaId === null;
     const owned = t.ownerId ? await this.busy(tx, eq(appointments.ownerId, t.ownerId), window, excludeId) : [];
     const booked = personal ? owned : await this.busy(tx, eq(appointments.agendaId, t.agendaId), window, excludeId);
@@ -151,8 +182,8 @@ export class BookingService {
       durationMinutes,
       capacity: resource.capacity,
       bufferMinutes: resource.bufferMinutes,
-      minNoticeMinutes: 0,
-      horizonDays: MANUAL_HORIZON_DAYS,
+      minNoticeMinutes: rules?.minNoticeMinutes ?? 0,
+      horizonDays: rules?.horizonDays ?? MANUAL_HORIZON_DAYS,
       booked,
       ...(personal ? {} : { personBusy: owned }),
     };
@@ -180,7 +211,7 @@ export class BookingService {
     const now = new Date();
     const from = new Date(Math.max(now.getTime(), p.startsAt.getTime() - ALTERNATIVES_BEFORE_MS));
     const until = new Date(Math.max(from.getTime(), p.startsAt.getTime()) + ALTERNATIVES_AFTER_MS);
-    const input = { ...(await this.input(tx, p, resource, { from, until: new Date(until.getTime() + p.durationMinutes * MIN) }, p.durationMinutes, p.excludeId)), now };
+    const input = { ...(await this.input(tx, p, resource, { from, until: new Date(until.getTime() + p.durationMinutes * MIN) }, p.durationMinutes, p.excludeId, p.rules)), now };
     return nearestSlots(input, p.startsAt, ALTERNATIVES, { from, until }).map((s) => s.startsAt);
   }
 

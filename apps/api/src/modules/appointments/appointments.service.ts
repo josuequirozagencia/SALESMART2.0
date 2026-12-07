@@ -21,7 +21,7 @@ import { AppointmentAssignmentService } from './appointment-assignment.service';
 import { AppointmentNoticesService } from './appointment-notices.service';
 import { formatWhen, whenParts } from './appointment-text';
 import { MAX_AGENDA_DAYS, type AvailabilityQuery, type CancelAppointmentDto, type CreateAppointmentDto, type ListAppointmentsQuery, type UpdateAppointmentDto } from './appointments.dto';
-import { BookingService, isBookingBusy, parseDay, type DayAvailability } from './booking.service';
+import { BookingService, isBookingBusy, parseDay, type BookingRules, type DayAvailability } from './booking.service';
 
 /** Tope de recordatorios por cita (ADR-13): 3; 5 si la fuente es WhatsApp QR, Messenger o Instagram. Hoy solo existe WhatsApp oficial, pero la regla ya queda aplicada. */
 export const REMINDER_LIMIT = 3;
@@ -122,6 +122,24 @@ export interface AppointmentScope {
 }
 
 type Row = typeof appointments.$inferSelect;
+type TypeRow = typeof appointmentTypes.$inferSelect;
+
+/** Quién agenda (V28, PR 6): una persona (con su alcance) o la IA (el agente que atiende la conversación). Fija el origen de la auditoría, `created_by` y `created_via`. */
+export type AppointmentActor = { readonly kind: 'user'; readonly userId: string } | { readonly kind: 'ai'; readonly agentId: string };
+
+/** Los hechos de la conversación con que se agenda: los da quien llama (una persona, con la conversación que puede ver, o la IA, con la que atiende). */
+export interface BookingFacts {
+  readonly conversationId: string;
+  readonly contactId: string;
+  readonly ownerId: string | null;
+  readonly queueId: string | null;
+  readonly channelId: string;
+  readonly lastInboundAt: Date | null;
+  /** Proveedor de la conexión (`meta`, `evolution`, `zernio`…): decide si hay ventana de 24 h y plantillas. */
+  readonly provider: string | null;
+  /** Fuente del contacto (tope de recordatorios). */
+  readonly source: string | null;
+}
 const AUDIT = 'appointment';
 /** Cómo se cuenta en la nota interna quién se hizo cargo de la conversación. */
 const ADOPTED_BY: Record<ConversationOwned['how'], string> = { distributed: 'recibió', taken: 'tomó', accepted: 'aceptó', transferred: 'recibió' };
@@ -332,11 +350,29 @@ export class AppointmentsService implements OnModuleInit {
     this.assertBookable(c.ownerId, agendaId, scope);
     if (channel.state !== 'active') throw new ConflictError('CHANNEL_DISABLED', 'La conexión de WhatsApp de esta conversación está desactivada: no se podrían enviar los recordatorios');
 
+    const facts: BookingFacts = { conversationId: c.id, contactId: c.contactId, ownerId: c.ownerId, queueId: c.queueId, channelId: c.channelAccountId, lastInboundAt: c.lastInboundAt, provider: contactSource.provider, source: contactSource.source };
+    const made = await this.bookAs(tx, { kind: 'user', userId: scope.userId }, key, input, facts, { type, agendaId, timeZone: o.timeZone, canForce: o.canForce });
+    if (made.twin) {
+      this.assertSameRequest(made.twin, scope.userId, input);
+      return { appointment: (await this.viewMany(tx, [made.twin.id], scope))[0]!, created: false };
+    }
+    return { appointment: (await this.viewMany(tx, [made.appt!.id], scope))[0]!, created: true };
+  }
+
+  /**
+   * El NÚCLEO de agendar (V28, PR 6): lo comparten la persona y la IA. Quien llama ya comprobó lo suyo (alcance, responsable, conexión, consentimiento); aquí está lo común: recordatorios, videollamada,
+   * confirmación, reserva atómica con sus bloqueos, la cita, los recordatorios, la auditoría con el origen del actor y los efectos de agendar (etiqueta, `Schedule` a Meta, etapa de cita, Google, hecho
+   * para las reglas). Con `rules` (solo la IA) se exige además horario, anticipación, horizonte y rejilla. Si otra petición con la MISMA llave ganó la carrera, devuelve esa cita en `twin`.
+   */
+  async bookAs(tx: TenantTx, actor: AppointmentActor, key: string, input: CreateAppointmentDto, f: BookingFacts, o: { type: TypeRow | null; agendaId: string | null; timeZone: string; canForce: boolean; rules?: BookingRules }): Promise<{ appt: Row | null; twin: Row | null }> {
+    const { type, agendaId } = o;
+    const userId = actor.kind === 'user' ? actor.userId : null;
+    const source = actor.kind === 'user' ? 'manual' : 'ai';
     const now = new Date();
     const startsAt = new Date(input.starts_at);
     this.assertFuture(startsAt, now);
     const offsets = [...(input.reminders ?? [])].sort((a, b) => b - a);
-    const tpl = await this.checkReminders(tx, { offsets, startsAt, now, channelId: c.channelAccountId, lastInboundAt: c.lastInboundAt, noWindow: contactSource.provider !== null && !hasWindow(contactSource.provider), templatesAvailable: channel.provider !== 'zernio', limit: this.limitFor(contactSource.provider, contactSource.source), templateId: input.reminder_template_id ?? null, params: input.reminder_params ?? {} });
+    const tpl = await this.checkReminders(tx, { offsets, startsAt, now, channelId: f.channelId, lastInboundAt: f.lastInboundAt, noWindow: f.provider !== null && !hasWindow(f.provider), templatesAvailable: f.provider !== 'zernio', limit: this.limitFor(f.provider, f.source), templateId: input.reminder_template_id ?? null, params: input.reminder_params ?? {} });
 
     const video = input.video_call === true;
     if (video) await this.assertVideoAvailable(tx, input.calendar_event);
@@ -346,21 +382,18 @@ export class AppointmentsService implements OnModuleInit {
     const durationMinutes = input.duration_minutes ?? type?.durationMinutes ?? 30;
     // La reserva es atómica (V28, D11/D14): se toman los bloqueos y solo entonces se mira si cabe. Mientras se esperaba, otra petición con la MISMA llave pudo crear la cita
     let twin: Row | undefined;
-    const forced = await this.booking.reserve(tx, { agendaId, ownerId: c.ownerId, queueId: c.queueId, timeZone: o.timeZone, startsAt, durationMinutes, force: input.force === true, canForce: o.canForce }, async () => {
+    const forced = await this.booking.reserve(tx, { agendaId, ownerId: f.ownerId, queueId: f.queueId, timeZone: o.timeZone, startsAt, durationMinutes, force: input.force === true, canForce: o.canForce, ...(o.rules ? { rules: o.rules } : {}) }, async () => {
       [twin] = await tx.select().from(appointments).where(eq(appointments.idempotencyKey, key)).limit(1);
       return twin !== undefined;
     });
-    if (twin) {
-      this.assertSameRequest(twin, scope.userId, input);
-      return { appointment: (await this.viewMany(tx, [twin.id], scope))[0]!, created: false };
-    }
+    if (twin) return { appt: null, twin };
 
     const [a] = await tx
       .insert(appointments)
       .values({
-        contactId: c.contactId,
-        conversationId: c.id,
-        ownerId: c.ownerId,
+        contactId: f.contactId,
+        conversationId: f.conversationId,
+        ownerId: f.ownerId,
         startsAt,
         durationMinutes,
         // El tipo de la empresa manda sobre el texto libre; sus mensajes se COPIAN a la cita (D17): editar el tipo después no cambia lo ya programado
@@ -377,23 +410,41 @@ export class AppointmentsService implements OnModuleInit {
         confirmationText: confirmation,
         confirmationState: confirmation !== null ? 'pending' : null,
         idempotencyKey: key,
-        createdBy: scope.userId,
+        createdBy: userId,
+        createdVia: actor.kind === 'user' ? 'manual' : 'ai',
       })
       .returning();
     const appt = a!;
     await this.insertReminders(tx, appt.id, offsets, startsAt, now);
-    await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, type_id: appt.typeId, agenda_id: appt.agendaId, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null }, source: 'manual' });
-    if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, field: 'forced', newValue: forced, source: 'manual' });
+    await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, type_id: appt.typeId, agenda_id: appt.agendaId, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null, ...(actor.kind === 'ai' ? { agent_id: actor.agentId } : {}) }, source });
+    if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, field: 'forced', newValue: forced, source });
 
     // Efectos de agendar (F13): etiqueta + Schedule a Meta por la CITA, y la oportunidad pasa a la etapa de cita
     await this.attribution.onAppointmentCreated(tx, { contactId: appt.contactId, appointmentId: appt.id, startsAt }, now);
-    const oppId = await this.opportunities.moveToAppointmentStage(tx, appt.contactId, scope.userId);
+    const oppId = await this.opportunities.moveToAppointmentStage(tx, appt.contactId, userId);
     if (oppId) await tx.update(appointments).set({ opportunityId: oppId }).where(eq(appointments.id, appt.id));
     await this.calendar?.markDirty(tx, appt.id, appt.calendarSync);
-    this.realtime?.touchHere(c.id);
+    this.realtime?.touchHere(f.conversationId);
     // Al final: las condiciones de una regla ven ya la etiqueta y la etapa que dejó la cita
     await this.emit(tx, 'appointment_scheduled', appt);
-    return { appointment: (await this.viewMany(tx, [appt.id], scope))[0]!, created: true };
+    return { appt, twin: null };
+  }
+
+  /**
+   * Los «N minutos antes» que SÍ pueden salir para una cita agendada sin elegir plantilla (la IA): los que caen en el futuro y, en WhatsApp oficial, dentro de la ventana de 24 h; con el tope del canal.
+   * Los demás se descartan (quien llama lo dice): la IA no puede escoger una plantilla de Meta.
+   */
+  reminderPlan(f: Pick<BookingFacts, 'provider' | 'source' | 'lastInboundAt'>, startsAt: Date, offsets: readonly number[], now: Date): number[] {
+    const windowEnd = f.provider !== null && !hasWindow(f.provider) ? Number.POSITIVE_INFINITY : f.lastInboundAt ? f.lastInboundAt.getTime() + WINDOW_MS - WINDOW_MARGIN_MS : Number.NEGATIVE_INFINITY;
+    return [...offsets]
+      .sort((a, b) => b - a)
+      .filter((o) => startsAt.getTime() - o * 60_000 > now.getTime() && startsAt.getTime() - o * 60_000 <= windowEnd)
+      .slice(0, this.limitFor(f.provider, f.source));
+  }
+
+  /** La cita tal como la ve la administración (sin recortar por persona): para quien agenda sin una persona delante (la IA). */
+  async viewOne(tx: TenantTx, id: string): Promise<AppointmentView> {
+    return (await this.viewMany(tx, [id], { userId: '', viewAll: true }))[0]!;
   }
 
   /** Quién puede agendar en esta conversación. Sin asesor, solo la administración y en una agenda compartida (V28): la personal es la de una persona. */

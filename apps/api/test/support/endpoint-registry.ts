@@ -322,6 +322,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'DELETE /v1/agents/:id', kind: 'tenant', isolationTest: '../../ai/agents.test.ts' },
   { route: 'PUT /v1/agents/:id/documents', kind: 'tenant', isolationTest: '../../ai/agents.test.ts' },
   { route: 'PUT /v1/agents/:id/channels', kind: 'tenant', isolationTest: '../../ai/agents.test.ts' },
+  { route: 'PUT /v1/agents/:id/appointment-types', kind: 'tenant', isolationTest: '../../ai/agent-agenda.test.ts' },
   { route: 'PUT /v1/agents/:id/photo', kind: 'tenant', isolationTest: '../../ai/agents.test.ts' },
   { route: 'DELETE /v1/agents/:id/photo', kind: 'tenant', isolationTest: '../../ai/agents.test.ts' },
   // Simulador de prueba del agente (M8.4). Pruebas: test/ai/agent-test.test.ts

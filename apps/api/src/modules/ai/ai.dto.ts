@@ -28,6 +28,8 @@ export const limitsSchema = z.strictObject({
   audio_max_seconds: z.number().int().min(15).max(300).optional(),
   /** Fotos de productos que envían los agentes (V26). */
   shares_per_day: limit.optional(),
+  /** Acciones de agenda de un agente por conversación (V28 PR 6): de 1 a 20. */
+  agenda_actions_per_conversation: z.number().int().min(1).max(20).optional(),
 });
 export type LimitsDto = z.infer<typeof limitsSchema>;
 

@@ -75,6 +75,7 @@ function server(w: World): Record<string, Handler> {
     },
     'PUT /agents/a1/documents': (c) => { rec(w, 'documents', c); const ids = (c.body as { document_ids: string[] }).document_ids; return { body: set({ ...cur(), document_ids: ids }) }; },
     'PUT /agents/a1/channels': (c) => { rec(w, 'channels', c); const ids = (c.body as { channel_ids: string[] }).channel_ids; return { body: set({ ...cur(), channel_ids: ids, channels: w.options.channels.filter((x) => ids.includes(x.id)).map((x) => ({ id: x.id, name: x.name })) }) }; },
+    'PUT /agents/a1/appointment-types': (c) => { rec(w, 'types', c); const ids = (c.body as { type_ids: string[] }).type_ids; return { body: set({ ...cur(), appointment_type_ids: ids }) }; },
     'PUT /agents/a1/photo': (c) => { rec(w, 'photo', c); return { body: set({ ...cur(), photo_url: 'https://fake-storage.test/foto.png' }) }; },
     'DELETE /agents/a1/photo': (c) => { rec(w, 'photoDelete', c); return { body: set({ ...cur(), photo_url: null }) }; },
     'DELETE /agents/a1': (c) => { rec(w, 'delete', c); w.agents = []; return { body: { id: 'a1', deleted: true } }; },
@@ -319,7 +320,7 @@ describe('Agentes IA · Comportamiento', () => {
     await userEvent.click(d.getByLabelText(/Responder a toda hora/));
     await userEvent.click(conns.getByRole('checkbox', { name: 'Atender «WhatsApp Norte»' }));
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
-    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ reply_delay_seconds: 0, split_enabled: true, split_blocks: 4, transfer_enabled: true, transfer_queue_id: 'q1', always_on: false, capture_fields: [], tasks_enabled: false, suggestions_enabled: false, read_images: false, transcribe_audio: false, audio_fallback_text: null, share_products_enabled: false, share_prices: false }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ reply_delay_seconds: 0, split_enabled: true, split_blocks: 4, transfer_enabled: true, transfer_queue_id: 'q1', always_on: false, capture_fields: [], tasks_enabled: false, suggestions_enabled: false, read_images: false, transcribe_audio: false, audio_fallback_text: null, share_products_enabled: false, share_prices: false, agenda_enabled: false, agenda_mode: 'owner', agenda_id: null }));
     await waitFor(() => expect(w.calls['channels']![0]!.body).toEqual({ channel_ids: ['c1'] }));
     expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
   });
@@ -693,5 +694,53 @@ describe('Agentes IA · Probar (simulador)', () => {
     await userEvent.click(d.getByRole('button', { name: 'Enviar' }));
     expect(await d.findByText('Atendemos de lunes a viernes de 9 a 18 horas.')).toBeInTheDocument();
     expect(d.queryByText('No hay créditos suficientes para esta operación')).toBeNull();
+  });
+});
+
+describe('Comportamiento · Agenda de citas (V28 PR 6)', () => {
+  const agenda = { agendas: [{ id: 'g1', name: 'Sala 1' }], types: [{ id: 't1', name: 'Consulta', modality: 'in_person', ai_can_book: true }, { id: 't2', name: 'Solo personas', modality: 'in_person', ai_can_book: false }] };
+
+  it('se activa, se elige agenda y tipos permitidos y se guarda; un tipo que la IA no puede agendar no se puede marcar', async () => {
+    const w = world({ options: { ...OPTIONS, agenda } });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    const s = within(await d.findByRole('region', { name: 'Agenda' }));
+    expect(s.queryByRole('list', { name: 'Tipos de cita' })).not.toBeInTheDocument();
+    await userEvent.click(s.getByRole('switch', { name: 'Puede agendar citas' }));
+    expect(s.getByRole('checkbox', { name: 'Puede agendar «Solo personas»' })).toBeDisabled();
+    expect(s.getByText('La IA no puede agendarlo: actívalo en Configuración › Citas.')).toBeInTheDocument();
+    await userEvent.click(s.getByRole('checkbox', { name: 'Puede agendar «Consulta»' }));
+    await userEvent.click(s.getByRole('radio', { name: 'Una agenda compartida' }));
+    await userEvent.selectOptions(s.getByLabelText('Agenda compartida'), 'g1');
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ agenda_enabled: true, agenda_mode: 'shared', agenda_id: 'g1' }));
+    await waitFor(() => expect(w.calls['types']![0]!.body).toEqual({ type_ids: ['t1'] }));
+  });
+
+  it('con «agenda compartida» sin elegir una, no guarda y lo explica', async () => {
+    const w = world({ options: { ...OPTIONS, agenda } });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    const s = within(await d.findByRole('region', { name: 'Agenda' }));
+    await userEvent.click(s.getByRole('switch', { name: 'Puede agendar citas' }));
+    await userEvent.click(s.getByRole('radio', { name: 'Una agenda compartida' }));
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    expect(await d.findByText(/Elige la agenda compartida/)).toBeInTheDocument();
+    expect(w.calls['patch']).toBeUndefined();
+  });
+
+  it('sin cambiar los tipos no vuelve a mandarlos', async () => {
+    const w = world({ agents: [agent({ agenda_enabled: true, appointment_type_ids: ['t1'] })], options: { ...OPTIONS, agenda } });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ agenda_enabled: true, agenda_mode: 'owner', agenda_id: null }));
+    expect(w.calls['types']).toBeUndefined();
   });
 });

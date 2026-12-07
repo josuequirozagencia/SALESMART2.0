@@ -47,6 +47,11 @@ export interface Agent extends AgentCard {
   audio_fallback_text?: string | null;
   share_products_enabled?: boolean;
   share_prices?: boolean;
+  /** V28 PR 6: el agente puede agendar citas por la agenda de la empresa. */
+  agenda_enabled?: boolean;
+  agenda_mode?: 'owner' | 'shared';
+  agenda_id?: string | null;
+  appointment_type_ids?: string[];
   document_ids: string[];
   channel_ids: string[];
   readiness: { instructions: boolean; documents: boolean; channel: boolean };
@@ -68,6 +73,8 @@ export interface AgentOptions {
   capture_options: Array<{ key: string; name: string; type: string }>;
   /** Productos activos con al menos una foto que el agente podría enviar (V26). */
   shareable_products?: number;
+  /** V28 PR 6: las agendas compartidas y los tipos de cita que se pueden elegir (`ai_can_book`: la IA puede agendarlos). */
+  agenda?: { agendas: Array<{ id: string; name: string }>; types: Array<{ id: string; name: string; modality: string; ai_can_book: boolean }> };
   documents: Array<{ id: string; name: string; status: string; chunk_count: number; active: boolean }>;
 }
 
@@ -123,6 +130,9 @@ export type AgentPatch = Partial<{
   audio_fallback_text?: string | null;
   share_products_enabled?: boolean;
   share_prices?: boolean;
+  agenda_enabled?: boolean;
+  agenda_mode?: 'owner' | 'shared';
+  agenda_id?: string | null;
 }>;
 
 export function useAgents() {
@@ -153,6 +163,7 @@ export function useAgentMutations() {
     update: useMutation({ mutationFn: ({ id, patch }: { id: string; patch: AgentPatch }) => api<Agent>(`/agents/${id}`, { method: 'PATCH', body: patch }), onSettled: (_d, _e, v) => done(v.id)() }),
     remove: useMutation({ mutationFn: (id: string) => api<{ id: string; deleted: true }>(`/agents/${id}`, { method: 'DELETE' }), onSettled: done() }),
     setDocuments: useMutation({ mutationFn: ({ id, ids }: { id: string; ids: string[] }) => put<Agent>(`/agents/${id}/documents`, { document_ids: ids }), onSettled: (_d, _e, v) => done(v.id)() }),
+    setAppointmentTypes: useMutation({ mutationFn: ({ id, ids }: { id: string; ids: string[] }) => put<Agent>(`/agents/${id}/appointment-types`, { type_ids: ids }), onSettled: (_d, _e, v) => done(v.id)() }),
     setChannels: useMutation({ mutationFn: ({ id, ids }: { id: string; ids: string[] }) => put<Agent>(`/agents/${id}/channels`, { channel_ids: ids }), onSettled: (_d, _e, v) => done(v.id)() }),
     removePhoto: useMutation({ mutationFn: (id: string) => api<Agent>(`/agents/${id}/photo`, { method: 'DELETE' }), onSettled: (_d, _e, id) => done(id)() }),
     test: useMutation({ mutationFn: ({ id, message, history, contactId, queueId }: { id: string; message: string; history: Array<{ role: 'user' | 'assistant'; text: string }>; contactId: string | null; queueId?: string | null }) => api<TestTurn>(`/agents/${id}/test`, { method: 'POST', body: { message, history, contact_id: contactId, ...(queueId ? { queue_id: queueId } : {}) } }) }),

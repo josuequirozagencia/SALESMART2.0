@@ -13,6 +13,7 @@ import { SlaModule } from '../sla';
 import { TemplatesModule } from '../templates';
 import { AppointmentAssignmentService } from './appointment-assignment.service';
 import { AppointmentNoticesService } from './appointment-notices.service';
+import { AiBookingService } from './ai-booking.service';
 import { AppointmentConfirmationsJob, AppointmentRemindersJob } from './appointments.job';
 import { AppointmentsController } from './appointments.controller';
 import { AppointmentsService } from './appointments.service';
@@ -22,7 +23,7 @@ import { BookingService } from './booking.service';
 @Module({
   imports: [AttributionModule.register(), ContactsModule, CustomFieldsModule, EventsModule, NotificationsModule, OpportunitiesModule, OrganizationsModule, PushModule, QueuesModule, RealtimeModule, SlaModule, TemplatesModule],
   controllers: [AppointmentsController],
-  providers: [AppointmentsService, BookingService, AppointmentAssignmentService, AppointmentNoticesService, AppointmentRemindersJob, AppointmentConfirmationsJob],
-  exports: [AppointmentsService, AppointmentAssignmentService, AppointmentRemindersJob, AppointmentConfirmationsJob],
+  providers: [AppointmentsService, BookingService, AiBookingService, AppointmentAssignmentService, AppointmentNoticesService, AppointmentRemindersJob, AppointmentConfirmationsJob],
+  exports: [AppointmentsService, AiBookingService, AppointmentAssignmentService, AppointmentRemindersJob, AppointmentConfirmationsJob],
 })
 export class AppointmentsModule {}

@@ -1,5 +1,6 @@
 export { AppointmentsModule } from './appointments.module';
 export { AppointmentAssignmentService, type AppointmentTarget, type AssignAppointmentResult, type AssignRefusal } from './appointment-assignment.service';
+export { AiBookingService, AI_SLOT_LIMIT, AI_MAX_DAYS, AI_VIDEO_WAIT_MS, type AiAgendaSetting, type AiBookResult, type AiRefusal, type AiRefused, type AiSlotsResult } from './ai-booking.service';
 export { formatWhen, whenParts } from './appointment-text';
 export { AppointmentConfirmationsJob, AppointmentRemindersJob } from './appointments.job';
 export {
