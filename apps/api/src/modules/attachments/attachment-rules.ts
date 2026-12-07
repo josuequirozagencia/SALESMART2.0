@@ -80,6 +80,14 @@ export function sniff(b: Buffer): Signature | null {
   return null;
 }
 
+/**
+ * ¿Es un OGG con Opus? El contenido empieza por «OggS», pero WhatsApp solo admite notas de voz en OGG/Opus: un OGG con otro códec (Vorbis, Speex) o con la cabecera
+ * de Opus dañada lo rechaza Meta con el error 131053. La cabecera «OpusHead» va en el primer paquete, justo después de la primera página.
+ */
+export function isOpusOgg(b: Buffer): boolean {
+  return b.subarray(0, Math.min(b.length, 512)).includes(Buffer.from('OpusHead', 'latin1'));
+}
+
 export type UploadCheck = { ok: true; mime: string; kind: AttachmentKind } | { ok: false; code: 'unsupported_type' | 'too_large' | 'empty' | 'type_mismatch'; message: string };
 
 /** Las fotos y videos que se pueden enviar como archivo original (documento), sin que se conviertan ni se recompriman. */
