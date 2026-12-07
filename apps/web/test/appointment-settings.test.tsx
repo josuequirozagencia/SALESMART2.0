@@ -134,7 +134,7 @@ describe('Configuración › Citas', () => {
     await userEvent.click(d.getByLabelText('1 día antes'));
     await userEvent.click(d.getByLabelText('Texto del recordatorio'));
     await userEvent.paste('Tu {{hecho}} es el {{fecha}}');
-    expect(d.getByText(/todavía no agendan/)).toBeInTheDocument();
+    expect(d.getByText(/solo para los agentes que tengan la agenda de citas activa/)).toBeInTheDocument();
     await userEvent.click(d.getByRole('button', { name: 'Crear tipo' }));
     await waitFor(() => expect(w.posts).toHaveLength(1));
     expect(w.posts[0]!.body).toMatchObject({ name: 'Pago de cuota', fact_name: 'fecha de pago', modality: 'video', default_agenda_id: 'ag1', duration_minutes: 30, reminder_offsets: [1440], reminder_text: 'Tu {{hecho}} es el {{fecha}}', confirmation_enabled: true, ai_can_book: false, location: null });

@@ -12,6 +12,7 @@ import { Pill, type PillKind } from '../../ui/Pill';
 import { useCalendarConnection } from '../calendar/useCalendar';
 import { CalendarMark } from './CalendarToggle';
 import { ConfirmationNote, VideoCallBlock } from './VideoCallSection';
+import { AiOriginPills } from './AiOriginPills';
 import { AgendaCalendar, periodLabel, shiftMonth, visibleDays, type AgendaView } from './AgendaCalendar';
 import { offsetLabel, useAgenda, useAppointment, useCancelAppointment, useCompleteAppointment, useRetryVideo, useUpdateAppointment, type AgendaFilters, type Appointment, type Reminder } from './useAppointments';
 import { PAGE_TITLE } from '../../ui/PageHeader';
@@ -117,7 +118,7 @@ function AppointmentDetail({ id, tz, onClose }: { id: string; tz: string; onClos
               <b className="text-[15px]">{a.contact.name}</b>
               <p className="text-[12.5px] text-muted">{a.kind}{a.agenda ? ` · ${a.agenda.name}` : ''} · {dateTimeIn(a.starts_at, tz)} · {a.duration_minutes} min · {a.owner?.name ?? 'Sin asesor'}</p>
             </div>
-            <span className="flex flex-wrap items-center gap-1.5">{a.status === 'scheduled' || a.status === 'completed' ? <CalendarMark calendar={a.calendar} /> : null}<Pill kind={STATUS[a.status].kind}>{STATUS[a.status].label}</Pill></span>
+            <span className="flex flex-wrap items-center gap-1.5">{a.status === 'scheduled' || a.status === 'completed' ? <CalendarMark calendar={a.calendar} /> : null}<AiOriginPills appointment={a} /><Pill kind={STATUS[a.status].kind}>{STATUS[a.status].label}</Pill></span>
           </div>
           {a.notes ? <p className="text-[13px]">Notas: {a.notes}</p> : null}
           {a.status === 'cancelled' ? <Alert>Cancelada: {a.cancel_reason}</Alert> : null}
@@ -274,7 +275,7 @@ export function AgendaPage() {
               <button type="button" aria-label={`Abrir la cita de ${a.contact.name}`} onClick={() => setOpen(a.id)} className={`grid w-full gap-1 rounded-xl border border-line bg-surface px-4 py-3 text-left hover:bg-surface2 ${a.status === 'cancelled' ? 'opacity-60' : ''}`}>
                 <span className="flex flex-wrap items-center justify-between gap-2">
                   <b className="text-[14px]"><span className="font-mono">{timeIn(a.starts_at, tz)}</span> · {a.contact.name}</b>
-                  <Pill kind={STATUS[a.status].kind}>{STATUS[a.status].label}</Pill>
+                  <span className="flex flex-wrap items-center gap-1.5"><AiOriginPills appointment={a} /><Pill kind={STATUS[a.status].kind}>{STATUS[a.status].label}</Pill></span>
                 </span>
                 <span className="text-[12.5px] text-muted">{a.kind}{a.agenda ? ` · ${a.agenda.name}` : ''} · {a.duration_minutes} min{showOwner ? ` · ${a.owner?.name ?? 'Sin asesor'}` : ''}{a.reminders.length > 0 ? ` · ${a.reminders.filter((r) => r.status === 'sent').length}/${a.reminders.length} recordatorios enviados` : ''}</span>
               </button>

@@ -13,7 +13,10 @@ export const TOOL_SHARE_PHOTOS = 'share_product_photos';
 /** V28 PR 6 (ADR-79): la IA consulta las horas libres (solo lee) y agenda con las reglas del tipo de cita. */
 export const TOOL_CHECK_AVAILABILITY = 'check_availability';
 export const TOOL_BOOK = 'book_appointment';
-export const TOOL_NAMES = [TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, TOOL_CHECK_AVAILABILITY, TOOL_BOOK] as const;
+/** V28 PR 7 (ADR-79): la IA reprograma o cancela una cita ya agendada de ESTE contacto, según las reglas de su tipo. */
+export const TOOL_RESCHEDULE = 'reschedule_appointment';
+export const TOOL_CANCEL = 'cancel_appointment';
+export const TOOL_NAMES = [TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, TOOL_CHECK_AVAILABILITY, TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** Vueltas de «el modelo pide una herramienta → se ejecuta → el modelo sigue» que se permiten en un turno (acota costo y bucles). */
@@ -29,6 +32,8 @@ export const MAX_TASK_DAYS = 30;
 export const MAX_AI_TASKS_PER_DAY = 3;
 /** Largo máximo de la nota que la IA deja en una cita. */
 export const MAX_APPOINTMENT_NOTES = 200;
+/** Largo máximo del motivo con el que la IA cancela una cita. */
+export const MAX_CANCEL_REASON = 200;
 
 /** Un tipo de cita que el agente puede agendar. `code` es lo que ve el modelo (T1, T2…): nunca un id. */
 export interface AgendaTypeItem {
@@ -39,6 +44,18 @@ export interface AgendaTypeItem {
   readonly minMinutes: number;
   readonly maxMinutes: number;
   readonly modality: string;
+}
+
+/** Una cita ya agendada de este contacto que la IA puede cambiar. `code` es lo que ve el modelo (A1, A2…): nunca un id. `when` ya viene dicho en la zona de la empresa. */
+export interface ContactAppointmentItem {
+  readonly code: string;
+  readonly id: string;
+  readonly typeName: string;
+  readonly when: string;
+  readonly canReschedule: boolean;
+  readonly canCancel: boolean;
+  /** Si cancelar exige que el cliente diga el motivo. */
+  readonly reasonRequired: boolean;
 }
 
 /** La agenda del agente (V28 PR 6): los tipos permitidos —vigentes y con permiso de la IA—, qué agenda usa y cuántas acciones de agenda puede hacer por conversación. */
@@ -58,11 +75,15 @@ export interface ToolConfig {
   readonly photos?: { readonly catalog: readonly CatalogItem[]; readonly currency: string | null };
   /** V28 PR 6: la agenda del agente; sin tipos permitidos no se ofrece ninguna herramienta de agenda. */
   readonly agenda?: AgendaConfig;
+  /** V28 PR 7: las citas ya agendadas de ESTE contacto que el agente puede cambiar (de los tipos que tiene permitidos y cuyas reglas lo admiten). Se arma por conversación. */
+  readonly appointments?: readonly ContactAppointmentItem[];
 }
 
 const offersPhotos = (c: ToolConfig): boolean => (c.photos?.catalog.length ?? 0) > 0;
 
 const offersAgenda = (c: ToolConfig): boolean => (c.agenda?.types.length ?? 0) > 0;
+const reschedulable = (c: ToolConfig): readonly ContactAppointmentItem[] => (offersAgenda(c) ? (c.appointments ?? []).filter((a) => a.canReschedule) : []);
+const cancellable = (c: ToolConfig): readonly ContactAppointmentItem[] => (offersAgenda(c) ? (c.appointments ?? []).filter((a) => a.canCancel) : []);
 
 export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled || offersPhotos(c) || offersAgenda(c);
 
@@ -171,6 +192,36 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
       },
     });
   }
+  if (reschedulable(c).length > 0) {
+    out.push({
+      name: TOOL_RESCHEDULE,
+      description: 'Cambia la hora de una cita que el cliente ya tiene. Úsala solo cuando él pida moverla y con una hora nueva que check_availability te dio. No cambia al asesor.',
+      parameters: {
+        type: 'object',
+        properties: {
+          appointment: { type: 'string', enum: reschedulable(c).map((a) => a.code), description: 'Código de la cita que ya tiene el cliente (A1, A2…)' },
+          starts_at: { type: 'string', description: 'La nueva hora de inicio EXACTAMENTE como la devolvió check_availability (ISO 8601)' },
+        },
+        required: ['appointment', 'starts_at'],
+        additionalProperties: false,
+      },
+    });
+  }
+  if (cancellable(c).length > 0) {
+    out.push({
+      name: TOOL_CANCEL,
+      description: 'Cancela una cita que el cliente ya tiene. Úsala solo cuando él pida cancelarla de forma clara; no se puede deshacer.',
+      parameters: {
+        type: 'object',
+        properties: {
+          appointment: { type: 'string', enum: cancellable(c).map((a) => a.code), description: 'Código de la cita que ya tiene el cliente (A1, A2…)' },
+          reason: { type: 'string', maxLength: MAX_CANCEL_REASON, description: 'El motivo que dio el cliente, en pocas palabras (obligatorio si el tipo de cita lo pide)' },
+        },
+        required: ['appointment'],
+        additionalProperties: false,
+      },
+    });
+  }
   return out;
 }
 
@@ -183,12 +234,12 @@ export function toolGuidance(c: ToolConfig): string {
   if (c.transferEnabled) lines.push('- Pasa a una persona si el cliente la pide o si lo que necesita no puedes resolverlo con tus documentos.');
   const blocks = [lines.join('\n')];
   if (offersPhotos(c)) blocks.push(catalogGuidance(c.photos!.catalog, c.photos!.currency));
-  if (offersAgenda(c)) blocks.push(agendaGuidance(c.agenda!));
+  if (offersAgenda(c)) blocks.push(agendaGuidance(c.agenda!, c.appointments ?? []));
   return blocks.join('\n\n');
 }
 
 /** Lo que el agente sabe de su agenda: qué tipos de cita puede agendar y cómo hacerlo sin inventar horas. */
-export function agendaGuidance(a: AgendaConfig): string {
+export function agendaGuidance(a: AgendaConfig, mine: readonly ContactAppointmentItem[] = []): string {
   const types = a.types.map((t) => `${t.code} · ${oneLine(t.name, 80)} · ${t.durationMinutes} min${t.modality === 'video' ? ' · videollamada' : t.modality === 'in_person' ? ' · presencial' : ''}`);
   return [
     'AGENDA',
@@ -200,7 +251,19 @@ export function agendaGuidance(a: AgendaConfig): string {
     '- Si te dicen que no se pudo agendar, no insistas con la misma hora: ofrece las que te sugieran o pasa a una persona.',
     `- Puedes hacer como máximo ${a.actionLimit} ${a.actionLimit === 1 ? 'acción de agenda' : 'acciones de agenda'} en esta conversación. Después, pásala a una persona.`,
     '- Cuando la cita quede agendada, confírmale al cliente el día, la hora en la zona horaria de la empresa y, si es videollamada, el enlace que te devuelva la herramienta (si todavía no hay enlace, dile que se lo enviarán en un momento).',
+    ...changesGuidance(mine),
   ].join('\n');
+}
+
+/** Las citas que el cliente ya tiene y lo que se puede hacer con ellas (vacío si no hay ninguna que la IA pueda cambiar). */
+function changesGuidance(mine: readonly ContactAppointmentItem[]): string[] {
+  if (mine.length === 0) return [];
+  return [
+    'Citas que este cliente ya tiene (puedes cambiarlas solo si él lo pide):',
+    ...mine.map((a) => `- ${a.code} · ${oneLine(a.typeName, 80)} · ${a.when}${a.canReschedule ? '' : ' · no se puede mover por aquí'}${a.canCancel ? (a.reasonRequired ? ' · para cancelar pídele el motivo' : '') : ' · no se puede cancelar por aquí'}`),
+    '- Para mover una cita, consulta primero las horas libres de su tipo con check_availability y usa una de esas. Para cancelar, confirma antes con el cliente que de verdad quiere cancelar.',
+    '- Si te dicen que una cita no se puede cambiar (muy cerca de la hora, demasiados cambios o una regla del tipo), no insistas: pasa la conversación a una persona. Nunca cambies al asesor de una cita.',
+  ];
 }
 
 /** El texto de argumentos de una herramienta como objeto; null si no es un objeto JSON razonable. */

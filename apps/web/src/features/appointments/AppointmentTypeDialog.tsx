@@ -216,7 +216,7 @@ export function AppointmentTypeDialog({ type, agendas, variables, onClose }: { t
         <details className="grid gap-3 rounded-xl border border-line p-3">
           <summary className="cursor-pointer text-[14px] font-bold">Agente de IA</summary>
           <div className="mt-3 grid gap-3">
-            <Alert kind="info">Los agentes todavía no agendan: estos permisos se guardan y se aplicarán cuando se active el agendado por IA. Mientras tanto no tienen ningún efecto.</Alert>
+            <Alert kind="info">Estos permisos valen solo para los agentes que tengan la agenda de citas activa y este tipo habilitado (Agentes IA › Comportamiento). El agente solo cambia las citas del cliente con el que habla y nunca cambia al asesor; si una regla no se cumple, pasa la conversación a una persona.</Alert>
             {([['book', 'Puede agendar citas de este tipo'], ['reschedule', 'Puede reprogramarlas'], ['cancel', 'Puede cancelarlas']] as const).map(([k, label]) => (
               <label key={k} className="flex items-center gap-3 text-[13.5px]">
                 <input type="checkbox" role="switch" checked={ai[k]} onChange={(e) => setAi((cur) => ({ ...cur, [k]: e.target.checked }))} />
