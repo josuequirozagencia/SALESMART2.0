@@ -1,4 +1,4 @@
-import type { NewTemplate, NormalizedTemplate } from '../channels';
+import { REQUEST_CONTACT_LABEL, type NewTemplate, type NormalizedTemplate } from '../channels';
 import { keysIn } from './template-model';
 import type { CreateTemplateDto } from './templates.dto';
 
@@ -89,7 +89,14 @@ export function validateNewTemplate(dto: CreateTemplateDto): { ok: true; value: 
   if (dto.buttons.length > TEMPLATE_LIMITS.buttons) errors.push({ path: 'buttons', message: `Usa como máximo ${TEMPLATE_LIMITS.buttons} botones` });
   const quickTexts = new Set<string>();
   let phones = 0;
+  let contactRequests = 0;
   dto.buttons.forEach((b, i) => {
+    // «Compartir contacto» (ADR-81, 81.3): el botón oficial de Meta, con texto fijo y sin valores: no se valida ni admite texto propio
+    if (b.type === 'request_contact') {
+      if ((contactRequests += 1) > 1) errors.push({ path: `buttons.${i}.type`, message: 'Solo puede haber un botón «Compartir contacto»' });
+      buttons.push({ type: 'request_contact', text: REQUEST_CONTACT_LABEL, url: null, phone: null });
+      return;
+    }
     const text = b.text.trim();
     if (text === '') errors.push({ path: `buttons.${i}.text`, message: 'Escribe el texto del botón' });
     else {

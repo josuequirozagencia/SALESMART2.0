@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MetaCloudProvider } from '../../src/modules/channels/meta-cloud.provider';
-import { normalizeMetaTemplate } from '../../src/modules/channels/meta-templates';
+import { createComponents, normalizeMetaTemplate } from '../../src/modules/channels/meta-templates';
 import { FAKE_UNAVAILABLE_ID, FAKE_UNKNOWN_PREFIX, FAKE_WHATSAPP_TOKEN, FakeWhatsAppProvider } from '../../src/modules/channels/whatsapp.fake';
 import { isRetryableError, WhatsAppProviderError, type SendTemplateInput, type WhatsAppErrorCode, type WhatsAppProvider } from '../../src/modules/channels/whatsapp.port';
 
@@ -362,6 +362,20 @@ describe('MetaCloudProvider · plantillas · detalles de la Graph API', () => {
     for (const [c, expected] of [[132015, 'template_unavailable'], [132016, 'template_unavailable'], [132005, 'template_params'], [132007, 'template_params'], [132012, 'template_params']] as const) {
       await expect(new MetaCloudProvider({ fetchFn: fail(c) }).sendTemplate({ accessToken: VALID }, '1090123456789', { to: TO, name: 'bienvenida', language: 'es', components: [] }), String(c)).rejects.toMatchObject({ code: expected });
     }
+  });
+});
+
+describe('botón «Compartir contacto» (ADR-81, 81.3)', () => {
+  const t = { name: 'pedir_telefono', language: 'es', category: 'utility' as const, header: null, body: { text: 'Comparte tu número para continuar.', examples: [] }, footer: null, buttons: [{ type: 'request_contact' as const, text: 'Compartir contacto', url: null, phone: null }] };
+
+  it('al crear va como REQUEST_CONTACT_INFO sin texto (Graph) o en minúsculas (Zernio)', () => {
+    expect(createComponents(t, 'upper')[1]).toEqual({ type: 'BUTTONS', buttons: [{ type: 'REQUEST_CONTACT_INFO' }] });
+    expect(createComponents(t, 'lower')[1]).toEqual({ type: 'buttons', buttons: [{ type: 'request_contact_info' }] });
+  });
+
+  it('al leerla de Meta es un botón propio, con el texto fijo, y la plantilla sigue siendo enviable', () => {
+    const n = normalizeMetaTemplate({ id: 9, name: 'pedir_telefono', language: 'es', status: 'APPROVED', category: 'UTILITY', components: [{ type: 'BODY', text: 'Comparte tu número.' }, { type: 'BUTTONS', buttons: [{ type: 'REQUEST_CONTACT_INFO', text: 'Share Contact Info' }] }] })!;
+    expect(n.buttons).toEqual([{ type: 'request_contact', text: 'Compartir contacto', url: null, phone: null }]);
   });
 });
 

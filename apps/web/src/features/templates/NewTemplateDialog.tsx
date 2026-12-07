@@ -13,7 +13,10 @@ const SMALL = '!px-3 !py-1.5 !text-[12.5px] max-md:!min-h-[44px]';
 type ButtonKind = NewTemplateInput['buttons'][number]['type'];
 interface DraftButton { type: ButtonKind; text: string; value: string }
 
-const BUTTON_LABEL: Record<ButtonKind, string> = { quick_reply: 'Respuesta rápida', url: 'Abrir un enlace', phone: 'Llamar' };
+const BUTTON_LABEL: Record<ButtonKind, string> = { quick_reply: 'Respuesta rápida', url: 'Abrir un enlace', phone: 'Llamar', request_contact: 'Compartir contacto (pedir el teléfono)' };
+/** El texto del botón oficial «Compartir contacto»: lo fija WhatsApp, no se puede cambiar. */
+const CONTACT_BUTTON_TEXT = 'Compartir contacto';
+const shownText = (b: DraftButton): string => (b.type === 'request_contact' ? CONTACT_BUTTON_TEXT : b.text.trim());
 
 /**
  * El formulario de una plantilla nueva (82.4a, ADR-82): encabezado, mensaje con variables y sus ejemplos, pie y hasta tres botones, con la vista previa de lo que
@@ -62,7 +65,7 @@ export function NewTemplateDialog({ channelId, channelName, onClose, onCreated }
       header: header.trim() === '' ? null : { text: header.trim(), ...(headerHasVariable ? { example: headerExample.trim() } : {}) },
       body: { text: body, examples: numbers.map((n) => (examples[n] ?? '').trim()) },
       footer: footer.trim() === '' ? null : footer.trim(),
-      buttons: ordered.map((i) => buttons[i]!).map((b) => ({ type: b.type, text: b.text.trim(), ...(b.type === 'url' ? { url: b.value.trim() } : b.type === 'phone' ? { phone: b.value.trim() } : {}) })),
+      buttons: ordered.map((i) => buttons[i]!).map((b) => ({ type: b.type, text: b.type === 'request_contact' ? CONTACT_BUTTON_TEXT : b.text.trim(), ...(b.type === 'url' ? { url: b.value.trim() } : b.type === 'phone' ? { phone: b.value.trim() } : {}) })),
     };
     create.mutate(input, {
       onSuccess: onCreated,
@@ -136,15 +139,22 @@ export function NewTemplateDialog({ channelId, channelName, onClose, onCreated }
                   </select>
                 )}
               </Field>
-              <Field label="Texto del botón" error={buttonError(i, 'text')}>
-                {(p) => <Input {...p} value={b.text} maxLength={25} autoComplete="off" onChange={(e) => setButton(i, { text: e.target.value })} />}
-              </Field>
+              {b.type === 'request_contact' ? (
+                <Field label="Texto del botón" hint="Lo fija WhatsApp: no se puede cambiar.">
+                  {(p) => <Input {...p} value={CONTACT_BUTTON_TEXT} readOnly />}
+                </Field>
+              ) : (
+                <Field label="Texto del botón" error={buttonError(i, 'text')}>
+                  {(p) => <Input {...p} value={b.text} maxLength={25} autoComplete="off" onChange={(e) => setButton(i, { text: e.target.value })} />}
+                </Field>
+              )}
             </div>
             {b.type === 'url' ? (
               <Field label="Dirección" error={buttonError(i, 'url')} hint="Completa, empezando por https://">
                 {(p) => <Input {...p} type="url" value={b.value} autoComplete="off" onChange={(e) => setButton(i, { value: e.target.value })} />}
               </Field>
             ) : null}
+            {b.type === 'request_contact' ? <span className="text-[12px] text-muted">Al tocarlo, la persona comparte su número de teléfono con tu empresa. Solo puede haber uno por plantilla.</span> : null}
             {b.type === 'phone' ? (
               <Field label="Teléfono" error={buttonError(i, 'phone')} hint="Con el código del país, por ejemplo +593987654321">
                 {(p) => <Input {...p} type="tel" value={b.value} autoComplete="off" onChange={(e) => setButton(i, { value: e.target.value })} />}
@@ -160,9 +170,9 @@ export function NewTemplateDialog({ channelId, channelName, onClose, onCreated }
         {header.trim() ? <b className="break-words">{fillTemplate(header, { [String(variableNumbers(header)[0] ?? 1)]: headerExample })}</b> : null}
         <span className="whitespace-pre-wrap break-words">{body.trim() ? fillTemplate(body, exampleValues) : 'Escribe el mensaje para verlo aquí.'}</span>
         {footer.trim() ? <span className="break-words text-[12px] text-muted">{footer}</span> : null}
-        {buttons.some((b) => b.text.trim()) ? (
+        {buttons.some((b) => shownText(b)) ? (
           <span className="flex flex-wrap gap-1.5 pt-1">
-            {ordered.map((i) => buttons[i]!).filter((b) => b.text.trim()).map((b, i) => <span key={i} className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[12px] font-semibold text-accent">{b.text}</span>)}
+            {ordered.map((i) => buttons[i]!).filter((b) => shownText(b)).map((b, i) => <span key={i} className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[12px] font-semibold text-accent">{shownText(b)}</span>)}
           </span>
         ) : null}
       </div>

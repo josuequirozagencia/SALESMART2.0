@@ -84,7 +84,8 @@ export type TemplateCategory = 'marketing' | 'utility' | 'authentication' | 'oth
 /** Estado de la plantilla en Meta: solo una `approved` se puede enviar. */
 export type TemplateStatus = 'approved' | 'pending' | 'rejected' | 'paused' | 'disabled' | 'other';
 export type TemplateHeaderFormat = 'text' | 'image' | 'video' | 'document' | 'location' | 'other';
-export type TemplateButtonType = 'quick_reply' | 'phone' | 'url' | 'other';
+/** `request_contact`: el botón oficial «Compartir contacto» (ADR-81, 81.3): fijo, sin texto propio ni valores al enviar. */
+export type TemplateButtonType = 'quick_reply' | 'phone' | 'url' | 'request_contact' | 'other';
 
 export interface TemplateButton {
   readonly type: TemplateButtonType;
@@ -144,7 +145,7 @@ export interface SendTemplateInput {
 // ── Crear plantillas (ADR-82, 82.4a) ────────────────────────────────────────
 
 export interface NewTemplateButton {
-  readonly type: 'quick_reply' | 'url' | 'phone';
+  readonly type: 'quick_reply' | 'url' | 'phone' | 'request_contact';
   readonly text: string;
   /** Solo `url` (sin variables). */
   readonly url: string | null;

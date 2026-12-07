@@ -3,7 +3,7 @@ export { WHATSAPP_PROVIDER, WhatsAppProviderError, isRetryableError, type WhatsA
 export type { DownloadedMedia, MediaKind, SendMediaInput } from './whatsapp.port';
 export { ChannelVault } from './channel-vault.service';
 export { FakeWhatsAppProvider, FAKE_APP_SECRET, FAKE_WHATSAPP_TOKEN, FAKE_UNKNOWN_PREFIX, FAKE_UNAVAILABLE_ID, FAKE_TEMPLATES, FAKE_TEMPLATE_REFUSED, fakeCreated, fakeRefusal } from './whatsapp.fake';
-export { normalizeMetaTemplate, createComponents, createdTemplate, providerReason, sendComponents, keysInTemplate } from './meta-templates';
+export { normalizeMetaTemplate, createComponents, createdTemplate, providerReason, sendComponents, keysInTemplate, REQUEST_CONTACT_LABEL } from './meta-templates';
 export type { NewTemplate, NewTemplateButton, CreatedTemplate } from './whatsapp.port';
 export { MetaCloudProvider, type MetaCloudOptions } from './meta-cloud.provider';
 export { WebhookEventsJob, MAX_BATCHES_PER_RUN } from './webhook-events.job';

@@ -38,6 +38,11 @@ describe('analyze: qué se puede enviar y por qué no', () => {
     expect(analyze(t('recordatorio_cita')).bodyText).toBe('Hola {{1}}, te recordamos tu cita el {{2}} a las {{3}}.');
   });
 
+  it('una con el botón «Compartir contacto» se puede enviar y no lleva componente de botón (ADR-81, 81.3)', () => {
+    const x: NormalizedTemplate = { ...t('bienvenida'), buttons: [{ type: 'request_contact', text: 'Compartir contacto', url: null, phone: null }] };
+    expect(analyze(x)).toMatchObject({ sendable: true, unsupportedReason: null });
+  });
+
   it('las que no están aprobadas dicen el estado en Meta (y el motivo del rechazo)', () => {
     expect(why('en_revision')).toBe('Meta todavía la está revisando');
     expect(why('rechazada_ejemplo')).toBe('Meta la rechazó: Contenido promocional en una plantilla que no es de marketing');

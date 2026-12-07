@@ -12,7 +12,9 @@ const str = (v: unknown, max = MAX_TEXT): string | null => (typeof v === 'string
 const STATUS: Readonly<Record<string, TemplateStatus>> = { APPROVED: 'approved', PENDING: 'pending', IN_APPEAL: 'pending', REJECTED: 'rejected', PAUSED: 'paused', DISABLED: 'disabled' };
 const CATEGORY: Readonly<Record<string, TemplateCategory>> = { MARKETING: 'marketing', UTILITY: 'utility', AUTHENTICATION: 'authentication' };
 const HEADER: Readonly<Record<string, TemplateHeaderFormat>> = { TEXT: 'text', IMAGE: 'image', VIDEO: 'video', DOCUMENT: 'document', LOCATION: 'location' };
-const BUTTON: Readonly<Record<string, TemplateButtonType>> = { QUICK_REPLY: 'quick_reply', PHONE_NUMBER: 'phone', URL: 'url' };
+const BUTTON: Readonly<Record<string, TemplateButtonType>> = { QUICK_REPLY: 'quick_reply', PHONE_NUMBER: 'phone', URL: 'url', REQUEST_CONTACT_INFO: 'request_contact' };
+/** El texto fijo del botón «Compartir contacto»: Meta no deja escribir uno propio. */
+export const REQUEST_CONTACT_LABEL = 'Compartir contacto';
 
 /**
  * Ejemplos que Meta exige al crear la plantilla, uno por variable. Posicionales: `body_text: [["Ana", "mañana"]]` o `header_text: ["Ana"]` (la variable `{{n}}` toma el
@@ -73,7 +75,8 @@ export function normalizeMetaTemplate(raw: unknown): NormalizedTemplate | null {
       for (const b of Array.isArray(comp['buttons']) ? comp['buttons'] : []) {
         const btn = obj(b);
         if (!btn) continue;
-        buttons.push({ type: BUTTON[str(btn['type'], 30)?.toUpperCase() ?? ''] ?? 'other', text: str(btn['text'], 100) ?? '', url: str(btn['url'], 2000), phone: str(btn['phone_number'], 30) });
+        const btnType = BUTTON[str(btn['type'], 30)?.toUpperCase() ?? ''] ?? 'other';
+        buttons.push({ type: btnType, text: btnType === 'request_contact' ? REQUEST_CONTACT_LABEL : (str(btn['text'], 100) ?? ''), url: str(btn['url'], 2000), phone: str(btn['phone_number'], 30) });
       }
     } else {
       unsupported.push(type.toLowerCase());
@@ -107,7 +110,7 @@ export function createComponents(t: NewTemplate, casing: 'upper' | 'lower'): Arr
   if (t.buttons.length > 0) {
     out.push({
       type: k('buttons'),
-      buttons: t.buttons.map((b) => (b.type === 'url' ? { type: k('url'), text: b.text, url: b.url } : b.type === 'phone' ? { type: k('phone_number'), text: b.text, phone_number: b.phone } : { type: k('quick_reply'), text: b.text })),
+      buttons: t.buttons.map((b) => (b.type === 'url' ? { type: k('url'), text: b.text, url: b.url } : b.type === 'phone' ? { type: k('phone_number'), text: b.text, phone_number: b.phone } : b.type === 'request_contact' ? { type: k('request_contact_info') } : { type: k('quick_reply'), text: b.text })),
     });
   }
   return out;

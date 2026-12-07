@@ -11,7 +11,7 @@ export const createTemplateSchema = z
     body: z.object({ text: z.string().max(2000), examples: z.array(z.string().max(300)).max(20).default([]) }).strict(),
     footer: z.string().max(200).nullish(),
     buttons: z
-      .array(z.object({ type: z.enum(['quick_reply', 'url', 'phone']), text: z.string().max(100), url: z.string().max(2100).optional(), phone: z.string().max(40).optional() }).strict())
+      .array(z.object({ type: z.enum(['quick_reply', 'url', 'phone', 'request_contact']), text: z.string().max(100), url: z.string().max(2100).optional(), phone: z.string().max(40).optional() }).strict())
       .max(10)
       .default([]),
   })
