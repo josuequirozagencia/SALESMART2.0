@@ -14,6 +14,7 @@ export { messageTemplates } from './templates';
 export { quickReplies, quickReplyAssets, quickReplySends } from './quick-replies';
 export { scheduledMessages } from './scheduled-messages';
 export { heldMessages, sendPreferences } from './held-messages';
+export { messageChanges } from './message-changes';
 export { messageMentions, notifications } from './notifications';
 export { pushSubscriptions } from './push';
 export { messageAttachments } from './attachments';

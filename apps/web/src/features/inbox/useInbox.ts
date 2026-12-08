@@ -175,7 +175,7 @@ export function useForwardMessage(id: string) {
 export function useEditMessage(id: string) {
   const refresh = useRefresh(id);
   return useMutation({
-    mutationFn: ({ messageId, text }: { messageId: string; text: string }) => api<{ id: string }>(`/conversations/${id}/messages/${messageId}`, { method: 'PATCH', body: { text } }),
+    mutationFn: ({ messageId, text }: { messageId: string; text: string }) => api<{ id: string; pending: boolean }>(`/conversations/${id}/messages/${messageId}`, { method: 'PATCH', body: { text } }),
     onSettled: refresh,
   });
 }
@@ -183,7 +183,13 @@ export function useEditMessage(id: string) {
 /** «Eliminar para todos» un mensaje que ya salió (WhatsApp por QR). */
 export function useDeleteMessage(id: string) {
   const refresh = useRefresh(id);
-  return useMutation({ mutationFn: (messageId: string) => api<{ id: string }>(`/conversations/${id}/messages/${messageId}`, { method: 'DELETE' }), onSettled: refresh });
+  return useMutation({ mutationFn: (messageId: string) => api<{ id: string; pending: boolean }>(`/conversations/${id}/messages/${messageId}`, { method: 'DELETE' }), onSettled: refresh });
+}
+
+/** Cancela la edición o eliminación que espera, o quita el aviso de una que no se pudo (ADR-84). */
+export function useCancelMessageChange(id: string) {
+  const refresh = useRefresh(id);
+  return useMutation({ mutationFn: (messageId: string) => api<{ id: string; cancelled: boolean }>(`/conversations/${id}/messages/${messageId}/change`, { method: 'DELETE' }), onSettled: refresh });
 }
 
 /** Envía una respuesta rápida con sus archivos (V25): sale todo o nada. La llave evita duplicar al reintentar. */

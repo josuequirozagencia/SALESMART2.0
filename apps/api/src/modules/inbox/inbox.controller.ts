@@ -233,6 +233,14 @@ export class InboxController {
     return this.changes.remove(accessOf(req), id, messageId);
   }
 
+  /** Cancelar el cambio que espera, o quitar el aviso de uno que no se pudo (ADR-84). Repetirlo no es un error. */
+  @RequirePermission('inbox.reply')
+  @Delete(':id/messages/:messageId/change')
+  @Header('Cache-Control', 'no-store')
+  cancelMessageChange(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('messageId', idParam) messageId: string) {
+    return this.changes.cancel(accessOf(req), id, messageId);
+  }
+
   /**
    * Reenvía un mensaje a otra conversación (la ve la persona y puede responder en ella). `Idempotency-Key` obligatoria (201 la primera vez; 200 si se repite igual). 409 `FORWARD_UNSUPPORTED`,
    * `FORWARD_FILE_UNAVAILABLE`, `CONTACT_OPTED_OUT`, `CHANNEL_NO_MEDIA` o `WINDOW_CLOSED`.

@@ -4,6 +4,8 @@ export { OwnerReleaseService, type ReleasePlan, type ReleaseResult } from './own
 export { SlaSweepJob } from './sla-sweep.job';
 export { ScheduledMessagesJob } from './scheduled-messages.job';
 export { HeldMessagesJob } from './held-messages.job';
+export { MessageChangesJob } from './message-changes.job';
+export { MessageChangesService, retryDelay, IN_FLIGHT_MS, SESSION_WAIT_MS, type PendingChangeView } from './message-changes.service';
 export { HeldMessagesService, EDIT_ABANDON_MS, LATE_GIVE_UP_MS, MAX_HELD_PER_CONVERSATION, type HeldView } from './held-messages.service';
 export { ScheduledMessagesService, MIN_LEAD_MS, WINDOW_MARGIN_MS, MAX_PENDING_PER_CONVERSATION, type ScheduledView } from './scheduled-messages.service';
 export { ReassignService, REASSIGN_BATCH, type ReassignResult } from './reassign.service';

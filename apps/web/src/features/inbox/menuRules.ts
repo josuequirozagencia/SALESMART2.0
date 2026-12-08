@@ -63,10 +63,13 @@ export function stillOpen(c: Conversation, until: string | null | undefined, now
   return c.status !== 'closed' && c.can.reply && !!until && Date.parse(until) > now;
 }
 
+/** Con una eliminación esperando no hay nada más que pedir: primero se cancela. */
+const deleteWaits = (m: ChatMessage): boolean => m.pending_change?.action === 'delete' && m.pending_change.state === 'pending';
+
 export function menuOptions(c: Conversation, m: ChatMessage, now: number = Date.now()): MenuOptions {
   // Notas internas: solo «Copiar» (no salen al cliente: ni se citan ni se reacciona; editarlas o borrarlas no existe)
   if (m.is_note) return { info: false, reply: false, copy: copyableText(m), react: false, forward: false, edit: false, remove: false };
-  return { info: true, reply: canQuote(c, m), copy: copyableText(m), react: m.direction === 'in' && canReactIn(c), forward: canForward(c, m), edit: !m.deleted_at && stillOpen(c, m.edit_until, now), remove: !m.deleted_at && stillOpen(c, m.delete_until, now) };
+  return { info: true, reply: canQuote(c, m), copy: copyableText(m), react: m.direction === 'in' && canReactIn(c), forward: canForward(c, m), edit: !m.deleted_at && !deleteWaits(m) && stillOpen(c, m.edit_until, now), remove: !m.deleted_at && !deleteWaits(m) && stillOpen(c, m.delete_until, now) };
 }
 
 /** ¿Hay algo que ofrecer? Sin nada, no hay menú (ni flechita). */

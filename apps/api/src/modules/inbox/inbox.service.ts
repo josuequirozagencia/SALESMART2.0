@@ -15,6 +15,7 @@ import { SystemTagsService, type TagView } from '../tags';
 import { decode, encode } from './inbox.cursor';
 import { abilities, channelState, collabColumn, loadConversation, scopeOf, visibleTo, type Collab, type InboxAccess, type InboxScope } from './inbox.access';
 import { changeUntil, type ChangeAction } from './message-change-rules';
+import { changesFor } from './message-changes.service';
 import { setConversationQueue } from './conversation-queue';
 import type { InboxTab, ListConversationsQuery, MessagesQuery } from './inbox.dto';
 import { conversationView, messageView, type ConversationParts, type ConversationView, type MessageView, type ParticipantView } from './inbox.views';
@@ -156,7 +157,8 @@ export class InboxService {
         .limit(q.limit + 1);
       const page = rows.slice(0, q.limit);
       const next = rows.length > q.limit ? encode({ k: page[page.length - 1]!.key, id: page[page.length - 1]!.m.id }) : null;
-      return { page: page.map((r) => r.m).reverse(), next, writes };
+      const changes = await changesFor(tx, page.map((r) => r.m.id), { userId: scope.userId, viewAll: scope.viewAll, canReply: writes !== null });
+      return { page: page.map((r) => r.m).reverse(), next, writes, changes };
     });
     const authors = await this.members.labels(data.page.map((m) => m.createdBy).filter((x): x is string => x !== null));
     // Adjuntos: resolver URL firmada por lote para los que tienen attachment (M5.6d)
@@ -178,7 +180,7 @@ export class InboxService {
     const quotes = await this.quotes.forRows(data.page);
     const now = new Date();
     const until = (m: (typeof data.page)[number], action: ChangeAction): string | null => (data.writes ? (changeUntil(action, m, data.writes, scope, now)?.toISOString() ?? null) : null);
-    return { items: data.page.map((m) => ({ ...messageView(m, m.createdBy ? (authors.get(m.createdBy) ?? { id: m.createdBy, name: 'Persona desconocida' }) : null, attMap.get(m.id) ?? null, mentioned.get(m.id) ?? [], quotes.get(m.id) ?? null), edit_until: until(m, 'edit'), delete_until: until(m, 'delete') })), next_cursor: data.next };
+    return { items: data.page.map((m) => ({ ...messageView(m, m.createdBy ? (authors.get(m.createdBy) ?? { id: m.createdBy, name: 'Persona desconocida' }) : null, attMap.get(m.id) ?? null, mentioned.get(m.id) ?? [], quotes.get(m.id) ?? null), edit_until: until(m, 'edit'), delete_until: until(m, 'delete'), pending_change: data.changes.get(m.id) ?? null })), next_cursor: data.next };
   }
 
   /** Lo que la pantalla necesita para sus filtros. */

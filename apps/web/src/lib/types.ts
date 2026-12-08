@@ -912,6 +912,15 @@ export interface ReplyQuote {
   text: string | null;
 }
 
+export interface PendingMessageChange {
+  action: 'edit' | 'delete';
+  state: 'pending' | 'failed';
+  text: string | null;
+  reason: string | null;
+  expires_at: string;
+  can_cancel: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   /** Si este mensaje responde citando a otro (v13 S3.3). */
@@ -939,6 +948,8 @@ export interface ChatMessage {
   /** Hasta cuándo puede quien consulta editarlo o eliminarlo en WhatsApp; null si no puede. */
   edit_until?: string | null;
   delete_until?: string | null;
+  /** Edición o eliminación que espera a WhatsApp, o que no se pudo (ADR-84). */
+  pending_change?: PendingMessageChange | null;
   status: MessageStatus;
   error: string | null;
   sent_at: string;

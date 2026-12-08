@@ -457,3 +457,72 @@ describe('editar y eliminar lo ya enviado (WhatsApp por QR)', () => {
     expect(li('Sí, de 9 a 18')).not.toHaveTextContent('Eliminado');
   });
 });
+
+describe('cambios que esperan a WhatsApp (ADR-84)', () => {
+  const soon = (ms: number): string => new Date(Date.now() + ms).toISOString();
+  const qr = (): Conversation => conv({ channel: channel('qr'), window: { open: true, expires_at: null } });
+  const waiting = (over: Partial<NonNullable<ChatMessage['pending_change']>> = {}): NonNullable<ChatMessage['pending_change']> => ({ action: 'edit', state: 'pending', text: 'Sí, de 10 a 18', reason: null, expires_at: soon(10 * MIN), can_cancel: true, ...over });
+  const sent = (over: Partial<ChatMessage> = {}): ChatMessage => mine({ edit_until: soon(10 * MIN), delete_until: soon(60 * MIN), ...over });
+
+  it('con una eliminación esperando no se ofrece editar ni eliminar; con una edición esperando, sí', () => {
+    expect(menuOptions(qr(), sent({ pending_change: waiting({ action: 'delete', text: null }) }))).toMatchObject({ edit: false, remove: false });
+    expect(menuOptions(qr(), sent({ pending_change: waiting() }))).toMatchObject({ edit: true, remove: true });
+    expect(menuOptions(qr(), sent({ pending_change: waiting({ action: 'delete', text: null, state: 'failed', reason: 'expired' }) }))).toMatchObject({ edit: true, remove: true });
+  });
+
+  async function openThread(m: ChatMessage, extra: Record<string, Handler> = {}) {
+    stubWidth(1440);
+    const w: World = { c: qr(), items: [msg(), m], reactions: [] };
+    mockApi({ ...server(w), ...extra });
+    renderApp('/inbox/c1');
+    await screen.findByRole('log', { name: 'Mensajes' });
+    return w;
+  }
+
+  it('la edición pendiente dice el texto nuevo y se puede cancelar', async () => {
+    const cancelled: string[] = [];
+    const w: World = await openThread(sent({ pending_change: waiting() }), {
+      'DELETE /conversations/c1/messages/o1/change': () => {
+        cancelled.push('o1');
+        w.items = [msg(), sent()];
+        return { body: { id: 'o1', cancelled: true } };
+      },
+    });
+    expect(await screen.findByText(/Edición pendiente: «Sí, de 10 a 18»/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Cancelar cambio' }));
+    await waitFor(() => expect(screen.queryByText(/Edición pendiente/)).not.toBeInTheDocument());
+    expect(cancelled).toEqual(['o1']);
+  });
+
+  it('la eliminación pendiente avisa que el cliente todavía lo ve; quien no puede cancelar no ve el botón', async () => {
+    await openThread(sent({ pending_change: waiting({ action: 'delete', text: null, can_cancel: false }) }));
+    expect(await screen.findByText(/Eliminación pendiente: el cliente todavía puede verlo/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Cancelar eliminación' })).not.toBeInTheDocument();
+  });
+
+  it('si no se pudo, dice por qué y ofrece quitar el aviso', async () => {
+    await openThread(sent({ pending_change: waiting({ state: 'failed', reason: 'expired' }) }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo editar: se venció el plazo de WhatsApp. El cliente ve el mensaje como estaba.');
+    expect(screen.getByRole('button', { name: 'Entendido' })).toBeInTheDocument();
+  });
+
+  it('si WhatsApp no responde al guardar, la ventana se cierra y avisa que quedó pendiente', async () => {
+    const w: World = await openThread(sent(), {
+      'PATCH /conversations/c1/messages/o1': () => {
+        w.items = [msg(), sent({ pending_change: waiting() })];
+        return { body: { id: 'o1', edited_at: null, pending: true } };
+      },
+    });
+    await within(screen.getByRole('log', { name: 'Mensajes' })).findByText('Sí, de 9 a 18');
+    await userEvent.click(chevron('Sí, de 9 a 18'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Editar' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Editar mensaje' });
+    const field = within(dialog).getByRole('textbox', { name: 'Texto del mensaje' });
+    await userEvent.clear(field);
+    await userEvent.type(field, 'Sí, de 10 a 18');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Guardar cambio' }));
+    expect(await screen.findByText('Pendiente: se editará solo')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Editar mensaje' })).not.toBeInTheDocument();
+    expect(await screen.findByText(/Edición pendiente: «Sí, de 10 a 18»/)).toBeInTheDocument();
+  });
+});

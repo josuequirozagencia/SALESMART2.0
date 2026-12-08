@@ -418,6 +418,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/conversations/:id/messages/:messageId/forward', kind: 'tenant', isolationTest: '../../inbox/forward.test.ts' },
   { route: 'PATCH /v1/conversations/:id/messages/:messageId', kind: 'tenant', isolationTest: '../../inbox/message-changes.test.ts' },
   { route: 'DELETE /v1/conversations/:id/messages/:messageId', kind: 'tenant', isolationTest: '../../inbox/message-changes.test.ts' },
+  { route: 'DELETE /v1/conversations/:id/messages/:messageId/change', kind: 'tenant', isolationTest: '../../inbox/message-changes.test.ts' },
   { route: 'GET /v1/conversations/:id/held', kind: 'tenant', isolationTest: '../../inbox/held.test.ts' },
   { route: 'POST /v1/conversations/:id/held/:heldId/edit', kind: 'tenant', isolationTest: '../../inbox/held.test.ts' },
   { route: 'PATCH /v1/conversations/:id/held/:heldId', kind: 'tenant', isolationTest: '../../inbox/held.test.ts' },
