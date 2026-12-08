@@ -183,7 +183,7 @@ export class AgentRuntimeService {
         tx
           .select({ id: messages.id, direction: messages.direction, sender: messages.senderType, kind: messages.kind, body: messages.body, status: messages.status, at: messages.sentAt, meta: messages.meta })
           .from(messages)
-          .where(and(eq(messages.conversationId, job.conversationId), sql`${messages.status} <> 'internal'`, sql`${messages.kind} <> 'note'`))
+          .where(and(eq(messages.conversationId, job.conversationId), sql`${messages.status} <> 'internal'`, sql`${messages.kind} <> 'note'`, sql`${messages.meta}->'deleted' IS NULL`))
           .orderBy(sql`${messages.sentAt} DESC`, sql`${messages.id} DESC`)
           .limit(HISTORY_MESSAGES),
       );

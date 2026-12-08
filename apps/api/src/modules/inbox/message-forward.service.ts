@@ -7,6 +7,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { TenantContext } from '../../tenant';
 import { AttachmentsService, type PreparedFile } from '../attachments';
 import { writeAudit } from '../audit';
+import { isDeleted } from './message-change-rules';
 import { OrgDirectoryService } from '../organizations';
 import { RealtimeService } from '../realtime';
 import { SlaService } from '../sla';
@@ -118,8 +119,9 @@ export class MessageForwardService {
   /** El mensaje que se reenvía: de una conversación que la persona ve, nunca una nota y, si es un archivo, ya guardado y sin virus. */
   private async source(tx: TenantTx, scope: InboxScope, conversationId: string, messageId: string): Promise<Source> {
     await loadConversation(tx, scope, conversationId);
-    const [m] = await tx.select({ kind: messages.kind, body: messages.body }).from(messages).where(and(eq(messages.id, messageId), eq(messages.conversationId, conversationId))).limit(1);
+    const [m] = await tx.select({ kind: messages.kind, body: messages.body, meta: messages.meta }).from(messages).where(and(eq(messages.id, messageId), eq(messages.conversationId, conversationId))).limit(1);
     if (!m) throw new NotFoundError();
+    if (isDeleted(m.meta)) throw new ConflictError('FORWARD_UNSUPPORTED', 'Este mensaje se eliminó: no se puede reenviar');
     const plan = forwardPlan(m, MAX_MESSAGE_LENGTH);
     if (plan.type === 'none') throw new ConflictError('FORWARD_UNSUPPORTED', REFUSAL[plan.reason]);
     if (plan.type === 'text') return { plan, file: null };

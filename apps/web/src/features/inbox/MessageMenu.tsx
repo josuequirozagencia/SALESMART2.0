@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Icon, type IconName } from '../../ui/Icon';
 import { QUICK_REACTIONS } from './emoji';
@@ -34,7 +34,7 @@ function holeAround(r: DOMRect): string {
  * Menú de un mensaje: la barra de reacciones rápidas y las opciones, en un panel translúcido sobre toda la pantalla. Se cierra tocando fuera, con Esc (o con «atrás» en el
  * teléfono, que maneja quien lo abre). Teclado: flechas, Inicio, Fin y la primera letra se mueven entre las opciones; Tab no sale del menú.
  */
-export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onClose, onReply, onCopy, onInfo, onReact, onForward }: {
+export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onClose, onReply, onCopy, onInfo, onReact, onForward, onEdit, onDelete }: {
   anchor: MenuAnchor;
   options: MenuOptions;
   touch: boolean;
@@ -46,6 +46,8 @@ export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onCl
   onInfo: () => void;
   onReact: (emoji: string | null) => void;
   onForward: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [picker, setPicker] = useState(false);
@@ -83,12 +85,14 @@ export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onCl
 
   const react = (emoji: string): void => onReact(myReaction === emoji ? null : emoji);
 
-  const items: Array<{ id: string; label: string; icon: IconName; run: () => void }> = [];
+  const items: Array<{ id: string; label: string; icon: IconName; run: () => void; /** En rojo y separada del resto. */ danger?: boolean }> = [];
   if (options.info) items.push({ id: 'info', label: 'Info. del mensaje', icon: 'info', run: onInfo });
   if (options.reply) items.push({ id: 'reply', label: 'Responder', icon: 'reply', run: onReply });
   if (options.copy !== null) items.push({ id: 'copy', label: 'Copiar', icon: 'copy', run: () => onCopy(options.copy!) });
   if (options.react) items.push({ id: 'react', label: 'Reaccionar', icon: 'smile', run: () => setPicker(true) });
   if (options.forward) items.push({ id: 'forward', label: 'Reenviar', icon: 'forward', run: onForward });
+  if (options.edit) items.push({ id: 'edit', label: 'Editar', icon: 'pencil', run: onEdit });
+  if (options.remove) items.push({ id: 'delete', label: 'Eliminar', icon: 'trash', run: onDelete, danger: true });
 
   const onKeys = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === 'Escape') {
@@ -163,10 +167,13 @@ export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onCl
             {items.length > 0 ? (
               <div role="menu" aria-label="Opciones del mensaje" className={`glass msg-menu-in grid min-w-[210px] p-1.5 ${touch ? 'rounded-[22px]' : 'rounded-xl'}`}>
                 {items.map((it) => (
-                  <button key={it.id} type="button" role="menuitem" tabIndex={-1} onClick={it.run} className={`flex ${row} items-center gap-3 px-3 text-left text-[14px] font-medium hover:bg-surface2 focus:bg-surface2 focus:outline-none focus-visible:outline-2 ${touch ? 'rounded-2xl' : 'rounded-lg'}`}>
-                    <Icon name={it.icon} size={18} />
-                    {it.label}
-                  </button>
+                  <Fragment key={it.id}>
+                    {it.danger ? <div role="separator" className="mx-2 my-1 h-px bg-line" /> : null}
+                    <button type="button" role="menuitem" tabIndex={-1} onClick={it.run} className={`flex ${row} items-center gap-3 px-3 text-left text-[14px] font-medium hover:bg-surface2 focus:bg-surface2 focus:outline-none focus-visible:outline-2 ${it.danger ? 'text-crit' : ''} ${touch ? 'rounded-2xl' : 'rounded-lg'}`}>
+                      <Icon name={it.icon} size={18} />
+                      {it.label}
+                    </button>
+                  </Fragment>
                 ))}
               </div>
             ) : null}

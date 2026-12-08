@@ -34,7 +34,7 @@ export class MessageQuotesService {
     if (targets.length === 0) return new Map();
     const found = await this.db.withTenant((tx) =>
       tx
-        .select({ id: messages.id, direction: messages.direction, senderType: messages.senderType, kind: messages.kind, body: messages.body, createdBy: messages.createdBy })
+        .select({ id: messages.id, direction: messages.direction, senderType: messages.senderType, kind: messages.kind, body: messages.body, createdBy: messages.createdBy, deleted: sql<boolean>`${messages.meta}->'deleted' IS NOT NULL` })
         .from(messages)
         .where(and(inArray(messages.id, targets), sql`${messages.kind} <> 'note'`)),
     );
@@ -44,13 +44,13 @@ export class MessageQuotesService {
     for (const r of rows) {
       const t = r.replyToMessageId ? byId.get(r.replyToMessageId) : undefined;
       if (!t) continue;
-      const text = t.body?.replace(/\s+/g, ' ').trim() ?? '';
+      const text = t.deleted ? 'Mensaje eliminado' : (t.body?.replace(/\s+/g, ' ').trim() ?? '');
       out.set(r.id, {
         id: t.id,
         direction: t.direction as 'in' | 'out',
         sender_type: t.senderType,
         author: t.createdBy ? (labels.get(t.createdBy) ?? { id: t.createdBy, name: 'Persona desconocida' }) : null,
-        kind: t.kind,
+        kind: t.deleted ? 'text' : t.kind,
         text: text === '' ? null : text.length > MAX_QUOTE_TEXT ? `${text.slice(0, MAX_QUOTE_TEXT - 1)}…` : text,
       });
     }

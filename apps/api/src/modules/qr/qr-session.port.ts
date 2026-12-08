@@ -57,6 +57,17 @@ export interface QrSendMedia {
   readonly caption: string | null;
 }
 
+/** Un envío aceptado. `remoteJid` es el chat donde WhatsApp dejó el mensaje: hace falta para poder editarlo o eliminarlo después. */
+export interface QrSent extends SentMessage {
+  readonly remoteJid: string | null;
+}
+
+/** Un mensaje NUESTRO que ya salió, tal como WhatsApp lo identifica. */
+export interface QrSentTarget {
+  readonly externalId: string;
+  readonly remoteJid: string;
+}
+
 /** Lo que Evolution guarda de los mensajes recientes de una sesión (v19 B3): cada registro tiene la misma forma que el `data` de un aviso `messages.upsert`. */
 export interface QrRecentMessages {
   readonly records: ReadonlyArray<Record<string, unknown>>;
@@ -83,8 +94,12 @@ export interface QrSessionProvider {
    * A lo sumo `maxRecords` registros, los más recientes primero; `truncated` avisa si quedaron más. Falla igual que el resto (sesión caída, clave…).
    */
   listRecentMessages(credentials: QrCredentials, instance: string, input: { sinceMs: number; maxRecords: number }): Promise<QrRecentMessages>;
-  sendText(credentials: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<SentMessage>;
-  sendMedia(credentials: QrCredentials, instance: string, input: QrSendMedia): Promise<SentMessage>;
+  sendText(credentials: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<QrSent>;
+  sendMedia(credentials: QrCredentials, instance: string, input: QrSendMedia): Promise<QrSent>;
+  /** Cambia el texto de un mensaje nuestro ya enviado (solo texto: Evolution no edita bien los archivos). El límite de 15 minutos lo pone quien llama. */
+  editText(credentials: QrCredentials, instance: string, input: QrSentTarget & { text: string }): Promise<void>;
+  /** «Eliminar para todos» un mensaje nuestro ya enviado. WhatsApp no confirma que se haya borrado en el teléfono del cliente. */
+  deleteForEveryone(credentials: QrCredentials, instance: string, input: QrSentTarget): Promise<void>;
 }
 
 export const QR_SESSION = Symbol('QR_SESSION');

@@ -74,6 +74,11 @@ export interface MessageView {
   my_reaction: string | null;
   /** Si quien lo escribió lo corrigió después (WhatsApp por QR): cuándo, y `hidden` si el texto nuevo solo se ve en WhatsApp. Null si no se corrigió. */
   edited: { at: string; hidden: boolean } | null;
+  /** «Eliminar para todos» (WhatsApp por QR, ADR-84): cuándo. La fila y su texto se conservan; null si no se eliminó. */
+  deleted_at: string | null;
+  /** Hasta cuándo puede quien consulta editarlo o eliminarlo en WhatsApp; null si no puede. Solo lo trae el hilo. */
+  edit_until: string | null;
+  delete_until: string | null;
   /** Transcripción por IA de una nota de voz del cliente (v13 S5b, ADR-70), o null. Puede contener errores. */
   transcript: { text: string; seconds: number } | null;
   status: string;
@@ -151,7 +156,7 @@ export interface ConversationParts {
   /** ¿La destacó quien consulta? (la estrella es personal: nunca se ve la de otra persona). */
   favorite: boolean;
   sla: SlaView | null;
-  last: { direction: string; kind: string; body: string | null; status: string; sentAt: Date } | null;
+  last: { direction: string; kind: string; body: string | null; status: string; sentAt: Date; deleted?: boolean } | null;
 }
 
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
@@ -175,7 +180,7 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
     channel: { id: c.channelAccountId, name: p.channelName, state: p.channelState, kind: p.channelProvider === 'ghl' ? 'ghl' : p.channelProvider === 'evolution' ? 'qr' : p.channelProvider === 'zernio' ? 'social' : 'whatsapp', ...(p.channelNetwork === null ? {} : { network: p.channelNetwork }), ...(p.qrState === null ? {} : { session: p.qrState === 'open' ? ('open' as const) : p.qrState === 'connecting' || p.qrState === 'created' ? ('connecting' as const) : ('down' as const) }) },
     tags: [...p.tags],
     favorite: p.favorite,
-    last_message: p.last ? { direction: p.last.direction as 'in' | 'out', kind: p.last.kind, preview: previewOf(p.last.kind, p.last.body), status: p.last.status, at: p.last.sentAt.toISOString() } : null,
+    last_message: p.last ? { direction: p.last.direction as 'in' | 'out', kind: p.last.kind, preview: p.last.deleted ? 'Mensaje eliminado' : previewOf(p.last.kind, p.last.body), status: p.last.status, at: p.last.sentAt.toISOString() } : null,
     window: windowOf(c.lastInboundAt, now, p.channelProvider, p.channelNetwork),
     sla: p.sla,
     can: abilities(scope, c, p.channelState, p.collab),
@@ -185,7 +190,7 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
 type MessageRow = typeof messages.$inferSelect;
 
 /** `wa_id`, el código del último error de envío y la hora de la reacción son de uso interno: no se muestran (la reacción se muestra aparte). */
-const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited', 'send_retry', 'forwarded', 'forward_key', 'forward_hash']);
+const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited', 'send_retry', 'forwarded', 'forward_key', 'forward_hash', 'remote_jid', 'deleted']);
 
 /** La marca de «editado»: solo cuándo y si el texto nuevo está a la vista (el texto anterior es interno). */
 function editedOf(meta: Record<string, unknown>): MessageView['edited'] {
@@ -194,6 +199,11 @@ function editedOf(meta: Record<string, unknown>): MessageView['edited'] {
   const o = e as Record<string, unknown>;
   return typeof o['at'] === 'string' ? { at: o['at'], hidden: o['hidden'] === true } : null;
 }
+
+const deletedAtOf = (meta: Record<string, unknown>): string | null => {
+  const d = meta['deleted'] as { at?: unknown } | undefined;
+  return typeof d?.at === 'string' ? d.at : null;
+};
 
 /** De lo que guarda una plantilla enviada, solo lo que se muestra (nunca los datos de envío). */
 function templateOf(meta: Record<string, unknown>): MessageView['template'] {
@@ -234,6 +244,9 @@ export function messageView(m: MessageRow, author: { id: string; name: string } 
     reaction: typeof m.meta['reaction'] === 'string' ? m.meta['reaction'] : null,
     my_reaction: typeof m.meta['my_reaction'] === 'string' ? m.meta['my_reaction'] : null,
     edited: editedOf(m.meta),
+    deleted_at: deletedAtOf(m.meta),
+    edit_until: null,
+    delete_until: null,
     transcript: transcriptOf(m.meta),
     status: m.status,
     error: m.error,

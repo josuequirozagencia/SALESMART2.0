@@ -8,7 +8,7 @@ import { HOLD_MS } from '../src/features/inbox/useLongPress';
 import type { ChatMessage, Conversation, ConversationList, InboxOptions } from '../src/lib/types';
 import { authed, ME_ADVISOR, mockApi, renderApp, resetWorld, type Handler } from './helpers';
 
-// Menú de mensajes: qué se ofrece en cada mensaje, cómo se abre y se cierra, y Responder, Copiar, Info, Reaccionar y Reenviar.
+// Menú de mensajes: qué se ofrece en cada mensaje, cómo se abre y se cierra, y Responder, Copiar, Info, Reaccionar, Reenviar, Editar y Eliminar.
 
 function stubWidth(width: number): void {
   vi.stubGlobal('matchMedia', (q: string) => {
@@ -41,10 +41,10 @@ const readOnly = { reply: false, note: false, accept: false, take: false, close:
 
 describe('qué se ofrece en cada mensaje', () => {
   it('un mensaje del cliente por WhatsApp oficial: Info, Responder, Copiar, Reaccionar y Reenviar', () => {
-    expect(menuOptions(conv(), msg())).toEqual({ info: true, reply: true, copy: '¿Atienden mañana?', react: true, forward: true });
+    expect(menuOptions(conv(), msg())).toEqual({ info: true, reply: true, copy: '¿Atienden mañana?', react: true, forward: true, edit: false, remove: false });
   });
   it('lo nuestro (persona, IA, automático, campaña) no admite reacción', () => {
-    for (const sender_type of ['human', 'ai', 'automation', 'campaign']) expect(menuOptions(conv(), mine({ sender_type }))).toEqual({ info: true, reply: true, copy: 'Sí, de 9 a 18', react: false, forward: true });
+    for (const sender_type of ['human', 'ai', 'automation', 'campaign']) expect(menuOptions(conv(), mine({ sender_type }))).toEqual({ info: true, reply: true, copy: 'Sí, de 9 a 18', react: false, forward: true, edit: false, remove: false });
   });
   it('según el canal: sin reacción por QR; sin citar ni reaccionar por GoHighLevel, Messenger o Instagram; por Zernio WhatsApp se cita', () => {
     expect(menuOptions(conv({ channel: channel('qr') }), msg())).toMatchObject({ reply: true, react: false });
@@ -54,7 +54,7 @@ describe('qué se ofrece en cada mensaje', () => {
     expect(menuOptions(conv({ channel: channel('social', 'whatsapp') }), msg())).toMatchObject({ reply: true, react: false });
   });
   it('conversación finalizada, sin permiso de responder («Ver como») o ventana cerrada: solo Info y Copiar', () => {
-    const only = { info: true, reply: false, copy: '¿Atienden mañana?', react: false, forward: false };
+    const only = { info: true, reply: false, copy: '¿Atienden mañana?', react: false, forward: false, edit: false, remove: false };
     expect(menuOptions(conv({ status: 'closed', can: readOnly }), msg())).toEqual(only);
     expect(menuOptions(conv({ can: readOnly }), msg())).toEqual(only);
     expect(menuOptions(conv({ window: { open: false, expires_at: ago(MIN) } }), msg())).toEqual(only);
@@ -63,7 +63,7 @@ describe('qué se ofrece en cada mensaje', () => {
   it('lo que aún no salió o falló no se puede citar; una nota interna solo se copia', () => {
     expect(menuOptions(conv(), mine({ status: 'queued' })).reply).toBe(false);
     expect(menuOptions(conv(), mine({ status: 'failed' })).reply).toBe(false);
-    expect(menuOptions(conv(), mine({ is_note: true, kind: 'note', text: 'Llamar el lunes' }))).toEqual({ info: false, reply: false, copy: 'Llamar el lunes', react: false, forward: false });
+    expect(menuOptions(conv(), mine({ is_note: true, kind: 'note', text: 'Llamar el lunes' }))).toEqual({ info: false, reply: false, copy: 'Llamar el lunes', react: false, forward: false, edit: false, remove: false });
   });
   it('«Copiar» usa el pie o la transcripción; sin texto no hay nada que copiar', () => {
     expect(copyableText(msg({ kind: 'image', text: 'Mi recibo' }))).toBe('Mi recibo');
@@ -368,5 +368,92 @@ describe('reenviar', () => {
     await userEvent.click(chevron('Sí, de 9 a 18'));
     await userEvent.click(screen.getByRole('menuitem', { name: 'Info. del mensaje' }));
     expect(screen.getByRole('dialog', { name: 'Info. del mensaje' })).toHaveTextContent('Desde otra conversación');
+  });
+});
+
+describe('editar y eliminar lo ya enviado (WhatsApp por QR)', () => {
+  const soon = (ms: number): string => new Date(Date.now() + ms).toISOString();
+  const qr = (): Conversation => conv({ channel: channel('qr'), window: { open: true, expires_at: null } });
+  const sent = (over: Partial<ChatMessage> = {}): ChatMessage => mine({ edit_until: soon(10 * MIN), delete_until: soon(60 * MIN), ...over });
+
+  it('se ofrecen solo mientras dura el plazo que dice el servidor y si se puede responder', () => {
+    expect(menuOptions(qr(), sent())).toMatchObject({ edit: true, remove: true });
+    expect(menuOptions(qr(), sent({ edit_until: ago(MIN) }))).toMatchObject({ edit: false, remove: true });
+    expect(menuOptions(qr(), sent({ edit_until: null, delete_until: null }))).toMatchObject({ edit: false, remove: false });
+    expect(menuOptions(qr(), sent(), Date.now() + 61 * MIN)).toMatchObject({ edit: false, remove: false });
+    expect(menuOptions(conv({ can: readOnly }), sent())).toMatchObject({ edit: false, remove: false });
+    expect(menuOptions(conv({ status: 'closed' }), sent())).toMatchObject({ edit: false, remove: false });
+  });
+
+  it('un mensaje eliminado solo se mira y se copia', () => {
+    expect(menuOptions(qr(), sent({ deleted_at: ago(MIN) }))).toEqual({ info: true, reply: false, copy: 'Sí, de 9 a 18', react: false, forward: false, edit: false, remove: false });
+  });
+
+  async function openChange(item: 'Editar' | 'Eliminar', result?: () => { status?: number; body: unknown }) {
+    stubWidth(1440);
+    const w: World = { c: qr(), items: [msg(), sent()], reactions: [] };
+    const calls: Array<{ method: string; body: unknown }> = [];
+    mockApi({
+      ...server(w),
+      'PATCH /conversations/c1/messages/o1': (call) => {
+        calls.push({ method: 'PATCH', body: call.body });
+        if (result) return result();
+        w.items = [msg(), sent({ text: (call.body as { text: string }).text, edited: { at: new Date().toISOString(), hidden: false } })];
+        return { body: { id: 'o1' } };
+      },
+      'DELETE /conversations/c1/messages/o1': (call) => {
+        calls.push({ method: 'DELETE', body: call.body });
+        if (result) return result();
+        w.items = [msg(), sent({ deleted_at: new Date().toISOString(), edit_until: null, delete_until: null })];
+        return { body: { id: 'o1' } };
+      },
+    });
+    renderApp('/inbox/c1');
+    await screen.findByRole('log', { name: 'Mensajes' });
+    await within(screen.getByRole('log', { name: 'Mensajes' })).findByText('Sí, de 9 a 18');
+    await userEvent.click(chevron('Sí, de 9 a 18'));
+    expect(items()).toEqual(['Info. del mensaje', 'Responder', 'Copiar', 'Reenviar', 'Editar', 'Eliminar']);
+    expect(screen.getByRole('menuitem', { name: 'Eliminar' })).toHaveClass('text-crit');
+    expect(within(screen.getByRole('menu')).getByRole('separator')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('menuitem', { name: item }));
+    return { calls };
+  }
+
+  it('«Editar» parte del texto actual, no deja guardar sin cambios y marca «Editado»', async () => {
+    const { calls } = await openChange('Editar');
+    const dialog = screen.getByRole('dialog', { name: 'Editar mensaje' });
+    const box = within(dialog).getByRole('textbox', { name: 'Texto del mensaje' });
+    expect(box).toHaveValue('Sí, de 9 a 18');
+    expect(within(dialog).getByRole('button', { name: 'Guardar cambio' })).toBeDisabled();
+    await userEvent.clear(box);
+    await userEvent.type(box, 'Sí, de 10 a 18');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Guardar cambio' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Editar mensaje' })).not.toBeInTheDocument());
+    expect(calls).toEqual([{ method: 'PATCH', body: { text: 'Sí, de 10 a 18' } }]);
+    await waitFor(() => expect(li('Sí, de 10 a 18')).toHaveTextContent('Editado'));
+    expect(screen.getByText('Mensaje editado')).toBeInTheDocument();
+  });
+
+  it('«Eliminar» pide confirmación clara y deja el mensaje marcado', async () => {
+    const { calls } = await openChange('Eliminar');
+    const dialog = screen.getByRole('dialog', { name: 'Eliminar para todos' });
+    expect(dialog).toHaveTextContent('WhatsApp no confirma que el cliente no lo haya visto');
+    expect(dialog).toHaveTextContent('se conserva, marcado como eliminado');
+    expect(calls).toHaveLength(0);
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Sí, eliminar para todos' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Eliminar para todos' })).not.toBeInTheDocument());
+    expect(calls).toEqual([{ method: 'DELETE', body: undefined }]);
+    await waitFor(() => expect(li('Sí, de 9 a 18')).toHaveTextContent('Eliminado para todos'));
+    await userEvent.click(chevron('Sí, de 9 a 18'));
+    expect(items()).toEqual(['Info. del mensaje', 'Copiar']);
+  });
+
+  it('si el servidor no puede, muestra el motivo y nada cambia', async () => {
+    await openChange('Eliminar', () => ({ status: 409, body: { error: { code: 'QR_SESSION_DOWN', message: 'La sesión de WhatsApp por QR está caída: vuelve a escanear el QR en Configuración › Conexiones', request_id: 'r' } } }));
+    const dialog = screen.getByRole('dialog', { name: 'Eliminar para todos' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Sí, eliminar para todos' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('La sesión de WhatsApp por QR está caída');
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancelar' }));
+    expect(li('Sí, de 9 a 18')).not.toHaveTextContent('Eliminado');
   });
 });

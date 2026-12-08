@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { EvolutionConnectionState } from '../channels';
-import type { SentMessage } from '../channels';
-import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider, type QrErrorCode } from './qr-session.port';
+import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSent, type QrSentTarget, type QrSessionProvider, type QrErrorCode } from './qr-session.port';
 
 /** Clave que acepta el fake: cualquier otra se rechaza como `not_configured` (igual que Evolution con una clave equivocada). */
 export const FAKE_QR_KEY = 'fake-qr-key';
@@ -29,6 +28,8 @@ export class FakeQrSession implements QrSessionProvider {
   readonly name = 'fake' as const;
   readonly instances = new Map<string, FakeInstance>();
   readonly sent: FakeQrSent[] = [];
+  /** Ediciones y eliminaciones pedidas, en orden. */
+  readonly changes: Array<{ readonly instance: string; readonly type: 'edit' | 'delete'; readonly externalId: string; readonly remoteJid: string; readonly text: string | null }> = [];
   /** Fotos de perfil por teléfono (dígitos): lo que «WhatsApp» devolvería. */
   readonly pictures = new Map<string, string>();
   /** Lo que «Evolution» tiene guardado por instancia (forma de un `messages.upsert`): para probar «ponerse al día» (v19 B3). */
@@ -38,12 +39,13 @@ export class FakeQrSession implements QrSessionProvider {
   reset(): void {
     this.instances.clear();
     this.sent.length = 0;
+    this.changes.length = 0;
     this.pictures.clear();
     this.stored.clear();
     this.failures = [];
   }
 
-  /** El próximo envío falla con este código. */
+  /** El próximo envío (o edición o eliminación) falla con este código. */
   failNext(code: QrErrorCode): void {
     this.failures.push(new QrSessionError(code, 'Fallo simulado'));
   }
@@ -57,6 +59,8 @@ export class FakeQrSession implements QrSessionProvider {
     if (c.apiKey !== FAKE_QR_KEY) throw new QrSessionError('not_configured', 'El servidor de WhatsApp por QR rechazó la clave de la plataforma');
   }
   private get(instance: string): FakeInstance {
+    // Para las pruebas en navegador (la API corre aparte): una instancia sembrada en la base con este prefijo, que la aplicación nunca genera, cuenta como una sesión ya abierta
+    if (!this.instances.has(instance) && instance.startsWith('fake-open-')) this.instances.set(instance, { state: 'open', webhookUrl: '', qrCalls: 0 });
     const i = this.instances.get(instance);
     if (!i) throw new QrSessionError('not_found', 'La instancia de WhatsApp por QR no existe');
     return i;
@@ -140,7 +144,7 @@ export class FakeQrSession implements QrSessionProvider {
     }
   }
 
-  private send(c: QrCredentials, instance: string, to: string, text: string | null, media: FakeQrSent['media'], replyTo?: QrQuoted): Promise<SentMessage> {
+  private send(c: QrCredentials, instance: string, to: string, text: string | null, media: FakeQrSent['media'], replyTo?: QrQuoted): Promise<QrSent> {
     try {
       this.check(c);
       const i = this.get(instance);
@@ -149,17 +153,39 @@ export class FakeQrSession implements QrSessionProvider {
       if (i.state !== 'open') throw new QrSessionError('session_down', 'La sesión de WhatsApp no está abierta: hay que escanear el QR de nuevo');
       const externalId = `FAKE${randomUUID().replaceAll('-', '').slice(0, 18).toUpperCase()}`;
       this.sent.push({ instance, to, text, media, externalId, ...(replyTo ? { replyTo: { ...replyTo } } : {}) });
-      return Promise.resolve({ externalId });
+      return Promise.resolve({ externalId, remoteJid: `${to}@s.whatsapp.net` });
     } catch (e) {
       return Promise.reject(e);
     }
   }
 
-  sendText(c: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<SentMessage> {
+  private change(c: QrCredentials, instance: string, type: 'edit' | 'delete', target: QrSentTarget, text: string | null): Promise<void> {
+    try {
+      this.check(c);
+      const i = this.get(instance);
+      const f = this.failures.shift();
+      if (f) throw f;
+      if (i.state !== 'open') throw new QrSessionError('session_down', 'La sesión de WhatsApp no está abierta: hay que escanear el QR de nuevo');
+      this.changes.push({ instance, type, externalId: target.externalId, remoteJid: target.remoteJid, text });
+      return Promise.resolve();
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  editText(c: QrCredentials, instance: string, input: QrSentTarget & { text: string }): Promise<void> {
+    return this.change(c, instance, 'edit', input, input.text);
+  }
+
+  deleteForEveryone(c: QrCredentials, instance: string, input: QrSentTarget): Promise<void> {
+    return this.change(c, instance, 'delete', input, null);
+  }
+
+  sendText(c: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<QrSent> {
     return this.send(c, instance, input.to, input.text, null, input.replyTo);
   }
 
-  sendMedia(c: QrCredentials, instance: string, input: QrSendMedia): Promise<SentMessage> {
+  sendMedia(c: QrCredentials, instance: string, input: QrSendMedia): Promise<QrSent> {
     if (input.kind === 'sticker') return Promise.reject(new QrSessionError('unsupported', 'Por WhatsApp por QR no se pueden enviar stickers'));
     return this.send(c, instance, input.to, input.caption, { kind: input.kind, mimeType: input.mimeType, bytes: input.bytes.length, filename: input.filename });
   }

@@ -160,6 +160,11 @@ const NOTICE_ONLY = ['albumMessage', 'pinInChatMessage', 'statusMentionMessage']
 /** `protocolMessage.type` de WhatsApp que son señales técnicas: 3 = mensajes temporales activados o quitados; 18 = «el cliente abrió el chat» (aviso de bienvenida). */
 const TECHNICAL_PROTOCOL: ReadonlySet<number> = new Set([3, 18]);
 const PROTOCOL_EDIT = 14;
+/** `protocolMessage.type` 0 = «eliminar para todos». Solo se ignora el NUESTRO (el que pidió Sales Smart o el teléfono de la línea): no es un mensaje nuevo. */
+const isRevoke = (message: Record<string, unknown>): boolean => {
+  const p = message['protocolMessage'];
+  return isObj(p) && (p['type'] === 0 || p['type'] === 'REVOKE') && isObj(p['key']);
+};
 /** `secretEncType` 2 = la corrección de un mensaje, cifrada. */
 const SECRET_EDIT = 2;
 /** `pairedMediaType` de una COPIA de algo que ya llega aparte: video HD (2), foto HD (4), clip de una foto en movimiento (6) y video HEVC (8). */
@@ -332,6 +337,7 @@ function upsert(instance: string, data: Record<string, unknown>, now: Date): Omi
   if (remote === 'status@broadcast') return { ...EMPTY, ignored: 1, ignoredReason: 'status' };
   if (remote.endsWith('@g.us')) return { ...EMPTY, ignored: 1, ignoredReason: 'group' };
   const fromMe = key['fromMe'] === true;
+  if (fromMe && isRevoke(message)) return { ...EMPTY, ignored: 1, ignoredReason: 'from_me' };
   const content = contentOf(id, message);
   if (content === 'reaction') {
     // La reacción que pone el teléfono a un mensaje no se trae (v9, fuera de alcance)

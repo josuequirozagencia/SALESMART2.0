@@ -39,6 +39,9 @@ export const reactionSchema = z
 export type ReactionDto = z.infer<typeof reactionSchema>;
 
 /** Reenviar un mensaje: a qué otra conversación. */
+export const editMessageSchema = z.object({ text: text(MAX_MESSAGE_LENGTH) }).strict();
+export type EditMessageDto = z.infer<typeof editMessageSchema>;
+
 export const forwardSchema = z.object({ to_conversation_id: z.uuid() }).strict();
 export type ForwardDto = z.infer<typeof forwardSchema>;
 

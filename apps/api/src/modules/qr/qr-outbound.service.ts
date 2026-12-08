@@ -89,7 +89,9 @@ export class QrOutboundService {
     }
     try {
       const sent = plan.attachment && bytes ? await this.provider.sendMedia(creds, plan.instance, { to: plan.to, kind: plan.attachment.kind, bytes, mimeType: plan.attachment.mimeType, filename: plan.attachment.filename, caption: plan.text || null }) : await this.provider.sendText(creds, plan.instance, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined });
-      await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sent.externalId, dispatchedAt: new Date(), nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
+      // El chat donde quedó se guarda para poder editarlo o eliminarlo después (solo en el servidor)
+      const jid = sent.remoteJid ? { meta: sql`${messages.meta} || ${JSON.stringify({ remote_jid: sent.remoteJid })}::jsonb` } : {};
+      await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sent.externalId, dispatchedAt: new Date(), nextAttemptAt: null, error: null, ...jid }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
       return { outcome: 'sent' };
     } catch (e) {
       return this.onError(e, plan, creds, now);
