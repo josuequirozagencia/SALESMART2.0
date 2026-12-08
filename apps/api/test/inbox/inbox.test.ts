@@ -16,7 +16,8 @@ import { randomBytes } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ChannelVault } from '../../src/modules/channels';
 import { CoreModule } from '../../src/core.module';
 import { Database, DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
@@ -850,6 +851,30 @@ describe('envío: fallos y reintentos', () => {
     expect((await msgRow(mb)).status).toBe('queued');
     expect(await runDue(new Date(), ORG_B)).toBe(1);
     expect(fake().outbox.map((x) => x.text)).toEqual(['segundo', 'tercero', 'de B']);
+  });
+
+  it('un mensaje que revienta al prepararse se aparta y NO corta la pasada: los demás salen y, al agotar los intentos, queda fallido', async () => {
+    const c1 = await mkConv({ owner: IDS.carol });
+    const c2 = await mkConv({ owner: IDS.carol });
+    const bad = await mkMsg(c1.id, { dir: 'out', status: 'queued', at: ago(5 * MIN), text: 'revienta', nextAttemptAt: ago(3 * MIN) });
+    const good = await mkMsg(c2.id, { dir: 'out', status: 'queued', at: ago(4 * MIN), text: 'sale igual', nextAttemptAt: ago(2 * MIN) });
+    const spy = vi.spyOn(app.get(ChannelVault, { strict: false }), 'open').mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+    expect(await runDue()).toBe(1);
+    spy.mockRestore();
+    expect((await msgRow(good)).status).toBe('sent');
+    expect(await msgRow(bad)).toMatchObject({ status: 'queued', attempts: 1 });
+    expect((await msgRow(bad)).next_attempt_at!.getTime()).toBeGreaterThan(Date.now());
+
+    await admin.query(`UPDATE messages SET attempts = 4, next_attempt_at = now() - interval '1 second' WHERE id = $1`, [bad]);
+    const again = vi.spyOn(app.get(ChannelVault, { strict: false }), 'open').mockImplementationOnce(() => {
+      throw new Error('boom');
+    });
+    await runDue();
+    again.mockRestore();
+    expect(await msgRow(bad)).toMatchObject({ status: 'failed', attempts: 5, next_attempt_at: null });
+    expect(fake().outbox.map((x) => x.text)).toEqual(['sale igual']);
   });
 });
 

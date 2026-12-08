@@ -4,5 +4,5 @@ export { AutoMessagesService, AUTO_MESSAGE_MAX_AGE_MS, type AutoMessageKind } fr
 export { ConversationsService, type IngestOptions, type IngestResult, type StatusResult, type ReactionResult } from './conversations.service';
 export { conversationVisibleTo } from './visibility';
 export type { InboundKind, NormalizedSocialSender, NormalizedMedia, NormalizedMessage, NormalizedReferral, DeliveryState, NormalizedStatus, NormalizedReaction, NormalizedEdit, NormalizedIdentityChange, NormalizedInboundEvent } from './normalized';
-export { PREVIOUS_FAILED_TEXT, previousMessageFailed } from './message-dependencies';
+export { DEPENDENCY_WAIT_MS, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from './message-dependencies';
 export { allowsHumanAgent, DAY_MS, hasWindow, HUMAN_AGENT_MS, networkOf, sendPolicy, supportsTemplates, windowClosedText, type SendPolicy, type SocialNetwork } from './channel-capabilities';

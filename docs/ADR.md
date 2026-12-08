@@ -1327,6 +1327,13 @@ Cuarta y última rebanada de M5.6 (ver DECIDE 1 de M5.6a). Cierra lo que ADR-50 
 7. **Móvil:** la vista apilada con «Volver» y el redactor de 44 px ya existían desde M5.4; aquí solo se agrandó el botón «Volver». **No se hizo el cajón de filtros** del ADR (los filtros siguen en la misma columna): se propone dejarlo para una pasada de pulido del móvil.
 8. **Sin validar:** el WebSocket detrás del proxy de Railway, varias instancias (hace falta el adaptador de Redis), un E2E en navegador con vista móvil y Safari antiguo (<15.4) con `connect-src 'self'` (cae a consulta periódica).
 
+**Enmienda — Orden de envío: sale lo que está listo (APROBADA por el responsable, 2026-12-08).** Reemplaza «un mensaje no sale antes que otro anterior de su misma conversación que siga en cola».
+- **Decisión:** ningún mensaje espera a otro por haberse escrito antes. Un archivo o un mensaje que no se envía no traba el chat. Cada respuesta se intenta al guardarse, así que el orden de escritura se mantiene salvo cuando una falla y se reintenta: entonces los siguientes pueden llegar antes.
+- **Alternativa descartada:** mantener el orden con un plazo límite (seguía haciendo esperar).
+- **WhatsApp por QR:** como la pausa mínima hace esperar mensajes que no han fallado, un **texto** anterior que está por salir (en los próximos 2 minutos) y que no ha fallado sigue reteniendo a los siguientes. Un archivo, un mensaje que ya falló (`meta.send_retry`) o uno que espera horas por el límite diario no retienen a nadie.
+- **Excepción declarada:** las fotos que acompañan a un texto (`after_message_ids`, ADR-78) esperan mientras ese texto siga en cola y fallan si él falla. Solo afecta a esas fotos.
+- **La tarea de envío no se corta:** un mensaje que lanza una excepción al prepararse se aparta (espera creciente y, tras 5 intentos, fallido) y los demás siguen; el fallo de una empresa no deja sin enviar a las siguientes.
+
 ## ADR-51 — Citas, ventas y salida a Meta (M6)
 **Estado: decisiones del plan APROBADAS el 2026-10-23 por el responsable de producto, con las recomendaciones de `docs/M6_PLAN.md` §7.** Aplica ADR-08, ADR-13, ADR-18, ADR-32 (+enmienda 1) y ADR-45. Las precisiones de cada rebanada se añaden al construirla y se marcan PROPUESTAS hasta tu aprobación.
 

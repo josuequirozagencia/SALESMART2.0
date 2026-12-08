@@ -5,7 +5,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { AttachmentsService } from '../attachments';
 import type { MediaKind } from '../channels';
-import { PREVIOUS_FAILED_TEXT, previousMessageFailed } from '../conversations';
+import { DEPENDENCY_WAIT_MS, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
 import { QrConnectionsService } from './qr-connections.service';
 import { sendGate } from './qr-limits';
 import { isRetryableQr, QR_SESSION, QrSessionError, type QrCredentials, type QrSessionProvider } from './qr-session.port';
@@ -17,6 +17,8 @@ const MAX_ATTEMPTS = 5;
 /** Un mensaje que espera una sesión caída o un límite más de esto se da por fallido (no se queda para siempre ni sale días después). */
 const MAX_WAIT_MS = 24 * 60 * 60_000;
 const SESSION_RETRY_MS = 60_000;
+/** Un texto anterior solo hace esperar a los siguientes si le toca salir dentro de este plazo (pausa mínima o sesión recién caída), no si espera horas. */
+const HOLDS_ORDER_MS = 2 * 60_000;
 const backoff = (attempts: number): number => Math.min(15_000 * 2 ** Math.max(attempts - 1, 0), 10 * 60_000);
 
 const ERROR_TEXT: Readonly<Record<string, string>> = {
@@ -53,8 +55,9 @@ interface Plan {
 }
 
 /**
- * Envío de los mensajes en cola por una sesión de WhatsApp por QR (M9.6, ADR-54/ADR-31). Mismo contrato que el envío oficial —«al menos una vez», un mensaje no sale antes que otro anterior de su
- * conversación, el proveedor se llama FUERA de toda transacción, nunca se registra el texto, el teléfono ni la clave— con tres diferencias propias del canal no oficial:
+ * Envío de los mensajes en cola por una sesión de WhatsApp por QR (M9.6, ADR-54/ADR-31). Mismo contrato que el envío oficial —«al menos una vez», el proveedor se llama FUERA de toda transacción,
+ * nunca se registra el texto, el teléfono ni la clave—. Aquí la pausa mínima hace esperar mensajes que no han fallado, así que un TEXTO anterior que está por salir retiene a los siguientes (el cliente
+ * los lee en orden); un archivo, un mensaje que ya falló o uno que espera horas no retienen a nadie. Además, tres diferencias propias del canal no oficial:
  *  1. **Sesión caída**: el mensaje NO falla ni gasta intentos; espera (cada minuto) a que se vuelva a escanear el QR, y solo pasadas 24 h se da por fallido. Nunca se reenvía por otra vía.
  *  2. **Calentamiento y pausa mínima** entre mensajes ({@link sendGate}): lo que excede el límite del día espera.
  *  3. Sin plantillas ni stickers; los archivos salen en base64 por Evolution.
@@ -102,7 +105,7 @@ export class QrOutboundService {
       return this.defer(plan, now, 'session_down', SESSION_RETRY_MS);
     }
     if (e instanceof QrSessionError && isRetryableQr(e.code) && plan.attempts < MAX_ATTEMPTS) {
-      await this.db.withTenant((tx) => tx.update(messages).set({ nextAttemptAt: new Date(now.getTime() + backoff(plan.attempts)) }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
+      await this.db.withTenant((tx) => tx.update(messages).set({ nextAttemptAt: new Date(now.getTime() + backoff(plan.attempts)), meta: sql`${messages.meta} || '{"send_retry":true}'::jsonb` }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
       return { outcome: 'retry', code };
     }
     return this.fail(plan.messageId, ERROR_TEXT[code] ? code : 'rejected');
@@ -151,8 +154,8 @@ export class QrOutboundService {
             eq(messages.direction, 'out'),
             sql`${messages.kind} <> 'note'`,
             sql`${messages.nextAttemptAt} <= ${now.toISOString()}::timestamptz`,
-            // El orden de escritura se respeta: no sale antes que otro mensaje anterior de su conversación que siga en cola
-            sql`NOT EXISTS (SELECT 1 FROM messages o WHERE o.organization_id = ${messages.organizationId} AND o.conversation_id = ${messages.conversationId} AND o.direction = 'out' AND o.status = 'queued' AND (o.sent_at, o.id) < (${messages.sentAt}, ${messages.id}) AND o.kind <> 'note')`,
+            // Solo espera a un TEXTO anterior que no ha fallado y está por salir: nada se traba por un archivo o por un mensaje que no se envía
+            sql`NOT EXISTS (SELECT 1 FROM messages o WHERE o.organization_id = ${messages.organizationId} AND o.conversation_id = ${messages.conversationId} AND o.direction = 'out' AND o.status = 'queued' AND o.kind = 'text' AND o.meta->>'send_retry' IS NULL AND o.next_attempt_at <= ${new Date(now.getTime() + HOLDS_ORDER_MS).toISOString()}::timestamptz AND (o.sent_at, o.id) < (${messages.sentAt}, ${messages.id}))`,
           ),
         )
         .returning({ id: messages.id, senderType: messages.senderType, conversationId: messages.conversationId, channelAccountId: messages.channelAccountId, body: messages.body, attempts: messages.attempts, kind: messages.kind, sentAt: messages.sentAt, replyToMessageId: messages.replyToMessageId, meta: messages.meta });
@@ -189,6 +192,10 @@ export class QrOutboundService {
 
       // V26 · 26.0: un mensaje que acompaña a otro no sale solo
       if (await previousMessageFailed(tx, m.meta)) return failLocal('previous_failed');
+      if (await previousMessagePending(tx, m.meta)) {
+        await tx.update(messages).set({ attempts: sql`GREATEST(${messages.attempts} - 1, 0)`, nextAttemptAt: new Date(now.getTime() + DEPENDENCY_WAIT_MS) }).where(eq(messages.id, m.id));
+        return { kind: 'skipped' as const };
+      }
       if (!ctx || ctx.deletedAt !== null || ctx.status !== 'active' || !ctx.instance) return failLocal('channel_off');
       if (m.kind === 'template' || m.kind === 'sticker') return failLocal('qr_unsupported');
       // ADR-73: un `…@lid` NO es un teléfono (sus dígitos son otro número): nunca se manda a esos dígitos. Se usa el teléfono del contacto si ya se conoce; si no, el mensaje falla con su motivo
