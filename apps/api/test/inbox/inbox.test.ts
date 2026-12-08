@@ -132,6 +132,8 @@ interface Msg {
   status: string;
   error: string | null;
   sent_at: string;
+  dispatched_at: string | null;
+  created_at: string;
   is_note: boolean;
 }
 interface List { items: Conv[]; next_cursor: string | null; counts: { working: number; pending: number; closed: number; unread: number } | null }
@@ -563,6 +565,7 @@ describe('hilo de mensajes', () => {
     expect(p3.items.map((m) => m.text)).toEqual(['uno']);
     expect(p3.next_cursor).toBeNull();
     expect(p3.items[0]).toMatchObject({ direction: 'in', sender_type: 'contact', author: null, status: 'received' });
+    expect(p3.items[0]!.dispatched_at).toBeNull(); // lo del cliente nunca «salió» de aquí
     // el asesor ve las notas del administrador: son internas, no privadas
     expect((await ok<MsgList>(await call('GET', `/conversations/${c.id}/messages`, T.carol))).items.filter((m) => m.is_note)).toHaveLength(1);
     expect((await call('GET', `/conversations/${c.id}/messages?cursor=basura`, T.carol)).status).toBe(400);
@@ -581,6 +584,9 @@ describe('responder', () => {
     const row = await msgRow(m.id);
     expect(row).toMatchObject({ status: 'sent', attempts: 1, next_attempt_at: null, created_by: IDS.carol });
     expect(row.external_id).toMatch(/^wamid\.FAKE\./);
+    // «Info. del mensaje» distingue cuándo se escribió y cuándo salió de verdad
+    expect(Date.parse(m.created_at)).toBeGreaterThanOrEqual(before - 5);
+    expect(Date.parse(m.dispatched_at!)).toBeGreaterThanOrEqual(Date.parse(m.created_at));
     const conv = await convRow(c.id);
     expect(conv).toMatchObject({ status: 'waiting', unread_count: 0 });
     expect(conv.last_message_at!.getTime()).toBeGreaterThanOrEqual(before - 5);

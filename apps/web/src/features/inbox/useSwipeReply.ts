@@ -70,5 +70,5 @@ export function useSwipeReply({ enabled, onReply }: { enabled: boolean; onReply:
   const style: CSSProperties = enabled
     ? { touchAction: 'pan-y', transform: pull > 0 ? `translateX(${pull}px)` : undefined, transition: pull === 0 && !reduced ? 'transform 160ms ease-out' : undefined }
     : {};
-  return { pull, progress: Math.min(1, pull / REPLY_THRESHOLD), style, handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: reset } };
+  return { pull, progress: Math.min(1, pull / REPLY_THRESHOLD), cancel: reset, style, handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel: reset } };
 }

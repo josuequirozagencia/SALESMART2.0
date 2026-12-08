@@ -1,0 +1,280 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearDrafts } from '../src/features/inbox/draftStore';
+import { MessageBubble } from '../src/features/inbox/MessageBubble';
+import { canReactIn, copyableText, menuOptions, placeMenu } from '../src/features/inbox/menuRules';
+import { HOLD_MS } from '../src/features/inbox/useLongPress';
+import type { ChatMessage, Conversation, ConversationList, InboxOptions } from '../src/lib/types';
+import { authed, ME_ADVISOR, mockApi, renderApp, resetWorld, type Handler } from './helpers';
+
+// Menú de mensajes (Fase 1): qué se ofrece en cada mensaje, cómo se abre y se cierra, y Responder, Copiar, Info y Reaccionar.
+
+function stubWidth(width: number): void {
+  vi.stubGlobal('matchMedia', (q: string) => {
+    const max = /max-width:\s*(\d+)px/.exec(q);
+    const min = /min-width:\s*(\d+)px/.exec(q);
+    const matches = max ? width <= Number(max[1]) : min ? width >= Number(min[1]) : false;
+    return { matches, media: q, onchange: null, addEventListener: () => undefined, removeEventListener: () => undefined, addListener: () => undefined, removeListener: () => undefined, dispatchEvent: () => false };
+  });
+}
+beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); clearDrafts(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+const MIN = 60_000;
+const ago = (ms: number): string => new Date(Date.now() - ms).toISOString();
+const msg = (over: Partial<ChatMessage> = {}): ChatMessage => ({
+  id: 'm1', direction: 'in', sender_type: 'contact', author: null, kind: 'text', text: '¿Atienden mañana?', media: null, extra: null, reaction: null, my_reaction: null, status: 'received', error: null,
+  sent_at: ago(10 * MIN), delivered_at: null, read_at: null, is_note: false, template: null, attachment: null, ...over,
+});
+const mine = (over: Partial<ChatMessage> = {}): ChatMessage => msg({ id: 'o1', direction: 'out', sender_type: 'human', author: { id: 'u2', name: 'Luis Navas' }, text: 'Sí, de 9 a 18', status: 'sent', ...over });
+const conv = (over: Partial<Conversation> = {}): Conversation => ({
+  id: 'c1', status: 'working', unread_count: 0, last_message_at: ago(5 * MIN), last_inbound_at: ago(60 * MIN), assigned_at: ago(120 * MIN), closed_at: null, created_at: ago(180 * MIN),
+  contact: { id: 'k1', name: 'Ana Torres', phone: '+593984217730' }, owner: { id: 'u2', name: 'Luis Navas' }, participants: [], my_access: 'owner', queue: null,
+  channel: { id: 'ch1', name: 'Barbería WhatsApp', state: 'active', kind: 'whatsapp' }, tags: [], favorite: false,
+  last_message: { direction: 'in', kind: 'text', preview: 'Hola', status: 'received', at: ago(5 * MIN) },
+  window: { open: true, expires_at: new Date(Date.now() + 23 * 60 * MIN).toISOString() },
+  can: { reply: true, note: true, accept: false, take: false, close: true, transfer: true, share: true }, sla: null, ...over,
+});
+const channel = (kind: NonNullable<Conversation['channel']['kind']>, network?: 'facebook' | 'instagram' | 'whatsapp'): Conversation['channel'] => ({ id: 'ch1', name: 'Canal', state: 'active', kind, ...(network ? { network } : {}) });
+const readOnly = { reply: false, note: false, accept: false, take: false, close: false, transfer: false, share: false };
+
+describe('qué se ofrece en cada mensaje', () => {
+  it('un mensaje del cliente por WhatsApp oficial: Info, Responder, Copiar y Reaccionar', () => {
+    expect(menuOptions(conv(), msg())).toEqual({ info: true, reply: true, copy: '¿Atienden mañana?', react: true });
+  });
+  it('lo nuestro (persona, IA, automático, campaña) no admite reacción', () => {
+    for (const sender_type of ['human', 'ai', 'automation', 'campaign']) expect(menuOptions(conv(), mine({ sender_type }))).toEqual({ info: true, reply: true, copy: 'Sí, de 9 a 18', react: false });
+  });
+  it('según el canal: sin reacción por QR; sin citar ni reaccionar por GoHighLevel, Messenger o Instagram; por Zernio WhatsApp se cita', () => {
+    expect(menuOptions(conv({ channel: channel('qr') }), msg())).toMatchObject({ reply: true, react: false });
+    expect(menuOptions(conv({ channel: channel('ghl') }), msg())).toMatchObject({ reply: false, react: false });
+    expect(menuOptions(conv({ channel: channel('social', 'facebook') }), msg())).toMatchObject({ reply: false, react: false });
+    expect(menuOptions(conv({ channel: channel('social', 'instagram') }), msg())).toMatchObject({ reply: false });
+    expect(menuOptions(conv({ channel: channel('social', 'whatsapp') }), msg())).toMatchObject({ reply: true, react: false });
+  });
+  it('conversación finalizada, sin permiso de responder («Ver como») o ventana cerrada: solo Info y Copiar', () => {
+    const only = { info: true, reply: false, copy: '¿Atienden mañana?', react: false };
+    expect(menuOptions(conv({ status: 'closed', can: readOnly }), msg())).toEqual(only);
+    expect(menuOptions(conv({ can: readOnly }), msg())).toEqual(only);
+    expect(menuOptions(conv({ window: { open: false, expires_at: ago(MIN) } }), msg())).toEqual(only);
+    expect(canReactIn(conv({ window: { open: false, expires_at: ago(MIN) } }))).toBe(false);
+  });
+  it('lo que aún no salió o falló no se puede citar; una nota interna solo se copia', () => {
+    expect(menuOptions(conv(), mine({ status: 'queued' })).reply).toBe(false);
+    expect(menuOptions(conv(), mine({ status: 'failed' })).reply).toBe(false);
+    expect(menuOptions(conv(), mine({ is_note: true, kind: 'note', text: 'Llamar el lunes' }))).toEqual({ info: false, reply: false, copy: 'Llamar el lunes', react: false });
+  });
+  it('«Copiar» usa el pie o la transcripción; sin texto no hay nada que copiar', () => {
+    expect(copyableText(msg({ kind: 'image', text: 'Mi recibo' }))).toBe('Mi recibo');
+    expect(copyableText(msg({ kind: 'audio', text: null, transcript: { text: 'Quiero una cita', seconds: 4 } }))).toBe('Quiero una cita');
+    expect(copyableText(msg({ kind: 'location', text: null }))).toBeNull();
+  });
+});
+
+describe('dónde se coloca', () => {
+  const view = { left: 0, top: 0, width: 400, height: 600 };
+  const size = { width: 200, height: 160 };
+  it('con clic derecho nace en el punto y se voltea si no cabe', () => {
+    expect(placeMenu(view, size, { point: { x: 50, y: 60 } })).toEqual({ left: 50, top: 60 });
+    expect(placeMenu(view, size, { point: { x: 380, y: 580 } })).toEqual({ left: 180, top: 420 });
+  });
+  it('junto a la burbuja va debajo, encima si no cabe, y nunca se sale', () => {
+    expect(placeMenu(view, size, { rect: { left: 20, top: 100, width: 150, height: 40 }, alignEnd: false })).toEqual({ left: 20, top: 146 });
+    expect(placeMenu(view, size, { rect: { left: 230, top: 500, width: 150, height: 40 }, alignEnd: true })).toEqual({ left: 180, top: 334 });
+    expect(placeMenu(view, size, { rect: { left: 0, top: 10, width: 400, height: 580 }, alignEnd: false })).toEqual({ left: 8, top: 432 });
+  });
+  it('con el teclado del teléfono abierto solo cuenta lo que queda a la vista', () => {
+    expect(placeMenu({ ...view, height: 300 }, size, { rect: { left: 20, top: 260, width: 150, height: 30 }, alignEnd: false }).top).toBeLessThanOrEqual(300 - 8 - size.height);
+  });
+});
+
+interface World { c: Conversation; items: ChatMessage[]; reactions: unknown[] }
+const server = (w: World): Record<string, Handler> => ({
+  ...authed(ME_ADVISOR),
+  'GET /conversations': () => ({ body: { items: [w.c], next_cursor: null, counts: { working: 1, pending: 0, closed: 0, unread: 0 } } satisfies ConversationList }),
+  'GET /conversations/options': () => ({ body: { queues: [], channels: [{ id: 'ch1', name: 'Barbería WhatsApp', state: 'active' }], owners: [], tags: [] } satisfies InboxOptions }),
+  'GET /conversations/c1': () => ({ body: w.c }),
+  'GET /conversations/c1/messages': () => ({ body: { items: w.items, next_cursor: null } }),
+  'GET /conversations/c1/scheduled': () => ({ body: { items: [], time_zone: 'America/Guayaquil' } }),
+  'GET /conversations/c1/quick-replies': () => ({ body: { items: [] } }),
+  'PUT /conversations/c1/messages/m1/reaction': (call) => {
+    const { emoji } = call.body as { emoji: string | null };
+    w.reactions.push(call.body);
+    w.items = w.items.map((m) => (m.id === 'm1' ? { ...m, my_reaction: emoji } : m));
+    return { body: { id: 'm1', my_reaction: emoji } };
+  },
+});
+async function openThread(over: Partial<World> = {}): Promise<World> {
+  stubWidth(1440);
+  const w: World = { c: conv(), items: [msg(), mine({ dispatched_at: ago(9 * MIN), delivered_at: ago(8 * MIN) }), mine({ id: 'n1', is_note: true, kind: 'note', text: 'Llamar el lunes', status: 'sent' })], reactions: [], ...over };
+  mockApi(server(w));
+  renderApp('/inbox/c1');
+  await screen.findByText('¿Atienden mañana?');
+  return w;
+}
+const li = (text: string): HTMLElement => within(screen.getByRole('log', { name: 'Mensajes' })).getByText(text).closest('li')!;
+const bubble = (text: string): HTMLElement => within(li(text)).getByText(text).closest('div[class*="rounded-lg"]')!;
+const chevron = (text: string): HTMLElement => within(li(text)).getByRole('button', { name: 'Opciones del mensaje' });
+const items = (): string[] => within(screen.getByRole('menu', { name: 'Opciones del mensaje' })).getAllByRole('menuitem').map((x) => x.textContent ?? '');
+
+describe('abrir y cerrar', () => {
+  it('la flechita abre el menú; Esc lo cierra y devuelve el foco; los botones ☺ y ↩ siguen ahí', async () => {
+    await openThread();
+    expect(within(li('¿Atienden mañana?')).getByRole('button', { name: 'Reaccionar al mensaje' })).toBeInTheDocument();
+    expect(within(li('¿Atienden mañana?')).getByRole('button', { name: 'Responder a este mensaje' })).toBeInTheDocument();
+    await userEvent.click(chevron('¿Atienden mañana?'));
+    expect(items()).toEqual(['Info. del mensaje', 'Responder', 'Copiar', 'Reaccionar']);
+    expect(screen.getByRole('menuitem', { name: 'Info. del mensaje' })).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(chevron('¿Atienden mañana?')).toHaveFocus();
+  });
+
+  it('el clic derecho abre el menú; tocar fuera lo cierra', async () => {
+    await openThread();
+    expect(fireEvent.contextMenu(bubble('Sí, de 9 a 18'), { clientX: 200, clientY: 200 })).toBe(false); // sin el menú del navegador
+    expect(items()).toEqual(['Info. del mensaje', 'Responder', 'Copiar']);
+    fireEvent.pointerDown(screen.getByTestId('menu-backdrop'));
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('con texto seleccionado en la burbuja, el clic derecho deja el menú del navegador', async () => {
+    await openThread();
+    const text = within(li('Sí, de 9 a 18')).getByText('Sí, de 9 a 18');
+    window.getSelection()!.selectAllChildren(text);
+    expect(fireEvent.contextMenu(bubble('Sí, de 9 a 18'))).toBe(true);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    window.getSelection()!.removeAllRanges();
+  });
+
+  it('Mayús+F10 y la tecla de menú abren; las flechas, Inicio, Fin y la primera letra se mueven', async () => {
+    await openThread();
+    li('¿Atienden mañana?').focus();
+    await userEvent.keyboard('{Shift>}{F10}{/Shift}');
+    expect(screen.getByRole('menuitem', { name: 'Info. del mensaje' })).toHaveFocus();
+    await userEvent.keyboard('{ArrowDown}');
+    expect(screen.getByRole('menuitem', { name: 'Responder' })).toHaveFocus();
+    await userEvent.keyboard('{End}');
+    expect(screen.getByRole('menuitem', { name: 'Reaccionar' })).toHaveFocus();
+    await userEvent.keyboard('{Home}{ArrowUp}');
+    expect(screen.getByRole('menuitem', { name: 'Reaccionar' })).toHaveFocus();
+    await userEvent.keyboard('c');
+    expect(screen.getByRole('menuitem', { name: 'Copiar' })).toHaveFocus();
+    await userEvent.keyboard('{Tab}'); // el foco no sale del menú
+    expect(screen.getByRole('dialog', { name: 'Opciones del mensaje' })).toContainElement(document.activeElement as HTMLElement);
+    await userEvent.keyboard('{Escape}');
+    fireEvent.keyDown(li('¿Atienden mañana?'), { key: 'ContextMenu' });
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+  });
+
+  it('una nota interna solo ofrece «Copiar»; con la ventana cerrada, un mensaje solo Info y Copiar', async () => {
+    await openThread({ c: conv({ window: { open: false, expires_at: ago(MIN) } }) });
+    await userEvent.click(chevron('Llamar el lunes'));
+    expect(items()).toEqual(['Copiar']);
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(chevron('¿Atienden mañana?'));
+    expect(items()).toEqual(['Info. del mensaje', 'Copiar']);
+    expect(screen.queryByRole('group', { name: 'Reacciones rápidas' })).not.toBeInTheDocument();
+  });
+});
+
+describe('las acciones', () => {
+  it('«Copiar» lleva el texto al portapapeles y lo avisa', async () => {
+    const user = userEvent.setup();
+    await openThread();
+    await user.click(chevron('Sí, de 9 a 18'));
+    await user.click(screen.getByRole('menuitem', { name: 'Copiar' }));
+    expect(await navigator.clipboard.readText()).toBe('Sí, de 9 a 18');
+    expect(await screen.findByText('Mensaje copiado')).toBeInTheDocument();
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('«Responder» deja la cita sobre el redactor', async () => {
+    await openThread();
+    await userEvent.click(chevron('¿Atienden mañana?'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Responder' }));
+    expect(await screen.findByRole('group', { name: 'Respondiendo a un mensaje' })).toHaveTextContent('¿Atienden mañana?');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('«Info» muestra quién, cuándo y el estado; solo las horas que constan, y nunca un correo', async () => {
+    await openThread({ items: [msg(), mine({ author: { id: 'u2', name: 'luis@empresa.com' }, dispatched_at: ago(9 * MIN), delivered_at: ago(8 * MIN) })] });
+    await userEvent.click(chevron('Sí, de 9 a 18'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Info. del mensaje' }));
+    const info = within(await screen.findByRole('dialog', { name: 'Info. del mensaje' }));
+    for (const label of ['De', 'Canal', 'Escrito', 'Salió', 'Entregado', 'Estado', 'Texto']) expect(info.getByText(label, { selector: 'dt' })).toBeInTheDocument();
+    expect(info.queryByText('Leído', { selector: 'dt' })).not.toBeInTheDocument();
+    expect(info.getByText('Asesor')).toBeInTheDocument();
+    expect(screen.queryByText('luis@empresa.com')).not.toBeInTheDocument();
+    await userEvent.click(info.getByRole('button', { name: 'Cerrar' }));
+    expect(screen.queryByRole('dialog', { name: 'Info. del mensaje' })).not.toBeInTheDocument();
+  });
+
+  it('una reacción rápida sale; la que ya estaba puesta se quita; «+» abre todos los emojis', async () => {
+    const w = await openThread();
+    await userEvent.click(chevron('¿Atienden mañana?'));
+    await userEvent.click(within(screen.getByRole('group', { name: 'Reacciones rápidas' })).getByRole('button', { name: 'Reaccionar con 👍' }));
+    await waitFor(() => expect(w.reactions).toEqual([{ emoji: '👍' }]));
+    await within(li('¿Atienden mañana?')).findByRole('img', { name: 'Tu reacción: 👍' });
+    await userEvent.click(chevron('¿Atienden mañana?'));
+    const quick = within(screen.getByRole('group', { name: 'Reacciones rápidas' })).getByRole('button', { name: 'Reaccionar con 👍' });
+    expect(quick).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(quick);
+    await waitFor(() => expect(w.reactions).toEqual([{ emoji: '👍' }, { emoji: null }]));
+    await userEvent.click(chevron('¿Atienden mañana?'));
+    await userEvent.click(screen.getByRole('button', { name: 'Más reacciones' }));
+    const picker = within(screen.getByRole('dialog', { name: 'Elegir una reacción' }));
+    await userEvent.type(picker.getByRole('searchbox', { name: 'Buscar emoji' }), 'fuego');
+    await userEvent.click(picker.getByRole('gridcell', { name: 'fuego' }));
+    await waitFor(() => expect(w.reactions[2]).toEqual({ emoji: '🔥' }));
+  });
+});
+
+describe('con el dedo', () => {
+  const show = (props: Partial<Parameters<typeof MessageBubble>[0]> = {}) => render(<ul><MessageBubble m={msg()} canRetry={false} retrying={false} onRetry={() => undefined} contactName="Ana Torres" {...props} /></ul>);
+  const touch = { pointerType: 'touch', pointerId: 1, isPrimary: true, clientX: 100, clientY: 300 };
+  const target = (): HTMLElement => screen.getByText('¿Atienden mañana?').closest('div[class*="rounded-lg"]')!;
+
+  it('mantener pulsado abre el menú; moverse o soltar antes, no', () => {
+    stubWidth(390);
+    vi.useFakeTimers();
+    const onMenu = vi.fn();
+    show({ onMenu, onReply: vi.fn() });
+    fireEvent.pointerDown(target(), touch);
+    fireEvent.pointerUp(target(), touch);
+    act(() => { vi.advanceTimersByTime(HOLD_MS); });
+    fireEvent.pointerDown(target(), touch);
+    fireEvent.pointerMove(target(), { ...touch, clientY: 340 });
+    act(() => { vi.advanceTimersByTime(HOLD_MS); });
+    expect(onMenu).not.toHaveBeenCalled();
+    fireEvent.pointerDown(target(), touch);
+    act(() => { vi.advanceTimersByTime(HOLD_MS); });
+    expect(onMenu).toHaveBeenCalledTimes(1);
+    expect(onMenu.mock.calls[0]![2]).toBe(true);
+  });
+
+  it('el ratón apretado no abre nada (es para seleccionar texto)', () => {
+    stubWidth(390);
+    vi.useFakeTimers();
+    const onMenu = vi.fn();
+    show({ onMenu });
+    fireEvent.pointerDown(target(), { ...touch, pointerType: 'mouse', button: 0 });
+    act(() => { vi.advanceTimersByTime(HOLD_MS * 2); });
+    expect(onMenu).not.toHaveBeenCalled();
+  });
+
+  it('en el chat móvil, «atrás» cierra el menú sin salir de la conversación', async () => {
+    stubWidth(390);
+    const w: World = { c: conv(), items: [msg()], reactions: [] };
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    await screen.findByText('¿Atienden mañana?');
+    fireEvent.contextMenu(bubble('¿Atienden mañana?')); // lo que dispara Android al mantener pulsado
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    expect(window.history.state).toMatchObject({ ssMenu: true });
+    act(() => { window.history.back(); });
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
+    expect(screen.getByText('¿Atienden mañana?')).toBeInTheDocument();
+  });
+});

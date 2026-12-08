@@ -10,7 +10,7 @@ const SLOP = 10;
  * —`consumeClick()` dice si hay que ignorar el clic—. Si el dedo se mueve más de 10 px, se levanta antes de tiempo o se cancela el toque, no pasa nada. Sin menú contextual del sistema ni selección
  * de texto. Es solo una ayuda: lo que hace el gesto siempre tiene otra vía accesible (botón, menú).
  */
-export function useLongPress({ enabled, onLongPress, ms = HOLD_MS }: { enabled: boolean; onLongPress: () => void; ms?: number }) {
+export function useLongPress({ enabled, onLongPress, ms = HOLD_MS, touchOnly = false }: { enabled: boolean; onLongPress: () => void; ms?: number; /** El ratón no cuenta: mantenerlo apretado es seleccionar texto. */ touchOnly?: boolean }) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const origin = useRef<{ x: number; y: number } | null>(null);
   const fired = useRef(false);
@@ -25,7 +25,7 @@ export function useLongPress({ enabled, onLongPress, ms = HOLD_MS }: { enabled: 
   useEffect(() => clear, []);
 
   const onPointerDown = (e: PointerEvent<HTMLElement>): void => {
-    if (!enabled || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (!enabled || (e.pointerType === 'mouse' && (touchOnly || e.button !== 0))) return;
     fired.current = false;
     clear();
     origin.current = { x: e.clientX, y: e.clientY };
