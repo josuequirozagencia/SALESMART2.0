@@ -144,23 +144,31 @@ export class GhlEventsService {
       const [c] = await tx.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, link.contactId), sql`${contacts.deletedAt} IS NULL`)).limit(1);
       contactId = c?.id ?? null;
     }
-    // 2) si no, por teléfono (sin teléfono no hay forma segura de saber quién es)
+    let phoneNote: string | null = null;
+    // 2) si no, por teléfono. Sin teléfono (o con uno mal escrito) nace un contacto «sin teléfono» reconocido por el id de GHL: nunca se fusiona solo con otro y aprende el teléfono cuando GHL lo informe
     if (!contactId) {
-      if (!p.phone) return { status: 'skipped', note: p.phone_invalid ? 'El teléfono no está en formato internacional (+código de país): no se pudo identificar al contacto' : 'El contacto de GoHighLevel no trae teléfono: no se pudo identificar' };
-      const r = await this.contacts.findOrCreateByPhone(tx, p.phone, 'ghl', p.name, 'ghl');
+      const r = p.phone ? await this.contacts.findOrCreateByPhone(tx, p.phone, 'ghl', p.name, 'ghl') : await this.contacts.createGhlWithoutPhone(tx, p.name);
+      // Solo un contacto encontrado por teléfono puede estar ya vinculado a otro de GHL (uno recién creado no tiene vínculos)
       const [other] = await tx.select({ ghlContactId: ghlContactLinks.ghlContactId }).from(ghlContactLinks).where(eq(ghlContactLinks.contactId, r.id)).limit(1);
       if (other && other.ghlContactId !== ghlId) return { status: 'skipped', note: 'Ese teléfono ya pertenece a un contacto vinculado a otro contacto de GoHighLevel' };
       if (link) await tx.update(ghlContactLinks).set({ contactId: r.id }).where(eq(ghlContactLinks.id, link.id));
       else await tx.insert(ghlContactLinks).values({ ghlContactId: ghlId, contactId: r.id });
       contactId = r.id;
       outcome = r.created ? 'contact_created' : 'contact_linked';
+      if (!p.phone) phoneNote = p.phone_invalid ? 'Contacto sin teléfono: el que informó GoHighLevel no está en formato internacional (+código de país)' : 'Contacto sin teléfono: GoHighLevel no lo informó';
+    } else if (p.phone) {
+      // Ya lo conocíamos: si estaba sin teléfono y ahora GHL lo informa, lo aprende (sin pisar ni fusionar)
+      const learned = await this.contacts.learnGhlPhone(tx, contactId, p.phone);
+      if (learned === 'learned') phoneNote = 'Teléfono completado desde GoHighLevel';
+      else if (learned === 'conflict') phoneNote = 'El teléfono que informa GoHighLevel ya es de otro contacto: no se fusionaron (revísalos a mano)';
     }
     // 3) completar nombre y correo sin pisar lo que ya hay
     const changed = await this.contacts.completeProfile(tx, contactId, { name: p.name, email: p.email }, 'ghl');
     // 4) etiquetas: solo si el aviso las trae (una lista vacía significa «sin etiquetas»; la ausencia, «no se informó»)
     const tagged = p.tags ? await this.reconcileTags(tx, ghlId, contactId, p.tags) : null;
-    if (ev.eventType === 'message_in') return this.ingestMessage(tx, ev, p, contactId, outcome === 'contact_created', now, assign, tagged?.note ?? null);
-    return { status: 'done', outcome: outcome ?? (changed || tagged?.changed ? 'contact_updated' : 'contact_unchanged'), contactId, note: tagged?.note ?? null };
+    const notes = [phoneNote, tagged?.note ?? null].filter((x): x is string => x !== null).join('; ') || null;
+    if (ev.eventType === 'message_in') return this.ingestMessage(tx, ev, p, contactId, outcome === 'contact_created', now, assign, notes);
+    return { status: 'done', outcome: outcome ?? (changed || tagged?.changed || phoneNote?.startsWith('Teléfono completado') ? 'contact_updated' : 'contact_unchanged'), contactId, note: notes };
   }
 
   /**

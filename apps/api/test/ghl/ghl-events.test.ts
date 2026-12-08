@@ -262,16 +262,65 @@ describe('proceso de los avisos de contacto', () => {
     expect((await events()).map((e) => e['outcome'])).toEqual(['contact_created', 'contact_updated']);
   });
 
-  it('sin teléfono, o con uno sin formato internacional, un contacto desconocido se OMITE con su motivo y no se crea nada', async () => {
+  it('V31 1.4 · sin teléfono, o con uno sin formato internacional, nace un contacto «sin teléfono» vinculado por el id de GHL (nada se omite)', async () => {
     await hook(hookA, { contact_id: 'SIN-TEL', full_name: 'Sin Teléfono', email: 'x@y.test' });
     await hook(hookA, { contact_id: 'TEL-MALO', full_name: 'Tel Malo', phone: '0984217730' });
     await process_(ORG_A);
     const evs = await events();
-    expect(evs.map((e) => e['status'])).toEqual(['skipped', 'skipped']);
-    expect(evs[0]!['note']).toContain('no trae teléfono');
+    expect(evs.map((e) => e['status'])).toEqual(['done', 'done']);
+    expect(evs.map((e) => e['outcome'])).toEqual(['contact_created', 'contact_created']);
+    expect(evs[0]!['note']).toContain('GoHighLevel no lo informó');
     expect(evs[1]!['note']).toContain('formato internacional');
-    expect(await contactsOf()).toEqual([]);
-    expect(await links()).toEqual([]);
+    const cs = await contactsOf();
+    expect(cs.map((c) => [c['name'], c['e164'], c['source'], c['email']])).toEqual([['Sin Teléfono', null, 'ghl', 'x@y.test'], ['Tel Malo', null, 'ghl', null]]);
+    expect((await links()).map((l) => l.ghl_contact_id).sort()).toEqual(['SIN-TEL', 'TEL-MALO']);
+  });
+
+  it('V31 1.4 · el mismo contacto sin teléfono no se duplica en avisos siguientes y APRENDE el teléfono cuando GHL lo informa', async () => {
+    await hook(hookA, { contact_id: 'SIN-TEL', full_name: 'Sin Teléfono' });
+    await process_(ORG_A);
+    await hook(hookA, { contact_id: 'SIN-TEL', full_name: 'Sin Teléfono', email: 'nuevo@y.test' });
+    await process_(ORG_A);
+    expect(await contactsOf()).toHaveLength(1);
+    await hook(hookA, { contact_id: 'SIN-TEL', phone: PHONE });
+    await process_(ORG_A);
+    const cs = await contactsOf();
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ name: 'Sin Teléfono', e164: PHONE, email: 'nuevo@y.test' });
+    const evs = await events();
+    expect(evs[2]).toMatchObject({ status: 'done', outcome: 'contact_updated' });
+    expect(evs[2]!['note']).toContain('Teléfono completado');
+  });
+
+  it('V31 1.4 · si el teléfono que GHL informa después ya es de OTRO contacto, NO se fusionan: el contacto sigue sin teléfono y queda constancia', async () => {
+    await hook(hookA, ana());
+    await hook(hookA, { contact_id: 'SIN-TEL', full_name: 'Sin Teléfono' });
+    await process_(ORG_A);
+    await hook(hookA, { contact_id: 'SIN-TEL', phone: PHONE });
+    await process_(ORG_A);
+    const cs = await contactsOf();
+    expect(cs).toHaveLength(2);
+    expect(cs.find((c) => c['name'] === 'Sin Teléfono')!['e164']).toBeNull();
+    expect((await events())[2]!['note']).toContain('no se fusionaron');
+    const audit = await admin.query(`SELECT 1 FROM audit_logs WHERE organization_id = $1 AND field = 'shared_phone_conflict'`, [ORG_A]);
+    expect(audit.rowCount).toBe(1);
+  });
+
+  it('V31 1.4 · sin teléfono ni nombre queda con el nombre de reserva y toma el nombre cuando GHL lo informa', async () => {
+    await hook(hookA, { contact_id: 'ANON' });
+    await process_(ORG_A);
+    expect((await contactsOf()).map((c) => c['name'])).toEqual(['Contacto de GoHighLevel']);
+    await hook(hookA, { contact_id: 'ANON', full_name: 'Luis Paz' });
+    await process_(ORG_A);
+    expect((await contactsOf()).map((c) => c['name'])).toEqual(['Luis Paz']);
+  });
+
+  it('V31 1.4 · un contacto con teléfono NO cambia de teléfono porque GHL informe otro (se respeta el que ya tiene)', async () => {
+    await hook(hookA, ana());
+    await process_(ORG_A);
+    await hook(hookA, { contact_id: 'GHL-ANA', phone: '+593999999999' });
+    await process_(ORG_A);
+    expect((await contactsOf()).map((c) => c['e164'])).toEqual([PHONE]);
   });
 
   it('el teléfono de un contacto ya vinculado a OTRO contacto de GHL no se reasigna: se omite', async () => {
@@ -350,7 +399,7 @@ describe('proceso de los avisos de contacto', () => {
 
   it('a los 30 días el contenido de los avisos terminados se vacía (queda el registro); los pendientes no', async () => {
     await hook(hookA, ana());
-    await hook(hookA, ana({ contact_id: 'SIN-TEL', phone: undefined }));
+    await hook(hookA, ana({ contact_id: 'REPETIDO' })); // mismo teléfono que otro contacto de GHL: se omite
     await process_(ORG_A);
     const later = new Date(NOW.getTime() + (GHL_PAYLOAD_RETENTION_DAYS + 1) * 86_400_000);
     await hook(hookA, ana({ contact_id: 'RECIENTE' }), hookA.secret); // llega ahora, sin procesar
@@ -382,7 +431,7 @@ describe('proceso de los avisos de contacto', () => {
 describe('panel de avisos', () => {
   it('lista los avisos recientes primero, con el contacto, el resultado y el motivo; sin teléfonos ni correos', async () => {
     await hook(hookA, ana());
-    await hook(hookA, { contact_id: 'SIN-TEL', full_name: 'Sin Teléfono' });
+    await hook(hookA, ana({ contact_id: 'SIN-TEL', full_name: 'Homónimo' }));
     await hook(hookA, ana({ contact_id: 'PEND', phone: '+593933333333' }));
     await process_(ORG_A);
     await hook(hookA, ana({ contact_id: 'ULTIMO', phone: '+593944444444' }));
@@ -392,7 +441,7 @@ describe('panel de avisos', () => {
     expect(body.items.map((i) => i['ghl_contact_id'])).toEqual(['ULTIMO', 'PEND', 'SIN-TEL', 'GHL-ANA']);
     expect(body.items[0]).toMatchObject({ status: 'pending', outcome: null, contact: null });
     expect(body.items[3]).toMatchObject({ status: 'done', outcome: 'contact_created', contact: { name: 'Ana Torres' } });
-    expect(body.items[2]).toMatchObject({ status: 'skipped', note: expect.stringContaining('no trae teléfono') });
+    expect(body.items[2]).toMatchObject({ status: 'skipped', note: expect.stringContaining('otro contacto de GoHighLevel') });
     expect(JSON.stringify(body)).not.toMatch(/\+5939|@correo\.test/);
     expect(body.next_cursor).toBeNull();
   });
@@ -400,7 +449,7 @@ describe('panel de avisos', () => {
   it('filtra por estado y se pagina con cursor', async () => {
     for (let i = 0; i < 5; i++) await hook(hookA, ana({ contact_id: `G${i}`, phone: `+59390000000${i}` }));
     await process_(ORG_A);
-    await hook(hookA, { contact_id: 'SIN-TEL' });
+    await hook(hookA, ana({ contact_id: 'REPETIDO', phone: '+593900000001' })); // el teléfono ya es de G1: se omite
     await process_(ORG_A);
     const skipped = await call('GET', '/ghl/events?status=skipped', T.alice).then((r) => json<{ items: unknown[] }>(r));
     expect(skipped.items).toHaveLength(1);

@@ -127,6 +127,9 @@ const asConsent = (v: string): ContactView['consent'] => (v === 'granted' || v =
  *  - El teléfono (E.164) es único por organización entre los contactos vigentes. Borrar un contacto es LÓGICO y libera sus teléfonos.
  *  - Cada cambio queda en la auditoría del cliente (misma transacción), con la marca «actuando como» si lo hace una agencia o el Súper Admin.
  */
+/** Nombre de reserva de un contacto de GoHighLevel que llegó sin teléfono ni nombre: se reemplaza cuando GHL informe el nombre. */
+const GHL_PLACEHOLDER_NAME = 'Contacto de GoHighLevel';
+
 @Injectable()
 export class ContactsService {
   constructor(
@@ -471,6 +474,28 @@ export class ContactsService {
     return { id: c!.id, created: true };
   }
 
+  /**
+   * Un contacto de GoHighLevel que no trae teléfono (o lo trae mal escrito): nace «sin teléfono» y lo reconoce su vínculo con el id de GHL (`ghl_contact_links`, que lo escribe quien llama). Nunca se fusiona con
+   * otro contacto por nombre ni por parecido. Dentro de la transacción del que llama.
+   */
+  async createGhlWithoutPhone(tx: TenantTx, name: string | null): Promise<{ id: string; created: true }> {
+    const profile = (name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
+    const finalName = profile === '' ? GHL_PLACEHOLDER_NAME : profile;
+    const [c] = await tx.insert(contacts).values({ name: finalName, source: 'ghl', channel: channelOf('ghl'), consent: 'unknown', createdBy: null }).returning();
+    await writeAudit(tx, { entityType: 'contact', entityId: c!.id, newValue: { name: finalName, source: 'ghl', consent: 'unknown', phones: [] }, source: 'ghl' });
+    await this.events?.emit(tx, { type: 'contact_created', contactId: c!.id, key: `contact_created:${c!.id}`, source: 'ghl' });
+    return { id: c!.id, created: true };
+  }
+
+  /**
+   * El teléfono que GoHighLevel informa DESPUÉS para un contacto que ya conocíamos sin él. Solo se guarda si el contacto no tiene ninguno (nunca se pisa) y si ese teléfono no es de otro contacto vigente (no se
+   * fusiona nada: queda constancia en la auditoría). Sin teléfono que aprender, no bloquea ni escribe. Mismo resultado que `learnSharedPhone`; `kept` también cuando el contacto ya tiene teléfono.
+   */
+  async learnGhlPhone(tx: TenantTx, contactId: string, phone: string): Promise<'learned' | 'known' | 'kept' | 'conflict'> {
+    if (await this.repo.hasPhone(tx, contactId)) return 'kept';
+    return this.learnSharedPhone(tx, contactId, phone, 'ghl');
+  }
+
   private async lockIdentity(tx: TenantTx, kind: IdentityKind, value: string): Promise<void> {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended((${`contact_${kind === 'wa_lid' ? 'lid' : kind === 'wa_bsuid' ? 'bsuid' : kind}:${value}`}::text || ':' || app_org()::text), 0))`);
   }
@@ -495,7 +520,7 @@ export class ContactsService {
 
   /**
    * Completa el perfil de un contacto con lo que informa un canal externo (GoHighLevel, M7.2) SIN pisar lo que la empresa ya tiene: el correo solo si está vacío, y el nombre solo si el
-   * contacto aún se llama como su teléfono (el nombre de reserva). Devuelve true si cambió algo. Dentro de la transacción del que llama; audita cada campo con su origen.
+   * contacto aún tiene un nombre de reserva (su teléfono o «Contacto de GoHighLevel»). Devuelve true si cambió algo. Dentro de la transacción del que llama; audita cada campo con su origen.
    */
   async completeProfile(tx: TenantTx, id: string, input: { name?: string | null; email?: string | null }, audit: AuditSource): Promise<boolean> {
     const row = await this.repo.lockById(tx, id);
@@ -506,7 +531,7 @@ export class ContactsService {
       set.email = input.email;
       changes.push(['email', null, input.email]);
     }
-    const placeholder = /^\+\d{8,15}$/.test(row.name);
+    const placeholder = /^\+\d{8,15}$/.test(row.name) || row.name === GHL_PLACEHOLDER_NAME;
     if (input.name && placeholder && input.name !== row.name) {
       set.name = input.name;
       changes.push(['name', row.name, input.name]);
