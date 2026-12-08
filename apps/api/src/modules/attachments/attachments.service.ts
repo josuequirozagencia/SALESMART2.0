@@ -200,7 +200,8 @@ export class AttachmentsService {
     const half = PROVIDER_LINK_TTL_SECONDS * 500;
     const base = now.getTime() - queuedAt.getTime() < half ? queuedAt.getTime() : Math.floor(now.getTime() / half) * half;
     try {
-      return await this.storage.signedUrl(key, { expiresInSeconds: PROVIDER_LINK_TTL_SECONDS, contentType: mime, disposition: inlineAllowed(kind, mime) ? 'inline' : 'attachment', filename, signingDate: new Date(Math.floor(base / 1000) * 1000) });
+      // Meta exige que un OGG diga su códec: «audio/ogg» a secas no lo admite (los OGG que se guardan son siempre Opus)
+      return await this.storage.signedUrl(key, { expiresInSeconds: PROVIDER_LINK_TTL_SECONDS, contentType: mime === 'audio/ogg' ? 'audio/ogg; codecs=opus' : mime, disposition: inlineAllowed(kind, mime) ? 'inline' : 'attachment', filename, signingDate: new Date(Math.floor(base / 1000) * 1000) });
     } catch (e) {
       throw this.storageFailure(e);
     }

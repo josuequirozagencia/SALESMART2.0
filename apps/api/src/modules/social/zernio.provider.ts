@@ -100,7 +100,7 @@ export class ZernioProvider implements SocialMessagingProvider {
       accountId: input.accountId,
       ...(template ? { template } : {}),
       ...(input.text !== null ? { message: input.text } : {}),
-      ...(input.attachment ? { attachmentUrl: input.attachment.url, attachmentType: input.attachment.type, ...(input.attachment.name ? { attachmentName: input.attachment.name } : {}) } : {}),
+      ...(input.attachment ? { attachmentUrl: input.attachment.url, attachmentType: input.attachment.type, ...(input.attachment.name ? { attachmentName: input.attachment.name } : {}), ...(input.attachment.voiceNote ? { voiceNote: true } : {}) } : {}),
       ...(input.replyToId ? { replyTo: input.replyToId } : {}),
       ...(input.humanAgent ? { messagingType: 'MESSAGE_TAG', messageTag: 'HUMAN_AGENT' } : {}),
     };

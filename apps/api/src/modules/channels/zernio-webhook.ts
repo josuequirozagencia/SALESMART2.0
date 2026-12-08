@@ -178,7 +178,7 @@ function statusOf(data: Json, envelope: ZernioEnvelope, state: DeliveryState, re
   if (!externalId) return none('malformed');
   const raw = obj(data['error'] ?? message['error'])['code'];
   const code = (typeof raw === 'string' || typeof raw === 'number') && /^[A-Za-z0-9_]{1,40}$/.test(String(raw)) ? String(raw) : 'sin_codigo';
-  const status = { externalId, state, at: dateOf(data['statusAt'] ?? data['timestamp'], receivedAt), error: state === 'failed' ? { code, title: 'la red social no pudo entregar el mensaje' } : null };
+  const status = { externalId, state, at: dateOf(data['statusAt'] ?? data['timestamp'], receivedAt), error: state === 'failed' ? { code, title: code === '131053' ? 'Meta no pudo procesar el archivo. Pulsa «Reintentar» o vuelve a grabarlo' : 'la red social no pudo entregar el mensaje' } : null };
   return { events: [{ phoneNumberId: envelope.accountId, messages: [], statuses: [status], reactions: [] }], ignored: null };
 }
 

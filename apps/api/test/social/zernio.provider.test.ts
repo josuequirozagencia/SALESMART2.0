@@ -268,6 +268,8 @@ describe('ADR-82 82.3 · enviar por Zernio', () => {
     const z = simulatedZernio();
     const sent = await z.provider.sendMessage(KEY, { ...base, attachment: { url: 'https://r2.ejemplo.test/a?firma=1', type: 'file', name: 'lista.pdf' } });
     expect(z.seen.at(-1)!.body).toEqual({ accountId: 'acc1', message: 'Hola', attachmentUrl: 'https://r2.ejemplo.test/a?firma=1', attachmentType: 'file', attachmentName: 'lista.pdf' });
+    await z.provider.sendMessage(KEY, { ...base, text: null, attachment: { url: 'https://r2.ejemplo.test/v?firma=1', type: 'audio', name: null, voiceNote: true }, idempotencyKey: 'llave-voz' });
+    expect(z.seen.at(-1)!.body).toEqual({ accountId: 'acc1', attachmentUrl: 'https://r2.ejemplo.test/v?firma=1', attachmentType: 'audio', voiceNote: true });
     expect(sent.messageIds).toHaveLength(2);
     z.fail(200, { success: true, data: { messageId: 'solo', partialFailure: { reason: 'text' } } });
     expect(await z.provider.sendMessage(KEY, { ...base, idempotencyKey: 'llave-3' })).toEqual({ messageIds: ['solo'], textFailed: true });

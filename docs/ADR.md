@@ -3737,3 +3737,20 @@ Pedido del responsable al llevar su WhatsApp por Zernio a producción con campa�
 
 **Sin validar contra Zernio ni Meta reales:** la forma de la lista (el tipo de variables se deduce), la creación (cuerpo y errores), el envío de una plantilla en la conversación (en especial las variables de encabezado y botón), la creación por la vía oficial y los tiempos de revisión.
 
+
+### Enmienda — Audios por WhatsApp vía Zernio y «Reintentar» (PROPUESTA, 2026-12-07)
+
+**Qué pasó (staging, 3 días):** por Zernio, Meta rechazó con el error 131053 (no pudo procesar el archivo) **64 de 106 audios**, frente a casi ningún texto, imagen o documento. Los mismos audios llegaron por WhatsApp QR. De esos 64, **59 se mostraban como enviados** (un check) porque alguien pulsó «Reintentar»: el reintento usaba la misma llave de idempotencia, Zernio repetía su respuesta anterior **sin enviar nada** y, al anotarla, el mensaje quedaba «enviado» y sin identificador.
+
+**Decisión:**
+
+- «Reintentar» algo que Zernio ya había aceptado (tiene identificador) es **otro envío**: llave `<id del mensaje>-r<n>`, se suelta el identificador anterior y queda en `meta.echo_ids` para que su eco no duplique. Sin identificador no se sabe si salió: se conserva la llave.
+- Los reintentos automáticos siguen usando la misma llave.
+- Un audio OGG por WhatsApp sale con `voiceNote: true` y su enlace declara `audio/ogg; codecs=opus` (lo que piden la documentación de Zernio y la de Meta).
+- El error 131053 se explica en el chat.
+
+**Sin migración ni rutas nuevas.**
+
+**Sin validar contra Zernio y Meta reales:** que `voiceNote` y el códec declarado hagan que Meta acepte los audios. La causa exacta del rechazo no se conoce: el archivo revisado era un OGG/Opus mono de 48 kHz bien formado y el fallo es intermitente. Si sigue fallando, el siguiente paso es subir el archivo a Zernio en vez de pasarle un enlace.
+
+**Pendiente de decisión:** corregir en la base los 59 mensajes que se ven enviados y no salieron (devolverles su identificador y marcarlos fallidos).

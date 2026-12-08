@@ -70,7 +70,7 @@ export interface SocialSendInput {
   readonly conversationId: string;
   readonly text: string | null;
   /** Un archivo, por un enlace firmado de vida corta que el proveedor descarga. */
-  readonly attachment: { readonly url: string; readonly type: SocialAttachmentType; readonly name: string | null } | null;
+  readonly attachment: { readonly url: string; readonly type: SocialAttachmentType; readonly name: string | null; /** Un audio OGG/Opus de WhatsApp que sale como nota de voz. */ readonly voiceNote?: boolean } | null;
   /** El mensaje que se cita (solo WhatsApp). */
   readonly replyToId: string | null;
   /** Messenger e Instagram pasadas las 24 h: etiqueta «agente humano» de Meta. Solo para lo que una persona escribió en ese momento. */

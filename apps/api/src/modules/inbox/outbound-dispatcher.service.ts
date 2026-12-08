@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, lte, ne, sql } from 'drizzle-orm';
 import { channelAccounts, contactPhones, conversations, Database, messageAttachments, messages, whatsappAccounts } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
@@ -231,7 +231,7 @@ export class OutboundDispatcher {
    */
   private async markSocialSent(plan: SendPlan, sentId: string, extra: { echoIds: readonly string[]; textFailed: boolean }, done: Date): Promise<void> {
     await this.db.withTenant(async (tx) => {
-      const [taken] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.channelAccountId, plan.channelAccountId), eq(messages.externalId, sentId))).limit(1);
+      const [taken] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.channelAccountId, plan.channelAccountId), eq(messages.externalId, sentId), ne(messages.id, plan.messageId))).limit(1);
       const meta = { ...(extra.echoIds.length > 0 ? { echo_ids: extra.echoIds } : {}), ...(extra.textFailed ? { text_failed: true } : {}) };
       const rows = await tx
         .update(messages)

@@ -776,6 +776,64 @@ describe('Zernio · lo que sale (ADR-82, 82.3)', () => {
     expect(await count('messages', ORG_A)).toBe(3);
   });
 
+  it('«Reintentar» lo que Meta rechazó DESPUÉS de aceptarlo lo envía de verdad: llave nueva, identificador nuevo y su estado vuelve a contar', async () => {
+    const { a, id } = await mine('whatsapp', WA);
+    await json(await reply(id, 'Nota importante'), 201);
+    const [first] = await outRows(id);
+    const old = first!.external_id!;
+    await received(statusNotice(a, 'message.failed', old, { error: { code: 131053 } }));
+    expect((await outRows(id))[0]).toMatchObject({ status: 'failed' });
+
+    await json(await call('POST', `/messages/${first!.id}/retry`, T.alice), 200);
+    // El proveedor repite su respuesta si recibe la misma llave: con otra llave sale un mensaje nuevo
+    expect(fake.sent).toHaveLength(2);
+    expect(fake.sent[1]!.idempotencyKey).not.toBe(fake.sent[0]!.idempotencyKey);
+    const again = fake.sent[1]!.messageIds[0]!;
+    expect((await outRows(id))[0]).toMatchObject({ status: 'sent', external_id: again, error: null });
+
+    // El estado del intento anterior ya no le afecta; el del nuevo sí
+    await received(statusNotice(a, 'message.failed', old, { error: { code: 131053 } }));
+    expect((await outRows(id))[0]).toMatchObject({ status: 'sent' });
+    const echo = notice(a, { ...WA, event: 'message.sent', text: 'Nota importante' });
+    await received({ ...echo, message: { ...(echo['message'] as Record<string, unknown>), platformMessageId: old } });
+    expect(await outRows(id)).toHaveLength(1);
+    await received(statusNotice(a, 'message.delivered', again));
+    expect((await outRows(id))[0]).toMatchObject({ status: 'delivered' });
+
+    // Un segundo rechazo vuelve a poder reintentarse, otra vez con una llave distinta
+    await admin.query(`UPDATE messages SET status = 'failed' WHERE id = $1`, [first!.id]);
+    await json(await call('POST', `/messages/${first!.id}/retry`, T.alice), 200);
+    expect(new Set(fake.sent.map((s) => s.idempotencyKey)).size).toBe(3);
+  });
+
+  /** Graba y envía una nota de voz como lo hace el navegador (WebM, que el servidor convierte a OGG/Opus). */
+  async function sendVoice(id: string, mime = 'audio/webm', bytes = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0, 0, 0, 0])): Promise<void> {
+    const up = await fetch(`${base}/conversations/${id}/attachments`, { method: 'POST', headers: { authorization: `Bearer ${T.alice}`, 'content-type': mime, 'x-filename': 'nota' }, body: new Uint8Array(bytes) });
+    const att = await json<{ id: string }>(up, 201);
+    await json(await call('POST', `/conversations/${id}/media`, T.alice, { attachment_id: att.id }), 201);
+  }
+
+  it('por WhatsApp un audio OGG sale como nota de voz y su enlace declara el códec Opus', async () => {
+    const { id } = await mine('whatsapp', WA);
+    await sendVoice(id);
+    expect(fake.sent[0]!.attachment).toMatchObject({ type: 'audio', voiceNote: true });
+    expect(new URL(fake.sent[0]!.attachment!.url).searchParams.get('type')).toBe('audio/ogg; codecs=opus');
+  });
+
+  it('un MP3 no se marca como nota de voz, y en Messenger tampoco', async () => {
+    const wa = await mine('whatsapp', WA);
+    await sendVoice(wa.id, 'audio/mpeg', Buffer.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0]));
+    expect(fake.sent[0]!.attachment!.voiceNote).toBeUndefined();
+    expect(new URL(fake.sent[0]!.attachment!.url).searchParams.get('type')).toBe('audio/mpeg');
+  });
+
+  it('en Messenger una grabación sale como audio normal', async () => {
+    const { id } = await mine();
+    await sendVoice(id);
+    expect(fake.sent[0]!.attachment!.type).toBe('audio');
+    expect(fake.sent[0]!.attachment!.voiceNote).toBeUndefined();
+  });
+
   it('A↔B: nadie responde la conversación de otra empresa y cada envío sale por su propia cuenta', async () => {
     const a = await mine();
     const b = await mine('instagram', { participant: '900000001', name: 'Lucía' }, T.bob);
