@@ -250,11 +250,36 @@ describe('entrada: el mensaje del cliente llega al Inbox', () => {
     expect((await messagesOf((await convs())[0]!['id'] as string)).length).toBe(2);
   });
 
-  it('un contacto desconocido sin teléfono no se puede identificar: se omite con su motivo y no crea nada', async () => {
+  it('V31 1.4 · un contacto desconocido SIN teléfono también entra: nace «sin teléfono», vinculado por el id de GHL, con su conversación y su mensaje', async () => {
     await send(msg({ phone: undefined, contact_id: 'SIN-TEL-GHL' }));
-    expect((await events())[0]).toMatchObject({ status: 'skipped' });
-    expect(await convs()).toEqual([]);
-    expect((await admin.query(`SELECT count(*)::int n FROM contacts WHERE organization_id = $1`, [ORG_A])).rows[0].n).toBe(0);
+    expect((await events())[0]).toMatchObject({ status: 'done', outcome: 'message_received' });
+    const [c] = await convs();
+    expect(c).toMatchObject({ provider: 'ghl', peer_id: 'SIN-TEL-GHL', unread_count: 1 });
+    expect((await messagesOf(c!['id'] as string))[0]).toMatchObject({ direction: 'in', body: 'Hola, quiero una cita', external_id: 'ghl:gm-1' });
+    const rows = (await admin.query(`SELECT c.name, c.source, (SELECT count(*)::int FROM contact_phones p WHERE p.contact_id = c.id) phones FROM contacts c WHERE c.organization_id = $1`, [ORG_A])).rows;
+    expect(rows).toEqual([{ name: 'Ana Torres', source: 'ghl', phones: 0 }]);
+  });
+
+  it('V31 1.4 · a ese contacto sin teléfono SÍ se le responde (sale por el id de GHL) y los mensajes siguientes caen en la misma conversación', async () => {
+    await send(msg({ phone: undefined, contact_id: 'SIN-TEL-GHL' }));
+    await send(msg({ phone: undefined, contact_id: 'SIN-TEL-GHL', message_id: 'gm-2', message: 'Sigo aquí' }));
+    const cs = await convs();
+    expect(cs).toHaveLength(1);
+    expect(cs[0]).toMatchObject({ unread_count: 2 });
+    const id = cs[0]!['id'] as string;
+    expect((await call('POST', `/conversations/${id}/take`, T.alice)).status).toBe(200);
+    const r = await call('POST', `/conversations/${id}/messages`, T.alice, { text: 'Hola, te ayudo' });
+    expect(r.status).toBe(201);
+    expect(await json(r)).toMatchObject({ direction: 'out', status: 'sent' });
+    expect(sentMessages()).toHaveLength(1);
+    expect(sentMessages()[0]).toMatchObject({ message: { ghlContactId: 'SIN-TEL-GHL', text: 'Hola, te ayudo' } });
+  });
+
+  it('V31 1.4 · aislamiento A↔B: un contacto sin teléfono de A no aparece ni se vincula en B', async () => {
+    await send(msg({ phone: undefined, contact_id: 'SIN-TEL-GHL' }));
+    expect((await admin.query(`SELECT count(*)::int n FROM contacts WHERE organization_id = $1`, [ORG_B])).rows[0].n).toBe(0);
+    expect((await admin.query(`SELECT count(*)::int n FROM ghl_contact_links WHERE organization_id = $1`, [ORG_B])).rows[0].n).toBe(0);
+    expect(await call('GET', '/conversations', T.bob).then((r) => json<{ items: unknown[] }>(r))).toMatchObject({ items: [] });
   });
 
   it('un contacto que ya existe por teléfono se vincula y la conversación es suya (sin duplicarlo)', async () => {
