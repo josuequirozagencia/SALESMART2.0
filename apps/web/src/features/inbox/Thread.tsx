@@ -26,6 +26,7 @@ import { SlaPill } from './SlaPill';
 import { channelTag, outsideLabel, dayKey, dayLabel, personName, STATUS_PILL } from './inboxFormat';
 import { MessageBubble } from './MessageBubble';
 import { MessageInfoDialog } from './MessageInfoDialog';
+import { ForwardDialog } from './ForwardDialog';
 import { MessageMenu } from './MessageMenu';
 import { canQuote, canReactIn, hasMenu, menuOptions } from './menuRules';
 import { useMessageMenu } from './useMessageMenu';
@@ -325,6 +326,7 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
   // El menú y la ventana «Info» miran el mensaje por su identificador: si el hilo cambia o el mensaje ya no está, se cierran solos
   const menuFor = msgMenu.menu ? items.find((x) => x.id === msgMenu.menu!.id) : undefined;
   const infoFor = msgMenu.infoId ? items.find((x) => x.id === msgMenu.infoId) : undefined;
+  const forwardFor = msgMenu.forwardId ? items.find((x) => x.id === msgMenu.forwardId) : undefined;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
     <div
@@ -380,10 +382,12 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
         onReply={() => { msgMenu.close(false); onReply(menuFor); }}
         onCopy={(text) => { msgMenu.close(); void copyText(text).then((ok) => msgMenu.say(ok ? 'Mensaje copiado' : 'No pudimos copiar el mensaje')); }}
         onInfo={msgMenu.showInfo}
+        onForward={msgMenu.showForward}
         onReact={(emoji) => { msgMenu.close(); react(menuFor.id, emoji); }}
       />
     ) : null}
     {infoFor ? <MessageInfoDialog m={infoFor} c={c} onClose={msgMenu.closeInfo} /> : null}
+    {forwardFor ? <ForwardDialog m={forwardFor} from={c.id} onClose={msgMenu.closeForward} onSent={(name) => { msgMenu.closeForward(); msgMenu.say(`Mensaje reenviado a ${name}`); }} /> : null}
     <p role="status" className={msgMenu.notice ? 'pointer-events-none absolute bottom-3 left-1/2 z-[3] -translate-x-1/2 whitespace-nowrap rounded-full bg-fg px-4 py-2 text-[12.5px] font-semibold text-bg' : 'sr-only'}>{msgMenu.notice}</p>
     {newCount > 0 ? (
       <button type="button" onClick={toBottom} className="absolute bottom-3 right-3 z-[2] inline-flex min-h-11 items-center gap-1.5 rounded-full bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-[var(--shadow)]">

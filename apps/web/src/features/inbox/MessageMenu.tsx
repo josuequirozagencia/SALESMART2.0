@@ -31,10 +31,10 @@ function holeAround(r: DOMRect): string {
 }
 
 /**
- * Menú de un mensaje (Fase 1): la barra de reacciones rápidas y las opciones, en un panel translúcido sobre toda la pantalla. Se cierra tocando fuera, con Esc (o con «atrás» en el
+ * Menú de un mensaje: la barra de reacciones rápidas y las opciones, en un panel translúcido sobre toda la pantalla. Se cierra tocando fuera, con Esc (o con «atrás» en el
  * teléfono, que maneja quien lo abre). Teclado: flechas, Inicio, Fin y la primera letra se mueven entre las opciones; Tab no sale del menú.
  */
-export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onClose, onReply, onCopy, onInfo, onReact }: {
+export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onClose, onReply, onCopy, onInfo, onReact, onForward }: {
   anchor: MenuAnchor;
   options: MenuOptions;
   touch: boolean;
@@ -45,6 +45,7 @@ export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onCl
   onCopy: (text: string) => void;
   onInfo: () => void;
   onReact: (emoji: string | null) => void;
+  onForward: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [picker, setPicker] = useState(false);
@@ -87,6 +88,7 @@ export function MessageMenu({ anchor, options, touch, alignEnd, myReaction, onCl
   if (options.reply) items.push({ id: 'reply', label: 'Responder', icon: 'reply', run: onReply });
   if (options.copy !== null) items.push({ id: 'copy', label: 'Copiar', icon: 'copy', run: () => onCopy(options.copy!) });
   if (options.react) items.push({ id: 'react', label: 'Reaccionar', icon: 'smile', run: () => setPicker(true) });
+  if (options.forward) items.push({ id: 'forward', label: 'Reenviar', icon: 'forward', run: onForward });
 
   const onKeys = (e: KeyboardEvent<HTMLDivElement>): void => {
     if (e.key === 'Escape') {

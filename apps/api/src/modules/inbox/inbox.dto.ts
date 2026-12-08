@@ -30,6 +30,10 @@ export const reactionSchema = z
   .strict();
 export type ReactionDto = z.infer<typeof reactionSchema>;
 
+/** Reenviar un mensaje: a qué otra conversación. */
+export const forwardSchema = z.object({ to_conversation_id: z.uuid() }).strict();
+export type ForwardDto = z.infer<typeof forwardSchema>;
+
 /** Asignar o cambiar el departamento de una conversación (V24). */
 export const setQueueSchema = z.object({ queue_id: z.uuid() }).strict();
 export type SetQueueDto = z.infer<typeof setQueueSchema>;

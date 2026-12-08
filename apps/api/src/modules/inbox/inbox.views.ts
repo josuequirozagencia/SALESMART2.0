@@ -90,6 +90,8 @@ export interface MessageView {
   mentions: Array<{ user_id: string; name: string }>;
   /** Si este mensaje responde citando a otro (v13 S3.3): el citado, en pocas palabras. */
   reply_to: QuoteView | null;
+  /** Se reenvió desde otra conversación. Solo se ve aquí: el cliente recibe un mensaje normal. */
+  forwarded: boolean;
   /** Si es una plantilla (M5.6a): cuál y sus botones. El texto armado va en `text`. */
   template: { name: string; language: string; category: string; buttons: Array<{ type: string; text: string; url: string | null; phone: string | null }> } | null;
 }
@@ -183,7 +185,7 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
 type MessageRow = typeof messages.$inferSelect;
 
 /** `wa_id`, el código del último error de envío y la hora de la reacción son de uso interno: no se muestran (la reacción se muestra aparte). */
-const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited', 'send_retry']);
+const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited', 'send_retry', 'forwarded', 'forward_key', 'forward_hash']);
 
 /** La marca de «editado»: solo cuándo y si el texto nuevo está a la vista (el texto anterior es interno). */
 function editedOf(meta: Record<string, unknown>): MessageView['edited'] {
@@ -243,6 +245,7 @@ export function messageView(m: MessageRow, author: { id: string; name: string } 
     is_note: m.kind === 'note',
     mentions,
     reply_to: quote,
+    forwarded: m.meta['forwarded'] === true,
     template: m.kind === 'template' ? templateOf(m.meta) : null,
   };
 }

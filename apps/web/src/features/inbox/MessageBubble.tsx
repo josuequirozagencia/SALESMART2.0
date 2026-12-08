@@ -218,10 +218,11 @@ export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar,
           {out && m.sender_type === 'ai' ? <span className="mb-0.5 block text-[11px] font-semibold text-[var(--bubble-time)]">Agente de IA</span> : null}
           {out && m.sender_type === 'automation' ? <span className="mb-0.5 block text-[11px] font-semibold text-[var(--bubble-time)]">Mensaje automático</span> : null}
           {m.template ? <span className="mb-0.5 block text-[11px] font-semibold text-[var(--bubble-time)]">Plantilla · <span className="font-mono">{m.template.name}</span></span> : null}
+          {m.forwarded ? <span className="mb-0.5 flex items-center gap-1 text-[11px] italic text-[var(--bubble-time)]"><Icon name="forward" size={12} />Reenviado</span> : null}
           {m.reply_to ? <QuoteBlock quote={m.reply_to} contactName={contactName} onJump={onJump} /> : null}
         </div>
         {bleed && att?.url ? (
-          <div className={`relative overflow-hidden ${m.reply_to || (out && (m.author || m.sender_type === 'ai' || m.sender_type === 'automation')) || m.template ? 'mt-1.5' : 'rounded-t-lg'} ${m.text ? '' : 'rounded-b-lg'}`}>
+          <div className={`relative overflow-hidden ${m.forwarded || m.reply_to || (out && (m.author || m.sender_type === 'ai' || m.sender_type === 'automation')) || m.template ? 'mt-1.5' : 'rounded-t-lg'} ${m.text ? '' : 'rounded-b-lg'}`}>
             {isImage ? <ChatImage url={att.url} name="Imagen" bleed /> : <ChatVideo id={att.id} url={att.url} bleed />}
             {overlayTime ? (
               <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-end bg-gradient-to-t from-black/60 to-transparent px-2 pb-1 pt-6 text-[11px] text-white [--bubble-time:#fff] [--tick-grey:#fff] [--tick-read:#7fd4ff]">

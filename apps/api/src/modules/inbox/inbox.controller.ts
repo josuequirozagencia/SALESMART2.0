@@ -1,13 +1,16 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Post, Put, Query, Req, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { z } from 'zod';
+import { ValidationError } from '../../errors';
 import { ZodValidationPipe } from '../../http';
 import type { AuthedRequest } from '../../http/access.guard';
 import { RequirePermission } from '../../rbac';
 import { AssignmentViewService } from './assignment.view.service';
 import type { InboxAccess } from './inbox.access';
-import { createScheduledSchema, listConversationsQuerySchema, listScheduledQuerySchema, messagesQuerySchema, noteSchema, reactionSchema, replySchema, setQueueSchema, sendMediaSchema, sendTemplateSchema, type CreateScheduledDto, type ListConversationsQuery, type ListScheduledQuery, type MessagesQuery, type NoteDto, type ReactionDto, type ReplyDto, type SetQueueDto, type SendMediaDto, type SendTemplateDto } from './inbox.dto';
+import { createScheduledSchema, forwardSchema, type ForwardDto, listConversationsQuerySchema, listScheduledQuerySchema, messagesQuerySchema, noteSchema, reactionSchema, replySchema, setQueueSchema, sendMediaSchema, sendTemplateSchema, type CreateScheduledDto, type ListConversationsQuery, type ListScheduledQuery, type MessagesQuery, type NoteDto, type ReactionDto, type ReplyDto, type SetQueueDto, type SendMediaDto, type SendTemplateDto } from './inbox.dto';
 import { InboxService } from './inbox.service';
 import { MentionsService } from './mentions.service';
+import { MessageForwardService } from './message-forward.service';
 import { OutboundService } from './outbound.service';
 import { ReactionsService } from './reactions.service';
 import { ScheduledMessagesService } from './scheduled-messages.service';
@@ -41,6 +44,7 @@ export class InboxController {
     @Inject(ReactionsService) private readonly reactions: ReactionsService,
     @Inject(MentionsService) private readonly mentions: MentionsService,
     @Inject(AssignmentViewService) private readonly assignments: AssignmentViewService,
+    @Inject(MessageForwardService) private readonly forwarder: MessageForwardService,
   ) {}
 
   @RequirePermission('inbox.read')
@@ -158,6 +162,20 @@ export class InboxController {
   @Header('Cache-Control', 'no-store')
   react(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('messageId', idParam) messageId: string, @Body(new ZodValidationPipe(reactionSchema)) b: ReactionDto) {
     return this.reactions.react(accessOf(req), id, messageId, b);
+  }
+
+  /**
+   * Reenvía un mensaje a otra conversación (la ve la persona y puede responder en ella). `Idempotency-Key` obligatoria (201 la primera vez; 200 si se repite igual). 409 `FORWARD_UNSUPPORTED`,
+   * `FORWARD_FILE_UNAVAILABLE`, `CONTACT_OPTED_OUT`, `CHANNEL_NO_MEDIA` o `WINDOW_CLOSED`.
+   */
+  @RequirePermission('inbox.reply')
+  @Post(':id/messages/:messageId/forward')
+  @Header('Cache-Control', 'no-store')
+  async forward(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response, @Param('id', idParam) id: string, @Param('messageId', idParam) messageId: string, @Headers('idempotency-key') key: string | undefined, @Body(new ZodValidationPipe(forwardSchema)) b: ForwardDto) {
+    if (!key || !/^[A-Za-z0-9_.:-]{8,100}$/.test(key)) throw new ValidationError([{ path: 'Idempotency-Key', code: key ? 'invalid' : 'required', message: 'Envía una cabecera Idempotency-Key única por envío (8 a 100 caracteres)' }]);
+    const out = await this.forwarder.forward(accessOf(req), id, messageId, key, b);
+    res.status(out.created ? 201 : 200);
+    return out.message;
   }
 
   /** Las plantillas que se pueden enviar en esta conversación (las de su conexión; las que no se pueden enviar vienen con el motivo). */

@@ -58,6 +58,7 @@ export function MessageInfoDialog({ m, c, onClose }: { m: ChatMessage; c: Conver
         {m.status === 'failed' && m.error ? <Row label="Motivo"><span className="text-crit">{m.error}</span></Row> : null}
         {out && outside ? <Row label="Origen">{outside}</Row> : null}
         {m.template ? <Row label="Plantilla">{m.template.name}</Row> : null}
+        {m.forwarded ? <Row label="Reenviado">Desde otra conversación</Row> : null}
         {edited && m.edited ? <Row label={edited}>{when(m.edited.at)}</Row> : null}
         {m.reaction ? <Row label="Reacción del cliente">{m.reaction}</Row> : null}
         {m.my_reaction ? <Row label="Tu reacción">{m.my_reaction}</Row> : null}

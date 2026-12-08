@@ -112,6 +112,31 @@ export function useSendReply(id: string) {
   return useMutation({ mutationFn: (input: string | { text: string; reply_to_message_id?: string | undefined }) => api<ChatMessage>(`/conversations/${id}/messages`, { method: 'POST', body: typeof input === 'string' ? { text: input } : { text: input.text, ...(input.reply_to_message_id ? { reply_to_message_id: input.reply_to_message_id } : {}) } }), onSettled: refresh });
 }
 
+/** A qué conversaciones se puede reenviar: las abiertas que la persona ve (en curso y por atender), por nombre o teléfono. */
+export function useForwardTargets(search: string) {
+  return useQuery({
+    queryKey: ['forward-targets', search],
+    placeholderData: keepPreviousData,
+    staleTime: 5_000,
+    retry: false,
+    queryFn: async () => {
+      const q = search ? `&q=${encodeURIComponent(search)}` : '';
+      const [working, pending] = await Promise.all([api<ConversationList>(`/conversations?tab=working&limit=50${q}`), api<ConversationList>(`/conversations?tab=pending&limit=50${q}`)]);
+      return [...working.items, ...pending.items].sort((a, b) => (b.last_message_at ?? '').localeCompare(a.last_message_at ?? ''));
+    },
+  });
+}
+
+/** Reenvía un mensaje de esta conversación a otra. La llave evita mandarlo dos veces al reintentar. */
+export function useForwardMessage(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, to, key }: { messageId: string; to: string; key: string }) =>
+      api<ChatMessage>(`/conversations/${id}/messages/${messageId}/forward`, { method: 'POST', headers: { 'idempotency-key': key }, body: { to_conversation_id: to } }),
+    onSettled: (_d, _e, v) => Promise.all([qc.invalidateQueries({ queryKey: ['conversation', v.to] }), qc.invalidateQueries({ queryKey: ['messages', v.to] }), qc.invalidateQueries({ queryKey: ['conversations'] })]),
+  });
+}
+
 /** Envía una respuesta rápida con sus archivos (V25): sale todo o nada. La llave evita duplicar al reintentar. */
 export function useSendQuickReply(id: string) {
   const refresh = useRefresh(id);

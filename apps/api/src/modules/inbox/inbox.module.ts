@@ -21,6 +21,7 @@ import { ConversationAttachmentsService } from './conversation-attachments.servi
 import { ContactConversationController, InboxController, MessagesController, ScheduledController } from './inbox.controller';
 import { InboxService } from './inbox.service';
 import { MentionsService } from './mentions.service';
+import { MessageForwardService } from './message-forward.service';
 import { MessageQuotesService } from './message-quotes.service';
 import { OutboundDispatcher } from './outbound-dispatcher.service';
 import { OutboundJob } from './outbound.job';
@@ -42,7 +43,7 @@ import { SlaSweepJob } from './sla-sweep.job';
 @Module({
   imports: [AttachmentsModule, LibraryModule, QrModule, ChannelsModule, ContactsModule, ConversationsModule, NotificationsModule, OpportunitiesModule, OrganizationsModule, QueuesModule, QuickRepliesModule, RealtimeModule, SlaModule, SocialModule, TagsModule, TemplatesModule],
   controllers: [InboxController, ContactConversationController, MessagesController, ScheduledController, ConversationAttachmentsController, AttachmentsController],
-  providers: [QuickReplySendService, AssignmentViewService, MessageQuotesService, ConversationAttachmentsService, OwnerReleaseService, ReactionsService, MentionsService, InboxService, OutboundService, SharingService, OutboundDispatcher, OutboundJob, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob],
+  providers: [MessageForwardService, QuickReplySendService, AssignmentViewService, MessageQuotesService, ConversationAttachmentsService, OwnerReleaseService, ReactionsService, MentionsService, InboxService, OutboundService, SharingService, OutboundDispatcher, OutboundJob, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob],
   exports: [OwnerReleaseService, OutboundJob, OutboundDispatcher, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob],
 })
 export class InboxModule {}

@@ -1,5 +1,5 @@
-// E2E del menú de mensajes (Fase 1) en un navegador real contra la API y la web COMPILADAS: abrir con la flechita, el clic derecho y manteniendo pulsado; Info, Responder, Copiar y
-// Reaccionar; el panel translúcido legible en claro y oscuro; sin salirse de la pantalla en el teléfono, con «atrás» que lo cierra y el arrastre para responder intacto.
+// E2E del menú de mensajes en un navegador real contra la API y la web COMPILADAS: abrir con la flechita, el clic derecho y manteniendo pulsado; Info, Responder, Copiar,
+// Reaccionar y Reenviar; el panel translúcido legible en claro y oscuro; sin salirse de la pantalla en el teléfono, con «atrás» que lo cierra y el arrastre para responder intacto.
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { randomInt } from 'node:crypto';
 import pg from 'pg';
@@ -23,8 +23,8 @@ async function withDb<T>(fn: (db: pg.Client) => Promise<T>): Promise<T> {
   }
 }
 
-/** Una empresa con WhatsApp oficial (de mentira) y una conversación en curso: un mensaje del cliente y uno nuestro ya entregado. */
-async function fixture(request: APIRequestContext): Promise<{ email: string; convId: string }> {
+/** Una empresa con WhatsApp oficial (de mentira) y una conversación en curso (un mensaje del cliente y uno nuestro ya entregado), más otra conversación a la que reenviar. */
+async function fixture(request: APIRequestContext): Promise<{ email: string; convId: string; destId: string }> {
   const { apiBase } = state();
   const root = json(await adminToken(request));
   expect((await request.put(`${apiBase}/v1/platform/providers/whatsapp_official/meta_cloud/credentials`, { headers: root, data: { values: { app_id: '1234567890', app_secret: 'app-secret-e2e-menu-0123456789abcdef', verify_token: 'verify-e2e-menu-0123456789' } } })).status()).toBe(200);
@@ -34,7 +34,7 @@ async function fixture(request: APIRequestContext): Promise<{ email: string; con
   const ch = await request.post(`${apiBase}/v1/channels`, { headers: adm, data: { name: 'Línea menú', waba_id: '1234567890123', phone_number_id: `10${randomInt(1_000_000_000, 9_999_999_999)}`, access_token: 'fake-valid-token' } });
   expect(ch.status(), await ch.text()).toBe(201);
   const channel = (await ch.json()) as { id: string };
-  const convId = await withDb(async (db) => {
+  const { convId, destId } = await withDb(async (db) => {
     const me = (await db.query(`SELECT m.organization_id AS org, u.id AS uid FROM organization_members m JOIN users u ON u.id = m.user_id WHERE u.email = $1 AND m.role = 'client_admin'`, [email])).rows[0] as { org: string; uid: string };
     const phone = `5939${randomInt(10_000_000, 99_999_999)}`;
     const contact = (await db.query(`INSERT INTO contacts(id, organization_id, name, owner_id) VALUES (gen_random_uuid(), $1, 'Cliente Menú', $2) RETURNING id`, [me.org, me.uid])).rows[0].id as string;
@@ -47,9 +47,13 @@ async function fixture(request: APIRequestContext): Promise<{ email: string; con
       );
     await add('in', '¿Atienden mañana?', '10 minutes');
     await add('out', 'Sí, de 9 a 18', '6 minutes');
-    return conv;
+    const dest = (await db.query(`INSERT INTO contacts(id, organization_id, name, owner_id) VALUES (gen_random_uuid(), $1, 'Cliente Destino', $2) RETURNING id`, [me.org, me.uid])).rows[0].id as string;
+    const destPhone = `5939${randomInt(10_000_000, 99_999_999)}`;
+    await db.query(`INSERT INTO contact_phones(id, organization_id, contact_id, e164, is_primary) VALUES (gen_random_uuid(), $1, $2, $3, true)`, [me.org, dest, `+${destPhone}`]);
+    const other = (await db.query(`INSERT INTO conversations(id, organization_id, contact_id, channel_account_id, status, owner_id, assigned_at, last_message_at, last_inbound_at, unread_count, peer_id) VALUES (gen_random_uuid(), $1, $2, $3, 'working', $4, now(), now() - interval '1 hour', now() - interval '1 hour', 0, $5) RETURNING id`, [me.org, dest, channel.id, me.uid, destPhone])).rows[0].id as string;
+    return { convId: conv, destId: other };
   });
-  return { email, convId };
+  return { email, convId, destId };
 }
 
 const chatOf = (page: Page) => page.getByRole('region', { name: 'Conversación con Cliente Menú' });
@@ -69,9 +73,9 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
     test.describe(`escritorio ${width} × ${height}, ${scheme === 'light' ? 'claro' : 'oscuro'}`, () => {
       test.use({ viewport: { width, height }, colorScheme: scheme });
 
-      test('la flechita y el clic derecho abren el menú translúcido, legible y dentro de la pantalla; Info, Copiar, Responder y Reaccionar funcionan', async ({ page, request, context }) => {
+      test('la flechita y el clic derecho abren el menú translúcido, legible y dentro de la pantalla; Info, Copiar, Responder, Reaccionar y Reenviar funcionan', async ({ page, request, context }) => {
         await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-        const { email, convId } = await fixture(request);
+        const { email, convId, destId } = await fixture(request);
         await uiLogin(page, email);
         await page.goto(`/inbox/${convId}`);
         const chat = chatOf(page);
@@ -85,12 +89,12 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
         await expect(chevron).toHaveCSS('opacity', '1');
         expect((await incoming.boundingBox())!.width).toBe(before.width);
         await chevron.click();
-        await expect(menuOf(page).getByRole('menuitem')).toHaveText(['Info. del mensaje', 'Responder', 'Copiar', 'Reaccionar']);
+        await expect(menuOf(page).getByRole('menuitem')).toHaveText(['Info. del mensaje', 'Responder', 'Copiar', 'Reaccionar', 'Reenviar']);
         expect(await insideViewport(page)).toBe(true);
         expect(await menuOf(page).evaluate((el) => getComputedStyle(el).backdropFilter)).toContain('blur');
         await page.waitForTimeout(200); // la entrada del panel
         const audit = await page.evaluate(auditContrast);
-        expect(audit.low.filter((x) => x.classes.includes('glass') || ['Info. del mensaje', 'Responder', 'Copiar', 'Reaccionar'].includes(x.text))).toEqual([]);
+        expect(audit.low.filter((x) => x.classes.includes('glass') || ['Info. del mensaje', 'Responder', 'Copiar', 'Reaccionar', 'Reenviar'].includes(x.text))).toEqual([]);
 
         // Copiar
         await menuOf(page).getByRole('menuitem', { name: 'Copiar' }).click();
@@ -99,7 +103,7 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
 
         // Info, por clic derecho sobre lo nuestro
         await bubbleOf(page, 'Sí, de 9 a 18').click({ button: 'right' });
-        await expect(menuOf(page).getByRole('menuitem')).toHaveText(['Info. del mensaje', 'Responder', 'Copiar']);
+        await expect(menuOf(page).getByRole('menuitem')).toHaveText(['Info. del mensaje', 'Responder', 'Copiar', 'Reenviar']);
         expect(await insideViewport(page)).toBe(true);
         await menuOf(page).getByRole('menuitem', { name: 'Info. del mensaje' }).click();
         const info = page.getByRole('dialog', { name: 'Info. del mensaje' });
@@ -119,6 +123,23 @@ for (const [width, height] of [[1280, 800], [1440, 900]] as const) {
         await page.keyboard.press('Enter');
         await expect(chat.getByRole('group', { name: 'Respondiendo a un mensaje' })).toContainText('¿Atienden mañana?');
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+        // Reenviar lo nuestro a otra conversación: buscar, confirmar y verlo allá marcado «Reenviado»
+        await bubbleOf(page, 'Sí, de 9 a 18').click({ button: 'right' });
+        await menuOf(page).getByRole('menuitem', { name: 'Reenviar' }).click();
+        const forward = page.getByRole('dialog', { name: 'Reenviar mensaje' });
+        await forward.getByRole('searchbox', { name: 'Buscar la conversación de destino' }).fill('Destino');
+        await forward.getByRole('button', { name: /Cliente Destino/ }).click();
+        await expect(forward).toContainText('Vas a reenviar a Cliente Destino');
+        const check = await page.evaluate(auditContrast);
+        expect(check.low.filter((x) => x.text.includes('Vas a reenviar') || x.text.includes('El cliente lo recibe'))).toEqual([]);
+        await forward.getByRole('button', { name: 'Reenviar', exact: true }).click();
+        await expect(chat.getByText('Mensaje reenviado a Cliente Destino')).toBeVisible();
+        await expect(forward).toHaveCount(0);
+        await page.goto(`/inbox/${destId}`);
+        const there = page.getByRole('region', { name: 'Conversación con Cliente Destino' }).getByRole('log', { name: 'Mensajes' });
+        await expect(there.getByText('Sí, de 9 a 18')).toBeVisible();
+        await expect(there.getByText('Reenviado')).toBeVisible();
       });
     });
   }
@@ -165,6 +186,21 @@ for (const width of [360, 390, 412]) {
       await expect(menuOf(page)).toBeVisible();
       await page.touchscreen.tap(5, 5);
       await expect(menuOf(page)).toHaveCount(0);
+
+      // Reenviar con el dedo: la ventana cabe en el teléfono, se queda abierta (el historial del menú no la cierra) y envía
+      await hold();
+      await menuOf(page).getByRole('menuitem', { name: 'Reenviar' }).tap();
+      const forward = page.getByRole('dialog', { name: 'Reenviar mensaje' });
+      const target = forward.getByRole('button', { name: /Cliente Destino/ });
+      await expect(target).toBeVisible();
+      await expect(page).toHaveURL(new RegExp(`/inbox/${convId}$`));
+      expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+      const box = (await forward.boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      await target.tap();
+      await forward.getByRole('button', { name: 'Reenviar', exact: true }).tap();
+      await expect(chat.getByText('Mensaje reenviado a Cliente Destino')).toBeVisible();
 
       // El arrastre para responder sigue funcionando
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
