@@ -4,6 +4,7 @@ import { channelAccounts, contactPhones, contactTags, contacts, conversationFavo
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import { writeAudit } from '../audit';
 import { AttachmentsService } from '../attachments';
+import { HeldMessagesService } from './held-messages.service';
 import { ContactsService } from '../contacts';
 import { networkOf } from '../conversations';
 import { NotificationsService } from '../notifications';
@@ -102,6 +103,7 @@ export class InboxService {
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
     @Inject(MessageQuotesService) private readonly quotes: MessageQuotesService,
+    @Inject(HeldMessagesService) private readonly held: HeldMessagesService,
     @Optional() @Inject(ConversationOwnerBus) private readonly owned?: ConversationOwnerBus,
   ) {}
 
@@ -238,15 +240,20 @@ export class InboxService {
   async close(access: InboxAccess, id: string): Promise<ConversationView> {
     const scope = scopeOf(access);
     this.requireReply(scope);
+    // ADR-83: lo que esperaba su cuenta atrás sale antes de finalizar
+    const release = await this.held.releaseContext();
+    let released: string[] = [];
     await this.db.withTenant(async (tx) => {
       const { c, channel, collab } = await loadConversation(tx, scope, id, true);
       if (c.status === 'closed') return;
       if (!abilities(scope, c, channel.state, collab).close) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación puede finalizarla');
       const now = new Date();
+      released = await this.held.releaseForConversation(tx, id, release, now, 'conversation_closed');
       await tx.update(conversations).set({ status: 'closed', closedAt: now, unreadCount: 0, updatedAt: now }).where(eq(conversations.id, id));
       await this.sla.stopOpen(tx, id, 'closed', now);
-      await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'status', oldValue: c.status, newValue: 'closed' });
+      await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'status', oldValue: released.length > 0 ? 'waiting' : c.status, newValue: 'closed' });
     });
+    await this.held.dispatch(released);
     return this.get(access, id);
   }
 
@@ -285,6 +292,7 @@ export class InboxService {
       const [count] = await tx.select({ n: sql<number>`count(*)::int` }).from(messages).where(eq(messages.conversationId, id));
       await tx.update(conversations).set({ status: 'closed', closedAt: c.closedAt ?? now, unreadCount: 0, deletedAt: now, deletedBy: scope.userId, updatedAt: now }).where(eq(conversations.id, id));
       await this.sla.stopOpen(tx, id, 'closed', now);
+      await this.held.discardForConversation(tx, id, now);
       const unsent = await tx
         .update(messages)
         .set({ status: 'failed', nextAttemptAt: null, error: 'La conversación fue eliminada antes de enviarse.', meta: sql`${messages.meta} || ${JSON.stringify({ error_code: 'conversation_deleted' })}::jsonb` })

@@ -10,7 +10,7 @@ import { Pill } from '../../ui/Pill';
 import { QuickRepliesDialog } from '../quick-replies/QuickRepliesPanel';
 import { AttachmentPicker } from './AttachmentPicker';
 import { ClipIcon, ClockIcon, IconButton, MicIcon, mmss, SmileIcon, StopIcon, useVoiceRecorder, XIcon } from './composerParts';
-import { readDraft, writeDraft } from './draftStore';
+import { mergeRestored, onRestoreText, readDraft, writeDraft } from './draftStore';
 import { SuggestButton, SuggestionCard, useReplySuggestion } from './ReplySuggestion';
 import { EmojiPicker } from './EmojiPicker';
 import { mentionAt, mentionIdsIn, suggestMentions, type Picked } from './mentions';
@@ -119,6 +119,20 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
   useEffect(() => {
     writeDraft(c.id, { text, mode, quick: quickFiles });
   }, [c.id, text, mode, quickFiles]);
+  // «Deshacer envío» (ADR-83): el texto vuelve al cuadro, sin pisar lo que ya se estaba escribiendo
+  useEffect(
+    () =>
+      onRestoreText(c.id, (restored) => {
+        setMode('reply');
+        setText((cur) => {
+          const next = mergeRestored(cur, restored);
+          setCaret(next.length);
+          return next;
+        });
+        ref.current?.focus();
+      }),
+    [c.id],
+  );
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || !mobile) return;

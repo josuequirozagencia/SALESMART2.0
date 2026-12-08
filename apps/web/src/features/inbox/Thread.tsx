@@ -21,6 +21,7 @@ import { AgentSwitch } from './AgentBanner';
 import { Composer } from './Composer';
 import { ConversationTags, TagsPopoverButton } from './ConversationTags';
 import { HeaderActionBar, type HeaderAction } from './HeaderActions';
+import { HeldBubbles, useThreadHeld } from './HeldBubbles';
 import { ScheduledBubbles, useThreadScheduled } from './ScheduledBubbles';
 import { SlaPill } from './SlaPill';
 import { channelTag, outsideLabel, dayKey, dayLabel, personName, STATUS_PILL } from './inboxFormat';
@@ -298,12 +299,14 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
   const last = items[items.length - 1]?.id;
   // v13 S2.4: los mensajes programados se ven al final del hilo, con su hora y sus acciones
   const scheduled = useThreadScheduled(c.id);
+  // ADR-83: lo que está en espera para salir va justo después del último mensaje
+  const held = useThreadHeld(c.id);
 
   // Se queda al final mientras la persona no haya subido a leer lo anterior
   useLayoutEffect(() => {
     const el = box.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [last, items.length, scheduled.items.length]);
+  }, [last, items.length, scheduled.items.length, held.items.length]);
   useEffect(() => {
     const added = items.length - counted.current;
     const hadSome = counted.current > 0;
@@ -369,6 +372,7 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
           </Fragment>
         ))}
       </ul>
+      <HeldBubbles c={c} items={held.items} since={held.since} onNotice={msgMenu.say} onUndone={(h) => { const quoted = items.find((x) => x.id === h.reply_to_message_id); if (quoted) onReply(quoted); }} />
       <ScheduledBubbles c={c} items={scheduled.items} timeZone={scheduled.timeZone} />
     </div>
     {msgMenu.menu && menuFor ? (

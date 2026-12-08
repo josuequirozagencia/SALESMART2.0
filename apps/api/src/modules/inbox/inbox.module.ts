@@ -18,7 +18,9 @@ import { AssignmentViewService } from './assignment.view.service';
 import { AutoCloseService } from './auto-close.service';
 import { AttachmentsController, ConversationAttachmentsController } from './conversation-attachments.controller';
 import { ConversationAttachmentsService } from './conversation-attachments.service';
-import { ContactConversationController, InboxController, MessagesController, ScheduledController } from './inbox.controller';
+import { ContactConversationController, InboxController, MessagesController, ScheduledController, SendDelayController } from './inbox.controller';
+import { HeldMessagesJob } from './held-messages.job';
+import { HeldMessagesService } from './held-messages.service';
 import { InboxService } from './inbox.service';
 import { MentionsService } from './mentions.service';
 import { MessageForwardService } from './message-forward.service';
@@ -42,8 +44,8 @@ import { SlaSweepJob } from './sla-sweep.job';
  */
 @Module({
   imports: [AttachmentsModule, LibraryModule, QrModule, ChannelsModule, ContactsModule, ConversationsModule, NotificationsModule, OpportunitiesModule, OrganizationsModule, QueuesModule, QuickRepliesModule, RealtimeModule, SlaModule, SocialModule, TagsModule, TemplatesModule],
-  controllers: [InboxController, ContactConversationController, MessagesController, ScheduledController, ConversationAttachmentsController, AttachmentsController],
-  providers: [MessageForwardService, QuickReplySendService, AssignmentViewService, MessageQuotesService, ConversationAttachmentsService, OwnerReleaseService, ReactionsService, MentionsService, InboxService, OutboundService, SharingService, OutboundDispatcher, OutboundJob, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob],
-  exports: [OwnerReleaseService, OutboundJob, OutboundDispatcher, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob],
+  controllers: [InboxController, ContactConversationController, MessagesController, ScheduledController, SendDelayController, ConversationAttachmentsController, AttachmentsController],
+  providers: [MessageForwardService, QuickReplySendService, AssignmentViewService, MessageQuotesService, ConversationAttachmentsService, OwnerReleaseService, ReactionsService, MentionsService, InboxService, OutboundService, SharingService, OutboundDispatcher, OutboundJob, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob, HeldMessagesService, HeldMessagesJob],
+  exports: [OwnerReleaseService, OutboundJob, OutboundDispatcher, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob, HeldMessagesService, HeldMessagesJob],
 })
 export class InboxModule {}

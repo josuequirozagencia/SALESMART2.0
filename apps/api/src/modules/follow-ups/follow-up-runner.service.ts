@@ -15,8 +15,7 @@ import {
   Database,
   messageAttachments,
   messages,
-  type TenantTx,
-} from '../../db';
+  type TenantTx, noHeldPending, hasHeldPending } from '../../db';
 import { AppError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import type { AppLogger } from '../../logger';
@@ -152,7 +151,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       const rows = await tx
         .select({ id: agentFollowUpRuns.id })
         .from(agentFollowUpRuns)
-        .where(and(eq(agentFollowUpRuns.status, 'pending'), lte(agentFollowUpRuns.dueAt, now), or(isNull(agentFollowUpRuns.processingStartedAt), lt(agentFollowUpRuns.processingStartedAt, cutoff))))
+        .where(and(eq(agentFollowUpRuns.status, 'pending'), lte(agentFollowUpRuns.dueAt, now), or(isNull(agentFollowUpRuns.processingStartedAt), lt(agentFollowUpRuns.processingStartedAt, cutoff)), noHeldPending(sql`${agentFollowUpRuns.organizationId}`, sql`${agentFollowUpRuns.conversationId}`)))
         .orderBy(asc(agentFollowUpRuns.dueAt))
         .limit(RUN_BATCH)
         .for('update', { skipLocked: true });
@@ -282,6 +281,12 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         await dropCopies();
         await this.resolve(tx, l, 'cancelled', reason, now, true); // cancelar termina la cadena
         return 'cancelled' as const;
+      }
+      // ADR-83: una persona está a punto de escribirle al cliente; el paso se vuelve a mirar después (si ella envía, se cancela solo)
+      if (await hasHeldPending(tx, l.conv.id)) {
+        await dropCopies();
+        await tx.update(agentFollowUpRuns).set({ processingStartedAt: null, dueAt: new Date(now.getTime() + RETRY_MS), updatedAt: now }).where(eq(agentFollowUpRuns.id, id));
+        return 'retry' as const;
       }
       const step = l.step!;
       let messageId: string | null = null;

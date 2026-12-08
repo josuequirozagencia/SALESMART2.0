@@ -9,6 +9,7 @@ import { passwordError } from '../../lib/validation';
 import { Alert, Button, Field, Input, PasswordInput, Spinner } from '../../ui/controls';
 import { PAGE_TITLE } from '../../ui/PageHeader';
 import { MyPhoto } from '../photos/MyPhoto';
+import { SendDelayCard } from './SendDelayCard';
 import { WEEKDAYS } from '../sla/hours';
 import { useChangePassword, useMyProfile, useSaveMyProfile, type MyProfile } from './useMyProfile';
 
@@ -167,6 +168,7 @@ export function ProfilePage() {
           <Personal p={q.data} />
           {q.data.photo ? <MyPhoto /> : null}
           <Hours p={q.data} />
+          {me?.organization.kind === 'client' ? <SendDelayCard /> : null}
           <Password />
         </>
       ) : null}

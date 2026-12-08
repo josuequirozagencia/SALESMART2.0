@@ -13,6 +13,7 @@ export { webhookEvents, webhookIgnored, IGNORED_REASONS, conversations, messages
 export { messageTemplates } from './templates';
 export { quickReplies, quickReplyAssets, quickReplySends } from './quick-replies';
 export { scheduledMessages } from './scheduled-messages';
+export { heldMessages, sendPreferences } from './held-messages';
 export { messageMentions, notifications } from './notifications';
 export { pushSubscriptions } from './push';
 export { messageAttachments } from './attachments';

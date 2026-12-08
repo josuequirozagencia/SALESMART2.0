@@ -2,7 +2,7 @@ import { prepareImage } from '../../lib/imagePrep';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, tokens, type ErrorDetail } from '../../lib/api';
 import { useRealtimeStatus } from '../../lib/realtime';
-import type { AgentStatus, ChatMessage, MentionOption, ChatMessagePage, Conversation, ConversationList, InboxFilters, InboxOptions, ResolvedQuickReply, RevokeResult, ScheduledMessage, ScheduledPageData, TemplateList, TransferOptions, TransferResult } from '../../lib/types';
+import type { AgentStatus, ChatMessage, MentionOption, ChatMessagePage, Conversation, ConversationList, HeldMessage, InboxFilters, InboxOptions, ResolvedQuickReply, RevokeResult, ScheduledMessage, ScheduledPageData, TemplateList, TransferOptions, TransferResult } from '../../lib/types';
 
 /**
  * Cada cuánto se vuelve a mirar el listado y el hilo abierto cuando NO hay conexión en vivo (respaldo). Con la conexión en vivo los cambios llegan solos y
@@ -105,11 +105,45 @@ function useRefresh(id: string) {
   return () => Promise.all([qc.invalidateQueries({ queryKey: ['transfer-options', id] }), qc.invalidateQueries({ queryKey: ['conversation', id] }), qc.invalidateQueries({ queryKey: ['messages', id] }), qc.invalidateQueries({ queryKey: ['conversations'] })]);
 }
 
-/** Escribe al cliente. El mensaje vuelve con su estado (`queued`, `sent` o `failed`). */
+/**
+ * Escribe al cliente. El mensaje vuelve con su estado (`queued`, `sent` o `failed`) o, con la ventana para editar antes de enviar (ADR-83), como «en espera»: entonces se pone enseguida al
+ * final del hilo, sin esperar a la siguiente consulta.
+ */
 export function useSendReply(id: string) {
+  const qc = useQueryClient();
   const refresh = useRefresh(id);
   // `reply_to_message_id` (v13 S3.3): cita un mensaje de la conversación; sin él, el cuerpo es el de siempre
-  return useMutation({ mutationFn: (input: string | { text: string; reply_to_message_id?: string | undefined }) => api<ChatMessage>(`/conversations/${id}/messages`, { method: 'POST', body: typeof input === 'string' ? { text: input } : { text: input.text, ...(input.reply_to_message_id ? { reply_to_message_id: input.reply_to_message_id } : {}) } }), onSettled: refresh });
+  return useMutation({
+    mutationFn: (input: string | { text: string; reply_to_message_id?: string | undefined }) =>
+      api<ChatMessage | HeldMessage>(`/conversations/${id}/messages`, { method: 'POST', body: typeof input === 'string' ? { text: input } : { text: input.text, ...(input.reply_to_message_id ? { reply_to_message_id: input.reply_to_message_id } : {}) } }),
+    onSuccess: async (r) => {
+      if (!('held' in r)) return;
+      // Una consulta que iba en camino respondería sin él: se descarta antes de ponerlo
+      await qc.cancelQueries({ queryKey: ['held', id] });
+      qc.setQueryData<{ items: HeldMessage[] }>(['held', id], (cur) => ({ items: [...(cur?.items ?? []).filter((h) => h.id !== r.id), r] }));
+    },
+    onSettled: () => Promise.all([refresh(), qc.invalidateQueries({ queryKey: ['held', id] })]),
+  });
+}
+
+/** Lo que está en espera o no salió en esta conversación (ADR-83). */
+export function useHeldMessages(id: string) {
+  const poll = usePolling();
+  return useQuery({ queryKey: ['held', id], staleTime: 0, retry: false, refetchInterval: poll.thread, queryFn: () => api<{ items: HeldMessage[] }>(`/conversations/${id}/held`) });
+}
+
+/** Editar, guardar, deshacer y «Enviar ahora» sobre un mensaje en espera. Después de cada uno se vuelve a mirar lo que quedó y el hilo (también si falló: pudo haber salido ya). */
+export function useHeldActions(id: string) {
+  const qc = useQueryClient();
+  const refresh = useRefresh(id);
+  const after = () => Promise.all([qc.invalidateQueries({ queryKey: ['held', id] }), refresh()]);
+  const url = (heldId: string) => `/conversations/${id}/held/${heldId}`;
+  return {
+    edit: useMutation({ mutationFn: (heldId: string) => api<HeldMessage>(`${url(heldId)}/edit`, { method: 'POST' }), onSettled: after }),
+    save: useMutation({ mutationFn: ({ heldId, text }: { heldId: string; text: string }) => api<HeldMessage>(url(heldId), { method: 'PATCH', body: { text } }), onSettled: after }),
+    discard: useMutation({ mutationFn: (heldId: string) => api<HeldMessage>(url(heldId), { method: 'DELETE' }), onSettled: after }),
+    sendNow: useMutation({ mutationFn: (heldId: string) => api<HeldMessage>(`${url(heldId)}/send`, { method: 'POST' }), onSettled: after }),
+  };
 }
 
 /** A qué conversaciones se puede reenviar: las abiertas que la persona ve (en curso y por atender), por nombre o teléfono. */

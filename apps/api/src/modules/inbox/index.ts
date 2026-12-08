@@ -3,6 +3,8 @@ export { OutboundJob } from './outbound.job';
 export { OwnerReleaseService, type ReleasePlan, type ReleaseResult } from './owner-release.service';
 export { SlaSweepJob } from './sla-sweep.job';
 export { ScheduledMessagesJob } from './scheduled-messages.job';
+export { HeldMessagesJob } from './held-messages.job';
+export { HeldMessagesService, EDIT_ABANDON_MS, LATE_GIVE_UP_MS, MAX_HELD_PER_CONVERSATION, type HeldView } from './held-messages.service';
 export { ScheduledMessagesService, MIN_LEAD_MS, WINDOW_MARGIN_MS, MAX_PENDING_PER_CONVERSATION, type ScheduledView } from './scheduled-messages.service';
 export { ReassignService, REASSIGN_BATCH, type ReassignResult } from './reassign.service';
 export { AutoCloseService, CLOSE_BATCH } from './auto-close.service';
