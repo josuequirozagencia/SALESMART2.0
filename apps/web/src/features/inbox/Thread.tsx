@@ -31,6 +31,7 @@ import { ForwardDialog } from './ForwardDialog';
 import { MessageMenu } from './MessageMenu';
 import { canQuote, canReactIn, hasMenu, menuOptions } from './menuRules';
 import { useMessageMenu } from './useMessageMenu';
+import { DeleteMessageDialog, EditMessageDialog } from './MessageChangeDialogs';
 import { copyText } from '../../lib/clipboard';
 import { TransferDialog } from './TransferDialog';
 import { useConversation, useConversationAction, useFavorite, useMarkRead, useMessages, useReact, useRetryMessage, useRevoke, useScheduledMessages } from './useInbox';
@@ -330,6 +331,7 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
   const menuFor = msgMenu.menu ? items.find((x) => x.id === msgMenu.menu!.id) : undefined;
   const infoFor = msgMenu.infoId ? items.find((x) => x.id === msgMenu.infoId) : undefined;
   const forwardFor = msgMenu.forwardId ? items.find((x) => x.id === msgMenu.forwardId) : undefined;
+  const changeFor = msgMenu.change ? items.find((x) => x.id === msgMenu.change!.id) : undefined;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
     <div
@@ -387,10 +389,14 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
         onCopy={(text) => { msgMenu.close(); void copyText(text).then((ok) => msgMenu.say(ok ? 'Mensaje copiado' : 'No pudimos copiar el mensaje')); }}
         onInfo={msgMenu.showInfo}
         onForward={msgMenu.showForward}
+        onEdit={() => msgMenu.showChange('edit')}
+        onDelete={() => msgMenu.showChange('delete')}
         onReact={(emoji) => { msgMenu.close(); react(menuFor.id, emoji); }}
       />
     ) : null}
     {infoFor ? <MessageInfoDialog m={infoFor} c={c} onClose={msgMenu.closeInfo} /> : null}
+    {changeFor && msgMenu.change?.type === 'edit' ? <EditMessageDialog m={changeFor} conversationId={c.id} onClose={msgMenu.closeChange} onDone={() => { msgMenu.closeChange(); msgMenu.say('Mensaje editado'); }} /> : null}
+    {changeFor && msgMenu.change?.type === 'delete' ? <DeleteMessageDialog m={changeFor} conversationId={c.id} onClose={msgMenu.closeChange} onDone={() => { msgMenu.closeChange(); msgMenu.say('Mensaje eliminado para todos'); }} /> : null}
     {forwardFor ? <ForwardDialog m={forwardFor} from={c.id} onClose={msgMenu.closeForward} onSent={(name) => { msgMenu.closeForward(); msgMenu.say(`Mensaje reenviado a ${name}`); }} /> : null}
     <p role="status" className={msgMenu.notice ? 'pointer-events-none absolute bottom-3 left-1/2 z-[3] -translate-x-1/2 whitespace-nowrap rounded-full bg-fg px-4 py-2 text-[12.5px] font-semibold text-bg' : 'sr-only'}>{msgMenu.notice}</p>
     {newCount > 0 ? (

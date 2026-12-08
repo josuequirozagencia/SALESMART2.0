@@ -14,6 +14,7 @@ import { SlaService, type TimerContext } from '../sla';
 import { SystemTagsService, type TagView } from '../tags';
 import { decode, encode } from './inbox.cursor';
 import { abilities, channelState, collabColumn, loadConversation, scopeOf, visibleTo, type Collab, type InboxAccess, type InboxScope } from './inbox.access';
+import { changeUntil, type ChangeAction } from './message-change-rules';
 import { setConversationQueue } from './conversation-queue';
 import type { InboxTab, ListConversationsQuery, MessagesQuery } from './inbox.dto';
 import { conversationView, messageView, type ConversationParts, type ConversationView, type MessageView, type ParticipantView } from './inbox.views';
@@ -142,7 +143,9 @@ export class InboxService {
     const scope = scopeOf(access);
     const cursor = q.cursor ? decode(q.cursor) : null;
     const data = await this.db.withTenant(async (tx) => {
-      await loadConversation(tx, scope, id);
+      const { c, channel, collab } = await loadConversation(tx, scope, id);
+      // Editar y eliminar solo se ofrecen a quien puede escribirle al cliente ahora (ADR-84)
+      const writes = abilities(scope, c, channel.state, collab).reply ? channel.provider : null;
       const where: SQL[] = [eq(messages.conversationId, id)];
       if (cursor) where.push(sql`(${messages.sentAt}, ${messages.id}) < (${cursor.k}::timestamptz, ${cursor.id}::uuid)`);
       const rows = await tx
@@ -153,7 +156,7 @@ export class InboxService {
         .limit(q.limit + 1);
       const page = rows.slice(0, q.limit);
       const next = rows.length > q.limit ? encode({ k: page[page.length - 1]!.key, id: page[page.length - 1]!.m.id }) : null;
-      return { page: page.map((r) => r.m).reverse(), next };
+      return { page: page.map((r) => r.m).reverse(), next, writes };
     });
     const authors = await this.members.labels(data.page.map((m) => m.createdBy).filter((x): x is string => x !== null));
     // Adjuntos: resolver URL firmada por lote para los que tienen attachment (M5.6d)
@@ -173,7 +176,9 @@ export class InboxService {
     const attMap = new Map(attachments.map((x) => [x.id, x.attachment]));
     const mentioned = await this.notifications.mentionsOf(data.page.filter((m) => m.kind === 'note').map((m) => m.id));
     const quotes = await this.quotes.forRows(data.page);
-    return { items: data.page.map((m) => messageView(m, m.createdBy ? (authors.get(m.createdBy) ?? { id: m.createdBy, name: 'Persona desconocida' }) : null, attMap.get(m.id) ?? null, mentioned.get(m.id) ?? [], quotes.get(m.id) ?? null)), next_cursor: data.next };
+    const now = new Date();
+    const until = (m: (typeof data.page)[number], action: ChangeAction): string | null => (data.writes ? (changeUntil(action, m, data.writes, scope, now)?.toISOString() ?? null) : null);
+    return { items: data.page.map((m) => ({ ...messageView(m, m.createdBy ? (authors.get(m.createdBy) ?? { id: m.createdBy, name: 'Persona desconocida' }) : null, attMap.get(m.id) ?? null, mentioned.get(m.id) ?? [], quotes.get(m.id) ?? null), edit_until: until(m, 'edit'), delete_until: until(m, 'delete') })), next_cursor: data.next };
   }
 
   /** Lo que la pantalla necesita para sus filtros. */
@@ -419,7 +424,7 @@ export class InboxService {
     );
     const tagsByContact = await this.tags.forContacts(tx, contactIds);
     const lastRows = await tx
-      .selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, direction: messages.direction, kind: messages.kind, body: messages.body, status: messages.status, sentAt: messages.sentAt })
+      .selectDistinctOn([messages.conversationId], { conversationId: messages.conversationId, direction: messages.direction, kind: messages.kind, body: messages.body, status: messages.status, sentAt: messages.sentAt, deleted: sql<boolean>`${messages.meta}->'deleted' IS NOT NULL` })
       .from(messages)
       .where(and(inArray(messages.conversationId, convIds), sql`${messages.kind} <> 'note'`, sql`${messages.senderType} <> 'automation'`))
       .orderBy(messages.conversationId, desc(messages.sentAt), desc(messages.id));

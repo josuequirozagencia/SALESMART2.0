@@ -14,12 +14,14 @@ const NOTICE_MS = 2000;
 const inHistory = (): boolean => (window.history.state as { ssMenu?: boolean } | null)?.ssMenu === true;
 
 /**
- * Estado del menú de mensajes de un hilo: cuál está abierto, las ventanas «Info» y «Reenviar» y el aviso breve («Mensaje copiado»). Al cerrar, el foco vuelve a donde estaba (o a la burbuja).
+ * Estado del menú de mensajes de un hilo: cuál está abierto, las ventanas «Info», «Reenviar», «Editar» y «Eliminar» y el aviso breve («Mensaje copiado»). Al cerrar, el foco vuelve a donde estaba (o a la burbuja).
  */
 export function useMessageMenu() {
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [infoId, setInfoId] = useState<string | null>(null);
   const [forwardId, setForwardId] = useState<string | null>(null);
+  /** El cambio a un mensaje ya enviado que se está confirmando. */
+  const [change, setChange] = useState<{ type: 'edit' | 'delete'; id: string } | null>(null);
   const [notice, setNotice] = useState('');
   const opened = useRef(false);
   const back = useRef<HTMLElement | null>(null);
@@ -80,5 +82,14 @@ export function useMessageMenu() {
     restoreFocus();
   }, [restoreFocus]);
 
-  return { menu, infoId, forwardId, notice, open, close, say, showInfo, closeInfo, showForward, closeForward };
+  const showChange = useCallback((type: 'edit' | 'delete'): void => {
+    setChange(menu ? { type, id: menu.id } : null);
+    close(false);
+  }, [menu, close]);
+  const closeChange = useCallback((): void => {
+    setChange(null);
+    restoreFocus();
+  }, [restoreFocus]);
+
+  return { menu, infoId, forwardId, change, notice, open, close, say, showInfo, closeInfo, showForward, closeForward, showChange, closeChange };
 }

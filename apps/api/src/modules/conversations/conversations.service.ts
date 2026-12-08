@@ -362,7 +362,9 @@ export class ConversationsService {
     if (!e.fromMe && !e.chatIds.includes(String(row.meta['wa_id']))) return 'unchanged';
 
     const raw = row.meta['edited'];
-    const prev = typeof raw === 'object' && raw !== null ? (raw as { at?: unknown; hidden?: unknown; previous?: unknown }) : null;
+    const prev = typeof raw === 'object' && raw !== null ? (raw as { at?: unknown; hidden?: unknown; previous?: unknown; by?: unknown }) : null;
+    // Lo editado desde Sales Smart (ADR-84): el aviso de esa misma edición, cifrado o con el mismo texto, no tiene nada que añadir
+    if (e.fromMe && typeof prev?.by === 'string' && (e.text === null || clipBody(e.text) === row.body)) return 'unchanged';
     const prevAt = typeof prev?.at === 'string' ? Date.parse(prev.at) : Number.NaN;
     // La misma corrección puede llegar dos veces: solo cambia algo si ahora sí trae el texto que antes venía cifrado
     if (!Number.isNaN(prevAt) && (prevAt > e.at.getTime() || (prevAt === e.at.getTime() && !(prev?.hidden === true && e.text !== null)))) return 'unchanged';

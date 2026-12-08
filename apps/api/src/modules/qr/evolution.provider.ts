@@ -1,8 +1,7 @@
 import type { EvolutionConnectionState } from '../channels';
-import type { SentMessage } from '../channels';
 import { evolutionFile } from './evolution-file-name';
 import { onWhiteBackground } from './evolution-image';
-import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider } from './qr-session.port';
+import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider, type QrSent, type QrSentTarget } from './qr-session.port';
 
 const TIMEOUT_MS = 20_000;
 /** Registros por página y páginas como máximo al recuperar mensajes (v19 B3): acota la lectura aunque Evolution tenga miles. */
@@ -94,11 +93,11 @@ export class EvolutionProvider implements QrSessionProvider {
     }
   }
 
-  private idOf(j: unknown): SentMessage {
+  private idOf(j: unknown): QrSent {
     const key = isObj(j) && isObj(j['key']) ? j['key'] : null;
     const id = key ? str(key['id']) : null;
     if (!id) throw new QrSessionError('rejected', 'El servidor de WhatsApp por QR no devolvió el identificador del mensaje');
-    return { externalId: id };
+    return { externalId: id, remoteJid: key ? str(key['remoteJid']) : null };
   }
 
   /** `POST /chat/fetchProfilePictureUrl/{instancia}` → `{ wuid, profilePictureUrl }`. **Sin validar contra Evolution real** (la forma sale de la documentación). Sin foto o con privacidad → null. */
@@ -152,13 +151,24 @@ export class EvolutionProvider implements QrSessionProvider {
     return { records: out, truncated };
   }
 
-  async sendText(c: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<SentMessage> {
+  /** `POST /chat/updateMessage/{instancia}`. Evolution exige que `number` sea el mismo chat donde quedó el mensaje. Forma leída del código 2.3.7; **sin validar contra un servidor real**. */
+  async editText(c: QrCredentials, instance: string, input: QrSentTarget & { text: string }): Promise<void> {
+    const key = { id: input.externalId, fromMe: true, remoteJid: input.remoteJid };
+    await this.call(c, 'POST', `/chat/updateMessage/${encodeURIComponent(instance)}`, { number: input.remoteJid, key, text: input.text });
+  }
+
+  /** `DELETE /chat/deleteMessageForEveryone/{instancia}`. Forma leída del código 2.3.7; **sin validar contra un servidor real**. */
+  async deleteForEveryone(c: QrCredentials, instance: string, input: QrSentTarget): Promise<void> {
+    await this.call(c, 'DELETE', `/chat/deleteMessageForEveryone/${encodeURIComponent(instance)}`, { id: input.externalId, fromMe: true, remoteJid: input.remoteJid });
+  }
+
+  async sendText(c: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<QrSent> {
     // Una respuesta citada lleva `quoted` con la clave del mensaje citado (v13 S3.3; forma de la API v2 de Evolution, sin validar contra un servidor real)
     const quoted = input.replyTo ? { quoted: { key: { id: input.replyTo.externalId, fromMe: input.replyTo.fromMe, remoteJid: `${input.to}@s.whatsapp.net` }, message: { conversation: input.replyTo.text ?? '' } } } : {};
     return this.idOf(await this.call(c, 'POST', `/message/sendText/${encodeURIComponent(instance)}`, { number: input.to, text: input.text, ...quoted }));
   }
 
-  async sendMedia(c: QrCredentials, instance: string, input: QrSendMedia): Promise<SentMessage> {
+  async sendMedia(c: QrCredentials, instance: string, input: QrSendMedia): Promise<QrSent> {
     if (input.kind === 'sticker') throw new QrSessionError('unsupported', 'Por WhatsApp por QR no se pueden enviar stickers');
     // Una imagen con transparencia sale sobre blanco (Evolution la convierte a JPEG); como documento sale intacta
     const b64 = (input.kind === 'image' ? await onWhiteBackground(input.bytes) : input.bytes).toString('base64');

@@ -8,9 +8,10 @@ import { RequirePermission } from '../../rbac';
 import { AssignmentViewService } from './assignment.view.service';
 import { HeldMessagesService } from './held-messages.service';
 import type { InboxAccess } from './inbox.access';
-import { createScheduledSchema, heldTextSchema, sendDelaySchema, type HeldTextDto, type SendDelayDto, forwardSchema, type ForwardDto, listConversationsQuerySchema, listScheduledQuerySchema, messagesQuerySchema, noteSchema, reactionSchema, replySchema, setQueueSchema, sendMediaSchema, sendTemplateSchema, type CreateScheduledDto, type ListConversationsQuery, type ListScheduledQuery, type MessagesQuery, type NoteDto, type ReactionDto, type ReplyDto, type SetQueueDto, type SendMediaDto, type SendTemplateDto } from './inbox.dto';
+import { createScheduledSchema, editMessageSchema, type EditMessageDto, heldTextSchema, sendDelaySchema, type HeldTextDto, type SendDelayDto, forwardSchema, type ForwardDto, listConversationsQuerySchema, listScheduledQuerySchema, messagesQuerySchema, noteSchema, reactionSchema, replySchema, setQueueSchema, sendMediaSchema, sendTemplateSchema, type CreateScheduledDto, type ListConversationsQuery, type ListScheduledQuery, type MessagesQuery, type NoteDto, type ReactionDto, type ReplyDto, type SetQueueDto, type SendMediaDto, type SendTemplateDto } from './inbox.dto';
 import { InboxService } from './inbox.service';
 import { MentionsService } from './mentions.service';
+import { MessageChangesService } from './message-changes.service';
 import { MessageForwardService } from './message-forward.service';
 import { OutboundService } from './outbound.service';
 import { ReactionsService } from './reactions.service';
@@ -46,6 +47,7 @@ export class InboxController {
     @Inject(MentionsService) private readonly mentions: MentionsService,
     @Inject(AssignmentViewService) private readonly assignments: AssignmentViewService,
     @Inject(MessageForwardService) private readonly forwarder: MessageForwardService,
+    @Inject(MessageChangesService) private readonly changes: MessageChangesService,
     @Inject(HeldMessagesService) private readonly held: HeldMessagesService,
   ) {}
 
@@ -210,6 +212,25 @@ export class InboxController {
   @Header('Cache-Control', 'no-store')
   react(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('messageId', idParam) messageId: string, @Body(new ZodValidationPipe(reactionSchema)) b: ReactionDto) {
     return this.reactions.react(accessOf(req), id, messageId, b);
+  }
+
+  /**
+   * Edita el texto de un mensaje que ya salió (solo WhatsApp por QR, quien lo escribió, 15 minutos). 409 `MESSAGE_CHANGE_UNSUPPORTED`, `EDIT_TOO_LATE`, `MESSAGE_DELETED`, `QR_SESSION_DOWN` o
+   * `MESSAGE_CHANGE_FAILED`; 403 `NOT_AUTHOR`.
+   */
+  @RequirePermission('inbox.reply')
+  @Patch(':id/messages/:messageId')
+  @Header('Cache-Control', 'no-store')
+  editMessage(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('messageId', idParam) messageId: string, @Body(new ZodValidationPipe(editMessageSchema)) b: EditMessageDto) {
+    return this.changes.edit(accessOf(req), id, messageId, b.text);
+  }
+
+  /** «Eliminar para todos» (solo WhatsApp por QR, 2 días). El mensaje NO se borra de la base: queda marcado. Repetirlo da el mismo resultado. */
+  @RequirePermission('inbox.reply')
+  @Delete(':id/messages/:messageId')
+  @Header('Cache-Control', 'no-store')
+  deleteMessage(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('messageId', idParam) messageId: string) {
+    return this.changes.remove(accessOf(req), id, messageId);
   }
 
   /**

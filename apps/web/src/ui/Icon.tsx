@@ -60,6 +60,7 @@ export const ICONS = {
   reply: 'M9 14L4 9l5-5 M4 9h10a6 6 0 0 1 6 6v3',
   forward: 'M15 14l5-5-5-5 M20 9H10a6 6 0 0 0-6 6v3',
   pin: 'M12 21s7-6.2 7-11a7 7 0 1 0-14 0c0 4.8 7 11 7 11z M12 12a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z',
+  pencil: 'M4 20l4-1L19 8l-3-3L5 16l-1 4 M14 7l3 3',
   trash: 'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 11v6 M14 11v6',
   chevronsLeft: 'M11 17l-5-5 5-5 M18 17l-5-5 5-5',
   chevronsRight: 'M13 17l5-5-5-5 M6 17l5-5-5-5',

@@ -201,7 +201,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         const recent = await tx
           .select({ direction: messages.direction, kind: messages.kind, body: messages.body, status: messages.status })
           .from(messages)
-          .where(and(eq(messages.conversationId, l.conv.id), sql`${messages.status} <> 'internal'`, sql`${messages.kind} <> 'note'`))
+          .where(and(eq(messages.conversationId, l.conv.id), sql`${messages.status} <> 'internal'`, sql`${messages.kind} <> 'note'`, sql`${messages.meta}->'deleted' IS NULL`))
           .orderBy(desc(messages.sentAt), desc(messages.id))
           .limit(14);
         history = [...recent]

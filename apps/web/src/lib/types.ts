@@ -934,6 +934,11 @@ export interface ChatMessage {
   transcript?: { text: string; seconds: number } | null;
   /** Si quien lo escribió lo corrigió después (WhatsApp por QR); `hidden`: el texto nuevo solo se ve en WhatsApp. */
   edited?: { at: string; hidden: boolean } | null;
+  /** Se eliminó para todos (WhatsApp por QR): cuándo. Aquí se conserva, marcado. */
+  deleted_at?: string | null;
+  /** Hasta cuándo puede quien consulta editarlo o eliminarlo en WhatsApp; null si no puede. */
+  edit_until?: string | null;
+  delete_until?: string | null;
   status: MessageStatus;
   error: string | null;
   sent_at: string;

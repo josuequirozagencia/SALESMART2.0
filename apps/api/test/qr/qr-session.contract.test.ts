@@ -65,6 +65,11 @@ beforeAll(async () => {
         const page = Number(body['page'] ?? 1);
         return send(200, { messages: { total: all.length, pages: Math.ceil(all.length / size), currentPage: page, records: all.slice((page - 1) * size, page * size) } });
       }
+      if (a === 'chat' && (b === 'updateMessage' || b === 'deleteMessageForEveryone')) {
+        sentBodies.push({ path: `${req.method} ${url.pathname}`, body });
+        if (states.get(inst) !== 'open') return send(400, { status: 400, error: 'Bad Request', response: { message: ['Connection Closed'] } });
+        return send(201, { key: { id: '3EB0SIMPROTOCOL' } });
+      }
       if (a === 'message') {
         sentBodies.push({ path: url.pathname, body });
         if (states.get(inst) !== 'open') return send(400, { status: 400, error: 'Bad Request', response: { message: ['Connection Closed'] } });
@@ -215,6 +220,38 @@ describe.each(harnesses)('puerto de sesión por QR: %s', (_name, make) => {
     const i = await fresh(h);
     h.openSession(i);
     await expect(h.provider.sendMedia(h.creds, i, { to: '593990000002', kind: 'sticker', bytes: Buffer.from('x'), mimeType: 'image/webp', filename: null, caption: null })).rejects.toMatchObject({ code: 'unsupported' });
+  });
+
+  it('un envío devuelve el chat donde quedó, y con eso se puede editar el texto y eliminar para todos', async () => {
+    const h = make();
+    const i = await fresh(h);
+    h.openSession(i);
+    const sent = await h.provider.sendText(h.creds, i, { to: '593990000002', text: 'Cuesta 10' });
+    expect(sent.remoteJid).toBe('593990000002@s.whatsapp.net');
+    const target = { externalId: sent.externalId, remoteJid: sent.remoteJid! };
+    const before = sentBodies.length;
+    await expect(h.provider.editText(h.creds, i, { ...target, text: 'Cuesta 12' })).resolves.toBeUndefined();
+    await expect(h.provider.deleteForEveryone(h.creds, i, target)).resolves.toBeUndefined();
+    if (_name.startsWith('fake')) return;
+    const key = { id: sent.externalId, fromMe: true, remoteJid: sent.remoteJid };
+    expect(sentBodies.slice(before)).toEqual([
+      { path: `POST /chat/updateMessage/${i}`, body: { number: sent.remoteJid, key, text: 'Cuesta 12' } },
+      { path: `DELETE /chat/deleteMessageForEveryone/${i}`, body: key },
+    ]);
+  });
+
+  it('editar y eliminar fallan igual que un envío: sesión caída, clave mala o instancia que no existe, sin el texto en el error', async () => {
+    const h = make();
+    const i = await fresh(h);
+    h.openSession(i);
+    const target = { externalId: 'WAID-1', remoteJid: '593990000002@s.whatsapp.net' };
+    await expect(h.provider.editText(h.badCreds, i, { ...target, text: 'x' })).rejects.toMatchObject({ code: 'not_configured' });
+    await expect(h.provider.deleteForEveryone(h.creds, 'no-existe-0000', target)).rejects.toMatchObject({ code: 'not_found' });
+    h.dropSession(i);
+    const e = (await h.provider.editText(h.creds, i, { ...target, text: 'texto-privado' }).catch((x: unknown) => x)) as QrSessionError;
+    expect(e.code).toBe('session_down');
+    expect(e.message).not.toMatch(/593990000002|texto-privado/);
+    await expect(h.provider.deleteForEveryone(h.creds, i, target)).rejects.toMatchObject({ code: 'session_down' });
   });
 
   it('con la sesión caída el envío falla «session_down» y ESO se puede reintentar (el mensaje espera)', async () => {

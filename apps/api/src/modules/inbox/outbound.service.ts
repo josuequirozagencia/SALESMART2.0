@@ -207,8 +207,13 @@ export class OutboundService {
   private async assertReplyTarget(tx: TenantTx, conversationId: string, targetId: string, channel: { provider: string; network: SocialNetwork | null }): Promise<void> {
     if (channel.provider === 'ghl') throw new ConflictError('REPLY_UNSUPPORTED', 'Por GoHighLevel no se pueden citar mensajes');
     if (channel.provider === 'zernio' && channel.network !== 'whatsapp') throw new ConflictError('REPLY_UNSUPPORTED', 'Por Messenger e Instagram no se pueden citar mensajes');
-    const [t] = await tx.select({ externalId: messages.externalId }).from(messages).where(and(eq(messages.id, targetId), eq(messages.conversationId, conversationId), sql`${messages.kind} <> 'note'`)).limit(1);
+    const [t] = await tx
+      .select({ externalId: messages.externalId, deleted: sql<boolean>`${messages.meta}->'deleted' IS NOT NULL` })
+      .from(messages)
+      .where(and(eq(messages.id, targetId), eq(messages.conversationId, conversationId), sql`${messages.kind} <> 'note'`))
+      .limit(1);
     if (!t) throw new NotFoundError();
+    if (t.deleted) throw new ConflictError('REPLY_TARGET_DELETED', 'Ese mensaje se eliminó: no se puede responder a él');
     if (!t.externalId) throw new ConflictError('REPLY_TARGET_NOT_SENT', 'Ese mensaje todavía no ha salido: no se puede responder a él');
   }
 

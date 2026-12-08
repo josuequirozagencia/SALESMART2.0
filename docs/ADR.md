@@ -3790,7 +3790,7 @@ Mucho menos riesgo de que algo cuente como enviado sin haber salido.
 ### Impacto
 Migración `0177` (`held_messages`, `send_preferences`). Rutas nuevas: `GET /v1/conversations/:id/held`, `POST …/held/:heldId/edit`, `PATCH|DELETE …/held/:heldId`, `POST …/held/:heldId/send`, `GET|PUT /v1/me/send-delay`. `POST /v1/conversations/:id/messages` responde `{ held: true, … }` cuando la persona tiene ventana. La auditoría guarda quién deshizo o editó, nunca el texto.
 
-### Precisiones de la implementación (PROPUESTAS, 2026-12-08)
+### Precisiones de la implementación (2026-12-08; la 2, la 3, la 5, la 6 y la 7 APROBADAS ese día; las demás PROPUESTAS)
 1. El ajuste va en la tabla de negocio `send_preferences` y no en `organization_members` (que es de identidad): así no se amplía quién toca identidad.
 2. Salen al instante aunque haya ventana: GoHighLevel (como pide el encargo) y quien no es del equipo de la empresa (acceso de soporte), porque al vencer no habría en nombre de quién comprobar permisos.
 3. Editar y «Enviar ahora», solo quien lo escribió; descartar, también quien ve todo (y solo ve lo ajeno cuando ya quedó «No salió»).
@@ -3803,3 +3803,38 @@ Migración `0177` (`held_messages`, `send_preferences`). Rutas nuevas: `GET /v1/
 
 ### Sin validar
 Envío real por Meta, Evolution y Zernio con ventana; iPhone y Android reales (cuenta con la pantalla apagada o la app en segundo plano); lector de pantalla; varias instancias del servidor.
+
+---
+
+## ADR-84 — Editar y «eliminar para todos» lo ya enviado: solo WhatsApp por QR — PROPUESTO (2026-12-08)
+
+### Decisión
+- Solo existe donde hay un camino real: **WhatsApp por QR** (Evolution). WhatsApp oficial, Messenger, Instagram, WhatsApp por Zernio y GoHighLevel no ofrecen ninguna de las dos (para ellos queda la ventana previa de ADR-83).
+- Solo lo que **una persona del equipo escribió en Sales Smart** y ya salió. No: mensajes del cliente, notas, automáticos, IA, campañas ni lo escrito desde el teléfono.
+- **Editar**: solo texto, solo quien lo escribió, hasta **15 minutos** desde el envío. **Eliminar para todos**: texto, foto, video, audio y documento; quien lo escribió o quien ve todo, hasta **2 días**. Además hay que poder responder la conversación (no finalizada, conexión activa).
+- Primero WhatsApp; solo si acepta se anota aquí. **Nada se borra**: `meta.edited.previous` conserva el texto original y `meta.deleted` marca quién y cuándo. La auditoría no lleva el texto.
+- Lo eliminado se ve en el chat marcado «Eliminado para todos», en la lista como «Mensaje eliminado», y no se puede citar, reenviar ni editar; la IA (agente, sugerencias y seguimientos) deja de leerlo.
+
+### Alternativas
+Ocultarlo solo en Sales Smart en los demás canales (descartado: parecería que se borró en el teléfono del cliente). Borrar la fila (descartado: borrado lógico y auditoría).
+
+### Ventajas / desventajas
+El equipo puede corregir un error en minutos. A cambio, solo en un canal no oficial, y WhatsApp no confirma que el cliente no lo haya visto: la pantalla lo dice.
+
+### Motivo
+Es lo único que se puede cumplir de verdad.
+
+### Impacto
+Sin migraciones. Rutas `PATCH|DELETE /v1/conversations/:id/messages/:messageId` (`inbox.reply`). El puerto de sesión por QR gana `editText` y `deleteForEveryone`, y cada envío guarda el chat donde quedó (`meta.remote_jid`, interno). El webhook ignora nuestro propio «eliminar» (antes habría creado una burbuja «no compatible»).
+
+### Precisiones de la implementación (PROPUESTAS)
+1. Lo enviado antes de este cambio no se puede editar ni eliminar: no quedó guardado en qué chat de WhatsApp está.
+2. El texto eliminado sigue visible para el equipo, atenuado y marcado.
+3. Quien ve todo puede eliminar lo de otra persona, pero no editarlo.
+4. No se editan los pies de foto: los autores de Evolution marcan esa edición como pendiente de arreglo.
+5. Los plazos (15 minutos y 2 días) los aplica Sales Smart; el control propio de Evolution no sirve.
+6. Si alguien elimina un mensaje desde el teléfono de la línea, aquí no cambia (antes salía una burbuja «no compatible»; ahora se ignora). Lo que elimina el cliente no cambia en esta fase.
+7. Sin cola ni reintentos: si WhatsApp no responde, la persona lo vuelve a intentar.
+
+### Sin validar
+**Todo contra Evolution real**: que `updateMessage` y `deleteMessageForEveryone` funcionen (hay una prueba descartable en `spikes/whatsapp-qr/scripts/editar-borrar.mjs`), qué avisos genera cada una, chats `@lid`, archivos, teléfonos reales y lector de pantalla.

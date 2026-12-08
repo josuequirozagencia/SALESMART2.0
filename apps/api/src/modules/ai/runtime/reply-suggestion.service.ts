@@ -49,7 +49,7 @@ export class ReplySuggestionService {
       const recent = await tx
         .select({ direction: messages.direction, kind: messages.kind, body: messages.body, status: messages.status })
         .from(messages)
-        .where(and(sql`${messages.conversationId} = ${conversationId}`, sql`${messages.status} <> 'internal'`, sql`${messages.kind} <> 'note'`, isNotNull(messages.body)))
+        .where(and(sql`${messages.conversationId} = ${conversationId}`, sql`${messages.status} <> 'internal'`, sql`${messages.kind} <> 'note'`, sql`${messages.meta}->'deleted' IS NULL`, isNotNull(messages.body)))
         .orderBy(desc(messages.sentAt), desc(messages.id))
         .limit(HISTORY_MESSAGES);
       return { contactId: c.contactId, agentId, recent: [...recent].reverse() };

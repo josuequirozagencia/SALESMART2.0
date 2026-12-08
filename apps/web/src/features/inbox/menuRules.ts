@@ -8,7 +8,7 @@ import type { ChatMessage, Conversation } from '../../lib/types';
 /** ¿Se puede responder citando este mensaje? Solo uno que ya salió o llegó (el proveedor necesita su identificador), de una conversación en la que se puede escribir, abierta, con la ventana
  *  de 24 h abierta y que no sea de GoHighLevel, Messenger ni Instagram (no tienen citas). El servidor lo vuelve a verificar. */
 export function canQuote(c: Conversation, m: ChatMessage): boolean {
-  return !m.is_note && m.status !== 'queued' && m.status !== 'failed' && c.status !== 'closed' && c.can.reply && c.window.open && c.channel.kind !== 'ghl' && (c.channel.kind !== 'social' || c.channel.network === 'whatsapp');
+  return !m.is_note && !m.deleted_at && m.status !== 'queued' && m.status !== 'failed' && c.status !== 'closed' && c.can.reply && c.window.open && c.channel.kind !== 'ghl' && (c.channel.kind !== 'social' || c.channel.network === 'whatsapp');
 }
 
 /** Reaccionar: solo WhatsApp oficial, dentro de la ventana de 24 h y quien puede responder. */
@@ -25,7 +25,7 @@ export function copyableText(m: ChatMessage): string | null {
 
 /** ¿Este contenido se puede reenviar? Texto (también el de una plantilla o un botón) y fotos, videos, audios y documentos ya guardados. No: notas, ubicaciones, tarjetas de contacto ni stickers. */
 export function forwardable(m: ChatMessage): boolean {
-  if (m.is_note) return false;
+  if (m.is_note || m.deleted_at) return false;
   if (m.kind === 'text' || m.kind === 'template' || m.kind === 'interactive' || m.kind === 'button') return !!m.text && m.text.trim() !== '';
   if (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio' || m.kind === 'document') {
     const a = m.attachment;
@@ -54,16 +54,23 @@ export interface MenuOptions {
   copy: string | null;
   react: boolean;
   forward: boolean;
+  edit: boolean;
+  remove: boolean;
 }
 
-export function menuOptions(c: Conversation, m: ChatMessage): MenuOptions {
+/** «Editar» y «Eliminar» de algo ya enviado: el servidor dice hasta cuándo; se dejan de ofrecer al vencer ese plazo, con la conversación finalizada o sin permiso de responder. */
+export function stillOpen(c: Conversation, until: string | null | undefined, now: number): boolean {
+  return c.status !== 'closed' && c.can.reply && !!until && Date.parse(until) > now;
+}
+
+export function menuOptions(c: Conversation, m: ChatMessage, now: number = Date.now()): MenuOptions {
   // Notas internas: solo «Copiar» (no salen al cliente: ni se citan ni se reacciona; editarlas o borrarlas no existe)
-  if (m.is_note) return { info: false, reply: false, copy: copyableText(m), react: false, forward: false };
-  return { info: true, reply: canQuote(c, m), copy: copyableText(m), react: m.direction === 'in' && canReactIn(c), forward: canForward(c, m) };
+  if (m.is_note) return { info: false, reply: false, copy: copyableText(m), react: false, forward: false, edit: false, remove: false };
+  return { info: true, reply: canQuote(c, m), copy: copyableText(m), react: m.direction === 'in' && canReactIn(c), forward: canForward(c, m), edit: !m.deleted_at && stillOpen(c, m.edit_until, now), remove: !m.deleted_at && stillOpen(c, m.delete_until, now) };
 }
 
 /** ¿Hay algo que ofrecer? Sin nada, no hay menú (ni flechita). */
-export const hasMenu = (o: MenuOptions): boolean => o.info || o.reply || o.copy !== null || o.react || o.forward;
+export const hasMenu = (o: MenuOptions): boolean => o.info || o.reply || o.copy !== null || o.react || o.forward || o.edit || o.remove;
 
 export interface Box {
   left: number;

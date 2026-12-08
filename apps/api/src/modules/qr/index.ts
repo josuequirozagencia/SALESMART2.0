@@ -6,7 +6,7 @@ export { ContactPhotosJob, CONTACT_PHOTOS_BATCH, CONTACT_PHOTOS_RECHECK_MS } fro
 export { PHOTO_DOWNLOADER, MAX_CONTACT_PHOTO_BYTES, type PhotoDownloader } from './photo-downloader';
 export { QrOutboundService, type QrDispatch } from './qr-outbound.service';
 export { QrConnectionsService, MAX_QR_CHANNELS, type QrChannelView, type QrList } from './qr-connections.service';
-export { QR_SESSION, QrSessionError, isRetryableQr, type QrSessionProvider, type QrCredentials, type QrErrorCode } from './qr-session.port';
+export { QR_SESSION, QrSessionError, isRetryableQr, type QrSessionProvider, type QrCredentials, type QrErrorCode, type QrSent, type QrSentTarget } from './qr-session.port';
 export { FakeQrSession, FAKE_QR_KEY } from './qr-session.fake';
 export { EvolutionProvider } from './evolution.provider';
 export { dailyLimit, sendGate, warmupDay, MIN_GAP_MS } from './qr-limits';
