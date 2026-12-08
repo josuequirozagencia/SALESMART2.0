@@ -3806,13 +3806,14 @@ Envío real por Meta, Evolution y Zernio con ventana; iPhone y Android reales (c
 
 ---
 
-## ADR-84 — Editar y «eliminar para todos» lo ya enviado: solo WhatsApp por QR — PROPUESTO (2026-12-08)
+## ADR-84 — Editar y «eliminar para todos» lo ya enviado: solo WhatsApp por QR — APROBADO (2026-12-08; precisiones del reintento PROPUESTAS)
 
 ### Decisión
 - Solo existe donde hay un camino real: **WhatsApp por QR** (Evolution). WhatsApp oficial, Messenger, Instagram, WhatsApp por Zernio y GoHighLevel no ofrecen ninguna de las dos (para ellos queda la ventana previa de ADR-83).
 - Solo lo que **una persona del equipo escribió en Sales Smart** y ya salió. No: mensajes del cliente, notas, automáticos, IA, campañas ni lo escrito desde el teléfono.
 - **Editar**: solo texto, solo quien lo escribió, hasta **15 minutos** desde el envío. **Eliminar para todos**: texto, foto, video, audio y documento; quien lo escribió o quien ve todo, hasta **2 días**. Además hay que poder responder la conversación (no finalizada, conexión activa).
-- Primero WhatsApp; solo si acepta se anota aquí. **Nada se borra**: `meta.edited.previous` conserva el texto original y `meta.deleted` marca quién y cuándo. La auditoría no lleva el texto.
+- Primero WhatsApp; solo si acepta se anota en el mensaje. **Si no responde o la sesión está caída, el cambio queda pendiente y se reintenta solo** hasta que vence el plazo (pedido del responsable el 2026-12-08, en lugar de «no hay reintentos»); se puede cancelar mientras espera. Un rechazo de plano falla como cualquier error.
+- **Nada se borra**: `meta.edited.previous` conserva el texto original y `meta.deleted` marca quién y cuándo. La auditoría no lleva el texto.
 - Lo eliminado se ve en el chat marcado «Eliminado para todos», en la lista como «Mensaje eliminado», y no se puede citar, reenviar ni editar; la IA (agente, sugerencias y seguimientos) deja de leerlo.
 
 ### Alternativas
@@ -3825,16 +3826,25 @@ El equipo puede corregir un error en minutos. A cambio, solo en un canal no ofic
 Es lo único que se puede cumplir de verdad.
 
 ### Impacto
-Sin migraciones. Rutas `PATCH|DELETE /v1/conversations/:id/messages/:messageId` (`inbox.reply`). El puerto de sesión por QR gana `editText` y `deleteForEveryone`, y cada envío guarda el chat donde quedó (`meta.remote_jid`, interno). El webhook ignora nuestro propio «eliminar» (antes habría creado una burbuja «no compatible»).
+Migración `0178` (`message_changes`: solo nace cuando algo falló; RLS forzada, sin DELETE) y tarea `message-changes` cada 10 s. Rutas `PATCH|DELETE /v1/conversations/:id/messages/:messageId` y `DELETE …/:messageId/change` (`inbox.reply`). El puerto de sesión por QR gana `editText` y `deleteForEveryone`, y cada envío guarda el chat donde quedó (`meta.remote_jid`, interno). El webhook ignora nuestro propio «eliminar» (antes habría creado una burbuja «no compatible»).
 
-### Precisiones de la implementación (PROPUESTAS)
+### Precisiones de la implementación (1 a 6 APROBADAS el 2026-12-08)
 1. Lo enviado antes de este cambio no se puede editar ni eliminar: no quedó guardado en qué chat de WhatsApp está.
 2. El texto eliminado sigue visible para el equipo, atenuado y marcado.
 3. Quien ve todo puede eliminar lo de otra persona, pero no editarlo.
 4. No se editan los pies de foto: los autores de Evolution marcan esa edición como pendiente de arreglo.
 5. Los plazos (15 minutos y 2 días) los aplica Sales Smart; el control propio de Evolution no sirve.
 6. Si alguien elimina un mensaje desde el teléfono de la línea, aquí no cambia (antes salía una burbuja «no compatible»; ahora se ignora). Lo que elimina el cliente no cambia en esta fase.
-7. Sin cola ni reintentos: si WhatsApp no responde, la persona lo vuelve a intentar.
+7. ~~Sin cola ni reintentos~~ Sustituida por el reintento automático (las de abajo).
+
+### Precisiones del reintento (PROPUESTAS)
+a. Primer reintento a los 10 segundos, cada vez más espaciado hasta uno cada 5 minutos. Con la sesión caída se mira cada 30 segundos sin contar intento.
+b. Lo pendiente se aplica aunque la conversación se finalice o cambie de responsable: se autorizó al pedirlo. Eliminar la conversación lo cancela; quitar la conexión lo deja como «no se pudo».
+c. Un solo cambio pendiente por mensaje: manda el último. Eliminar reemplaza a una edición; con una eliminación pendiente no se edita; volver a escribir el texto actual abandona la edición.
+d. Si no se pudo, queda un aviso bajo el mensaje hasta que alguien pulse «Entendido». No hay aviso en la campana ni push.
+e. Si WhatsApp aplicó el cambio pero su respuesta no llegó, el reintento puede ser rechazado y verse «No se pudo» aunque el cliente ya no lo vea.
 
 ### Sin validar
-**Todo contra Evolution real**: que `updateMessage` y `deleteMessageForEveryone` funcionen (hay una prueba descartable en `spikes/whatsapp-qr/scripts/editar-borrar.mjs`), qué avisos genera cada una, chats `@lid`, archivos, teléfonos reales y lector de pantalla.
+**Validado el 2026-12-08** por el responsable en una conexión QR real (Academia Sicp) desde la aplicación: editar y eliminar para todos un mensaje funcionaron (el servidor respondió 200 a ambas; informe sin detalle por punto).
+
+Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos, los plazos contra WhatsApp, teléfonos reales usando el menú y lector de pantalla.

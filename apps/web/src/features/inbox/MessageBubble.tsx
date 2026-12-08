@@ -16,6 +16,7 @@ import { splitMentions } from './mentions';
 import { LocationCard } from './LocationCard';
 import { AudioPlayer, useStableUrl } from './AudioPlayer';
 import { validPlace, type Place } from '../../lib/osm';
+import { PendingChange } from './PendingChange';
 
 /** Estado de entrega (V23-B): como WhatsApp, un check gris al enviarse, dos al entregarse y dos AZULES solo al leerse. Íconos SVG (no caracteres) con el solapamiento de WhatsApp. */
 const TICK_LABEL: Record<string, string> = { queued: 'Enviando', sent: 'Enviado', delivered: 'Entregado', read: 'Leído', failed: 'No se pudo enviar' };
@@ -175,7 +176,7 @@ function MenuChevron({ touch, open, onImage, tone, onClick }: { touch: boolean; 
 }
 
 /** Una burbuja del hilo: del cliente (izquierda), nuestra (derecha, con su estado de envío) o una nota interna (centrada, nunca sale al cliente). */
-export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar, spacing = '', contactName = '', onReply, onJump, tail = true, onMenu, menuOpen = false }: { /** Abre el menú de este mensaje; sin él, no hay menú. */ onMenu?: ((m: ChatMessage, anchor: MenuAnchor, touch: boolean) => void) | undefined; menuOpen?: boolean; /** La primera burbuja de un grupo lleva la esquina en «pico»; las siguientes, no. */ tail?: boolean; spacing?: string; m: ChatMessage; canRetry: boolean; retrying: boolean; onRetry: (id: string) => void; onReact?: ((id: string, emoji: string | null) => void) | undefined; avatar?: ReactNode; contactName?: string; /** Si se puede responder citando este mensaje (v13 S3.3): lo que hace el gesto, el botón «Responder» y el teclado. */ onReply?: ((m: ChatMessage) => void) | undefined; onJump?: ((id: string) => void) | undefined }) {
+export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar, spacing = '', contactName = '', onReply, onJump, tail = true, onMenu, menuOpen = false, onCancelChange, cancellingChange = false }: { /** Cancela el cambio que espera a WhatsApp, o quita su aviso. */ onCancelChange?: ((id: string) => void) | undefined; cancellingChange?: boolean; /** Abre el menú de este mensaje; sin él, no hay menú. */ onMenu?: ((m: ChatMessage, anchor: MenuAnchor, touch: boolean) => void) | undefined; menuOpen?: boolean; /** La primera burbuja de un grupo lleva la esquina en «pico»; las siguientes, no. */ tail?: boolean; spacing?: string; m: ChatMessage; canRetry: boolean; retrying: boolean; onRetry: (id: string) => void; onReact?: ((id: string, emoji: string | null) => void) | undefined; avatar?: ReactNode; contactName?: string; /** Si se puede responder citando este mensaje (v13 S3.3): lo que hace el gesto, el botón «Responder» y el teclado. */ onReply?: ((m: ChatMessage) => void) | undefined; onJump?: ((id: string) => void) | undefined }) {
   const mobile = useBreakpoint() === 'mobile';
   const swipe = useSwipeReply({ enabled: mobile && onReply !== undefined && !m.is_note, onReply: () => onReply?.(m) });
   const { ref: bubbleRef, touch, style: menuStyle, handlers: menuHandlers, onKeyDown: menuKeys, openFrom } = useBubbleMenu({ onOpen: onMenu ? (anchor, touch) => onMenu(m, anchor, touch) : undefined, cancelSwipe: swipe.cancel });
@@ -254,6 +255,7 @@ export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar,
       {canReact ? <ReactMenu m={m} onReact={onReact} /> : null}
       {out ? null : replyButton}
       </div>
+      <PendingChange m={m} busy={cancellingChange} onCancel={onCancelChange} />
       {m.status === 'failed' ? (
         <div role="alert" className="mt-1 flex max-w-[78%] flex-wrap items-center justify-end gap-2 text-right text-[12.5px] text-crit">
           <span>{m.error ?? 'No se pudo enviar el mensaje.'}</span>

@@ -11,14 +11,14 @@ const MAX_LENGTH = 4096;
 const explain = (e: unknown, fallback: string): string => (e instanceof ApiError && (e.status === 403 || e.status === 409) ? e.message : friendlyError(e, fallback));
 
 /** Editar un mensaje que ya salió (menú de mensajes, Fase 4: solo WhatsApp por QR, 15 minutos). */
-export function EditMessageDialog({ m, conversationId, onClose, onDone }: { m: ChatMessage; conversationId: string; onClose: () => void; onDone: () => void }) {
+export function EditMessageDialog({ m, conversationId, onClose, onDone }: { m: ChatMessage; conversationId: string; onClose: () => void; onDone: (pending: boolean) => void }) {
   const [text, setText] = useState(m.text ?? '');
   const [error, setError] = useState<string>();
   const edit = useEditMessage(conversationId);
   const value = text.trim();
   const save = (): void => {
     setError(undefined);
-    edit.mutate({ messageId: m.id, text: value }, { onSuccess: onDone, onError: (e) => setError(explain(e, 'No pudimos editar el mensaje.')) });
+    edit.mutate({ messageId: m.id, text: value }, { onSuccess: (r) => onDone(r.pending === true), onError: (e) => setError(explain(e, 'No pudimos editar el mensaje.')) });
   };
   return (
     <Modal title="Editar mensaje" onClose={onClose}>
@@ -37,7 +37,7 @@ export function EditMessageDialog({ m, conversationId, onClose, onDone }: { m: C
 }
 
 /** Confirmación de «Eliminar para todos». Dice lo que ocurre y lo que no se puede asegurar. */
-export function DeleteMessageDialog({ m, conversationId, onClose, onDone }: { m: ChatMessage; conversationId: string; onClose: () => void; onDone: () => void }) {
+export function DeleteMessageDialog({ m, conversationId, onClose, onDone }: { m: ChatMessage; conversationId: string; onClose: () => void; onDone: (pending: boolean) => void }) {
   const [error, setError] = useState<string>();
   const remove = useDeleteMessage(conversationId);
   return (
@@ -49,7 +49,7 @@ export function DeleteMessageDialog({ m, conversationId, onClose, onDone }: { m:
       {error ? <Alert>{error}</Alert> : null}
       <div className="flex flex-wrap justify-end gap-2">
         <Button autoFocus onClick={onClose}>Cancelar</Button>
-        <Button variant="danger" loading={remove.isPending} onClick={() => { setError(undefined); remove.mutate(m.id, { onSuccess: onDone, onError: (e) => setError(explain(e, 'No pudimos eliminar el mensaje.')) }); }}>Sí, eliminar para todos</Button>
+        <Button variant="danger" loading={remove.isPending} onClick={() => { setError(undefined); remove.mutate(m.id, { onSuccess: (r) => onDone(r.pending === true), onError: (e) => setError(explain(e, 'No pudimos eliminar el mensaje.')) }); }}>Sí, eliminar para todos</Button>
       </div>
     </Modal>
   );

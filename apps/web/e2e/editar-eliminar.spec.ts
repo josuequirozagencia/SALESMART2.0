@@ -133,3 +133,54 @@ for (const [width, scheme] of [[360, 'dark'], [390, 'light'], [412, 'light']] as
     });
   });
 }
+
+const sessionState = (convId: string, value: 'open' | 'closed') =>
+  withDb((db) => db.query(`UPDATE qr_accounts SET state = $2 WHERE channel_account_id = (SELECT channel_account_id FROM conversations WHERE id = $1)`, [convId, value]));
+
+for (const [width, height, scheme, mobile] of [[1440, 900, 'dark', false], [360, 800, 'light', true]] as const) {
+  test.describe(`con la sesión de WhatsApp caída, ${width} px, ${scheme === 'light' ? 'claro' : 'oscuro'}`, () => {
+    test.use({ viewport: { width, height }, colorScheme: scheme, hasTouch: mobile, isMobile: mobile });
+    test('el cambio queda pendiente, se puede cancelar y, si se deja, la tarea lo aplica sola', async ({ page, request }) => {
+      test.setTimeout(150_000);
+      const { email, convId } = await fixture(request);
+      await login(page, email);
+      await expect(page.getByRole('heading', { name: /Hola, / })).toBeVisible();
+      await page.goto(`/inbox/${convId}`);
+      const log = page.getByRole('log', { name: 'Mensajes' });
+      const row = log.locator('li').filter({ hasText: 'El corte cuesta' });
+      const requestEdit = async (text: string): Promise<void> => {
+        const chevron = row.getByRole('button', { name: 'Opciones del mensaje' });
+        if (mobile) await chevron.dispatchEvent('click');
+        else await chevron.click();
+        await page.getByRole('menu', { name: 'Opciones del mensaje' }).getByRole('menuitem', { name: 'Editar' }).click();
+        const dialog = page.getByRole('dialog', { name: 'Editar mensaje' });
+        await dialog.getByRole('textbox', { name: 'Texto del mensaje' }).fill(text);
+        await dialog.getByRole('button', { name: 'Guardar cambio' }).click();
+        await expect(dialog).toHaveCount(0);
+      };
+
+      await expect(row).toBeVisible();
+      await sessionState(convId, 'closed');
+      await requestEdit('El corte cuesta $9');
+      await expect(row).toContainText('Edición pendiente: «El corte cuesta $9»');
+      expect(await noOverflow(page)).toBe(true);
+      expect(await lowContrast(page, /Edición pendiente|Cancelar cambio/)).toEqual([]);
+      const cancel = row.getByRole('button', { name: 'Cancelar cambio' });
+      const box = (await cancel.boundingBox())!;
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      if (mobile) expect(Math.round(box.height)).toBeGreaterThanOrEqual(44);
+      await cancel.click();
+      await expect(row).not.toContainText('Edición pendiente');
+
+      await sessionState(convId, 'closed');
+      await requestEdit('El corte cuesta $12');
+      await expect(row).toContainText('Edición pendiente');
+      await sessionState(convId, 'open');
+      // La tarea vuelve a mirar a los 30 s
+      await expect(row).toContainText('Editado', { timeout: 90_000 });
+      await expect(row).not.toContainText('Edición pendiente');
+      await expect(log).toContainText('El corte cuesta $12');
+    });
+  });
+}
+

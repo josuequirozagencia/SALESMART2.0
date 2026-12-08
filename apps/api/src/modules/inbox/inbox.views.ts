@@ -1,4 +1,5 @@
 import type { messages } from '../../db';
+import type { PendingChangeView } from './message-changes.service';
 import type { QuoteView } from './message-quotes.service';
 import type { SocialNetwork } from '../conversations';
 import type { SlaView } from '../sla';
@@ -79,6 +80,8 @@ export interface MessageView {
   /** Hasta cuándo puede quien consulta editarlo o eliminarlo en WhatsApp; null si no puede. Solo lo trae el hilo. */
   edit_until: string | null;
   delete_until: string | null;
+  /** Edición o eliminación que WhatsApp no aceptó en el momento: espera y se reintenta, o no se pudo. Solo lo trae el hilo. */
+  pending_change: PendingChangeView | null;
   /** Transcripción por IA de una nota de voz del cliente (v13 S5b, ADR-70), o null. Puede contener errores. */
   transcript: { text: string; seconds: number } | null;
   status: string;
@@ -247,6 +250,7 @@ export function messageView(m: MessageRow, author: { id: string; name: string } 
     deleted_at: deletedAtOf(m.meta),
     edit_until: null,
     delete_until: null,
+    pending_change: null,
     transcript: transcriptOf(m.meta),
     status: m.status,
     error: m.error,
