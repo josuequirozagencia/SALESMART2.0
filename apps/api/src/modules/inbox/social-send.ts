@@ -61,13 +61,18 @@ export interface SocialPlan {
   text: string | null;
   humanAgent: boolean;
   replyToId: string | null;
-  file: { storageKey: string; kind: AttachmentKind; mimeType: string; filename: string | null; type: SocialAttachmentType; name: string | null } | null;
+  file: { storageKey: string; kind: AttachmentKind; mimeType: string; filename: string | null; type: SocialAttachmentType; name: string | null; voiceNote?: boolean } | null;
   /** Una plantilla aprobada de WhatsApp (82.4a): va sola y no depende de la ventana de 24 h. */
   template: { name: string; language: string; components: readonly TemplateSendComponent[] } | null;
   /** El enlace firmado del archivo; se pone fuera de la transacción. */
   url?: string;
   queuedAt: Date;
+  /** Cuántas veces se reintentó a mano algo que el proveedor ya había aceptado: cada una lleva su propia llave. */
+  resend?: number;
 }
+
+/** El contador de reintentos a mano guardado en el mensaje. */
+export const resendOf = (meta: Record<string, unknown>): number => (typeof meta['resend'] === 'number' ? meta['resend'] : 0);
 
 const ATTACHMENT_TYPE: Readonly<Record<string, SocialAttachmentType>> = { image: 'image', video: 'video', audio: 'audio', document: 'file' };
 
@@ -97,7 +102,7 @@ export async function prepareSocial(
     if (conv.network !== 'whatsapp') return { ok: false, code: 'social_unsupported' };
     const t = m.meta['template'] as { name?: unknown; language?: unknown; send?: unknown } | undefined;
     if (!t || typeof t.name !== 'string' || typeof t.language !== 'string' || !Array.isArray(t.send)) return { ok: false, code: 'template_data' };
-    return { ok: true, plan: { accountId, conversationId: conv.peerId, text: null, humanAgent: false, replyToId: null, file: null, template: { name: t.name, language: t.language, components: t.send as TemplateSendComponent[] }, queuedAt: m.sentAt } };
+    return { ok: true, plan: { accountId, conversationId: conv.peerId, text: null, humanAgent: false, replyToId: null, file: null, template: { name: t.name, language: t.language, components: t.send as TemplateSendComponent[] }, queuedAt: m.sentAt, resend: resendOf(m.meta) } };
   }
 
   const attachmentType = ATTACHMENT_TYPE[m.kind];
@@ -125,7 +130,7 @@ export async function prepareSocial(
     replyToId = q?.externalId ?? null;
   }
   const text = file && file.kind === 'audio' ? null : m.body;
-  return { ok: true, plan: { accountId, conversationId: conv.peerId, text, humanAgent: policy === 'human_agent', replyToId, file, template: null, queuedAt: m.sentAt } };
+  return { ok: true, plan: { accountId, conversationId: conv.peerId, text, humanAgent: policy === 'human_agent', replyToId, file: file && conv.network === 'whatsapp' && file.mimeType === 'audio/ogg' ? { ...file, voiceNote: true } : file, template: null, queuedAt: m.sentAt, resend: resendOf(m.meta) } };
 }
 
 export function attemptSocial(social: SocialOutboundService, plan: SocialPlan, messageId: string): Promise<SocialSent> {
@@ -133,10 +138,11 @@ export function attemptSocial(social: SocialOutboundService, plan: SocialPlan, m
     accountId: plan.accountId,
     conversationId: plan.conversationId,
     text: plan.text,
-    attachment: plan.file ? { url: plan.url!, type: plan.file.type, name: plan.file.name } : null,
+    attachment: plan.file ? { url: plan.url!, type: plan.file.type, name: plan.file.name, ...(plan.file.voiceNote ? { voiceNote: true } : {}) } : null,
     replyToId: plan.replyToId,
     humanAgent: plan.humanAgent,
     template: plan.template,
-    idempotencyKey: messageId,
+    // La misma llave en los reintentos automáticos (no manda dos veces); otra tras un reintento a mano de algo que ya había aceptado y falló, o repetiría su respuesta sin enviar
+    idempotencyKey: plan.resend ? `${messageId}-r${plan.resend}` : messageId,
   });
 }

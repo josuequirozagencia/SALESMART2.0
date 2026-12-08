@@ -8,6 +8,8 @@ import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
 import { PhoneRequestService, type SocialNetwork } from '../conversations';
 import { NotificationsService } from '../notifications';
+import { SOCIAL_CHANNEL_PROVIDER } from '../social';
+import { resendOf } from './social-send';
 import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { QuickRepliesService, type ResolvedQuickReplyView } from '../quick-replies';
 import { RealtimeService } from '../realtime';
@@ -247,14 +249,19 @@ export class OutboundService {
       if (!probe) throw new NotFoundError();
       // Mismo orden de bloqueos que al responder: primero la conversación (404 si no puede verla), luego el mensaje
       const { c, channel, collab } = await loadConversation(tx, scope, probe.conversationId, true);
-      const [m] = await tx.select({ status: messages.status }).from(messages).where(eq(messages.id, messageId)).for('update').limit(1);
+      const [m] = await tx.select({ status: messages.status, externalId: messages.externalId, meta: messages.meta }).from(messages).where(eq(messages.id, messageId)).for('update').limit(1);
       if (!m) throw new NotFoundError();
       if (m.status === 'queued') return;
       if (m.status !== 'failed') throw new ConflictError('MESSAGE_NOT_FAILED', 'Solo se puede reintentar un mensaje que falló');
       assertCanReply(scope, c, channel.state, collab, channel.provider);
       // Una plantilla se puede reenviar fuera de las 24 h: es justo para lo que sirve
       if (probe.kind !== 'template') assertWindowOpen(c.lastInboundAt, now, channel, typedByPerson(probe));
-      await tx.update(messages).set({ status: 'queued', error: null, attempts: 0, nextAttemptAt: now, meta: sql`${messages.meta} - 'error_code'` }).where(eq(messages.id, messageId));
+      // Por Zernio, si ya lo había aceptado y falló después (tiene identificador), es OTRO envío: llave nueva, o repetiría su respuesta sin mandar nada. El identificador viejo queda como eco conocido.
+      // Sin identificador no se sabe si llegó a salir: se conserva la llave para no mandarlo dos veces.
+      const again = channel.provider === SOCIAL_CHANNEL_PROVIDER && m.externalId !== null
+        ? { externalId: null, meta: sql`(${messages.meta} - 'error_code') || ${JSON.stringify({ resend: resendOf(m.meta) + 1, echo_ids: [...(Array.isArray(m.meta['echo_ids']) ? (m.meta['echo_ids'] as string[]) : []), m.externalId] })}::jsonb` }
+        : { meta: sql`${messages.meta} - 'error_code'` };
+      await tx.update(messages).set({ status: 'queued', error: null, attempts: 0, nextAttemptAt: now, ...again }).where(eq(messages.id, messageId));
     });
     return this.sendNow(messageId);
   }
