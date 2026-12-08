@@ -5,7 +5,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
 import { AttachmentsService } from '../attachments';
-import { networkOf, PREVIOUS_FAILED_TEXT, previousMessageFailed } from '../conversations';
+import { DEPENDENCY_WAIT_MS, networkOf, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
 import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
 import { QrOutboundService } from '../qr';
 import { RealtimeService } from '../realtime';
@@ -99,7 +99,8 @@ interface SendPlan {
  *  1. RESERVA el mensaje en una transacción (`UPDATE … WHERE status='queued' AND next_attempt_at <= ahora`, que solo gana una instancia) y le suma un intento;
  *  2. llama al proveedor FUERA de toda transacción (nunca se retiene una conexión de la base mientras se espera a la red);
  *  3. anota el resultado en otra transacción: `sent` con el id del proveedor, reintento con espera creciente (solo si el fallo fue pasajero) o `failed`.
- * Un mensaje no sale antes que otro anterior de su misma conversación que siga en cola: el cliente los lee en el orden en que se escribieron.
+ * NINGÚN mensaje espera a otro por haberse escrito antes (decisión del 2026-12-08): sale lo que está listo, así un archivo o un mensaje que no sale nunca traba el chat; cada respuesta se intenta al
+ * guardarse, y por eso el orden de escritura se mantiene salvo cuando uno falla y se reintenta. La excepción es la dependencia declarada (`after_message_ids`: las fotos esperan a su texto).
  * Riesgo residual documentado: si el proceso muere —o falla la base— justo después de que el proveedor aceptó el mensaje y antes de anotarlo, otra pasada lo reenvía
  * al vencer la reserva (un mensaje repetido es preferible a uno perdido). Corre dentro del TenantContext que pone quien llama (una petición o la tarea periódica).
  * Nunca registra el texto, el teléfono ni el token.
@@ -262,12 +263,42 @@ export class OutboundDispatcher {
     let touched = 0;
     for (const m of due) {
       if (paused.has(m.channelAccountId)) continue;
-      const r = await this.dispatchOne(m.id, now);
+      let r: DispatchResult;
+      try {
+        r = await this.dispatchOne(m.id, now);
+      } catch (e) {
+        // Un mensaje que revienta al prepararse no puede cortar la pasada: se aparta (con espera creciente y, al final, fallido) y los demás siguen
+        this.log.error({ message_id: m.id, err: e instanceof Error ? e.name : 'desconocido' }, 'un mensaje de la cola no se pudo preparar; se aparta y siguen los demás');
+        await this.setAside(m.id, now).catch(() => undefined);
+        continue;
+      }
       if (r.outcome === 'skipped') continue;
       touched += 1;
       if (r.outcome === 'retry') paused.add(m.channelAccountId);
     }
     return touched;
+  }
+
+  /** Cuenta como intento fallido un mensaje cuyo envío lanzó una excepción (su reserva se deshizo con la transacción): espera, y al agotar los intentos queda `failed`. */
+  private async setAside(messageId: string, now: Date): Promise<void> {
+    const failed = await this.db.withTenant(async (tx) => {
+      const [m] = await tx.select({ attempts: messages.attempts }).from(messages).where(and(eq(messages.id, messageId), eq(messages.status, 'queued'))).for('update').limit(1);
+      if (!m) return false;
+      const attempts = m.attempts + 1;
+      const last = attempts >= SEND_MAX_ATTEMPTS;
+      await tx
+        .update(messages)
+        .set({
+          attempts,
+          status: last ? 'failed' : 'queued',
+          nextAttemptAt: last ? null : new Date(now.getTime() + backoffMs(attempts)),
+          error: last ? ERROR_TEXT['unavailable']! : null,
+          meta: sql`${messages.meta} || ${JSON.stringify(last ? { send_retry: true, error_code: 'unavailable' } : { send_retry: true })}::jsonb`,
+        })
+        .where(eq(messages.id, messageId));
+      return last;
+    });
+    if (failed) await this.announce(messageId);
   }
 
   /** Reserva el mensaje y reúne lo necesario para enviarlo; si no se puede enviar por algo local (conexión apagada, sin teléfono…), lo deja `failed` aquí mismo. */
@@ -315,6 +346,10 @@ export class OutboundDispatcher {
 
       // V26 · 26.0: un mensaje que acompaña a otro no sale solo
       if (await previousMessageFailed(tx, m.meta)) return fail('previous_failed', PREVIOUS_FAILED_TEXT);
+      if (await previousMessagePending(tx, m.meta)) {
+        await tx.update(messages).set({ attempts: m.attempts - 1, nextAttemptAt: new Date(now.getTime() + DEPENDENCY_WAIT_MS) }).where(eq(messages.id, m.id));
+        return { kind: 'skipped' as const };
+      }
 
       // Messenger, Instagram y WhatsApp por Zernio (ADR-82, 82.3): sin credenciales por canal; las reglas de la ventana se deciden AQUÍ, en el momento de enviar
       if (ctx?.provider === SOCIAL_CHANNEL_PROVIDER) {

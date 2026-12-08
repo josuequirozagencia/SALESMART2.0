@@ -532,13 +532,41 @@ describe('envío por la sesión', () => {
     const a = await queueOut(conv, v.id, 'reintento');
     expect(await dispatch(a)).toEqual({ outcome: 'retry', code: 'unavailable' });
     expect(await msg(a)).toMatchObject({ status: 'queued', attempts: 1 });
+    // el que ya falló (a) sigue en cola, pero NO retiene al siguiente
     const b = await queueOut(conv, v.id, 'a un número sin WhatsApp');
     await admin.query(`UPDATE messages SET sent_at = now() - interval '1 minute' WHERE id = $1`, [a]);
-    expect(await dispatch(b, new Date(Date.now() + 30_000))).toMatchObject({ outcome: 'skipped' }); // el anterior (a) sigue en cola: se respeta el orden
-    expect(await dispatch(a, new Date(Date.now() + 60_000))).toEqual({ outcome: 'sent' });
     fake().failNext('recipient_invalid');
-    expect(await dispatch(b, new Date(Date.now() + 120_000))).toEqual({ outcome: 'failed', code: 'recipient_invalid' });
+    expect(await dispatch(b, new Date(Date.now() + 30_000))).toEqual({ outcome: 'failed', code: 'recipient_invalid' });
     expect(String((await msg(b))['error'])).not.toMatch(/593990000002|número sin WhatsApp/);
+    expect(await dispatch(a, new Date(Date.now() + 60_000))).toEqual({ outcome: 'sent' });
+  });
+
+  it('un texto que está por salir retiene al siguiente; un archivo o un texto que espera horas, no (nada se traba)', async () => {
+    const { v, conv } = await ready();
+    const first = await queueOut(conv, v.id, 'primero', { sentAt: new Date(Date.now() - 3000) });
+    const second = await queueOut(conv, v.id, 'segundo', { sentAt: new Date(Date.now() - 2000) });
+    expect(await dispatch(second)).toEqual({ outcome: 'skipped' });
+    // el primero queda esperando horas (límite del día): deja de retener
+    await admin.query(`UPDATE messages SET next_attempt_at = now() + interval '3 hours' WHERE id = $1`, [first]);
+    expect(await dispatch(second)).toEqual({ outcome: 'sent' });
+    // un archivo atascado en cola tampoco retiene
+    const photo = await queueOut(conv, v.id, 'foto', { sentAt: new Date(Date.now() - 1000), kind: 'image' });
+    const after = await queueOut(conv, v.id, 'texto detrás de la foto');
+    expect(await dispatch(after, new Date(Date.now() + 10_000))).toEqual({ outcome: 'sent' });
+    expect(await msg(photo)).toMatchObject({ status: 'queued' });
+  });
+
+  it('las fotos que dependen de un texto esperan mientras ese texto siga en cola, aunque ya haya fallado una vez', async () => {
+    const { v, conv } = await ready();
+    const text = await queueOut(conv, v.id, 'texto', { sentAt: new Date(Date.now() - 2000) });
+    const photo = await queueOut(conv, v.id, 'foto', { sentAt: new Date(Date.now() - 1000) });
+    await admin.query(`UPDATE messages SET meta = jsonb_build_object('after_message_ids', jsonb_build_array($2::text)) WHERE id = $1`, [photo, text]);
+    fake().failNext('unavailable');
+    expect(await dispatch(text)).toEqual({ outcome: 'retry', code: 'unavailable' });
+    expect(await dispatch(photo, new Date(Date.now() + 5_000))).toEqual({ outcome: 'skipped' });
+    expect(await msg(photo)).toMatchObject({ status: 'queued', attempts: 0 });
+    expect(await dispatch(text, new Date(Date.now() + 30_000))).toEqual({ outcome: 'sent' });
+    expect(await dispatch(photo, new Date(Date.now() + 60_000))).toEqual({ outcome: 'sent' });
   });
 });
 
