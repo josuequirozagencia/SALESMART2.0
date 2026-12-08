@@ -14,11 +14,12 @@ const NOTICE_MS = 2000;
 const inHistory = (): boolean => (window.history.state as { ssMenu?: boolean } | null)?.ssMenu === true;
 
 /**
- * Estado del menú de mensajes de un hilo: cuál está abierto, la ventana «Info» y el aviso breve («Mensaje copiado»). Al cerrar, el foco vuelve a donde estaba (o a la burbuja).
+ * Estado del menú de mensajes de un hilo: cuál está abierto, las ventanas «Info» y «Reenviar» y el aviso breve («Mensaje copiado»). Al cerrar, el foco vuelve a donde estaba (o a la burbuja).
  */
 export function useMessageMenu() {
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const [infoId, setInfoId] = useState<string | null>(null);
+  const [forwardId, setForwardId] = useState<string | null>(null);
   const [notice, setNotice] = useState('');
   const opened = useRef(false);
   const back = useRef<HTMLElement | null>(null);
@@ -70,5 +71,14 @@ export function useMessageMenu() {
     restoreFocus();
   }, [restoreFocus]);
 
-  return { menu, infoId, notice, open, close, say, showInfo, closeInfo };
+  const showForward = useCallback((): void => {
+    setForwardId(menu?.id ?? null);
+    close(false);
+  }, [menu, close]);
+  const closeForward = useCallback((): void => {
+    setForwardId(null);
+    restoreFocus();
+  }, [restoreFocus]);
+
+  return { menu, infoId, forwardId, notice, open, close, say, showInfo, closeInfo, showForward, closeForward };
 }

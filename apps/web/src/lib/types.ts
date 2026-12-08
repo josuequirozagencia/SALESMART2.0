@@ -916,6 +916,8 @@ export interface ChatMessage {
   id: string;
   /** Si este mensaje responde citando a otro (v13 S3.3). */
   reply_to?: ReplyQuote | null;
+  /** Se reenvió desde otra conversación (solo se ve aquí). */
+  forwarded?: boolean;
   direction: 'in' | 'out';
   sender_type: string;
   author: { id: string; name: string } | null;

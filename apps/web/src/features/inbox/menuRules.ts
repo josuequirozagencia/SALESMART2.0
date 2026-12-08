@@ -23,21 +23,47 @@ export function copyableText(m: ChatMessage): string | null {
   return t && t.trim() !== '' ? t : null;
 }
 
+/** ¿Este contenido se puede reenviar? Texto (también el de una plantilla o un botón) y fotos, videos, audios y documentos ya guardados. No: notas, ubicaciones, tarjetas de contacto ni stickers. */
+export function forwardable(m: ChatMessage): boolean {
+  if (m.is_note) return false;
+  if (m.kind === 'text' || m.kind === 'template' || m.kind === 'interactive' || m.kind === 'button') return !!m.text && m.text.trim() !== '';
+  if (m.kind === 'image' || m.kind === 'video' || m.kind === 'audio' || m.kind === 'document') {
+    const a = m.attachment;
+    return !!a && !a.error && (a.scan_status === 'clean' || a.scan_status === 'skipped');
+  }
+  return false;
+}
+
+/** «Reenviar»: como las demás acciones que escriben, no se ofrece con la conversación finalizada, la ventana cerrada o sin permiso de responder. */
+export function canForward(c: Conversation, m: ChatMessage): boolean {
+  return c.status !== 'closed' && c.can.reply && c.window.open && forwardable(m);
+}
+
+/** Por qué no se puede reenviar a esa conversación; null si se puede. El servidor lo vuelve a verificar (y además la baja del contacto). */
+export function forwardBlock(target: Conversation, withFile: boolean): string | null {
+  if (target.status === 'unassigned') return 'Sin asesor: tómala o asígnala primero';
+  if (!target.can.reply) return target.channel.state !== 'active' ? 'Conexión desconectada' : 'No puedes escribir en ella';
+  if (!target.window.open && !target.window.human_until) return 'Ventana de 24 h cerrada';
+  if (withFile && target.channel.kind === 'ghl') return 'GoHighLevel no admite archivos';
+  return null;
+}
+
 export interface MenuOptions {
   info: boolean;
   reply: boolean;
   copy: string | null;
   react: boolean;
+  forward: boolean;
 }
 
 export function menuOptions(c: Conversation, m: ChatMessage): MenuOptions {
   // Notas internas: solo «Copiar» (no salen al cliente: ni se citan ni se reacciona; editarlas o borrarlas no existe)
-  if (m.is_note) return { info: false, reply: false, copy: copyableText(m), react: false };
-  return { info: true, reply: canQuote(c, m), copy: copyableText(m), react: m.direction === 'in' && canReactIn(c) };
+  if (m.is_note) return { info: false, reply: false, copy: copyableText(m), react: false, forward: false };
+  return { info: true, reply: canQuote(c, m), copy: copyableText(m), react: m.direction === 'in' && canReactIn(c), forward: canForward(c, m) };
 }
 
 /** ¿Hay algo que ofrecer? Sin nada, no hay menú (ni flechita). */
-export const hasMenu = (o: MenuOptions): boolean => o.info || o.reply || o.copy !== null || o.react;
+export const hasMenu = (o: MenuOptions): boolean => o.info || o.reply || o.copy !== null || o.react || o.forward;
 
 export interface Box {
   left: number;

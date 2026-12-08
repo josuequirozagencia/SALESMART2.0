@@ -3,12 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDrafts } from '../src/features/inbox/draftStore';
 import { MessageBubble } from '../src/features/inbox/MessageBubble';
-import { canReactIn, copyableText, menuOptions, placeMenu } from '../src/features/inbox/menuRules';
+import { canForward, canReactIn, copyableText, forwardBlock, menuOptions, placeMenu } from '../src/features/inbox/menuRules';
 import { HOLD_MS } from '../src/features/inbox/useLongPress';
 import type { ChatMessage, Conversation, ConversationList, InboxOptions } from '../src/lib/types';
 import { authed, ME_ADVISOR, mockApi, renderApp, resetWorld, type Handler } from './helpers';
 
-// Menú de mensajes (Fase 1): qué se ofrece en cada mensaje, cómo se abre y se cierra, y Responder, Copiar, Info y Reaccionar.
+// Menú de mensajes: qué se ofrece en cada mensaje, cómo se abre y se cierra, y Responder, Copiar, Info, Reaccionar y Reenviar.
 
 function stubWidth(width: number): void {
   vi.stubGlobal('matchMedia', (q: string) => {
@@ -40,11 +40,11 @@ const channel = (kind: NonNullable<Conversation['channel']['kind']>, network?: '
 const readOnly = { reply: false, note: false, accept: false, take: false, close: false, transfer: false, share: false };
 
 describe('qué se ofrece en cada mensaje', () => {
-  it('un mensaje del cliente por WhatsApp oficial: Info, Responder, Copiar y Reaccionar', () => {
-    expect(menuOptions(conv(), msg())).toEqual({ info: true, reply: true, copy: '¿Atienden mañana?', react: true });
+  it('un mensaje del cliente por WhatsApp oficial: Info, Responder, Copiar, Reaccionar y Reenviar', () => {
+    expect(menuOptions(conv(), msg())).toEqual({ info: true, reply: true, copy: '¿Atienden mañana?', react: true, forward: true });
   });
   it('lo nuestro (persona, IA, automático, campaña) no admite reacción', () => {
-    for (const sender_type of ['human', 'ai', 'automation', 'campaign']) expect(menuOptions(conv(), mine({ sender_type }))).toEqual({ info: true, reply: true, copy: 'Sí, de 9 a 18', react: false });
+    for (const sender_type of ['human', 'ai', 'automation', 'campaign']) expect(menuOptions(conv(), mine({ sender_type }))).toEqual({ info: true, reply: true, copy: 'Sí, de 9 a 18', react: false, forward: true });
   });
   it('según el canal: sin reacción por QR; sin citar ni reaccionar por GoHighLevel, Messenger o Instagram; por Zernio WhatsApp se cita', () => {
     expect(menuOptions(conv({ channel: channel('qr') }), msg())).toMatchObject({ reply: true, react: false });
@@ -54,7 +54,7 @@ describe('qué se ofrece en cada mensaje', () => {
     expect(menuOptions(conv({ channel: channel('social', 'whatsapp') }), msg())).toMatchObject({ reply: true, react: false });
   });
   it('conversación finalizada, sin permiso de responder («Ver como») o ventana cerrada: solo Info y Copiar', () => {
-    const only = { info: true, reply: false, copy: '¿Atienden mañana?', react: false };
+    const only = { info: true, reply: false, copy: '¿Atienden mañana?', react: false, forward: false };
     expect(menuOptions(conv({ status: 'closed', can: readOnly }), msg())).toEqual(only);
     expect(menuOptions(conv({ can: readOnly }), msg())).toEqual(only);
     expect(menuOptions(conv({ window: { open: false, expires_at: ago(MIN) } }), msg())).toEqual(only);
@@ -63,12 +63,30 @@ describe('qué se ofrece en cada mensaje', () => {
   it('lo que aún no salió o falló no se puede citar; una nota interna solo se copia', () => {
     expect(menuOptions(conv(), mine({ status: 'queued' })).reply).toBe(false);
     expect(menuOptions(conv(), mine({ status: 'failed' })).reply).toBe(false);
-    expect(menuOptions(conv(), mine({ is_note: true, kind: 'note', text: 'Llamar el lunes' }))).toEqual({ info: false, reply: false, copy: 'Llamar el lunes', react: false });
+    expect(menuOptions(conv(), mine({ is_note: true, kind: 'note', text: 'Llamar el lunes' }))).toEqual({ info: false, reply: false, copy: 'Llamar el lunes', react: false, forward: false });
   });
   it('«Copiar» usa el pie o la transcripción; sin texto no hay nada que copiar', () => {
     expect(copyableText(msg({ kind: 'image', text: 'Mi recibo' }))).toBe('Mi recibo');
     expect(copyableText(msg({ kind: 'audio', text: null, transcript: { text: 'Quiero una cita', seconds: 4 } }))).toBe('Quiero una cita');
     expect(copyableText(msg({ kind: 'location', text: null }))).toBeNull();
+  });
+  it('«Reenviar»: texto y archivos ya guardados; no ubicaciones, contactos, stickers, ni un archivo con virus o sin descargar', () => {
+    const file = { id: 'a1', kind: 'image', mime_type: 'image/jpeg', filename: null, size_bytes: 10, scan_status: 'skipped' as const, error: null, url: null, expires_at: null };
+    expect(canForward(conv(), msg({ kind: 'image', text: null, attachment: file }))).toBe(true);
+    expect(canForward(conv(), msg({ kind: 'image', text: null, attachment: null }))).toBe(false);
+    expect(canForward(conv(), msg({ kind: 'image', attachment: { ...file, scan_status: 'infected' as const } }))).toBe(false);
+    expect(canForward(conv(), msg({ kind: 'image', attachment: { ...file, error: 'No se pudo descargar' } }))).toBe(false);
+    for (const kind of ['location', 'contacts', 'sticker', 'unsupported']) expect(canForward(conv(), msg({ kind, text: null }))).toBe(false);
+    expect(canForward(conv(), mine({ kind: 'template', text: 'Hola Ana' }))).toBe(true);
+  });
+  it('por qué una conversación no admite el reenvío', () => {
+    expect(forwardBlock(conv(), true)).toBeNull();
+    expect(forwardBlock(conv({ status: 'unassigned' }), false)).toBe('Sin asesor: tómala o asígnala primero');
+    expect(forwardBlock(conv({ can: readOnly }), false)).toBe('No puedes escribir en ella');
+    expect(forwardBlock(conv({ window: { open: false, expires_at: ago(MIN) } }), false)).toBe('Ventana de 24 h cerrada');
+    expect(forwardBlock(conv({ window: { open: false, expires_at: ago(MIN), human_until: ago(-MIN) }, channel: channel('social', 'facebook') }), false)).toBeNull();
+    expect(forwardBlock(conv({ channel: channel('ghl') }), true)).toBe('GoHighLevel no admite archivos');
+    expect(forwardBlock(conv({ channel: channel('ghl') }), false)).toBeNull();
   });
 });
 
@@ -124,7 +142,7 @@ describe('abrir y cerrar', () => {
     expect(within(li('¿Atienden mañana?')).getByRole('button', { name: 'Reaccionar al mensaje' })).toBeInTheDocument();
     expect(within(li('¿Atienden mañana?')).getByRole('button', { name: 'Responder a este mensaje' })).toBeInTheDocument();
     await userEvent.click(chevron('¿Atienden mañana?'));
-    expect(items()).toEqual(['Info. del mensaje', 'Responder', 'Copiar', 'Reaccionar']);
+    expect(items()).toEqual(['Info. del mensaje', 'Responder', 'Copiar', 'Reaccionar', 'Reenviar']);
     expect(screen.getByRole('menuitem', { name: 'Info. del mensaje' })).toHaveFocus();
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
@@ -134,7 +152,7 @@ describe('abrir y cerrar', () => {
   it('el clic derecho abre el menú; tocar fuera lo cierra', async () => {
     await openThread();
     expect(fireEvent.contextMenu(bubble('Sí, de 9 a 18'), { clientX: 200, clientY: 200 })).toBe(false); // sin el menú del navegador
-    expect(items()).toEqual(['Info. del mensaje', 'Responder', 'Copiar']);
+    expect(items()).toEqual(['Info. del mensaje', 'Responder', 'Copiar', 'Reenviar']);
     fireEvent.pointerDown(screen.getByTestId('menu-backdrop'));
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
@@ -156,9 +174,9 @@ describe('abrir y cerrar', () => {
     await userEvent.keyboard('{ArrowDown}');
     expect(screen.getByRole('menuitem', { name: 'Responder' })).toHaveFocus();
     await userEvent.keyboard('{End}');
-    expect(screen.getByRole('menuitem', { name: 'Reaccionar' })).toHaveFocus();
+    expect(screen.getByRole('menuitem', { name: 'Reenviar' })).toHaveFocus();
     await userEvent.keyboard('{Home}{ArrowUp}');
-    expect(screen.getByRole('menuitem', { name: 'Reaccionar' })).toHaveFocus();
+    expect(screen.getByRole('menuitem', { name: 'Reenviar' })).toHaveFocus();
     await userEvent.keyboard('c');
     expect(screen.getByRole('menuitem', { name: 'Copiar' })).toHaveFocus();
     await userEvent.keyboard('{Tab}'); // el foco no sale del menú
@@ -276,5 +294,79 @@ describe('con el dedo', () => {
     act(() => { window.history.back(); });
     await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
     expect(screen.getByText('¿Atienden mañana?')).toBeInTheDocument();
+  });
+});
+
+describe('reenviar', () => {
+  const other = (id: string, name: string, over: Partial<Conversation> = {}): Conversation => conv({ id, contact: { id: `k-${id}`, name, phone: '+593999000111' }, last_message_at: ago(MIN), ...over });
+
+  async function openForward(result: () => { status?: number; body: unknown } = () => ({ status: 201, body: mine({ id: 'f1', forwarded: true }) })) {
+    stubWidth(1440);
+    const sent: Array<{ body: unknown; key: string | null }> = [];
+    const searches: string[] = [];
+    const list = [conv(), other('c2', 'Bruno Paz'), other('c3', 'Carla Ruiz', { window: { open: false, expires_at: ago(MIN) } })];
+    mockApi({
+      ...server({ c: conv(), items: [msg()], reactions: [] }),
+      'GET /conversations': (call) => {
+        const q = call.query.get('q');
+        if (q) searches.push(q);
+        const items = call.query.get('tab') !== 'pending' ? list.filter((c) => !q || c.contact.name.toLowerCase().includes(q.toLowerCase())) : [];
+        return { body: { items, next_cursor: null, counts: { working: 1, pending: 0, closed: 0, unread: 0 } } satisfies ConversationList };
+      },
+      'POST /conversations/c1/messages/m1/forward': (call) => {
+        sent.push({ body: call.body, key: call.headers['idempotency-key'] ?? null });
+        return result();
+      },
+    });
+    renderApp('/inbox/c1');
+    await screen.findByRole('log', { name: 'Mensajes' });
+    await within(screen.getByRole('log', { name: 'Mensajes' })).findByText('¿Atienden mañana?');
+    await userEvent.click(chevron('¿Atienden mañana?'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Reenviar' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Reenviar mensaje' });
+    await within(dialog).findByRole('button', { name: /Bruno Paz/ });
+    return { dialog, sent, searches };
+  }
+
+  it('lista otras conversaciones (nunca la actual), apaga las que no se pueden y pide confirmar antes de enviar', async () => {
+    const { dialog, sent } = await openForward();
+    expect(within(dialog).queryByRole('button', { name: /Ana Torres/ })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Carla Ruiz.*Ventana de 24 h cerrada/ })).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole('button', { name: /Bruno Paz/ }));
+    expect(sent).toHaveLength(0); // todavía no
+    const confirm = screen.getByRole('dialog', { name: 'Reenviar mensaje' });
+    expect(confirm).toHaveTextContent('Vas a reenviar a Bruno Paz');
+    expect(confirm).toHaveTextContent('¿Atienden mañana?');
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Reenviar' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Reenviar mensaje' })).not.toBeInTheDocument());
+    expect(sent).toEqual([{ body: { to_conversation_id: 'c2' }, key: expect.stringMatching(/^[0-9a-f-]{36}$/) }]);
+    expect(screen.getByText('Mensaje reenviado a Bruno Paz')).toBeInTheDocument();
+  });
+
+  it('busca por nombre en el servidor', async () => {
+    const { dialog, searches } = await openForward();
+    await userEvent.type(within(dialog).getByRole('searchbox', { name: 'Buscar la conversación de destino' }), 'bru');
+    await waitFor(() => expect(searches).toContain('bru'));
+    await waitFor(() => expect(within(dialog).queryByRole('button', { name: /Carla Ruiz/ })).not.toBeInTheDocument());
+  });
+
+  it('si el servidor lo rechaza muestra el motivo; reintentar usa la misma llave', async () => {
+    const { dialog, sent } = await openForward(() => ({ status: 409, body: { error: { code: 'CONTACT_OPTED_OUT', message: 'Este contacto pidió no recibir mensajes: no se le puede reenviar', request_id: 'r' } } }));
+    await userEvent.click(within(dialog).getByRole('button', { name: /Bruno Paz/ }));
+    const confirm = screen.getByRole('dialog', { name: 'Reenviar mensaje' });
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Reenviar' }));
+    expect(await within(confirm).findByRole('alert')).toHaveTextContent('Este contacto pidió no recibir mensajes');
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Reenviar' }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]!.key).toBe(sent[0]!.key);
+  });
+
+  it('un mensaje reenviado lo dice en la burbuja y en «Info»', async () => {
+    await openThread({ items: [msg(), mine({ forwarded: true })] });
+    expect(li('Sí, de 9 a 18')).toHaveTextContent('Reenviado');
+    expect(li('¿Atienden mañana?')).not.toHaveTextContent('Reenviado');
+    await userEvent.click(chevron('Sí, de 9 a 18'));
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Info. del mensaje' }));
+    expect(screen.getByRole('dialog', { name: 'Info. del mensaje' })).toHaveTextContent('Desde otra conversación');
   });
 });
