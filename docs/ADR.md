@@ -3761,3 +3761,45 @@ Pedido del responsable al llevar su WhatsApp por Zernio a producción con campa�
 **Sin validar contra Zernio y Meta reales:** que `voiceNote` y el códec declarado hagan que Meta acepte los audios. La causa exacta del rechazo no se conoce: el archivo revisado era un OGG/Opus mono de 48 kHz bien formado y el fallo es intermitente. Si sigue fallando, el siguiente paso es subir el archivo a Zernio en vez de pasarle un enlace.
 
 **Pendiente de decisión:** corregir en la base los 59 mensajes que se ven enviados y no salieron (devolverles su identificador y marcarlos fallidos).
+
+## ADR-83 — Ventana para editar antes de enviar: lo que espera vive aparte de los mensajes — APROBADO (2026-12-08)
+
+El responsable pidió el menú de mensajes y esta ventana; las decisiones del informe (`docs/MENU_MENSAJES_FASE_A_INFORME.md` §5 y §8) quedaron adoptadas «con tus recomendaciones». Las precisiones de abajo salieron al construir y están **PROPUESTAS**.
+
+### Contexto
+WhatsApp oficial y Zernio no permiten editar un mensaje ya enviado. Para corregir antes de que el cliente lo vea, el mensaje tiene que esperar en Sales Smart.
+
+### Decisión
+- Ajuste **personal por empresa**: apagado (por omisión: sale al instante, como siempre), 10, 30 o 60 segundos, en «Mi perfil».
+- Lo que espera se guarda en `held_messages` (negocio, RLS forzada, sin DELETE), **no** en `messages`: el mensaje nace cuando sale. Solo texto escrito por una persona (no archivos, plantillas, notas, programados, automáticos, IA, campañas ni seguimientos).
+- Mientras espera: cuenta regresiva, «Editar» (detiene la cuenta; guardar la reinicia) y «Deshacer envío» (devuelve el texto al redactor).
+- Al salir se vuelven a comprobar permisos, ventana de 24 h y conexión. Si ya no se puede, **no sale** y queda como «No salió» con el motivo.
+- Sale lo que está listo: nada espera a lo que está en su cuenta, ni lo corta. Finalizar o transferir suelta primero lo pendiente; lo que se estaba editando queda sin enviar.
+- Mientras algo espera, el agente de IA no contesta, los seguimientos se posponen y la conversación no se reasigna ni se finaliza sola. El cronómetro de respuesta se detiene al salir.
+- Salida: temporizador del propio servidor (cada 0,5 s) y la tarea `held-messages` cada 5 s para lo que quede tras un reinicio. Filas bloqueadas (`FOR UPDATE`, `SKIP LOCKED`): editar, deshacer y salir no se pisan; lo que ya salió responde «Ya salió».
+
+### Alternativas
+`send_after` en `messages` con un estado «cancelado»: se ve igual, pero obliga a que hilo, lista, agente de IA, seguimientos, analítica, exportaciones y SLA ignoren lo no enviado.
+
+### Ventajas / desventajas
+Nada de lo que lee mensajes cambia. A cambio, la burbuja en espera se pinta aparte (como los programados) y no aparece en la vista previa de la lista.
+
+### Motivo
+Mucho menos riesgo de que algo cuente como enviado sin haber salido.
+
+### Impacto
+Migración `0177` (`held_messages`, `send_preferences`). Rutas nuevas: `GET /v1/conversations/:id/held`, `POST …/held/:heldId/edit`, `PATCH|DELETE …/held/:heldId`, `POST …/held/:heldId/send`, `GET|PUT /v1/me/send-delay`. `POST /v1/conversations/:id/messages` responde `{ held: true, … }` cuando la persona tiene ventana. La auditoría guarda quién deshizo o editó, nunca el texto.
+
+### Precisiones de la implementación (PROPUESTAS, 2026-12-08)
+1. El ajuste va en la tabla de negocio `send_preferences` y no en `organization_members` (que es de identidad): así no se amplía quién toca identidad.
+2. Salen al instante aunque haya ventana: GoHighLevel (como pide el encargo) y quien no es del equipo de la empresa (acceso de soporte), porque al vencer no habría en nombre de quién comprobar permisos.
+3. Editar y «Enviar ahora», solo quien lo escribió; descartar, también quien ve todo (y solo ve lo ajeno cuando ya quedó «No salió»).
+4. Se añadió «Enviar ahora» para lo que no salió.
+5. Si el servidor estuvo detenido y la cuenta venció hace más de 10 minutos, **no sale tarde**: queda «No salió».
+6. Hasta 10 mensajes esperando por conversación.
+7. Eliminar la conversación descarta lo que esperaba.
+8. El aviso en vivo reutiliza `scheduled.updated`.
+9. Cuando sale sola se comprueba que quien lo escribió sigue en el equipo y que la conversación aún le deja responder, igual que con los programados. Un permiso quitado a mano en esos segundos no lo detiene.
+
+### Sin validar
+Envío real por Meta, Evolution y Zernio con ventana; iPhone y Android reales (cuenta con la pantalla apagada o la app en segundo plano); lector de pantalla; varias instancias del servidor.

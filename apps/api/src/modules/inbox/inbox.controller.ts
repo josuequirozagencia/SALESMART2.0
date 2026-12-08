@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Post, Put, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
 import { ValidationError } from '../../errors';
@@ -6,8 +6,9 @@ import { ZodValidationPipe } from '../../http';
 import type { AuthedRequest } from '../../http/access.guard';
 import { RequirePermission } from '../../rbac';
 import { AssignmentViewService } from './assignment.view.service';
+import { HeldMessagesService } from './held-messages.service';
 import type { InboxAccess } from './inbox.access';
-import { createScheduledSchema, forwardSchema, type ForwardDto, listConversationsQuerySchema, listScheduledQuerySchema, messagesQuerySchema, noteSchema, reactionSchema, replySchema, setQueueSchema, sendMediaSchema, sendTemplateSchema, type CreateScheduledDto, type ListConversationsQuery, type ListScheduledQuery, type MessagesQuery, type NoteDto, type ReactionDto, type ReplyDto, type SetQueueDto, type SendMediaDto, type SendTemplateDto } from './inbox.dto';
+import { createScheduledSchema, heldTextSchema, sendDelaySchema, type HeldTextDto, type SendDelayDto, forwardSchema, type ForwardDto, listConversationsQuerySchema, listScheduledQuerySchema, messagesQuerySchema, noteSchema, reactionSchema, replySchema, setQueueSchema, sendMediaSchema, sendTemplateSchema, type CreateScheduledDto, type ListConversationsQuery, type ListScheduledQuery, type MessagesQuery, type NoteDto, type ReactionDto, type ReplyDto, type SetQueueDto, type SendMediaDto, type SendTemplateDto } from './inbox.dto';
 import { InboxService } from './inbox.service';
 import { MentionsService } from './mentions.service';
 import { MessageForwardService } from './message-forward.service';
@@ -45,6 +46,7 @@ export class InboxController {
     @Inject(MentionsService) private readonly mentions: MentionsService,
     @Inject(AssignmentViewService) private readonly assignments: AssignmentViewService,
     @Inject(MessageForwardService) private readonly forwarder: MessageForwardService,
+    @Inject(HeldMessagesService) private readonly held: HeldMessagesService,
   ) {}
 
   @RequirePermission('inbox.read')
@@ -137,13 +139,59 @@ export class InboxController {
     return this.sharing.revoke(accessOf(req), id, userId);
   }
 
-  /** Escribe al cliente. 409 `WINDOW_CLOSED` si pasaron las 24 h; el mensaje devuelto trae su estado (`queued`, `sent` o `failed`). */
+  /**
+   * Escribe al cliente. 409 `WINDOW_CLOSED` si pasaron las 24 h; el mensaje devuelto trae su estado (`queued`, `sent` o `failed`). Si la persona tiene la ventana para editar (ADR-83), lo que
+   * vuelve es el mensaje EN ESPERA (`held: true`), que todavía no ha salido.
+   */
   @RequirePermission('inbox.reply')
   @Post(':id/messages')
   @HttpCode(201)
   @Header('Cache-Control', 'no-store')
   reply(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Body(new ZodValidationPipe(replySchema)) b: ReplyDto) {
-    return this.outbound.reply(accessOf(req), id, b);
+    return this.held.reply(accessOf(req), id, b);
+  }
+
+  /** Lo que está esperando su cuenta atrás o quedó sin enviar (ADR-83). */
+  @RequirePermission('inbox.read')
+  @Get(':id/held')
+  @Header('Cache-Control', 'no-store')
+  heldList(@Req() req: AuthedRequest, @Param('id', idParam) id: string) {
+    return this.held.list(accessOf(req), id);
+  }
+
+  /** Empieza a editar: la cuenta se detiene. 409 `HELD_ALREADY_SENT` si ya salió. */
+  @RequirePermission('inbox.reply')
+  @Post(':id/held/:heldId/edit')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  heldEdit(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('heldId', idParam) heldId: string) {
+    return this.held.startEdit(accessOf(req), id, heldId);
+  }
+
+  /** Guarda el texto corregido y vuelve a empezar la cuenta. */
+  @RequirePermission('inbox.reply')
+  @Patch(':id/held/:heldId')
+  @Header('Cache-Control', 'no-store')
+  heldSave(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('heldId', idParam) heldId: string, @Body(new ZodValidationPipe(heldTextSchema)) b: HeldTextDto) {
+    return this.held.save(accessOf(req), id, heldId, b.text);
+  }
+
+  /** Deshace el envío (o descarta lo que no salió) y devuelve el texto. */
+  @RequirePermission('inbox.reply')
+  @Delete(':id/held/:heldId')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  heldDiscard(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('heldId', idParam) heldId: string) {
+    return this.held.discard(accessOf(req), id, heldId);
+  }
+
+  /** Lo envía ya, sin esperar. */
+  @RequirePermission('inbox.reply')
+  @Post(':id/held/:heldId/send')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  heldSend(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Param('heldId', idParam) heldId: string) {
+    return this.held.sendNow(accessOf(req), id, heldId);
   }
 
   /** Pide el teléfono al cliente con el botón «Compartir contacto» (ADR-81, 81.2): solo WhatsApp oficial, sin teléfono del contacto y dentro de las 24 h. */
@@ -332,6 +380,26 @@ export class ScheduledController {
   @Header('Cache-Control', 'no-store')
   list(@Req() req: AuthedRequest, @Query(new ZodValidationPipe(listScheduledQuerySchema)) q: ListScheduledQuery) {
     return this.scheduledMessages.listAll(accessOf(req), q);
+  }
+}
+
+/** La ventana para editar antes de enviar de quien pregunta, en la empresa en la que está (ADR-83). Es personal: nadie cambia la de otro. */
+@Controller('me/send-delay')
+export class SendDelayController {
+  constructor(@Inject(HeldMessagesService) private readonly held: HeldMessagesService) {}
+
+  @RequirePermission('inbox.reply')
+  @Get()
+  @Header('Cache-Control', 'no-store')
+  get(@Req() req: AuthedRequest) {
+    return this.held.preference(accessOf(req));
+  }
+
+  @RequirePermission('inbox.reply')
+  @Put()
+  @Header('Cache-Control', 'no-store')
+  set(@Req() req: AuthedRequest, @Body(new ZodValidationPipe(sendDelaySchema)) b: SendDelayDto) {
+    return this.held.setPreference(accessOf(req), b.seconds);
   }
 }
 

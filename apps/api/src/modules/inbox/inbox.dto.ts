@@ -18,6 +18,14 @@ const text = (max: number) =>
 export const replySchema = z.object({ text: text(MAX_MESSAGE_LENGTH), reply_to_message_id: z.uuid().optional() }).strict();
 export type ReplyDto = z.infer<typeof replySchema>;
 
+/** El texto corregido de un mensaje que todavía no ha salido (ADR-83). */
+export const heldTextSchema = z.object({ text: text(MAX_MESSAGE_LENGTH) }).strict();
+export type HeldTextDto = z.infer<typeof heldTextSchema>;
+
+/** La ventana para editar antes de enviar que elige cada persona: apagada, 10, 30 o 60 segundos. */
+export const sendDelaySchema = z.object({ seconds: z.union([z.literal(0), z.literal(10), z.literal(30), z.literal(60)]) }).strict();
+export type SendDelayDto = z.infer<typeof sendDelaySchema>;
+
 /** Reaccionar a un mensaje del cliente: un emoji (un solo símbolo, quizá con modificadores) o vacío/null para quitar la reacción. */
 export const reactionSchema = z
   .object({

@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
-import { conversations, Database, queues } from '../../db';
+import { conversations, Database, queues, noHeldPending } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
@@ -35,7 +35,7 @@ export class AutoCloseService {
         .select({ id: conversations.id, channelAccountId: conversations.channelAccountId, hours: queues.autoCloseHours })
         .from(conversations)
         .innerJoin(queues, and(eq(queues.organizationId, conversations.organizationId), eq(queues.id, conversations.queueId)))
-        .where(and(eq(conversations.status, 'waiting'), isNull(queues.deletedAt), gt(queues.autoCloseHours, 0), sql`coalesce(${conversations.lastMessageAt}, ${conversations.createdAt}) <= ${at}::timestamptz - make_interval(hours => ${queues.autoCloseHours})`))
+        .where(and(eq(conversations.status, 'waiting'), isNull(queues.deletedAt), gt(queues.autoCloseHours, 0), sql`coalesce(${conversations.lastMessageAt}, ${conversations.createdAt}) <= ${at}::timestamptz - make_interval(hours => ${queues.autoCloseHours})`, noHeldPending(sql`${conversations.organizationId}`, sql`${conversations.id}`)))
         .orderBy(asc(conversations.lastMessageAt), asc(conversations.id))
         .limit(batch)
         .for('update', { skipLocked: true, of: conversations });

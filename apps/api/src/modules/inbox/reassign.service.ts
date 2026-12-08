@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm';
-import { conversations, Database, queues, responseTimers, type TenantTx } from '../../db';
+import { conversations, Database, queues, responseTimers, type TenantTx, hasHeldPending } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
@@ -105,6 +105,11 @@ export class ReassignService {
     if (!q || q.reassignMinutes === 0 || !q.distributionOn) {
       await stopWatching();
       return 'stale';
+    }
+    // ADR-83: quien la tiene está a punto de contestar: se vuelve a mirar en un rato
+    if (await hasHeldPending(tx, c.id)) {
+      await tx.update(responseTimers).set({ reassignAt: new Date(now.getTime() + RETRY_MS) }).where(eq(responseTimers.id, timer.id));
+      return 'deferred';
     }
     const who = (id: string | null): string => (id ? (names.get(id) ?? 'otra persona') : 'nadie');
     if (c.rotations >= q.maxRotations) {

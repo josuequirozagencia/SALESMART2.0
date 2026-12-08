@@ -106,6 +106,7 @@ export function useInboxRealtime(userId: string, organizationId: string, pathnam
         void qc.invalidateQueries({ queryKey: ['conversation', id] });
         void qc.invalidateQueries({ queryKey: ['messages', id] });
         void qc.invalidateQueries({ queryKey: ['scheduled', id] });
+        void qc.invalidateQueries({ queryKey: ['held', id] });
         void qc.invalidateQueries({ queryKey: ['conversation-ai', id] });
       }
       // La vista global de programados (M5.10) cuelga de ['scheduled', 'all', …]: cualquier cambio de una conversación puede moverla
@@ -131,7 +132,7 @@ export function useInboxRealtime(userId: string, organizationId: string, pathnam
         void ringOnce(n.id, soundVolume(userId, organizationId));
       },
       onResync: () => {
-        for (const key of ['conversations', 'inbox-unread', 'conversation', 'messages', 'scheduled', 'conversation-ai', 'notifications']) void qc.invalidateQueries({ queryKey: [key] });
+        for (const key of ['conversations', 'inbox-unread', 'conversation', 'messages', 'scheduled', 'held', 'conversation-ai', 'notifications']) void qc.invalidateQueries({ queryKey: [key] });
       },
     });
     // V27: el service worker avisa de cada push a las pestañas abiertas (solo identificadores) para que suene el sonido de la marca aunque estén en segundo plano

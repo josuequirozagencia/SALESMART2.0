@@ -1051,6 +1051,25 @@ export interface Template {
   synced_at: string;
 }
 /** Mensaje programado (M5.6c, ADR-50): un texto que sale solo a una hora, dentro de la ventana de 24 h. `reason` explica por qué no salió. */
+/** Ventana para editar antes de enviar (ADR-83): un texto que todavía no salió. `held` lo distingue de un mensaje ya creado en la respuesta de «enviar». */
+export interface HeldMessage {
+  held: true;
+  id: string;
+  text: string;
+  reply_to_message_id: string | null;
+  status: 'waiting' | 'editing' | 'unsent' | 'sent' | 'discarded';
+  reason: string | null;
+  send_after: string;
+  /** Segundos que faltaban según el servidor al responder. */
+  seconds_left: number;
+  delay_seconds: number;
+  message_id: string | null;
+  mine: boolean;
+}
+
+/** Las ventanas que cada persona puede elegir, en segundos (0 = apagada). */
+export type SendDelay = 0 | 10 | 30 | 60;
+
 export interface ScheduledMessage {
   id: string;
   text: string;

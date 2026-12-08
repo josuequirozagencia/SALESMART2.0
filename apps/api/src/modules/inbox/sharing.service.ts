@@ -8,6 +8,7 @@ import { OpportunitiesService } from '../opportunities';
 import { OrgDirectoryService, OrgMembersService, type OrgPerson } from '../organizations';
 import { ConversationOwnerBus } from '../queues';
 import { SlaService } from '../sla';
+import { HeldMessagesService } from './held-messages.service';
 import { abilities, loadConversation, scopeOf, type ConversationRow, type InboxAccess, type InboxScope } from './inbox.access';
 import { InboxService } from './inbox.service';
 import type { ConversationStatus, ConversationView } from './inbox.views';
@@ -68,6 +69,7 @@ export class SharingService {
     @Inject(InboxService) private readonly inbox: InboxService,
     @Inject(SlaService) private readonly sla: SlaService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
+    @Inject(HeldMessagesService) private readonly held: HeldMessagesService,
     @Optional() @Inject(ConversationOwnerBus) private readonly owned?: ConversationOwnerBus,
   ) {}
 
@@ -119,18 +121,23 @@ export class SharingService {
     const nameOf = (uid: string): string => people.get(uid)?.name ?? names.get(uid)?.name ?? 'otra persona';
     const now = new Date();
     const timeZone = (await this.directory.current({ fresh: true })).timeZone;
+    // ADR-83: lo que esperaba su cuenta atrás sale antes de que la conversación cambie de manos
+    const release = await this.held.releaseContext();
+    let released: string[] = [];
     const prev = await this.db.withTenant(async (tx) => {
       const { c, channel, collab } = await loadConversation(tx, scope, id, true);
       if (!abilities(scope, c, channel.state, collab).transfer) throw this.notAllowed(c, 'transferirla');
       if (c.ownerId === target.id) throw new ConflictError('ALREADY_OWNER', 'Esa persona ya es quien tiene asignada la conversación');
       const before = c.ownerId;
+      released = await this.held.releaseForConversation(tx, id, release, now, 'conversation_changed');
+      const statusBefore = released.length > 0 ? 'waiting' : c.status;
       // Quien recibe la conversación deja de ser colaborador: ahora es la dueña
       await this.revokeActive(tx, id, target.id, scope.userId, now);
       await tx.update(conversations).set({ ownerId: target.id, assignedAt: now, assignmentSource: 'manual', status: 'pending', rotations: 0, triedOwners: [], updatedAt: now }).where(eq(conversations.id, id));
       // El SLA pasa a la nueva persona: la medición anterior queda en el historial y su cronómetro de primera respuesta corre desde ahora
       await this.sla.startFirst(tx, { id, ownerId: target.id, queueId: c.queueId }, { now, timeZone }, 'transferred');
       await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'owner_id', oldValue: before, newValue: target.id });
-      if (c.status !== 'pending') await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'status', oldValue: c.status, newValue: 'pending' });
+      if (statusBefore !== 'pending') await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'status', oldValue: statusBefore, newValue: 'pending' });
       // El anterior dueño puede seguir como colaborador (solo si todavía es de la empresa)
       const keep = dto.keep_as && before && people.has(before) ? dto.keep_as : null;
       if (keep && before) await this.setParticipant(tx, id, before, keep, scope.userId, now);
@@ -146,6 +153,7 @@ export class SharingService {
       await this.systemNote(tx, c, scope.userId, text, now);
       return { before, kept: keep !== null };
     });
+    await this.held.dispatch(released);
     return { id, status: 'pending', owner: { id: target.id, name: target.name }, still_visible: scope.viewAll || scope.userId === target.id || (prev.kept && prev.before === scope.userId) };
   }
 

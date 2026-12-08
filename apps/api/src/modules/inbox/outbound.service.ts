@@ -212,6 +212,20 @@ export class OutboundService {
     if (!t.externalId) throw new ConflictError('REPLY_TARGET_NOT_SENT', 'Ese mensaje todavía no ha salido: no se puede responder a él');
   }
 
+  /** ¿Se le puede escribir ahora este texto a mano? Las reglas de responder sin escribir nada (ADR-83: antes de dejarlo en espera). Bloquea la conversación; lanza lo mismo que responder. */
+  async checkReply(tx: TenantTx, scope: InboxScope, conversationId: string, replyToId: string | null, now: Date): Promise<{ provider: string }> {
+    const { c, channel, collab } = await loadConversation(tx, scope, conversationId, true);
+    assertCanReply(scope, c, channel.state, collab, channel.provider);
+    assertWindowOpen(c.lastInboundAt, now, channel, true);
+    if (replyToId) await this.assertReplyTarget(tx, conversationId, replyToId, channel);
+    return { provider: channel.provider };
+  }
+
+  /** El texto que estaba en espera sale ahora, como lo que es: una respuesta escrita a mano por esa persona (ADR-83). Devuelve el id del mensaje. */
+  enqueueHeld(tx: TenantTx, scope: InboxScope, conversationId: string, held: { body: string; replyToMessageId: string | null }, now: Date, timeZone: string): Promise<string> {
+    return this.enqueue(tx, scope, conversationId, now, timeZone, () => Promise.resolve({ kind: 'text', body: held.body, meta: {}, needsWindow: true, typedNow: true, replyToId: held.replyToMessageId }));
+  }
+
   /** Un texto libre en cola, en nombre de `scope` (mensajes programados). Mismas reglas que responder; lanza lo mismo (404, 403, 409). Devuelve el id del mensaje. */
   enqueueText(tx: TenantTx, scope: InboxScope, conversationId: string, text: string, now: Date, timeZone: string): Promise<string> {
     return this.enqueue(tx, scope, conversationId, now, timeZone, () => Promise.resolve({ kind: 'text', body: text, meta: { scheduled: true }, needsWindow: true }));

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, sql } from 'drizzle-orm';
-import { agents, aiConversationState, conversations, Database, messages, type TenantTx } from '../../../db';
+import { agents, aiConversationState, conversations, Database, messages, type TenantTx, hasHeldPending, noHeldPending } from '../../../db';
 import { ConflictError } from '../../../errors';
 import type { AppLogger } from '../../../logger';
 import { TenantContext } from '../../../tenant';
@@ -160,6 +160,7 @@ export class AgentRuntimeService {
            AND NOT EXISTS (SELECT 1 FROM messages h WHERE h.conversation_id = c.id AND h.direction = 'out' AND h.sender_type = 'human' AND h.status <> 'internal' AND h.sent_at > GREATEST(COALESCE(s.resumed_at, '-infinity'::timestamptz), COALESCE(c.assigned_at, '-infinity'::timestamptz), ac.created_at))
            AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.direction = 'in' AND m.sent_at > GREATEST(COALESCE(s.handled_until, '-infinity'::timestamptz), ac.created_at, ${fresh}))
            AND (a.reply_delay_seconds = 0 OR NOT EXISTS (SELECT 1 FROM messages w WHERE w.conversation_id = c.id AND w.direction = 'in' AND w.created_at > ${now}::timestamptz - make_interval(secs => a.reply_delay_seconds)))
+           AND ${noHeldPending(sql`c.organization_id`, sql`c.id`)}
          ORDER BY c.last_inbound_at NULLS LAST
          LIMIT 1
          FOR UPDATE OF c SKIP LOCKED`);
@@ -298,6 +299,8 @@ export class AgentRuntimeService {
   private async stillCurrent(tx: TenantTx, job: Claimed): Promise<boolean> {
     const [own] = await tx.select({ status: aiConversationState.status }).from(aiConversationState).where(this.mine(job)).for('update').limit(1);
     if (!own || own.status !== 'active') return false;
+    // ADR-83: una persona está a punto de escribirle al cliente: el agente no se adelanta
+    if (await hasHeldPending(tx, job.conversationId)) return false;
     const res = await tx.execute(sql`SELECT 1 FROM agent_channels ac JOIN agents a ON a.id = ac.agent_id AND a.organization_id = ac.organization_id AND a.active AND a.deleted_at IS NULL JOIN channel_accounts ch ON ch.id = ac.channel_id AND ch.organization_id = ac.organization_id AND ch.status = 'active' AND ch.deleted_at IS NULL WHERE ac.channel_id = ${job.channelAccountId} AND ac.agent_id = ${job.agentId} LIMIT 1`);
     return res.rows.length > 0;
   }
