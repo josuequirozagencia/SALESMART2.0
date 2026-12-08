@@ -88,6 +88,18 @@ export function isOpusOgg(b: Buffer): boolean {
   return b.subarray(0, Math.min(b.length, 512)).includes(Buffer.from('OpusHead', 'latin1'));
 }
 
+/**
+ * ¿Es un OGG/Opus listo para WhatsApp? Además de llevar Opus, la cabecera debe decir versión 1, UN canal, 48 kHz y mapa de canales 0: una nota de voz en estéreo o con
+ * otra frecuencia la rechaza Meta con el mismo error 131053 ("Media upload error"). Lo que no cumpla se vuelve a codificar a OGG/Opus mono de 48 kHz.
+ * Cabecera de Opus (RFC 7845): «OpusHead», versión (1 byte), canales (1), pre-roll (2), frecuencia original (4, little endian), ganancia (2), familia de canales (1).
+ */
+export function isWhatsAppReadyOpus(b: Buffer): boolean {
+  const head = b.subarray(0, Math.min(b.length, 512));
+  const at = head.indexOf(Buffer.from('OpusHead', 'latin1'));
+  if (at < 0 || head.length < at + 19) return false;
+  return head[at + 8] === 1 && head[at + 9] === 1 && head.readUInt32LE(at + 12) === 48000 && head[at + 18] === 0;
+}
+
 export type UploadCheck = { ok: true; mime: string; kind: AttachmentKind } | { ok: false; code: 'unsupported_type' | 'too_large' | 'empty' | 'type_mismatch'; message: string };
 
 /** Las fotos y videos que se pueden enviar como archivo original (documento), sin que se conviertan ni se recompriman. */
