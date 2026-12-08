@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ACCEPTED_MIMES, baseMime, checkUpload, inlineAllowed, isOpusOgg, kindOfInbound, MAX_BYTES, MAX_UPLOAD_BYTES, outboundKind, safeFilename, sniff, storageKey } from '../../src/modules/attachments/attachment-rules';
+import { ACCEPTED_MIMES, baseMime, checkUpload, inlineAllowed, isOpusOgg, isWhatsAppReadyOpus, kindOfInbound, MAX_BYTES, MAX_UPLOAD_BYTES, outboundKind, safeFilename, sniff, storageKey } from '../../src/modules/attachments/attachment-rules';
 
 const MB = 1024 * 1024;
 const b = (...bytes: number[]): Buffer => Buffer.from(bytes);
@@ -180,5 +180,28 @@ describe('isOpusOgg (ADR-50: WhatsApp solo admite notas de voz OGG/Opus)', () =>
   it('rechaza un OGG sin cabecera Opus (p. ej. Vorbis)', () => {
     const b = Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.alloc(20, 0), Buffer.from('\x01vorbis', 'latin1'), Buffer.alloc(40, 1)]);
     expect(isOpusOgg(b)).toBe(false);
+  });
+});
+
+describe('isWhatsAppReadyOpus (131053: Meta rechaza Opus en estéreo o a otra frecuencia)', () => {
+  const opus = (channels: number, rate: number, family = 0, version = 1): Buffer => {
+    const h = Buffer.alloc(19);
+    h.write('OpusHead', 0, 'latin1');
+    h[8] = version;
+    h[9] = channels;
+    h.writeUInt32LE(rate, 12);
+    h[18] = family;
+    return Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.alloc(20, 0), h, Buffer.alloc(40, 1)]);
+  };
+  it('acepta Opus mono de 48 kHz', () => expect(isWhatsAppReadyOpus(opus(1, 48000))).toBe(true));
+  it('rechaza estéreo, otra frecuencia, otra familia de canales, otra versión y una cabecera cortada', () => {
+    expect(isWhatsAppReadyOpus(opus(2, 48000))).toBe(false);
+    expect(isWhatsAppReadyOpus(opus(1, 44100))).toBe(false);
+    expect(isWhatsAppReadyOpus(opus(1, 48000, 1))).toBe(false);
+    expect(isWhatsAppReadyOpus(opus(1, 48000, 0, 2))).toBe(false);
+    expect(isWhatsAppReadyOpus(Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.alloc(20, 0), Buffer.from('OpusHead', 'latin1'), Buffer.from([1, 1])]))).toBe(false);
+  });
+  it('rechaza un OGG sin Opus', () => {
+    expect(isWhatsAppReadyOpus(Buffer.concat([Buffer.from('OggS', 'latin1'), Buffer.alloc(20, 0), Buffer.from('\x01vorbis', 'latin1'), Buffer.alloc(40, 1)]))).toBe(false);
   });
 });
