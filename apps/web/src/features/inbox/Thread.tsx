@@ -25,6 +25,11 @@ import { ScheduledBubbles, useThreadScheduled } from './ScheduledBubbles';
 import { SlaPill } from './SlaPill';
 import { channelTag, outsideLabel, dayKey, dayLabel, personName, STATUS_PILL } from './inboxFormat';
 import { MessageBubble } from './MessageBubble';
+import { MessageInfoDialog } from './MessageInfoDialog';
+import { MessageMenu } from './MessageMenu';
+import { canQuote, canReactIn, hasMenu, menuOptions } from './menuRules';
+import { useMessageMenu } from './useMessageMenu';
+import { copyText } from '../../lib/clipboard';
 import { TransferDialog } from './TransferDialog';
 import { useConversation, useConversationAction, useFavorite, useMarkRead, useMessages, useReact, useRetryMessage, useRevoke, useScheduledMessages } from './useInbox';
 
@@ -257,12 +262,6 @@ function avatarFor(m: ChatMessage, first: boolean, contactName: string, photos: 
   return <Avatar name={personName(m.author?.name)} src={m.author ? photos.user(m.author.id) : undefined} size={28} tone="accent" />;
 }
 
-/** ¿Se puede responder citando este mensaje? Solo uno que ya salió o llegó (el proveedor necesita su identificador), de una conversación en la que se puede escribir, abierta, con la ventana
- *  de 24 h abierta y que no sea de GoHighLevel (no tiene citas). El servidor lo vuelve a verificar. */
-export function canQuote(c: Conversation, m: ChatMessage): boolean {
-  return !m.is_note && m.status !== 'queued' && m.status !== 'failed' && c.status !== 'closed' && c.can.reply && c.window.open && c.channel.kind !== 'ghl' && (c.channel.kind !== 'social' || c.channel.network === 'whatsapp');
-}
-
 /** Salta al mensaje citado y lo remarca un instante. Si no está cargado en el hilo, no hace nada. */
 function jumpTo(id: string): void {
   const el = document.getElementById(`msg-${id}`);
@@ -279,7 +278,12 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
   const reactMut = useReact(c.id);
   const [retryError, setRetryError] = useState<string>();
   // Reaccionar: solo WhatsApp oficial, dentro de la ventana de 24 h y quien puede responder (el servidor lo vuelve a verificar)
-  const canReact = c.can.reply && c.window.open && (c.channel.kind ?? 'whatsapp') === 'whatsapp';
+  const canReact = canReactIn(c);
+  const msgMenu = useMessageMenu();
+  const react = (messageId: string, emoji: string | null): void => {
+    setRetryError(undefined);
+    reactMut.mutate({ messageId, emoji }, { onError: (e) => setRetryError(friendlyError(e, 'No pudimos enviar la reacción.')) });
+  };
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   // Mensajes que llegaron mientras la persona leía lo anterior (más arriba del final): se ofrece bajar con un botón en vez de saltar
@@ -318,6 +322,9 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
 
   const now = useNow(60_000);
   const chatBg = useChatBackground();
+  // El menú y la ventana «Info» miran el mensaje por su identificador: si el hilo cambia o el mensaje ya no está, se cierran solos
+  const menuFor = msgMenu.menu ? items.find((x) => x.id === msgMenu.menu!.id) : undefined;
+  const infoFor = msgMenu.infoId ? items.find((x) => x.id === msgMenu.infoId) : undefined;
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
     <div
@@ -353,13 +360,31 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
               canRetry={c.can.reply}
               retrying={retry.isPending && retry.variables === m.id}
               onRetry={(id) => { setRetryError(undefined); retry.mutate(id, { onError: (e) => setRetryError(friendlyError(e, 'No pudimos reintentar el envío.')) }); }}
-              onReact={canReact ? (id, emoji) => { setRetryError(undefined); reactMut.mutate({ messageId: id, emoji }, { onError: (e) => setRetryError(friendlyError(e, 'No pudimos enviar la reacción.')) }); } : undefined}
+              onReact={canReact ? react : undefined}
+              onMenu={hasMenu(menuOptions(c, m)) ? msgMenu.open : undefined}
+              menuOpen={msgMenu.menu?.id === m.id}
             />
           </Fragment>
         ))}
       </ul>
       <ScheduledBubbles c={c} items={scheduled.items} timeZone={scheduled.timeZone} />
     </div>
+    {msgMenu.menu && menuFor ? (
+      <MessageMenu
+        anchor={msgMenu.menu.anchor}
+        touch={msgMenu.menu.touch}
+        alignEnd={menuFor.direction === 'out'}
+        options={menuOptions(c, menuFor)}
+        myReaction={menuFor.my_reaction ?? null}
+        onClose={() => msgMenu.close()}
+        onReply={() => { msgMenu.close(false); onReply(menuFor); }}
+        onCopy={(text) => { msgMenu.close(); void copyText(text).then((ok) => msgMenu.say(ok ? 'Mensaje copiado' : 'No pudimos copiar el mensaje')); }}
+        onInfo={msgMenu.showInfo}
+        onReact={(emoji) => { msgMenu.close(); react(menuFor.id, emoji); }}
+      />
+    ) : null}
+    {infoFor ? <MessageInfoDialog m={infoFor} c={c} onClose={msgMenu.closeInfo} /> : null}
+    <p role="status" className={msgMenu.notice ? 'pointer-events-none absolute bottom-3 left-1/2 z-[3] -translate-x-1/2 whitespace-nowrap rounded-full bg-fg px-4 py-2 text-[12.5px] font-semibold text-bg' : 'sr-only'}>{msgMenu.notice}</p>
     {newCount > 0 ? (
       <button type="button" onClick={toBottom} className="absolute bottom-3 right-3 z-[2] inline-flex min-h-11 items-center gap-1.5 rounded-full bg-accent px-4 text-[13px] font-semibold text-accent-ink shadow-[var(--shadow)]">
         <Icon name="arrowDown" size={16} />

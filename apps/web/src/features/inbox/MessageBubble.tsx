@@ -9,6 +9,8 @@ import { fileSize } from '../../lib/format';
 import { api } from '../../lib/api';
 import { outsideLabel, attachmentTypeLabel, bubbleLabel, bubbleTime, describeExtra, editedLabel, firstName, kindLabel, personName } from './inboxFormat';
 import { useSwipeReply } from './useSwipeReply';
+import { useBubbleMenu } from './useBubbleMenu';
+import type { MenuAnchor } from './MessageMenu';
 import type { ReplyQuote } from '../../lib/types';
 import { splitMentions } from './mentions';
 import { LocationCard } from './LocationCard';
@@ -154,15 +156,35 @@ export function QuoteBlock({ quote, contactName, onJump }: { quote: ReplyQuote; 
   );
 }
 
+/** La flechita que abre el menú del mensaje, montada sobre la esquina de la burbuja (no le cambia el tamaño ni tapa el texto). Con el dedo se abre manteniendo pulsado: la flechita queda solo para el lector de pantalla. */
+function MenuChevron({ touch, open, onImage, tone, onClick }: { touch: boolean; open: boolean; onImage: boolean; tone: string; onClick: (el: HTMLElement) => void }) {
+  const button = (
+    <button
+      type="button"
+      aria-label="Opciones del mensaje"
+      aria-haspopup="menu"
+      aria-expanded={open}
+      title="Opciones del mensaje"
+      onClick={(e) => onClick(e.currentTarget)}
+      className={touch ? '' : `absolute -right-1.5 -top-2 z-[2] grid size-5 place-items-center rounded-full shadow-[var(--bubble-shadow)] ring-1 ring-black/10 focus-visible:opacity-100 group-hover/msg:opacity-100 ${open ? 'opacity-100' : 'opacity-0'} ${onImage ? 'bg-black/50 text-white' : `${tone} text-[var(--bubble-time,inherit)]`}`}
+    >
+      <Icon name="chevronDown" size={14} />
+    </button>
+  );
+  return touch ? <span className="sr-only">{button}</span> : button;
+}
+
 /** Una burbuja del hilo: del cliente (izquierda), nuestra (derecha, con su estado de envío) o una nota interna (centrada, nunca sale al cliente). */
-export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar, spacing = '', contactName = '', onReply, onJump, tail = true }: { /** La primera burbuja de un grupo lleva la esquina en «pico»; las siguientes, no. */ tail?: boolean; spacing?: string; m: ChatMessage; canRetry: boolean; retrying: boolean; onRetry: (id: string) => void; onReact?: ((id: string, emoji: string | null) => void) | undefined; avatar?: ReactNode; contactName?: string; /** Si se puede responder citando este mensaje (v13 S3.3): lo que hace el gesto, el botón «Responder» y el teclado. */ onReply?: ((m: ChatMessage) => void) | undefined; onJump?: ((id: string) => void) | undefined }) {
+export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar, spacing = '', contactName = '', onReply, onJump, tail = true, onMenu, menuOpen = false }: { /** Abre el menú de este mensaje; sin él, no hay menú. */ onMenu?: ((m: ChatMessage, anchor: MenuAnchor, touch: boolean) => void) | undefined; menuOpen?: boolean; /** La primera burbuja de un grupo lleva la esquina en «pico»; las siguientes, no. */ tail?: boolean; spacing?: string; m: ChatMessage; canRetry: boolean; retrying: boolean; onRetry: (id: string) => void; onReact?: ((id: string, emoji: string | null) => void) | undefined; avatar?: ReactNode; contactName?: string; /** Si se puede responder citando este mensaje (v13 S3.3): lo que hace el gesto, el botón «Responder» y el teclado. */ onReply?: ((m: ChatMessage) => void) | undefined; onJump?: ((id: string) => void) | undefined }) {
   const mobile = useBreakpoint() === 'mobile';
   const swipe = useSwipeReply({ enabled: mobile && onReply !== undefined && !m.is_note, onReply: () => onReply?.(m) });
+  const { ref: bubbleRef, touch, style: menuStyle, handlers: menuHandlers, onKeyDown: menuKeys, openFrom } = useBubbleMenu({ onOpen: onMenu ? (anchor, touch) => onMenu(m, anchor, touch) : undefined, cancelSwipe: swipe.cancel });
   if (m.is_note) {
     const auto = m.sender_type === 'system';
     return (
-      <li className={`flex justify-center ${spacing}`}>
-        <div className={`max-w-[82%] rounded-lg px-3 py-2 text-[13.5px] ${auto ? 'bg-surface2 text-muted' : 'bg-warn-soft text-warn'}`}>
+      <li id={`msg-${m.id}`} tabIndex={-1} onKeyDown={menuKeys} className={`group/msg flex justify-center ${spacing}`}>
+        <div ref={bubbleRef} style={menuStyle} {...menuHandlers} className={`relative max-w-[82%] rounded-lg px-3 py-2 text-[13.5px] ${auto ? 'bg-surface2 text-muted' : 'bg-warn-soft text-warn'}`}>
+          {onMenu ? <MenuChevron touch={touch} open={menuOpen} onImage={false} tone={auto ? 'bg-surface2' : 'bg-warn-soft'} onClick={openFrom} /> : null}
           <b className="mr-1">{auto ? 'Aviso automático' : `Nota interna${m.author ? ` · ${personName(m.author.name)}` : ''}`}</b>
           <Body m={m} />
           <time dateTime={m.sent_at} className="mt-0.5 block text-right text-[11px] opacity-70">{bubbleTime(m.sent_at)}</time>
@@ -182,14 +204,15 @@ export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar,
     <button type="button" aria-label="Responder a este mensaje" title="Responder" onClick={() => onReply(m)} className="grid size-8 shrink-0 place-items-center self-center rounded-full text-muted opacity-0 hover:bg-surface2 hover:opacity-100 focus-visible:opacity-100 group-hover/msg:opacity-100 max-md:sr-only max-md:focus-visible:not-sr-only max-md:focus-visible:size-11 max-md:focus-visible:opacity-100"><Icon name="reply" size={16} /></button>
   ) : null;
   return (
-    <li id={`msg-${m.id}`} className={`group/msg relative ${spacing}`}>
+    <li id={`msg-${m.id}`} tabIndex={-1} onKeyDown={menuKeys} className={`group/msg relative ${spacing}`}>
       {onReply ? <span aria-hidden="true" className="pointer-events-none absolute left-2 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-full bg-surface2 text-muted" style={{ opacity: swipe.progress, transform: `translateY(-50%) scale(${0.6 + 0.4 * swipe.progress})` }}><Icon name="reply" size={16} /></span> : null}
       <div className={`flex gap-2 ${out ? 'flex-row-reverse' : ''}`} style={swipe.style} {...swipe.handlers}>
       {avatar !== undefined ? <span className="w-6 shrink-0 self-start">{avatar}</span> : null}
       <div className={`flex min-w-0 flex-1 flex-col ${out ? 'items-end' : 'items-start'}`}>
       <div className={`flex w-full min-w-0 items-start gap-1 ${out ? 'justify-end' : ''}`}>
       {out ? replyButton : null}
-      <div className={`relative w-fit min-w-24 max-w-[min(80%,420px)] break-words rounded-lg text-[14px] [box-shadow:var(--bubble-shadow)] ${m.reaction || m.my_reaction ? 'mb-3' : ''} ${bleed ? 'w-[78%] p-0 md:w-[330px]' : 'px-3 py-2'} ${out ? `${tail ? 'rounded-tr-sm ' : ''}bg-[var(--bubble-out)] text-[var(--bubble-text)]` : `${tail ? 'rounded-tl-sm ' : ''}bg-[var(--bubble-in)] text-[var(--bubble-text)]`}`}>
+      <div ref={bubbleRef} style={menuStyle} {...menuHandlers} className={`relative w-fit min-w-24 max-w-[min(80%,420px)] break-words rounded-lg text-[14px] [box-shadow:var(--bubble-shadow)] ${m.reaction || m.my_reaction ? 'mb-3' : ''} ${bleed ? 'w-[78%] p-0 md:w-[330px]' : 'px-3 py-2'} ${out ? `${tail ? 'rounded-tr-sm ' : ''}bg-[var(--bubble-out)] text-[var(--bubble-text)]` : `${tail ? 'rounded-tl-sm ' : ''}bg-[var(--bubble-in)] text-[var(--bubble-text)]`}`}>
+        {onMenu ? <MenuChevron touch={touch} open={menuOpen} onImage={bleed} tone={out ? 'bg-[var(--bubble-out)]' : 'bg-[var(--bubble-in)]'} onClick={openFrom} /> : null}
         <div className={bleed ? 'px-3 pt-2 empty:hidden' : 'contents'}>
           {out && m.author ? <span className="mb-0.5 block text-[11px] font-semibold text-[var(--bubble-time)]">{firstName(m.author.name)}</span> : null}
           {out && m.sender_type === 'ai' ? <span className="mb-0.5 block text-[11px] font-semibold text-[var(--bubble-time)]">Agente de IA</span> : null}

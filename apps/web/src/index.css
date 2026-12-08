@@ -241,3 +241,26 @@ button.bg-accent.border-accent, a.bg-accent { background: var(--grad); border-co
     --tick-grey: #c1ccd2; --tick-read: #53bdeb; --date-pill-bg: #182229; --date-pill-fg: #aebac1;
   }
 }
+
+/*
+ * Menú de mensajes: panel translúcido («glass»). El fondo sale de la superficie del tema activo (las cuatro marcas, claro y oscuro). Sin desenfoque disponible o con «reducir
+ * transparencia», el panel es opaco. El contraste en el peor caso (una foto detrás) lo comprueba `test/glass-contrast.test.ts`.
+ */
+:root {
+  --glass-bg: color-mix(in srgb, var(--surface) 72%, transparent); --glass-border: rgba(255, 255, 255, 0.6); --glass-blur: blur(20px) saturate(1.6);
+  --glass-shadow: 0 12px 40px rgba(15, 23, 42, 0.22), 0 2px 8px rgba(15, 23, 42, 0.12);
+}
+:root[data-theme="dark"] { --glass-border: rgba(255, 255, 255, 0.14); --glass-shadow: 0 14px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --glass-border: rgba(255, 255, 255, 0.14); --glass-shadow: 0 14px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.4); }
+}
+.glass {
+  background: var(--glass-bg); border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow); color: var(--fg);
+  -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) { .glass { background: var(--surface); } }
+@media (prefers-reduced-transparency: reduce) { .glass { background: var(--surface); -webkit-backdrop-filter: none; backdrop-filter: none; } }
+.msg-menu-in { animation: msg-menu-in 140ms ease-out; }
+@keyframes msg-menu-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .msg-menu-in { animation: none; } }
+.msg-menu-dim { background: rgba(0, 0, 0, 0.38); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }

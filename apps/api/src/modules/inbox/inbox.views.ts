@@ -79,6 +79,10 @@ export interface MessageView {
   status: string;
   error: string | null;
   sent_at: string;
+  /** Cuándo la plataforma lo entregó al proveedor (solo salientes; null si no consta). */
+  dispatched_at: string | null;
+  /** Cuándo se guardó aquí: para un mensaje del cliente, cuándo llegó. */
+  created_at: string;
   delivered_at: string | null;
   read_at: string | null;
   is_note: boolean;
@@ -232,6 +236,8 @@ export function messageView(m: MessageRow, author: { id: string; name: string } 
     status: m.status,
     error: m.error,
     sent_at: m.sentAt.toISOString(),
+    dispatched_at: iso(m.dispatchedAt),
+    created_at: m.createdAt.toISOString(),
     delivered_at: iso(m.deliveredAt),
     read_at: iso(m.readAt),
     is_note: m.kind === 'note',

@@ -935,6 +935,9 @@ export interface ChatMessage {
   status: MessageStatus;
   error: string | null;
   sent_at: string;
+  /** Cuándo salió hacia el proveedor (solo salientes) y cuándo se guardó aquí: para «Info. del mensaje». */
+  dispatched_at?: string | null;
+  created_at?: string;
   delivered_at: string | null;
   read_at: string | null;
   is_note: boolean;

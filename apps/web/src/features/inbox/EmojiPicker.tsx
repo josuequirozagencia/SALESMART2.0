@@ -7,7 +7,7 @@ const COLS = 8;
  * Selector de emojis (M5.8): búsqueda por nombre en español, categorías y recientes. Accesible por teclado: Tab llega a la búsqueda y a la cuadrícula; en la cuadrícula las
  * flechas se mueven (Re Pág/Av Pág saltan de fila en fila), Enter o Espacio elige y Esc cierra devolviendo el foco a quien lo abrió. Elegir NO cierra, para poder poner varios.
  */
-export function EmojiPicker({ onPick, onClose, label = 'Selector de emojis' }: { onPick: (emoji: string) => void; onClose: () => void; label?: string }) {
+export function EmojiPicker({ onPick, onClose, label = 'Selector de emojis', className = 'absolute bottom-full right-0 z-20 mb-2' }: { onPick: (emoji: string) => void; onClose: () => void; label?: string; /** Dónde se coloca (por defecto, sobre su botón). */ className?: string }) {
   const [query, setQuery] = useState('');
   const [group, setGroup] = useState(EMOJI_GROUPS[0]!.id);
   const [recent, setRecent] = useState<string[]>(() => readRecentEmojis());
@@ -51,7 +51,7 @@ export function EmojiPicker({ onPick, onClose, label = 'Selector de emojis' }: {
   const tabs = [...(recent.length > 0 ? [{ id: 'recientes', label: 'Recientes' }] : []), ...EMOJI_GROUPS.map((x) => ({ id: x.id, label: x.label }))];
 
   return (
-    <div ref={root} role="dialog" aria-label={label} onKeyDown={onKey} className="absolute bottom-full right-0 z-20 mb-2 grid w-[min(21rem,calc(100vw-2rem))] gap-2 rounded-xl border border-line bg-surface p-2.5 shadow-[var(--shadow)]">
+    <div ref={root} role="dialog" aria-label={label} onKeyDown={onKey} className={`${className} grid w-[min(21rem,calc(100vw-2rem))] gap-2 rounded-xl border border-line bg-surface p-2.5 shadow-[var(--shadow)]`}>
       <input
         autoFocus
         type="search"
