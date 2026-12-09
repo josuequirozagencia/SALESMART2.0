@@ -332,6 +332,7 @@ export interface ContactList {
 export interface ContactAccess {
   /** Puede registrar ventas (`sales.create`; en solo lectura es falso). */
   sell: boolean;
+  message: boolean;
   view_all: boolean;
   write: boolean;
   delete: boolean;

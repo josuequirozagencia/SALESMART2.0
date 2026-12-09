@@ -6,9 +6,9 @@ import { authed, err, ME_ADMIN, ME_ADVISOR, ME_AGENCY_IN_CLIENT, mockApi, render
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
-const ALL: ContactAccess = { sell: true, view_all: true, write: true, delete: true, import: true, export: true };
-const OWN: ContactAccess = { sell: true, view_all: false, write: true, delete: false, import: false, export: false };
-const READ: ContactAccess = { sell: false, view_all: true, write: false, delete: false, import: false, export: false };
+const ALL: ContactAccess = { message: true, sell: true, view_all: true, write: true, delete: true, import: true, export: true };
+const OWN: ContactAccess = { message: true, sell: true, view_all: false, write: true, delete: false, import: false, export: false };
+const READ: ContactAccess = { message: false, sell: false, view_all: true, write: false, delete: false, import: false, export: false };
 
 const contact = (id: string, name: string, over: Partial<Contact> = {}): Contact => ({
   id,

@@ -49,10 +49,10 @@ function Action({ icon, label, title, onClick, disabled, badge }: { icon: IconNa
  *  · Teléfono — por ahora inactivo («Llamadas aún no disponibles»: no hay telefonía). Cuando la haya, pasa a un enlace `tel:` (decisión del responsable).
  *  · Mensaje — abre la conversación del contacto en el Inbox (la que decide el servidor: la abierta más reciente que la persona pueda ver; si no hay, deshabilitado con «Sin conversaciones»).
  *  · Etiquetas (con el conteo), Nota, Tarea y Calendario — abren la ficha del contacto en esa sección.
- *  · Registrar venta (ADR-85) — solo donde se pasa `sell` (la tabla de Contactos); sin permiso se ve desactivada con su motivo.
- * Con `compact` (la tabla en el teléfono) todo va en un solo botón «Más» que abre una hoja inferior: ocho botones de 44 px no caben a 360 px.
+ *  · Iniciar conversación y Registrar venta (ADR-85) — solo donde se pasan `start` y `sell` (la tabla de Contactos); sin permiso se ven desactivadas con su motivo.
+ * Con `compact` (la tabla en el teléfono) todo va en un solo botón «Más» que abre una hoja inferior: nueve botones de 44 px no caben a 360 px.
  */
-export function ContactQuickActions({ contact, onOpenTab, sell, compact = false }: { contact: { id: string; name: string; tags: ReadonlyArray<unknown> }; onOpenTab: (tab: ContactTab) => void; sell?: SellAccess & { onSell: () => void }; compact?: boolean }) {
+export function ContactQuickActions({ contact, onOpenTab, start, sell, compact = false }: { contact: { id: string; name: string; tags: ReadonlyArray<unknown> }; onOpenTab: (tab: ContactTab) => void; start?: SellAccess & { onStart: () => void }; sell?: SellAccess & { onSell: () => void }; compact?: boolean }) {
   const navigate = useNavigate();
   const [chat, setChat] = useState<'idle' | 'loading' | 'none' | 'error'>('idle');
   const [sheet, setSheet] = useState(false);
@@ -81,6 +81,7 @@ export function ContactQuickActions({ contact, onOpenTab, sell, compact = false 
       keepSheet: true,
       onClick: () => { void openChat(); },
     },
+    ...(start ? [{ icon: 'send' as const, text: 'Iniciar conversación', label: `Iniciar conversación con ${name}`, title: start.reason ?? 'Iniciar conversación', why: start.reason ?? undefined, disabled: !start.allowed, onClick: start.onStart }] : []),
     ...(sell ? [{ icon: 'dollar' as const, text: 'Registrar venta', label: `Registrar venta a ${name}`, title: sell.reason ?? 'Registrar venta', why: sell.reason ?? undefined, disabled: !sell.allowed, onClick: sell.onSell }] : []),
     { icon: 'tag', text: 'Etiquetas', label: `Etiquetas de ${name}`, title: 'Etiquetas', badge: contact.tags.length, onClick: open('data') },
     { icon: 'note', text: 'Notas', label: `Notas de ${name}`, title: 'Notas', onClick: open('notes') },

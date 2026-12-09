@@ -29,7 +29,12 @@ export const SOCIAL_ERROR_TEXT: Readonly<Record<string, string>> = {
   social_unavailable: 'No pudimos entregarlo tras varios intentos. Inténtalo de nuevo en unos minutos',
   social_rate: 'La red social limitó los envíos de esta cuenta. Inténtalo de nuevo más tarde',
   social_unsupported: 'Por esta conexión solo se pueden enviar texto, imágenes, video, audio y documentos',
+  social_not_open: 'La conversación todavía no está abierta en WhatsApp: envíale primero una plantilla aprobada',
+  social_unsure: 'No sabemos si la plantilla llegó a salir. Revisa en WhatsApp antes de reintentar, para no enviarla dos veces',
 };
+
+/** Una conversación que iniciamos nosotros y que el proveedor aún no tiene (ADR-85): en lugar de su identificador se guarda el teléfono con esta marca. */
+export const NEW_SOCIAL_PEER = 'new:';
 
 /** El fallo del proveedor → el código que se guarda en el mensaje. */
 export function socialFailureCode(e: SocialError): string {
@@ -67,6 +72,8 @@ export interface SocialPlan {
   /** El enlace firmado del archivo; se pone fuera de la transacción. */
   url?: string;
   queuedAt: Date;
+  /** La conversación aún no existe en el proveedor (ADR-85): se abre con la plantilla, a este teléfono. */
+  start?: { participantId: string } | null;
   /** Cuántas veces se reintentó a mano algo que el proveedor ya había aceptado: cada una lleva su propia llave. */
   resend?: number;
 }
@@ -97,12 +104,14 @@ export async function prepareSocial(
   const accountId = await social.accountOf(tx, m.channelAccountId);
   if (!accountId || !conv.network) return { ok: false, code: 'social_account' };
   if (!SOCIAL_CONVERSATION_SHAPE.test(conv.peerId)) return { ok: false, code: 'social_not_found' };
+  const opening = conv.peerId.startsWith(NEW_SOCIAL_PEER) ? conv.peerId.slice(NEW_SOCIAL_PEER.length) : null;
+  if (opening !== null && (conv.network !== 'whatsapp' || m.kind !== 'template')) return { ok: false, code: 'social_not_open' };
 
   if (m.kind === 'template') {
     if (conv.network !== 'whatsapp') return { ok: false, code: 'social_unsupported' };
     const t = m.meta['template'] as { name?: unknown; language?: unknown; send?: unknown } | undefined;
     if (!t || typeof t.name !== 'string' || typeof t.language !== 'string' || !Array.isArray(t.send)) return { ok: false, code: 'template_data' };
-    return { ok: true, plan: { accountId, conversationId: conv.peerId, text: null, humanAgent: false, replyToId: null, file: null, template: { name: t.name, language: t.language, components: t.send as TemplateSendComponent[] }, queuedAt: m.sentAt, resend: resendOf(m.meta) } };
+    return { ok: true, plan: { accountId, conversationId: conv.peerId, text: null, humanAgent: false, replyToId: null, file: null, template: { name: t.name, language: t.language, components: t.send as TemplateSendComponent[] }, queuedAt: m.sentAt, resend: resendOf(m.meta), start: opening !== null ? { participantId: opening } : null } };
   }
 
   const attachmentType = ATTACHMENT_TYPE[m.kind];
@@ -133,7 +142,13 @@ export async function prepareSocial(
   return { ok: true, plan: { accountId, conversationId: conv.peerId, text, humanAgent: policy === 'human_agent', replyToId, file: file && conv.network === 'whatsapp' && file.mimeType === 'audio/ogg' ? { ...file, voiceNote: true } : file, template: null, queuedAt: m.sentAt, resend: resendOf(m.meta) } };
 }
 
-export function attemptSocial(social: SocialOutboundService, plan: SocialPlan, messageId: string): Promise<SocialSent> {
+export async function attemptSocial(social: SocialOutboundService, plan: SocialPlan, messageId: string): Promise<SocialSent & { conversationId?: string }> {
+  const idempotencyKey = plan.resend ? `${messageId}-r${plan.resend}` : messageId;
+  if (plan.start && plan.template) {
+    const started = await social.start({ accountId: plan.accountId, participantId: plan.start.participantId, template: plan.template, idempotencyKey });
+    // Sin identificador del mensaje queda «enviado» igual: volver a abrir la conversación lo mandaría dos veces
+    return { messageIds: [started.messageId ?? ''], textFailed: false, conversationId: started.conversationId };
+  }
   return social.send({
     accountId: plan.accountId,
     conversationId: plan.conversationId,
@@ -143,6 +158,6 @@ export function attemptSocial(social: SocialOutboundService, plan: SocialPlan, m
     humanAgent: plan.humanAgent,
     template: plan.template,
     // La misma llave en los reintentos automáticos (no manda dos veces); otra tras un reintento a mano de algo que ya había aceptado y falló, o repetiría su respuesta sin enviar
-    idempotencyKey: plan.resend ? `${messageId}-r${plan.resend}` : messageId,
+    idempotencyKey,
   });
 }

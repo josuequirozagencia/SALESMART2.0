@@ -19,6 +19,7 @@ import { GhlFlowsPanel } from '../ghl/GhlFlowsPanel';
 import type { SellAccess } from './contactActions';
 import { ContactAppointmentsPanel } from './ContactAppointmentsPanel';
 import { LatestConversation } from './LatestConversation';
+import { StartConversationDialog } from './StartConversationDialog';
 import type { ContactTab } from './ContactQuickActions';
 import { TouchesPanel } from './TouchesPanel';
 import { useCustomFields } from '../custom-fields/useCustomFields';
@@ -44,8 +45,9 @@ interface Errors {
  * elegido. El primero es el principal. `canAssign` (quien puede ver todos los contactos) habilita elegir el responsable; sin él, el servidor asigna el
  * contacto a quien lo crea. `canDelete` y `readOnly` solo muestran u ocultan botones: el servidor decide qué se permite.
  */
-export function ContactDialog({ contact: contactProp, owners, canAssign, canDelete, readOnly, onClose, initialTab = 'data', sell }: { contact?: Contact; owners: OwnerOption[]; canAssign: boolean; canDelete: boolean; readOnly: boolean; onClose: () => void; initialTab?: ContactTab; /** Con él, la ficha trae el bloque «Acciones» (ADR-85); en el Inbox no hace falta: la venta está en el chat. */ sell?: SellAccess }) {
+export function ContactDialog({ contact: contactProp, owners, canAssign, canDelete, readOnly, onClose, initialTab = 'data', sell, start }: { contact?: Contact; owners: OwnerOption[]; canAssign: boolean; canDelete: boolean; readOnly: boolean; onClose: () => void; initialTab?: ContactTab; /** Con ellos, la ficha trae el bloque «Acciones» (ADR-85); en el Inbox no hace falta: ya se está en el chat. */ sell?: SellAccess; start?: SellAccess }) {
   const [selling, setSelling] = useState(false);
+  const [starting, setStarting] = useState(false);
   // Un contacto recién creado cuya empresa no se pudo vincular sigue abierto como contacto existente (ahí la empresa se agrega al instante)
   const [made, setMade] = useState<Contact | null>(null);
   const contact = contactProp ?? made ?? undefined;
@@ -184,14 +186,16 @@ export function ContactDialog({ contact: contactProp, owners, canAssign, canDele
       {contact && tab === 'activity' ? <TouchesPanel contactId={contact.id} /> : null}
       {contact && tab === 'ghl' ? <GhlFlowsPanel contactId={contact.id} canWrite={!readOnly} /> : null}
       {contactProp && tab === 'data' ? <LatestConversation contactId={contactProp.id} /> : null}
-      {contact && sell && tab === 'data' ? (
+      {contact && (sell || start) && tab === 'data' ? (
         <section aria-label="Acciones" className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface2 px-3 py-2">
           <h3 className="text-[12.5px] font-semibold">Acciones</h3>
-          <Button type="button" className="!px-3 !py-1.5 !text-[12.5px] max-md:min-h-11" disabled={!sell.allowed} onClick={() => setSelling(true)}>Registrar venta</Button>
-          {sell.reason ? <span className="text-[12px] text-muted">{sell.reason}.</span> : null}
+          {start ? <Button type="button" className="!px-3 !py-1.5 !text-[12.5px] max-md:min-h-11" disabled={!start.allowed} onClick={() => setStarting(true)}>Iniciar conversación</Button> : null}
+          {sell ? <Button type="button" className="!px-3 !py-1.5 !text-[12.5px] max-md:min-h-11" disabled={!sell.allowed} onClick={() => setSelling(true)}>Registrar venta</Button> : null}
+          {[start?.reason, sell?.reason].filter(Boolean).map((reason) => <span key={reason} className="text-[12px] text-muted">{reason}.</span>)}
         </section>
       ) : null}
       {contact && selling ? <ContactSaleDialog contactId={contact.id} onClose={() => setSelling(false)} /> : null}
+      {contact && starting ? <StartConversationDialog contactId={contact.id} onClose={() => setStarting(false)} /> : null}
       <form onSubmit={submit} noValidate className={`grid gap-3 ${tab === 'data' ? '' : 'hidden'}`} aria-label={editing ? 'Contacto' : 'Nuevo contacto'}>
         <Field label="Nombre" error={errors.name}>
           {(p) => <Input {...p} value={name} onChange={(e) => setName(e.target.value)} maxLength={200} autoComplete="off" disabled={disabled} autoFocus={!editing} />}

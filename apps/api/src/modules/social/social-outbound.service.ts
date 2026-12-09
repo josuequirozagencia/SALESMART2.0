@@ -4,7 +4,7 @@ import { socialAccounts, type TenantTx } from '../../db';
 import type { CreatedTemplate, NewTemplate, NormalizedTemplate } from '../channels';
 import { PlatformCredentialsReader } from '../platform';
 import { SOCIAL_SERVICE } from './social-connection.service';
-import { SOCIAL_PROVIDER, SocialError, type SocialMessagingProvider, type SocialSendInput, type SocialSent } from './social.ports';
+import { SOCIAL_PROVIDER, SocialError, type SocialMessagingProvider, type SocialSendInput, type SocialSent, type SocialStartInput, type SocialStarted } from './social.ports';
 
 /**
  * Lo que el despachador de la Bandeja necesita para escribir por una cuenta conectada con Zernio (ADR-82, 82.3): por qué cuenta sale (de la empresa, bajo su RLS) y el envío con la clave de la
@@ -26,6 +26,11 @@ export class SocialOutboundService {
   /** Envía FUERA de toda transacción. Lanza `SocialError`. */
   async send(input: SocialSendInput): Promise<SocialSent> {
     return this.provider.sendMessage(await this.apiKey(), input);
+  }
+
+  /** Abre la conversación con una plantilla (ADR-85), FUERA de toda transacción. Lanza `SocialError`. */
+  async start(input: SocialStartInput): Promise<SocialStarted> {
+    return this.provider.startConversation(await this.apiKey(), input);
   }
 
   /** Las plantillas de una cuenta de WhatsApp (82.4a). Fuera de toda transacción. */

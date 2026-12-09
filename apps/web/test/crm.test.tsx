@@ -6,9 +6,9 @@ import { authed, err, ME_ADMIN, ME_ADVISOR, mockApi, renderApp, resetWorld, type
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); window.localStorage.clear(); });
 
-const ALL: ContactAccess = { sell: true, view_all: true, write: true, delete: true, import: true, export: true };
-const OWN: ContactAccess = { sell: true, view_all: false, write: true, delete: false, import: false, export: false };
-const READ: ContactAccess = { sell: false, view_all: true, write: false, delete: false, import: false, export: false };
+const ALL: ContactAccess = { message: true, sell: true, view_all: true, write: true, delete: true, import: true, export: true };
+const OWN: ContactAccess = { message: true, sell: true, view_all: false, write: true, delete: false, import: false, export: false };
+const READ: ContactAccess = { message: false, sell: false, view_all: true, write: false, delete: false, import: false, export: false };
 
 const company = (id: string, name: string, over: Partial<CrmCompany> = {}): CrmCompany => ({ id, name, website: null, phone: null, email: null, contact_count: 0, created_at: '2026-10-10T15:00:00.000Z', updated_at: '2026-10-10T15:00:00.000Z', ...over });
 const ACME = company('k1', 'Acme SA', { website: 'acme.test', phone: '+593984217730', contact_count: 1 });

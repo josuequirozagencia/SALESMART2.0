@@ -17,9 +17,9 @@ const scopeOf = (req: AuthedRequest): ContactScope => ({ viewAll: req.principal?
  * Qué puede hacer quien consulta, para que la UI muestre u oculte acciones SIN replicar la matriz de permisos. Es solo ayuda de presentación:
  * cada ruta vuelve a verificar su permiso en el servidor.
  */
-const accessOf = (req: AuthedRequest): { view_all: boolean; write: boolean; delete: boolean; import: boolean; export: boolean; sell: boolean } => {
-  const has = (k: 'contacts.view_all' | 'contacts.write' | 'contacts.delete' | 'contacts.import' | 'contacts.export' | 'sales.create'): boolean => req.principal?.permissions?.has(k) === true;
-  return { view_all: has('contacts.view_all'), write: has('contacts.write'), delete: has('contacts.delete'), import: has('contacts.import'), export: has('contacts.export'), sell: has('sales.create') };
+const accessOf = (req: AuthedRequest): { view_all: boolean; write: boolean; delete: boolean; import: boolean; export: boolean; sell: boolean; message: boolean } => {
+  const has = (k: 'contacts.view_all' | 'contacts.write' | 'contacts.delete' | 'contacts.import' | 'contacts.export' | 'sales.create' | 'inbox.reply'): boolean => req.principal?.permissions?.has(k) === true;
+  return { view_all: has('contacts.view_all'), write: has('contacts.write'), delete: has('contacts.delete'), import: has('contacts.import'), export: has('contacts.export'), sell: has('sales.create'), message: has('inbox.reply') };
 };
 
 /**

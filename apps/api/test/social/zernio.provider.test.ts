@@ -76,6 +76,9 @@ function simulatedZernio() {
       templates.push(t);
       return json(200, { success: true, template: { id: t.id, name: t.name, status: t.status, category: t.category, language: t.language } });
     }
+    if (method === 'POST' && path === '/inbox/conversations') {
+      return json(201, { success: true, data: { messageId: `mid${++seq}`, conversationId: `conv-${String(body!['participantId'])}` } });
+    }
     if (method === 'POST' && /^\/inbox\/conversations\/[^/]+\/messages$/.test(path)) {
       const key = headers['idempotency-key']!;
       const before = sentByKey.get(key);
@@ -302,5 +305,30 @@ describe('ADR-82 82.3 · enviar por Zernio', () => {
     const z = simulatedZernio();
     z.fail(200, { success: true, data: {} });
     await expect(z.provider.sendMessage(KEY, base)).rejects.toMatchObject({ code: 'unavailable' });
+  });
+});
+
+describe('ADR-85 · abrir una conversación por Zernio', () => {
+  const base = { accountId: 'acc1', participantId: '593987000123', idempotencyKey: 'llave-abrir', template: { name: 'aviso', language: 'es', components: [{ type: 'header' as const, subType: null, index: null, parameters: [{ name: null, text: 'Marta' }] }, { type: 'body' as const, subType: null, index: null, parameters: [{ name: null, text: 'viernes' }, { name: null, text: '10:00' }] }, { type: 'button' as const, subType: 'url' as const, index: 0, parameters: [{ name: null, text: 'abc' }] }] } };
+
+  it('manda la cuenta, el teléfono, la plantilla y sus variables en una sola lista y en orden; sin variables no manda la lista', async () => {
+    const z = simulatedZernio();
+    expect(await z.provider.startConversation(KEY, base)).toMatchObject({ conversationId: 'conv-593987000123' });
+    expect(z.seen.at(-1)).toMatchObject({ method: 'POST', path: '/api/v1/inbox/conversations' });
+    expect(z.seen.at(-1)!.body).toEqual({ accountId: 'acc1', participantId: '593987000123', templateName: 'aviso', templateLanguage: 'es', templateParams: ['Marta', 'viernes', '10:00', 'abc'] });
+    await z.provider.startConversation(KEY, { ...base, template: { name: 'aviso', language: 'es', components: [] } });
+    expect(z.seen.at(-1)!.body).toEqual({ accountId: 'acc1', participantId: '593987000123', templateName: 'aviso', templateLanguage: 'es' });
+  });
+
+  it('una respuesta sin conversación es un resultado dudoso; sin identificador del mensaje se acepta; los rechazos no repiten el texto del proveedor', async () => {
+    const z = simulatedZernio();
+    z.fail(201, { success: true, data: { messageId: 'm1' } });
+    await expect(z.provider.startConversation(KEY, base)).rejects.toMatchObject({ code: 'unavailable' });
+    z.fail(201, { success: true, data: { conversationId: 'c1' } });
+    expect(await z.provider.startConversation(KEY, base)).toEqual({ conversationId: 'c1', messageId: null });
+    z.fail(400, { error: 'falta un dato de +593999', code: 'INVALID_TEMPLATE_PARAMS' });
+    const e = await z.provider.startConversation(KEY, base).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: 'rejected' });
+    expect((e as Error).message).not.toContain('593999');
   });
 });

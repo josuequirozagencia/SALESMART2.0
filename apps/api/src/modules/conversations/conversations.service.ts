@@ -240,6 +240,17 @@ export class ConversationsService {
         .where(and(eq(messages.channelAccountId, channelAccountId), eq(messages.direction, 'out'), gt(messages.sentAt, new Date(m.sentAt.getTime() - ECHO_LOOKBACK_MS)), sql`${messages.meta} @> ${JSON.stringify({ echo_ids: [m.externalId] })}::jsonb`))
         .limit(1);
       if (part) return 'duplicate';
+      // Al ABRIR una conversación (ADR-85) el proveedor puede responder con su propio identificador y no con el de WhatsApp: el eco trae los dos. Se reconoce el nuestro y se queda con el de
+      // WhatsApp, que es el que usan los estados de entrega
+      const zernioId = typeof m.extra['zernio_message_id'] === 'string' ? m.extra['zernio_message_id'] : null;
+      if (zernioId) {
+        const own = await tx
+          .update(messages)
+          .set({ externalId: m.externalId })
+          .where(and(eq(messages.channelAccountId, channelAccountId), eq(messages.direction, 'out'), eq(messages.externalId, zernioId), ne(messages.externalId, m.externalId)))
+          .returning({ id: messages.id });
+        if (own.length > 0) return 'duplicate';
+      }
     }
     if (ctx.mayWait) {
       const [inFlight] = await tx

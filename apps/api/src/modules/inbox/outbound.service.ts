@@ -146,12 +146,15 @@ export class OutboundService {
 
   /** Envía una plantilla aprobada de la conexión de la conversación. 404 si no es de esa conexión, 409 si ya no se puede enviar, 400 con el campo si una variable no vale. */
   async sendTemplate(access: InboxAccess, conversationId: string, dto: SendTemplateDto): Promise<MessageView> {
-    return this.send(scopeOf(access), conversationId, async (tx, c) => {
-      const row = await this.templates.getSendable(tx, c.channelAccountId, dto.template_id);
-      const p = this.templates.prepare(row, dto.params);
-      const template = { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send };
-      return { kind: 'template', body: renderedText(p.rendered), meta: { template }, needsWindow: false };
-    });
+    return this.send(scopeOf(access), conversationId, (tx, c) => this.templateMessage(tx, c, dto.template_id, dto.params));
+  }
+
+  /** La plantilla ya armada con sus variables, como mensaje. */
+  private async templateMessage(tx: TenantTx, c: ConversationRow, templateId: string, params: Record<string, string>): Promise<Outgoing> {
+    const row = await this.templates.getSendable(tx, c.channelAccountId, templateId);
+    const p = this.templates.prepare(row, params);
+    const template = { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send };
+    return { kind: 'template', body: renderedText(p.rendered), meta: { template }, needsWindow: false };
   }
 
   /**
@@ -226,6 +229,18 @@ export class OutboundService {
     return { provider: channel.provider };
   }
 
+  /**
+   * El primer mensaje que una persona le escribe a un contacto (ADR-85), con las mismas reglas que responder: un texto o una plantilla aprobada de la conexión. `key` queda en el mensaje para que la
+   * misma petición no lo mande dos veces. Devuelve el id del mensaje.
+   */
+  enqueueFirst(tx: TenantTx, scope: InboxScope, conversationId: string, content: { text: string } | { templateId: string; params: Record<string, string> }, key: string, now: Date, timeZone: string): Promise<string> {
+    return this.enqueue(tx, scope, conversationId, now, timeZone, async (t, c) => {
+      if ('text' in content) return { kind: 'text', body: content.text, meta: { start_key: key }, needsWindow: true, typedNow: true };
+      const out = await this.templateMessage(t, c, content.templateId, content.params);
+      return { ...out, meta: { ...out.meta, start_key: key } };
+    });
+  }
+
   /** El texto que estaba en espera sale ahora, como lo que es: una respuesta escrita a mano por esa persona (ADR-83). Devuelve el id del mensaje. */
   enqueueHeld(tx: TenantTx, scope: InboxScope, conversationId: string, held: { body: string; replyToMessageId: string | null }, now: Date, timeZone: string): Promise<string> {
     return this.enqueue(tx, scope, conversationId, now, timeZone, () => Promise.resolve({ kind: 'text', body: held.body, meta: {}, needsWindow: true, typedNow: true, replyToId: held.replyToMessageId }));
@@ -292,6 +307,11 @@ export class OutboundService {
     } catch (e) {
       this.log.error({ message_id: messageId, err: e instanceof Error ? e.name : 'desconocido' }, 'no se pudo intentar el envío al instante; lo retomará la tarea periódica');
     }
+    return this.view(messageId);
+  }
+
+  /** El mensaje tal como está, sin intentar enviarlo (una petición repetida, ADR-85). */
+  viewOf(messageId: string): Promise<MessageView> {
     return this.view(messageId);
   }
 

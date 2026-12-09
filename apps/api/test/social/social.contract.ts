@@ -65,6 +65,14 @@ export async function socialProviderContract(make: () => SocialHarness): Promise
   const templated = await provider.sendMessage(KEY, { ...input, text: null, template, idempotencyKey: '01890000-0000-7000-8000-0000000000a3' });
   expect(templated.messageIds).toHaveLength(1);
 
+  // 4d) abrir una conversación con plantilla (ADR-85): devuelve la conversación (la misma para el mismo número) y el mensaje; un destinatario que no es un teléfono se rechaza
+  const opening = { accountId, participantId: '593987000123', template, idempotencyKey: '01890000-0000-7000-8000-0000000000a4' };
+  const opened = await provider.startConversation(KEY, opening);
+  expect(opened.conversationId).toMatch(/^[A-Za-z0-9_.:=-]{1,200}$/);
+  expect(opened.messageId).toBeTruthy();
+  expect((await provider.startConversation(KEY, { ...opening, idempotencyKey: '01890000-0000-7000-8000-0000000000a5' })).conversationId).toBe(opened.conversationId);
+  for (const participantId of ['+593987000123', 'abc', '12']) await expect(provider.startConversation(KEY, { ...opening, participantId })).rejects.toBeInstanceOf(SocialError);
+
   // 5) desconectar la quita; repetirlo no es un error
   await provider.disconnectAccount(KEY, accountId);
   expect(await provider.listAccounts(KEY, profileId)).toEqual([]);
