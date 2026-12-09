@@ -3851,7 +3851,7 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 ---
 
-## ADR-85 — Contactos creados a mano: registrar venta e iniciar conversación sin partir de un chat (enmienda a ADR-08 punto 3 y ADR-51 M6.2) — APROBADO (2026-12-08; precisiones de las fases 1 y 2 PROPUESTAS)
+## ADR-85 — Contactos creados a mano: registrar venta e iniciar conversación sin partir de un chat (enmienda a ADR-08 punto 3 y ADR-51 M6.2) — APROBADO (2026-12-08; precisiones de las fases 1 y 2 APROBADAS el 2026-12-08)
 
 **Contexto.** Un contacto creado a mano (cliente de mostrador, referido) no tiene conversación: no se le podía registrar una venta ni escribirle. ADR-08 (punto 3) y ADR-51 (M6.2) decían que la venta parte de la conversación. Informe: `docs/CONTACTO_MANUAL_FASE_A_INFORME.md`.
 
@@ -3870,7 +3870,7 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 **Desventajas.** Una venta sin conversación no detiene ningún SLA ni se ve en un hilo hasta que exista una conversación (sí en el panel del contacto). El administrador que venda desde un chat que inició él queda como vendedor.
 
-**Precisiones de la implementación de la fase 1 (PROPUESTAS).**
+**Precisiones de la implementación de la fase 1 (APROBADAS el 2026-12-08).**
 - a) `POST /v1/sales` acepta `conversation_id` **o** `contact_id` + `queue_id` (exactamente una forma); `GET /v1/sales/contact-options` devuelve los departamentos con catálogo, el vendedor, la moneda y, si la hay, la conversación donde vender.
 - b) Si el responsable del contacto ya no está en el equipo y quien registra tampoco es del equipo (soporte o agencia), responde 409 `SALE_NO_SELLER`.
 - c) «Conversación donde vender»: la abierta más reciente, con asesor, con departamento propio o de la conexión, y propia salvo que la persona vea todas.
@@ -3878,7 +3878,7 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 - e) `GET /v1/contacts` informa `access.sell`; sin permiso o en solo lectura la acción se ve desactivada con su motivo.
 - f) En el teléfono, las acciones de cada fila de Contactos van en una hoja inferior (siete botones de 44 px no caben a 360 px). Las tarjetas del tablero no ganan la acción.
 
-**Precisiones de la implementación de la fase 2 (PROPUESTAS; sin migraciones ni permisos nuevos).**
+**Precisiones de la implementación de la fase 2 (APROBADAS el 2026-12-08; sin migraciones ni permisos nuevos).**
 - a) `GET /v1/contacts/:contactId/conversation/start-options`, `GET …/conversation/templates?channel_id=` y `POST …/conversation/start` (`Idempotency-Key` obligatoria; la llave queda en `messages.meta.start_key`), todas con `inbox.reply`. `GET /v1/contacts` informa `access.message`.
 - b) Una conversación ya abierta por esa conexión manda sobre todo: se ofrece abrirla, o se dice que la atiende otra persona (sin revelar quién).
 - c) El departamento es opcional: por omisión el de la conexión; el asesor solo elige entre los suyos.
