@@ -1,6 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import type { Consent, Contact, ContactList, CustomValue, OwnerOption } from '../../lib/types';
+import type { Consent, Contact, ContactAccess, ContactList, CustomValue, OwnerOption } from '../../lib/types';
 
 export type SortKey = 'recent' | 'oldest' | 'az' | 'za';
 export interface ContactFilters {
@@ -56,6 +56,11 @@ export function useContacts(f: ContactFilters, list?: string) {
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     placeholderData: keepPreviousData,
   });
+}
+
+/** Qué puede hacer la persona con los contactos, para abrir la ficha desde fuera de la lista. */
+export function useContactAccess() {
+  return useQuery({ queryKey: ['contact-access'], staleTime: 60_000, retry: false, queryFn: async (): Promise<ContactAccess> => (await api<ContactList>('/contacts?limit=1')).access });
 }
 
 /** Personas a las que se puede asignar un contacto. Sin permiso el servidor responde 403: la lista queda vacía. */

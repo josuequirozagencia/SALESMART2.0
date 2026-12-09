@@ -1,5 +1,6 @@
 // M6.2 — Ventas, abonos y saldo (ADR-08/18/32/51; F14). Rutas cubiertas (el registro de endpoints exige que este archivo escriba cada una tal cual):
 //   GET /v1/sales/options
+//   GET /v1/sales/contact-options
 //   GET /v1/sales/settings
 //   PUT /v1/sales/settings
 //   GET /v1/sales/change-requests
@@ -249,6 +250,119 @@ describe('registrar una venta', () => {
     expect((await json<{ blocked: string }>(await call('GET', `/sales/options?conversation_id=${un.conv}`, T.alice))).blocked).toBe('unassigned');
     expect((await call('GET', `/sales/options?conversation_id=${ok.conv}`, T.eve)).status).toBe(404);
     expect((await call('GET', `/sales/options`, T.carol)).status).toBe(400);
+  });
+});
+
+describe('vender desde el contacto, sin conversación (ADR-85)', () => {
+  let n = 0;
+  /** Un contacto creado a mano (sin clic de anuncio ni conversación). */
+  async function mkManual(owner: string | null = IDS.carol, org = ORG_A): Promise<string> {
+    n += 1;
+    const id = (await admin.query(`INSERT INTO contacts(id, organization_id, name, owner_id, source, channel) VALUES (gen_random_uuid(), $1, $2, $3, 'manual', 'manual') RETURNING id`, [org, `Mostrador ${n}`, owner])).rows[0].id as string;
+    await admin.query(`INSERT INTO contact_phones(id, organization_id, contact_id, e164, is_primary) VALUES (gen_random_uuid(), $1, $2, $3, true)`, [org, id, `+59398800${String(n).padStart(4, '0')}`]);
+    return id;
+  }
+  const direct = (contact: string, extra: Record<string, unknown> = {}) => ({ contact_id: contact, queue_id: queueA, product_id: productA, amount: 25, ...extra });
+  interface Options { seller: { id: string } | null; conversation_id: string | null; blocked: string | null; departments: Array<{ id: string; products: Array<{ id: string }> }>; contact: { id: string } }
+  const options = async (contact: string, token = T.carol): Promise<Options> => {
+    const r = await call('GET', `/sales/contact-options?contact_id=${contact}`, token);
+    expect(r.status).toBe(200);
+    return json<Options>(r);
+  };
+
+  it('GET /v1/sales/contact-options trae los departamentos con catálogo y quién quedaría como vendedor', async () => {
+    const contact = await mkManual();
+    await call('POST', '/queues', T.alice, { name: 'Sin catálogo' });
+    const o = await options(contact);
+    expect(o).toMatchObject({ contact: { id: contact }, seller: { id: IDS.carol }, conversation_id: null, blocked: null });
+    expect(o.departments).toEqual([expect.objectContaining({ id: queueA, products: [expect.objectContaining({ id: productA })] })]);
+    await admin.query(`UPDATE queue_products SET active = false`);
+    expect((await options(contact)).blocked).toBe('no_products');
+  });
+
+  it('registra la venta: saldo derivado, etiqueta Venta, oportunidad ganada, SIN «Lead», SIN toque y con el Purchase omitido con su motivo', async () => {
+    const contact = await mkManual();
+    const opp = await json<{ id: string }>(await call('POST', '/opportunities', T.carol, { contact_id: contact }));
+    const r = await sell(T.carol, direct(contact, { down_payment: 10, method: 'cash' }));
+    expect(r.status).toBe(201);
+    const s = await json<Sale & { conversation_id: string | null }>(r);
+    expect(s).toMatchObject({ amount: '25.00', paid: '10.00', balance: '15.00', conversation_id: null, seller: { id: IDS.carol }, purchase: 'skipped' });
+    expect(await count(`SELECT count(*)::int n FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.contact_id = '${contact}' AND t.system_key = 'sale'`)).toBe(1);
+    expect(await count(`SELECT count(*)::int n FROM contact_tags ct JOIN tags t ON t.id = ct.tag_id WHERE ct.contact_id = '${contact}' AND t.system_key = 'lead'`)).toBe(0);
+    expect(await count(`SELECT count(*)::int n FROM contact_touch_events WHERE contact_id = '${contact}'`)).toBe(0);
+    expect(await count(`SELECT count(*)::int n FROM meta_events WHERE contact_id = '${contact}' AND status <> 'skipped'`)).toBe(0);
+    expect(await count(`SELECT count(*)::int n FROM conversations WHERE contact_id = '${contact}'`)).toBe(0);
+    expect((await admin.query(`SELECT status FROM opportunities WHERE id = $1`, [opp.id])).rows[0].status).toBe('won');
+    expect((await admin.query(`SELECT channel FROM contacts WHERE id = $1`, [contact])).rows[0].channel).toBe('manual');
+  });
+
+  it('la misma llave devuelve la misma venta (200); con otro departamento u otro contacto es un error', async () => {
+    const contact = await mkManual();
+    const k = key();
+    const first = await sell(T.carol, direct(contact), k);
+    expect(first.status).toBe(201);
+    const again = await sell(T.carol, direct(contact), k);
+    expect(again.status).toBe(200);
+    expect((await json<Sale>(again)).id).toBe((await json<Sale>(first)).id);
+    expect(await code(await sell(T.carol, direct(await mkManual()), k))).toBe('IDEMPOTENCY_MISMATCH');
+    const queue2 = (await json<{ id: string }>(await call('POST', '/queues', T.alice, { name: 'Otro' }))).id;
+    expect(await code(await sell(T.carol, direct(contact, { queue_id: queue2 }), k))).toBe('IDEMPOTENCY_MISMATCH');
+    expect(await count(`SELECT count(*)::int n FROM sales`)).toBe(1);
+  });
+
+  it('se pide la conversación O el contacto con su departamento; el producto debe ser del departamento elegido', async () => {
+    const contact = await mkManual();
+    const { conv } = await mkConv();
+    for (const body of [{ product_id: productA, amount: 25 }, { contact_id: contact, product_id: productA, amount: 25 }, direct(contact, { conversation_id: conv })]) {
+      expect((await sell(T.carol, body)).status, JSON.stringify(body)).toBe(400);
+    }
+    const queue2 = (await json<{ id: string }>(await call('POST', '/queues', T.alice, { name: 'Otro' }))).id;
+    expect(await code(await sell(T.carol, direct(contact, { queue_id: queue2 })))).toBe('PRODUCT_UNAVAILABLE');
+    expect(await code(await sell(T.carol, direct(contact, { queue_id: randomUUID() })))).toBe('SALE_NO_QUEUE');
+    expect(await count(`SELECT count(*)::int n FROM sales`)).toBe(0);
+  });
+
+  it('vendedor: el responsable del contacto (también si registra el administrador); sin responsable, quien registra', async () => {
+    const own = await mkManual(IDS.carol);
+    expect((await json<Sale>(await sell(T.alice, direct(own)))).seller).toMatchObject({ id: IDS.carol });
+    const free = await mkManual(null);
+    expect((await options(free, T.alice)).seller).toMatchObject({ id: IDS.alice });
+    expect((await json<Sale>(await sell(T.alice, direct(free)))).seller).toMatchObject({ id: IDS.alice });
+    // Un responsable que ya no está en el equipo no vende
+    const gone = await mkManual(IDS.eve);
+    await admin.query(`UPDATE organization_members SET revoked_at = now() WHERE user_id = $1 AND organization_id = $2`, [IDS.eve, ORG_A]);
+    expect((await json<Sale>(await sell(T.alice, direct(gone)))).seller).toMatchObject({ id: IDS.alice });
+  });
+
+  it('un asesor solo vende a SUS contactos; A↔B: ni ve las opciones ni vende a un contacto de otra empresa (404 uniforme)', async () => {
+    const contact = await mkManual(IDS.carol);
+    for (const [who, token] of [['otra asesora', T.eve], ['otra empresa', T.bob]] as const) {
+      expect((await call('GET', `/sales/contact-options?contact_id=${contact}`, token)).status, who).toBe(404);
+    }
+    expect((await sell(T.eve, direct(contact))).status).toBe(404);
+    expect((await sell(T.bob, direct(contact))).status).toBe(404);
+    expect((await call('GET', `/sales/contact-options?contact_id=${await mkManual(null)}`, T.carol)).status).toBe(404);
+    expect(await count(`SELECT count(*)::int n FROM sales`)).toBe(0);
+  });
+
+  it('con una conversación abierta en la que la persona puede vender, se indica para registrarla ahí', async () => {
+    const { conv, contact } = await mkConv();
+    expect((await options(contact)).conversation_id).toBe(conv);
+    expect((await options(contact, T.alice)).conversation_id).toBe(conv);
+    await admin.query(`UPDATE conversations SET status = 'closed' WHERE id = $1`, [conv]);
+    expect((await options(contact)).conversation_id).toBeNull();
+    const unassigned = await mkConv({ owner: null });
+    expect((await options(unassigned.contact, T.alice)).conversation_id).toBeNull();
+    const noQueue = await mkConv({ queue: null });
+    expect((await options(noQueue.contact)).conversation_id).toBeNull();
+  });
+
+  it('la venta aparece en Ventas y en la lista del contacto, y la asesora ve la suya', async () => {
+    const contact = await mkManual();
+    const s = await json<Sale>(await sell(T.alice, direct(contact)));
+    const list = await json<{ items: Sale[] }>(await call('GET', `/sales?contact_id=${contact}`, T.carol));
+    expect(list.items.map((x) => x.id)).toEqual([s.id]);
+    expect((await detail(s.id, T.carol)).history).toHaveLength(1);
   });
 });
 

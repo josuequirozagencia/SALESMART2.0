@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useState, type ReactNode } from 'react';
+import { api } from '../../lib/api';
 import { celebrationPlan, playCashRegister, prefersReducedMotion, primeCelebrationAudio } from '../../lib/celebrate';
 import { useSession } from '../../lib/session';
 import { Confetti } from '../../ui/Confetti';
@@ -8,7 +10,8 @@ import type { Conversation } from '../../lib/types';
 import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
 import { QueueAssignForm } from '../inbox/ConversationQueue';
-import { METHOD_LABEL, useCreateSale, useIdempotencyKey, useSaleOptions, type PaymentMethod } from './useSales';
+import { personName } from '../inbox/inboxFormat';
+import { METHOD_LABEL, useContactSaleOptions, useCreateSale, useIdempotencyKey, useSaleOptions, type ContactSaleOptions, type PaymentMethod, type SaleOptions, type SaleOrigin } from './useSales';
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
 const MONEY = /^\d{1,9}([.,]\d{1,2})?$/;
@@ -22,18 +25,32 @@ const BLOCKED: Record<NonNullable<ReturnType<typeof useSaleOptions>['data']>['bl
   not_owner: 'Solo quien tiene asignada la conversación, o un administrador, puede registrar la venta.',
 };
 
+/** De dónde saca el formulario sus datos: una conversación o un contacto. El formulario y el envío son los mismos. */
+interface SaleSource {
+  loading: boolean;
+  error: string | undefined;
+  /** Lo que impide vender (aviso y, si aplica, un botón). Con aviso no hay formulario. */
+  blocked: ReactNode;
+  ready: boolean;
+  currency: string;
+  products: SaleOptions['products'];
+  summary: ReactNode;
+  /** Selector de departamento (solo sin conversación). */
+  picker?: ReactNode;
+  /** Lo que va en la petición; null mientras falte elegir algo. */
+  origin: SaleOrigin | null;
+}
+
 /**
- * «Registrar venta» desde el chat (F14, ADR-08): producto del catálogo de la cola, cantidad, TOTAL, abono inicial y método. El saldo se calcula (total − abono). La
+ * Formulario de venta (F14, ADR-08/85): producto del catálogo del departamento, cantidad, TOTAL, abono inicial y método. El saldo se calcula (total − abono). La
  * llave de idempotencia se crea al abrir el formulario y se reutiliza si se reintenta el mismo envío: un doble clic no duplica la venta.
  */
-export function SaleDialog({ c, onClose }: { c: Conversation; onClose: () => void }) {
-  const options = useSaleOptions(c.id, true);
+function SaleForm({ source, onClose }: { source: SaleSource; onClose: () => void }) {
   const create = useCreateSale();
   const { state } = useSession();
   const [confetti, setConfetti] = useState(false);
   const idem = useIdempotencyKey();
-  const [assigning, setAssigning] = useState(false);
-  const [productId, setProductId] = useState('');
+  const [chosen, setProductId] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [total, setTotal] = useState('');
   const [totalEdited, setTotalEdited] = useState(false);
@@ -44,9 +61,10 @@ export function SaleDialog({ c, onClose }: { c: Conversation; onClose: () => voi
   const [error, setError] = useState<string>();
   const [done, setDone] = useState<{ amount: string; balance: string; currency: string }>();
 
-  const data = options.data;
-  const currency = data?.currency ?? 'USD';
-  const product = data?.products.find((p) => p.id === productId);
+  const { currency, products } = source;
+  const product = products.find((p) => p.id === chosen);
+  // Al cambiar de departamento, el producto elegido antes deja de valer
+  const productId = product?.id ?? '';
   const qty = /^\d+$/.test(quantity) ? Number(quantity) : 0;
   // El total sugerido es precio × cantidad; si la persona lo escribe, se respeta lo suyo
   const suggested = product && qty > 0 ? ((cents(product.price) * qty) / 100).toFixed(2) : '';
@@ -57,7 +75,7 @@ export function SaleDialog({ c, onClose }: { c: Conversation; onClose: () => voi
     // El audio se prepara AQUÍ, dentro del clic de la persona: así el navegador deja sonar cuando el servidor responda
     primeCelebrationAudio();
     const e: typeof errors = {};
-    if (!product) e.product = 'Elige el producto o servicio';
+    if (!product) e.product = source.origin ? 'Elige el producto o servicio' : 'Elige primero el departamento';
     if (qty < 1 || qty > 9999) e.quantity = 'Una cantidad entre 1 y 9999';
     if (!MONEY.test(shownTotal.trim()) || cents(shownTotal) <= 0) e.total = 'Un total mayor que 0 con hasta 2 decimales';
     const downOk = down.trim() === '' || MONEY.test(down.trim());
@@ -65,10 +83,10 @@ export function SaleDialog({ c, onClose }: { c: Conversation; onClose: () => voi
     else if (down.trim() !== '' && MONEY.test(shownTotal.trim()) && cents(down) > cents(shownTotal)) e.down = 'El abono no puede ser mayor que el total';
     setErrors(e);
     setError(undefined);
-    if (Object.keys(e).length > 0) return;
+    if (Object.keys(e).length > 0 || !source.origin) return;
     const downAmount = down.trim() === '' ? 0 : cents(down);
     const input = {
-      conversation_id: c.id,
+      ...source.origin,
       product_id: productId,
       quantity: qty,
       amount: asMoney(shownTotal),
@@ -106,29 +124,20 @@ export function SaleDialog({ c, onClose }: { c: Conversation; onClose: () => voi
     );
   }
 
-  // El departamento se asigna dentro de esta misma ventana y se vuelve al formulario (V24)
-  if (assigning) {
-    return (
-      <Modal title="Asignar departamento" onClose={onClose}>
-        <QueueAssignForm c={c} onDone={() => { setAssigning(false); void options.refetch(); }} onCancel={() => setAssigning(false)} />
-      </Modal>
-    );
-  }
-
   return (
     <Modal title="Registrar venta" onClose={onClose}>
-      {options.isPending ? <div className="grid place-items-center py-6 text-muted"><Spinner label="Cargando el catálogo" /></div> : null}
-      {options.isError ? <Alert>{friendlyError(options.error, 'No se pudo cargar el catálogo del departamento')}</Alert> : null}
-      {data?.blocked ? <Alert>{BLOCKED[data.blocked]}{data.blocked === 'no_queue' && !c.can.set_queue ? ' Pídele a un administrador que le asigne un departamento a esta conversación.' : ''}</Alert> : null}
-      {data?.blocked === 'no_queue' && c.can.set_queue ? <div><Button variant="primary" onClick={() => setAssigning(true)}>Asignar departamento</Button></div> : null}
-      {data && !data.blocked ? (
+      {source.loading ? <div className="grid place-items-center py-6 text-muted"><Spinner label="Cargando el catálogo" /></div> : null}
+      {source.error ? <Alert>{source.error}</Alert> : null}
+      {source.blocked}
+      {source.ready ? (
         <div className="grid gap-3">
-          <p className="text-[12.5px] text-muted">Cliente: <b>{c.contact.name}</b> · Departamento: <b>{data.queue?.name}</b> · Moneda: <b>{currency}</b></p>
+          {source.summary}
+          {source.picker}
           <Field label="Producto o servicio" error={errors.product}>
             {(f) => (
               <select {...f} value={productId} onChange={(e) => { setProductId(e.target.value); setTotalEdited(false); }} className={selectCls}>
                 <option value="">Elige uno…</option>
-                {data.products.map((p) => <option key={p.id} value={p.id}>{p.name} · {money(p.price, currency)}</option>)}
+                {products.map((p) => <option key={p.id} value={p.id}>{p.name} · {money(p.price, currency)}</option>)}
               </select>
             )}
           </Field>
@@ -155,8 +164,98 @@ export function SaleDialog({ c, onClose }: { c: Conversation; onClose: () => voi
       {error ? <Alert>{error}</Alert> : null}
       <div className="flex justify-end gap-2">
         <Button onClick={onClose}>Cancelar</Button>
-        {data && !data.blocked ? <Button variant="primary" loading={create.isPending} onClick={submit}>Registrar venta</Button> : null}
+        {source.ready ? <Button variant="primary" loading={create.isPending} onClick={submit}>Registrar venta</Button> : null}
       </div>
     </Modal>
+  );
+}
+
+/** «Registrar venta» desde el chat. */
+export function SaleDialog({ c, onClose }: { c: Conversation; onClose: () => void }) {
+  const options = useSaleOptions(c.id, true);
+  const [assigning, setAssigning] = useState(false);
+  const data = options.data;
+
+  // El departamento se asigna dentro de esta misma ventana y se vuelve al formulario (V24)
+  if (assigning) {
+    return (
+      <Modal title="Asignar departamento" onClose={onClose}>
+        <QueueAssignForm c={c} onDone={() => { setAssigning(false); void options.refetch(); }} onCancel={() => setAssigning(false)} />
+      </Modal>
+    );
+  }
+
+  const currency = data?.currency ?? 'USD';
+  return (
+    <SaleForm
+      onClose={onClose}
+      source={{
+        loading: options.isPending,
+        error: options.isError ? friendlyError(options.error, 'No se pudo cargar el catálogo del departamento') : undefined,
+        blocked: data?.blocked ? (
+          <>
+            <Alert>{BLOCKED[data.blocked]}{data.blocked === 'no_queue' && !c.can.set_queue ? ' Pídele a un administrador que le asigne un departamento a esta conversación.' : ''}</Alert>
+            {data.blocked === 'no_queue' && c.can.set_queue ? <div><Button variant="primary" onClick={() => setAssigning(true)}>Asignar departamento</Button></div> : null}
+          </>
+        ) : null,
+        ready: !!data && !data.blocked,
+        currency,
+        products: data?.products ?? [],
+        summary: <p className="text-[12.5px] text-muted">Cliente: <b>{c.contact.name}</b> · Departamento: <b>{data?.queue?.name}</b> · Moneda: <b>{currency}</b></p>,
+        origin: { conversation_id: c.id },
+      }}
+    />
+  );
+}
+
+const CONTACT_BLOCKED: Record<NonNullable<ContactSaleOptions['blocked']>, string> = {
+  no_products: 'Ningún departamento tiene productos o servicios activos. Un administrador puede agregarlos en Departamentos.',
+  no_seller: 'Este contacto no tiene responsable y tú no formas parte del equipo de la empresa. Asigna un responsable al contacto antes de registrar la venta.',
+};
+
+/**
+ * «Registrar venta» desde un contacto (ADR-85). Si tiene una conversación abierta en la que se puede vender, se usa el formulario del chat; si no, se elige el
+ * departamento (de ahí salen el catálogo y la moneda de la empresa) y la venta queda sin conversación. Vendedor: el responsable del contacto o quien registra.
+ */
+export function ContactSaleDialog({ contactId, onClose }: { contactId: string; onClose: () => void }) {
+  const options = useContactSaleOptions(contactId);
+  const data = options.data;
+  const conversationId = data?.conversation_id ?? null;
+  const conversation = useQuery({ queryKey: ['conversation', conversationId], enabled: !!conversationId, retry: false, queryFn: () => api<Conversation>(`/conversations/${conversationId}`) });
+  const [chosenQueue, setQueueId] = useState('');
+
+  if (conversationId && conversation.data) return <SaleDialog c={conversation.data} onClose={onClose} />;
+
+  const departments = data?.departments ?? [];
+  // Con un solo departamento no hay nada que elegir
+  const department = departments.length === 1 ? departments[0] : departments.find((d) => d.id === chosenQueue);
+  const currency = data?.currency ?? 'USD';
+  const failed = options.isError ? options.error : conversation.isError ? conversation.error : null;
+  return (
+    <SaleForm
+      onClose={onClose}
+      source={{
+        loading: options.isPending || (!!conversationId && conversation.isPending),
+        error: failed ? friendlyError(failed, 'No se pudo cargar el catálogo') : undefined,
+        blocked: data?.blocked && !conversationId ? <Alert>{CONTACT_BLOCKED[data.blocked]}</Alert> : null,
+        ready: !!data && !data.blocked && !conversationId,
+        currency,
+        products: department?.products ?? [],
+        summary: (
+          <p className="text-[12.5px] text-muted">Cliente: <b>{data?.contact.name}</b> · Vendedor: <b>{data?.seller ? personName(data.seller.name) : '—'}</b> · Moneda: <b>{currency}</b></p>
+        ),
+        picker: (
+          <Field label="Departamento" hint="De él salen los productos. La venta queda registrada sin conversación.">
+            {(f) => (
+              <select {...f} value={department?.id ?? ''} onChange={(e) => setQueueId(e.target.value)} className={selectCls}>
+                <option value="">Elige uno…</option>
+                {departments.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+              </select>
+            )}
+          </Field>
+        ),
+        origin: department && data ? { contact_id: data.contact.id, queue_id: department.id } : null,
+      }}
+    />
   );
 }

@@ -53,6 +53,16 @@ export interface SaleOptions {
   products: Array<{ id: string; name: string; kind: 'product' | 'service'; price: string }>;
   blocked: 'no_queue' | 'no_products' | 'unassigned' | 'not_owner' | null;
 }
+/** Lo necesario para vender desde la ficha de un contacto (ADR-85). */
+export interface ContactSaleOptions {
+  currency: string;
+  contact: { id: string; name: string };
+  seller: Person | null;
+  departments: Array<{ id: string; name: string; products: SaleOptions['products'] }>;
+  /** Si hay una conversación abierta donde vender, la venta se registra en ella. */
+  conversation_id: string | null;
+  blocked: 'no_products' | 'no_seller' | null;
+}
 export interface SaleFilters { status: '' | 'active' | 'cancelled'; collected: '' | 'yes' | 'no' }
 export interface RequestRow extends ChangeRequest { sale: { id: string; contact: string; amount: string; currency: string } }
 
@@ -60,6 +70,10 @@ const idem = (key: string): Record<string, string> => ({ 'idempotency-key': key 
 
 export function useSaleOptions(conversationId: string, enabled: boolean) {
   return useQuery({ queryKey: ['sale-options', conversationId], enabled, staleTime: 0, retry: false, queryFn: () => api<SaleOptions>(`/sales/options?conversation_id=${conversationId}`) });
+}
+
+export function useContactSaleOptions(contactId: string) {
+  return useQuery({ queryKey: ['sale-options', 'contact', contactId], staleTime: 0, gcTime: 0, retry: false, queryFn: () => api<ContactSaleOptions>(`/sales/contact-options?contact_id=${contactId}`) });
 }
 
 export function useSales(f: SaleFilters) {
@@ -90,10 +104,12 @@ export function useChangeRequests(enabled: boolean) {
 function useDone() {
   const qc = useQueryClient();
   // Una venta mueve etiquetas, oportunidades y el SLA de la conversación
-  return () => Promise.all(['sales', 'sale', 'sale-requests', 'sales-settings', 'conversation', 'conversations', 'opportunities', 'contacts'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  return () => Promise.all(['sales', 'sale', 'sale-requests', 'sales-settings', 'conversation', 'conversations', 'opportunities', 'contacts', 'contact'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
 }
 
-export interface CreateSaleInput { conversation_id: string; product_id: string; quantity: number; amount: string; down_payment?: string; method?: PaymentMethod; note?: string }
+/** De dónde sale la venta: una conversación, o el contacto con el departamento elegido. */
+export type SaleOrigin = { conversation_id: string } | { contact_id: string; queue_id: string };
+export type CreateSaleInput = SaleOrigin & { product_id: string; quantity: number; amount: string; down_payment?: string; method?: PaymentMethod; note?: string };
 export function useCreateSale() {
   const done = useDone();
   return useMutation({ mutationFn: ({ key, input }: { key: string; input: CreateSaleInput }) => api<Sale>('/sales', { method: 'POST', body: input, headers: idem(key) }), onSettled: done });

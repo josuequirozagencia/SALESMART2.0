@@ -13,7 +13,7 @@ beforeEach(() => {
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
 });
 
-const ALL: ContactAccess = { view_all: true, write: true, delete: true, import: true, export: true };
+const ALL: ContactAccess = { sell: true, view_all: true, write: true, delete: true, import: true, export: true };
 const NOW = '2026-10-10T15:00:00.000Z';
 const co = (id: string, name: string, n: number): CrmCompany => ({ id, name, website: null, phone: null, email: null, contact_count: n, created_at: NOW, updated_at: NOW });
 const ACME = co('k1', 'Acme SA', 2);

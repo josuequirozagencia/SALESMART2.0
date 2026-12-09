@@ -65,7 +65,7 @@ export const PERMISSION_META: Readonly<Record<ManageableKey, PermissionMeta>> = 
   'opportunities.write': own('pipeline', 'Crear y mover sus oportunidades', 'Crear oportunidades y moverlas de etapa.'),
   'pipelines.manage': cfg('pipeline', 'Pipelines y etapas', 'Crear pipelines y cambiar sus etapas.'),
   'sales.read': own('sales', 'Ver sus ventas', 'Ver las ventas que registró.'),
-  'sales.create': own('sales', 'Registrar ventas', 'Registrar una venta desde una conversación.'),
+  'sales.create': own('sales', 'Registrar ventas', 'Registrar una venta desde una conversación o desde un contacto.'),
   'sales.register_payment': own('sales', 'Registrar abonos', 'Registrar abonos sobre sus ventas.'),
   'sales.cancel': own('sales', 'Anular y corregir ventas', 'Anular una venta o corregir un abono.'),
   'sales.view_all': all('sales', 'Ver todas las ventas', 'Ver las ventas de toda la empresa.'),

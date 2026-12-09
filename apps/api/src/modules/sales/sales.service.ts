@@ -1,12 +1,13 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
-import { contacts, Database, metaEvents, queueProducts, queues, saleChangeRequests, salePayments, sales, saleStatusHistory, type TenantTx } from '../../db';
+import { contacts, conversations, Database, metaEvents, queueProducts, queues, saleChangeRequests, salePayments, sales, saleStatusHistory, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { AttributionService } from '../attribution';
+import { ContactsService, type ContactScope } from '../contacts';
 import { DomainEventBus } from '../events';
 import { writeAudit } from '../audit';
-import { channelQueueOf, loadConversation, scopeOf, setConversationQueue, type InboxAccess } from '../inbox';
+import { channelQueueOf, loadConversation, scopeOf, setConversationQueue, type ConversationRow, type InboxAccess, type InboxScope } from '../inbox';
 import { hasSales } from './currency-lock';
 import { OpportunitiesService } from '../opportunities';
 import { OrgDirectoryService, OrgMembersService, pendingPerson } from '../organizations';
@@ -104,6 +105,29 @@ export interface SaleOptions {
   blocked: 'no_queue' | 'no_products' | 'unassigned' | 'not_owner' | null;
 }
 
+/** Vender desde el contacto (ADR-85). */
+export interface ContactSaleOptions {
+  currency: string;
+  contact: { id: string; name: string };
+  /** Quién quedaría como vendedor: el responsable del contacto y, si no tiene, quien registra. Null = nadie puede serlo. */
+  seller: { id: string; name: string } | null;
+  /** Departamentos con al menos un producto activo, con su catálogo. */
+  departments: Array<{ id: string; name: string; products: SaleOptions['products'] }>;
+  /** Conversación abierta donde la venta se registra como siempre; null = se registra sin conversación. */
+  conversation_id: string | null;
+  blocked: 'no_products' | 'no_seller' | null;
+}
+
+/** De dónde sale una venta: la conversación (como siempre) o el contacto. */
+interface SaleOrigin {
+  contactId: string;
+  conversation: ConversationRow | null;
+  queueId: string;
+  sellerId: string;
+  /** Departamento de la conexión que hay que guardar en la conversación (V24). */
+  fallback: { id: string; name: string } | null;
+}
+
 type SaleRow = typeof sales.$inferSelect;
 const AUDIT = 'sale';
 /** Pasos de dinero en centavos enteros: nunca se suman flotantes. */
@@ -133,6 +157,7 @@ export class SalesService {
     @Inject(SlaService) private readonly sla: SlaService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
+    @Inject(ContactsService) private readonly contactsService: ContactsService,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
     @Optional() @Inject(DomainEventBus) private readonly events?: DomainEventBus,
     @Optional() @Inject(SaleNoticesService) private readonly notices?: SaleNoticesService,
@@ -162,11 +187,67 @@ export class SalesService {
     });
   }
 
+  /**
+   * Lo que necesita «Registrar venta» desde el contacto. El contacto debe ser visible para la persona (404 uniforme). Si tiene una conversación abierta, con asesor y departamento, en la que la
+   * persona puede vender, se devuelve para registrarla ahí (decisión 2 de ADR-85); si no, se elige un departamento y la venta queda sin conversación.
+   */
+  async contactOptions(access: InboxAccess, contactScope: ContactScope, contactId: string): Promise<ContactSaleOptions> {
+    const currency = await this.directory.currency();
+    const team = await this.members.assignable(); // identidad: fuera de la transacción de negocio (ADR-25)
+    const scope = scopeOf(access);
+    const out = await this.db.withTenant(async (tx) => {
+      const contact = await this.contactsService.visibleContactIn(tx, contactScope, contactId);
+      const rows = await tx
+        .select({ queueId: queues.id, queueName: queues.name, p: queueProducts })
+        .from(queueProducts)
+        .innerJoin(queues, and(eq(queues.organizationId, queueProducts.organizationId), eq(queues.id, queueProducts.queueId), isNull(queues.deletedAt)))
+        .where(eq(queueProducts.active, true))
+        .orderBy(asc(sql`lower(${queues.name})`), asc(queues.id), asc(sql`lower(${queueProducts.name})`));
+      const departments = new Map<string, ContactSaleOptions['departments'][number]>();
+      for (const r of rows) {
+        const d = departments.get(r.queueId) ?? { id: r.queueId, name: r.queueName, products: [] };
+        d.products.push({ id: r.p.id, name: r.p.name, kind: r.p.kind as 'product' | 'service', price: r.p.price });
+        departments.set(r.queueId, d);
+      }
+      return { contact, departments: [...departments.values()], conversationId: await this.openConversationToSell(tx, scope, contactId) };
+    });
+    const sellerId = this.sellerFor(out.contact.ownerId, scope.userId, team);
+    const blocked: ContactSaleOptions['blocked'] = out.departments.length === 0 ? 'no_products' : sellerId === null ? 'no_seller' : null;
+    return {
+      currency,
+      contact: { id: out.contact.id, name: out.contact.name },
+      seller: sellerId === null ? null : { id: sellerId, name: team.find((p) => p.id === sellerId)!.name },
+      departments: out.departments,
+      conversation_id: out.conversationId,
+      blocked,
+    };
+  }
+
+  /** La conversación abierta más reciente del contacto en la que esta persona puede vender (suya, o cualquiera si ve todas), con asesor y con departamento propio o de la conexión. */
+  private async openConversationToSell(tx: TenantTx, scope: InboxScope, contactId: string): Promise<string | null> {
+    const open = await tx
+      .select({ id: conversations.id, ownerId: conversations.ownerId, queueId: conversations.queueId, channelId: conversations.channelAccountId })
+      .from(conversations)
+      .where(and(eq(conversations.contactId, contactId), isNull(conversations.deletedAt), sql`${conversations.status} <> 'closed'`, sql`${conversations.ownerId} IS NOT NULL`, scope.viewAll ? undefined : eq(conversations.ownerId, scope.userId)))
+      .orderBy(sql`${conversations.lastMessageAt} DESC NULLS LAST`, desc(conversations.createdAt))
+      .limit(5);
+    for (const c of open) if (c.queueId !== null || (await channelQueueOf(tx, c.channelId))) return c.id;
+    return null;
+  }
+
+  /** El responsable del contacto, si sigue en el equipo; si no, quien registra (si es del equipo). */
+  private sellerFor(ownerId: string | null, actorId: string, team: ReadonlyArray<{ id: string }>): string | null {
+    const inTeam = (id: string): boolean => team.some((p) => p.id === id);
+    if (ownerId !== null && inTeam(ownerId)) return ownerId;
+    return inTeam(actorId) ? actorId : null;
+  }
+
   // ------------------------------------------------------------------ crear
 
-  async create(access: InboxAccess, key: string, input: CreateSaleDto): Promise<Created> {
+  async create(access: InboxAccess, contactScope: ContactScope, key: string, input: CreateSaleDto): Promise<Created> {
     const currency = await this.directory.currency();
-    const run = (): Promise<Created> => this.db.withTenant((tx) => this.createIn(tx, access, key, input, currency));
+    const team = input.conversation_id === undefined ? await this.members.assignable() : []; // identidad: fuera de la transacción (ADR-25)
+    const run = (): Promise<Created> => this.db.withTenant((tx) => this.createIn(tx, access, contactScope, team, key, input, currency));
     try {
       const made = await this.hydrate(await run());
       // v13 S4.2: la administración se entera de una venta NUEVA, ya confirmada. Una repetición con la misma llave (`created: false`) no avisa otra vez
@@ -189,7 +270,29 @@ export class SalesService {
     return { sale: await this.viewOne(tx, found.sale.id), created: false };
   }
 
-  private async createIn(tx: TenantTx, access: InboxAccess, key: string, input: CreateSaleDto, currency: string): Promise<Created> {
+  /** Desde una conversación: su contacto, su departamento y su dueño como vendedor (como siempre). */
+  private async originFromConversation(tx: TenantTx, scope: InboxScope, conversationId: string): Promise<SaleOrigin> {
+    const { c } = await loadConversation(tx, scope, conversationId, true);
+    if (c.ownerId === null) throw new ConflictError('CONVERSATION_UNASSIGNED', 'La conversación aún no tiene asesor: asígnala o tómala antes de registrar la venta');
+    if (c.ownerId !== scope.userId && !scope.viewAll) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación, o un administrador, puede registrar la venta');
+    // Sin departamento propio se usa el de la conexión y queda guardado en la conversación, en esta misma transacción (V24)
+    const fallback = c.queueId === null ? await channelQueueOf(tx, c.channelAccountId) : null;
+    const queueId = c.queueId ?? fallback?.id;
+    if (!queueId) throw new ConflictError('SALE_NO_QUEUE', 'La conversación no pertenece a ningún departamento: sin departamento no hay catálogo para vender');
+    return { contactId: c.contactId, conversation: c, queueId, sellerId: c.ownerId, fallback };
+  }
+
+  /** Desde el contacto (ADR-85): el departamento se elige y el vendedor es el responsable del contacto. */
+  private async originFromContact(tx: TenantTx, scope: InboxScope, contactScope: ContactScope, team: ReadonlyArray<{ id: string }>, contactId: string, queueId: string): Promise<SaleOrigin> {
+    const contact = await this.contactsService.visibleContactIn(tx, contactScope, contactId);
+    const sellerId = this.sellerFor(contact.ownerId, scope.userId, team);
+    if (sellerId === null) throw new ConflictError('SALE_NO_SELLER', 'Asigna un responsable al contacto antes de registrar la venta');
+    const [queue] = await tx.select({ id: queues.id }).from(queues).where(and(eq(queues.id, queueId), isNull(queues.deletedAt))).limit(1);
+    if (!queue) throw new ConflictError('SALE_NO_QUEUE', 'Ese departamento ya no está disponible: elige otro');
+    return { contactId: contact.id, conversation: null, queueId: queue.id, sellerId, fallback: null };
+  }
+
+  private async createIn(tx: TenantTx, access: InboxAccess, contactScope: ContactScope, team: ReadonlyArray<{ id: string }>, key: string, input: CreateSaleDto, currency: string): Promise<Created> {
     const scope = scopeOf(access);
     const prior = await this.byKey(tx, key);
     if (prior) {
@@ -197,24 +300,22 @@ export class SalesService {
       return { sale: await this.viewOne(tx, prior.sale.id), created: false };
     }
 
-    const { c } = await loadConversation(tx, scope, input.conversation_id, true);
-    if (c.ownerId === null) throw new ConflictError('CONVERSATION_UNASSIGNED', 'La conversación aún no tiene asesor: asígnala o tómala antes de registrar la venta');
-    if (c.ownerId !== scope.userId && !scope.viewAll) throw new ForbiddenError('NOT_OWNER', 'Solo quien tiene asignada la conversación, o un administrador, puede registrar la venta');
-    // Sin departamento propio se usa el de la conexión y queda guardado en la conversación, en esta misma transacción (V24)
-    const fallback = c.queueId === null ? await channelQueueOf(tx, c.channelAccountId) : null;
-    const queueId = c.queueId ?? fallback?.id;
-    if (!queueId) throw new ConflictError('SALE_NO_QUEUE', 'La conversación no pertenece a ningún departamento: sin departamento no hay catálogo para vender');
+    const origin =
+      input.conversation_id !== undefined
+        ? await this.originFromConversation(tx, scope, input.conversation_id)
+        : await this.originFromContact(tx, scope, contactScope, team, input.contact_id!, input.queue_id!);
+    const { conversation: c, queueId, fallback } = origin;
     const [product] = await tx.select().from(queueProducts).where(and(eq(queueProducts.id, input.product_id), eq(queueProducts.queueId, queueId))).limit(1);
-    if (!product || !product.active) throw new ConflictError('PRODUCT_UNAVAILABLE', 'Ese producto no está disponible en el catálogo del departamento de esta conversación');
+    if (!product || !product.active) throw new ConflictError('PRODUCT_UNAVAILABLE', c ? 'Ese producto no está disponible en el catálogo del departamento de esta conversación' : 'Ese producto no está disponible en el catálogo de ese departamento');
 
     const down = input.down_payment ?? '0.00';
     const now = new Date();
-    if (fallback) await setConversationQueue(tx, c, fallback, { actorId: scope.userId, source: 'automation', note: `Departamento asignado: ${fallback.name} (el de la conexión, al registrar una venta).`, now });
+    if (fallback && c) await setConversationQueue(tx, c, fallback, { actorId: scope.userId, source: 'automation', note: `Departamento asignado: ${fallback.name} (el de la conexión, al registrar una venta).`, now });
     const [sale] = await tx
       .insert(sales)
       .values({
-        contactId: c.contactId,
-        conversationId: c.id,
+        contactId: origin.contactId,
+        conversationId: c?.id ?? null,
         queueId,
         productId: product.id,
         productName: product.name,
@@ -222,7 +323,7 @@ export class SalesService {
         quantity: input.quantity ?? 1,
         amount: input.amount,
         currency,
-        sellerId: c.ownerId,
+        sellerId: origin.sellerId,
         note: input.note ?? null,
         idempotencyKey: key,
         createdBy: scope.userId,
@@ -239,9 +340,9 @@ export class SalesService {
     await this.attribution.onSaleTagSet(tx, { contactId: s.contactId, saleId: s.id, amount: Number(s.amount), currency }, now);
     const oppId = await this.opportunities.markWon(tx, s.contactId, scope.userId);
     if (oppId) await tx.update(sales).set({ opportunityId: oppId }).where(eq(sales.id, s.id));
-    await this.sla.stopOpen(tx, c.id, 'sale', now);
+    if (c) await this.sla.stopOpen(tx, c.id, 'sale', now);
     await this.events?.emit(tx, { type: 'sale_created', contactId: s.contactId, key: `sale_created:${s.id}`, saleId: s.id, total: String(s.amount) });
-    this.realtime?.touchHere(c.id);
+    if (c) this.realtime?.touchHere(c.id);
     return { sale: await this.viewOne(tx, s.id), created: true };
   }
 
@@ -423,7 +524,8 @@ export class SalesService {
   private assertSameRequest(found: Idem, userId: string, input: CreateSaleDto): void {
     const s = found.sale;
     if (s.createdBy !== userId) throw new ConflictError('IDEMPOTENCY_CONFLICT', 'Esa llave ya se usó en otra operación');
-    if (s.conversationId !== input.conversation_id || s.productId !== input.product_id || s.amount !== input.amount) throw new ConflictError('IDEMPOTENCY_MISMATCH', 'Esa llave ya se usó con otros datos');
+    const sameOrigin = input.conversation_id !== undefined ? s.conversationId === input.conversation_id : s.conversationId === null && s.contactId === input.contact_id && s.queueId === input.queue_id;
+    if (!sameOrigin || s.productId !== input.product_id || s.amount !== input.amount) throw new ConflictError('IDEMPOTENCY_MISMATCH', 'Esa llave ya se usó con otros datos');
   }
 
   private isKeyClash(e: unknown, constraint: string): boolean {

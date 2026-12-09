@@ -1,10 +1,12 @@
 import { shortDate } from '../../lib/format';
 import { formatPhone } from '../../lib/phone';
 import type { Consent, Contact, CustomField } from '../../lib/types';
+import { useBreakpoint } from '../../ui/breakpoints';
 import { ChannelBadge } from '../../ui/ChannelBadge';
 import { Pill, type PillKind } from '../../ui/Pill';
 import { TagBadges } from './AttributionSection';
 import { customText, type ColumnDef } from './columns';
+import type { SellAccess } from './contactActions';
 import { ContactQuickActions, type ContactTab } from './ContactQuickActions';
 
 const CONSENT: Record<Consent, [PillKind, string]> = { granted: ['ok', 'Con consentimiento'], revoked: ['crit', 'Sin consentimiento'], unknown: ['muted', 'Sin definir'] };
@@ -61,6 +63,8 @@ export function ContactsTable({
   onToggleAll,
   onOpen,
   onQuickOpen,
+  sell,
+  onSell,
 }: {
   items: readonly Contact[];
   columns: readonly string[];
@@ -73,7 +77,11 @@ export function ContactsTable({
   onOpen: (c: Contact) => void;
   /** Abre la ficha del contacto en la sección elegida (acciones rápidas). */
   onQuickOpen: (c: Contact, tab: ContactTab) => void;
+  /** «Registrar venta» en cada fila (ADR-85). */
+  sell: SellAccess;
+  onSell: (c: Contact) => void;
 }) {
+  const compact = useBreakpoint() === 'mobile';
   const label = new Map(catalog.map((c) => [c.key, c.label]));
   const byKey = new Map(fields.map((f) => [`cf:${f.key}`, f]));
   const all = items.length > 0 && items.every((c) => selected.has(c.id));
@@ -100,7 +108,7 @@ export function ContactsTable({
                 </td>
               ) : null}
               {columns.map((k) => <td key={k} className="px-3 py-2.5 align-middle"><Cell c={c} col={k} field={byKey.get(k)} onOpen={onOpen} /></td>)}
-              <td className={`sticky right-0 px-2 py-1.5 align-middle ${selected.has(c.id) ? 'bg-accent-soft' : 'bg-surface'}`}><ContactQuickActions contact={c} onOpenTab={(tab) => onQuickOpen(c, tab)} /></td>
+              <td className={`sticky right-0 px-2 py-1.5 align-middle ${selected.has(c.id) ? 'bg-accent-soft' : 'bg-surface'}`}><ContactQuickActions contact={c} compact={compact} sell={{ ...sell, onSell: () => onSell(c) }} onOpenTab={(tab) => onQuickOpen(c, tab)} /></td>
             </tr>
           ))}
         </tbody>

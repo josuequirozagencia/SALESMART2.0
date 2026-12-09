@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AttributionModule } from '../attribution';
+import { ContactsModule } from '../contacts';
 import { EventsModule } from '../events';
 import { NotificationsModule } from '../notifications';
 import { OpportunitiesModule } from '../opportunities';
@@ -13,7 +14,7 @@ import { SalesService } from './sales.service';
 
 /** Ventas, abonos y saldo (M6.2, ADR-08/51). Al vender: etiqueta Venta y Purchase a Meta (atribución), oportunidad ganada y SLA detenido. */
 @Module({
-  imports: [AttributionModule.register(), EventsModule, NotificationsModule, OpportunitiesModule, OrganizationsModule, PushModule, RealtimeModule, SlaModule],
+  imports: [AttributionModule.register(), ContactsModule, EventsModule, NotificationsModule, OpportunitiesModule, OrganizationsModule, PushModule, RealtimeModule, SlaModule],
   controllers: [SalesController],
   providers: [SalesService, SaleNoticesService],
   exports: [SalesService],

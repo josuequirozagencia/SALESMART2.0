@@ -277,7 +277,7 @@ describe('reportes', () => {
     await scenario();
     const r = await report(T.alice, 'sales');
     expect(r.title).toBe('Ventas');
-    expect(r.columns.map((c) => c.key)).toEqual(['created', 'contact', 'seller', 'product', 'quantity', 'amount', 'paid', 'balance', 'status']);
+    expect(r.columns.map((c) => c.key)).toEqual(['created', 'contact', 'channel', 'seller', 'product', 'quantity', 'amount', 'paid', 'balance', 'status']);
     expect(r.rows).toHaveLength(4);
     const byAmount = Object.fromEntries(r.rows.map((x) => [x['amount'] as string, x]));
     expect(byAmount['100.00']).toMatchObject({ paid: '40.00', balance: '60.00', status: 'Vigente', seller: { name: 'Carolina Vera' }, created: '2026-10-05 10:00' });
@@ -287,6 +287,17 @@ describe('reportes', () => {
     const mine = await report(T.carol, 'sales');
     expect(mine.rows).toHaveLength(3);
     expect(mine.rows.every((x) => (x['seller'] as { name: string }).name === 'Carolina Vera')).toBe(true);
+  });
+
+  it('ventas: «Origen» separa lo creado a mano de los canales digitales (ADR-85)', async () => {
+    const walkIn = await contact(ORG_A, IDS.carol, '2026-10-05T15:00:00.000Z', 'Mostrador');
+    const digital = await contact(ORG_A, IDS.carol, '2026-10-05T15:00:00.000Z', 'Del anuncio');
+    await admin.query(`UPDATE contacts SET channel = 'manual' WHERE id = $1`, [walkIn]);
+    await admin.query(`UPDATE contacts SET channel = 'facebook' WHERE id = $1`, [digital]);
+    await sale({ seller: IDS.carol, contact: walkIn, at: '2026-10-05T15:00:00.000Z', amount: 10 });
+    await sale({ seller: IDS.carol, contact: digital, at: '2026-10-05T16:00:00.000Z', amount: 20 });
+    const r = await report(T.alice, 'sales');
+    expect(r.rows.map((x) => [x['contact'], x['channel']])).toEqual([['Del anuncio', 'Facebook'], ['Mostrador', 'Manual']]);
   });
 
   it('citas: fecha y hora de la empresa, responsable, estado y recordatorios enviados', async () => {
@@ -329,7 +340,7 @@ describe('exportar a CSV', () => {
     const bytes = new Uint8Array(await r.arrayBuffer());
     expect([...bytes.slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
     const lines = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes).slice(1).trim().split('\r\n');
-    expect(lines[0]).toBe('Fecha,Cliente,Vendedor,Producto,Cantidad,Total,Cobrado,Saldo,Estado');
+    expect(lines[0]).toBe('Fecha,Cliente,Origen,Vendedor,Producto,Cantidad,Total,Cobrado,Saldo,Estado');
     expect(lines).toHaveLength(5);
     expect(lines.some((l) => l.includes('Carolina Vera') && l.includes('100.00,40.00,60.00,Vigente'))).toBe(true);
     const audit = (await admin.query(`SELECT new_value, actor_user_id FROM audit_logs WHERE entity_type = 'analytics_export'`)).rows;

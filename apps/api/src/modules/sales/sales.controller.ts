@@ -6,10 +6,12 @@ import { ZodValidationPipe } from '../../http';
 import type { AuthedRequest } from '../../http/access.guard';
 import { RequirePermission } from '../../rbac';
 import { TenantContext } from '../../tenant';
+import type { ContactScope } from '../contacts';
 import type { InboxAccess } from '../inbox';
 import {
   cancelSchema,
   changeRequestSchema,
+  contactOptionsQuerySchema,
   correctionSchema,
   createSaleSchema,
   idempotencyKeySchema,
@@ -21,6 +23,7 @@ import {
   settingsSchema,
   type CancelDto,
   type ChangeRequestDto,
+  type ContactOptionsQuery,
   type CorrectionDto,
   type CreateSaleDto,
   type ListSalesQuery,
@@ -43,6 +46,9 @@ const inboxAccessOf = (req: AuthedRequest): InboxAccess => ({
 /** Quién consulta: la persona sale de TenantContext; ver todas las ventas depende de `sales.view_all` (verificado por el guard). */
 const scopeOf = (req: AuthedRequest): SalesScope => ({ userId: TenantContext.current().userId ?? '', viewAll: req.principal?.permissions?.has('sales.view_all') === true });
 
+/** Alcance sobre los contactos al vender sin conversación: sin `contacts.view_all`, solo los propios. */
+const contactScopeOf = (req: AuthedRequest): ContactScope => ({ viewAll: req.principal?.permissions?.has('contacts.view_all') === true });
+
 /** La llave de idempotencia es obligatoria en lo que mueve dinero: sin ella, un doble clic o un reintento de red podría duplicar la operación. */
 function keyOf(raw: string | undefined): string {
   const r = idempotencyKeySchema.safeParse(raw);
@@ -61,6 +67,14 @@ export class SalesController {
   @Header('Cache-Control', 'no-store')
   options(@Req() req: AuthedRequest, @Query(new ZodValidationPipe(optionsQuerySchema)) q: OptionsQuery) {
     return this.sales.options(inboxAccessOf(req), q.conversation_id);
+  }
+
+  /** Lo mismo para vender desde el CONTACTO (ADR-85): departamentos con catálogo, quién quedaría como vendedor y, si hay una conversación abierta donde registrarla, cuál. */
+  @RequirePermission('sales.create')
+  @Get('contact-options')
+  @Header('Cache-Control', 'no-store')
+  contactOptions(@Req() req: AuthedRequest, @Query(new ZodValidationPipe(contactOptionsQuerySchema)) q: ContactOptionsQuery) {
+    return this.sales.contactOptions(inboxAccessOf(req), contactScopeOf(req), q.contact_id);
   }
 
   @RequirePermission('sales.read')
@@ -97,7 +111,7 @@ export class SalesController {
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response, @Headers('idempotency-key') key: string | undefined, @Body(new ZodValidationPipe(createSaleSchema)) b: CreateSaleDto) {
-    const r = await this.sales.create(inboxAccessOf(req), keyOf(key), b);
+    const r = await this.sales.create(inboxAccessOf(req), contactScopeOf(req), keyOf(key), b);
     res.status(r.created ? 201 : 200);
     return r.sale;
   }

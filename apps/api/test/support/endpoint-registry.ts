@@ -206,6 +206,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/queues/:id/distribute', kind: 'tenant', isolationTest: '../../queues/queues.test.ts' },
   // Ventas, abonos y saldo (M6.2, ADR-51). Pruebas: test/sales/sales.test.ts (A↔B, permisos, dinero, idempotencia, concurrencia)
   { route: 'GET /v1/sales/options', kind: 'tenant', isolationTest: '../../sales/sales.test.ts' },
+  { route: 'GET /v1/sales/contact-options', kind: 'tenant', isolationTest: '../../sales/sales.test.ts' },
   { route: 'GET /v1/sales/settings', kind: 'tenant', isolationTest: '../../sales/sales.test.ts' },
   { route: 'PUT /v1/sales/settings', kind: 'tenant', isolationTest: '../../sales/sales.test.ts' },
   { route: 'GET /v1/sales/change-requests', kind: 'tenant', isolationTest: '../../sales/sales.test.ts' },
