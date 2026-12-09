@@ -18,6 +18,7 @@ import { AssignmentViewService } from './assignment.view.service';
 import { AutoCloseService } from './auto-close.service';
 import { AttachmentsController, ConversationAttachmentsController } from './conversation-attachments.controller';
 import { ConversationAttachmentsService } from './conversation-attachments.service';
+import { ConversationStartService } from './conversation-start.service';
 import { ContactConversationController, InboxController, MessagesController, ScheduledController, SendDelayController } from './inbox.controller';
 import { HeldMessagesJob } from './held-messages.job';
 import { MessageChangesJob } from './message-changes.job';
@@ -47,7 +48,7 @@ import { SlaSweepJob } from './sla-sweep.job';
 @Module({
   imports: [AttachmentsModule, LibraryModule, QrModule, ChannelsModule, ContactsModule, ConversationsModule, NotificationsModule, OpportunitiesModule, OrganizationsModule, QueuesModule, QuickRepliesModule, RealtimeModule, SlaModule, SocialModule, TagsModule, TemplatesModule],
   controllers: [InboxController, ContactConversationController, MessagesController, ScheduledController, SendDelayController, ConversationAttachmentsController, AttachmentsController],
-  providers: [MessageChangesService, MessageForwardService, QuickReplySendService, AssignmentViewService, MessageQuotesService, ConversationAttachmentsService, OwnerReleaseService, ReactionsService, MentionsService, InboxService, OutboundService, SharingService, OutboundDispatcher, OutboundJob, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob, HeldMessagesService, HeldMessagesJob, MessageChangesJob],
+  providers: [ConversationStartService, MessageChangesService, MessageForwardService, QuickReplySendService, AssignmentViewService, MessageQuotesService, ConversationAttachmentsService, OwnerReleaseService, ReactionsService, MentionsService, InboxService, OutboundService, SharingService, OutboundDispatcher, OutboundJob, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob, HeldMessagesService, HeldMessagesJob, MessageChangesJob],
   exports: [OwnerReleaseService, OutboundJob, OutboundDispatcher, ReassignService, AutoCloseService, SlaSweepJob, ScheduledMessagesService, ScheduledMessagesJob, HeldMessagesService, HeldMessagesJob, MessageChangesService, MessageChangesJob],
 })
 export class InboxModule {}

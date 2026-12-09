@@ -7,8 +7,8 @@ import { authed, err, ME_ADMIN, mockApi, renderApp, resetWorld, trial, type Hand
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
-const ALL: ContactAccess = { sell: true, view_all: true, write: true, delete: true, import: true, export: true };
-const READ: ContactAccess = { sell: false, view_all: true, write: false, delete: false, import: false, export: false };
+const ALL: ContactAccess = { message: true, sell: true, view_all: true, write: true, delete: true, import: true, export: true };
+const READ: ContactAccess = { message: false, sell: false, view_all: true, write: false, delete: false, import: false, export: false };
 const ANA: Contact = { id: 'c1', name: 'Ana Torres', email: null, phones: [], owner: null, source: 'manual', consent: 'unknown', consent_updated_at: null, custom_fields: {}, tags: [], companies: [], attribution: null, created_at: '2026-10-10T15:00:00.000Z', updated_at: '2026-10-10T15:00:00.000Z' };
 
 const CUT = { id: 'p1', name: 'Corte', kind: 'service', price: '10.00' };

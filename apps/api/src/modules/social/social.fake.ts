@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { FAKE_TEMPLATES, fakeCreated, fakeRefusal, type CreatedTemplate, type NewTemplate, type NormalizedTemplate } from '../channels';
 import { allowedMediaUrl, type DownloadedFile } from './media-download';
-import { SOCIAL_CONVERSATION_SHAPE, SocialError, type SocialAccountInfo, type SocialErrorCode, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding } from './social.ports';
+import { SOCIAL_CONVERSATION_SHAPE, SocialError, type SocialAccountInfo, type SocialErrorCode, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding, type SocialStartInput, type SocialStarted } from './social.ports';
 
 const FAKE_ORIGIN = 'https://fake.zernio.test';
 const hex = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 24);
@@ -26,6 +26,8 @@ export class FakeSocialProvider implements SocialMessagingProvider {
   failNext: SocialErrorCode | null = null;
   /** Lo «enviado», en orden: una llave repetida no vuelve a enviar y devuelve lo mismo. */
   sent: Array<SocialSendInput & { messageIds: readonly string[] }> = [];
+  /** Las conversaciones abiertas con plantilla (ADR-85). */
+  started: Array<SocialStartInput & SocialStarted> = [];
   /** Las plantillas que «tiene» cada cuenta de WhatsApp; la primera vez, las de ejemplo. */
   readonly templatesByAccount = new Map<string, NormalizedTemplate[]>();
   /** Si es true, el siguiente envío de archivo con texto dice que el texto no salió. */
@@ -39,6 +41,7 @@ export class FakeSocialProvider implements SocialMessagingProvider {
     this.calls.length = 0;
     this.failNext = null;
     this.sent = [];
+    this.started = [];
     this.textFailsNext = false;
     this.templatesByAccount.clear();
     this.seq = 0;
@@ -112,6 +115,19 @@ export class FakeSocialProvider implements SocialMessagingProvider {
       if (!file) throw new SocialError('media_unavailable');
       if (file.bytes.length > maxBytes) throw new SocialError('media_too_large');
       return file;
+    });
+  }
+
+  startConversation(apiKey: string, input: SocialStartInput): Promise<SocialStarted> {
+    return this.run('startConversation', apiKey, { accountId: input.accountId }, () => {
+      if (!/^\d{6,15}$/.test(input.participantId)) throw new SocialError('rejected');
+      const t = this.templatesOf(input.accountId).find((x) => x.name === input.template.name && x.language === input.template.language);
+      if (!t || t.status !== 'approved') throw new SocialError('rejected');
+      this.seq += 1;
+      // Como el proveedor: la conversación es la misma para el mismo número en la misma cuenta
+      const started = { conversationId: hex(`conversation:${input.accountId}:${input.participantId}`), messageId: `mid.fake.${hex(`${input.idempotencyKey}:${this.seq}`)}` };
+      this.started.push({ ...input, ...started });
+      return started;
     });
   }
 

@@ -3,7 +3,7 @@ import { ApiError } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
 import { shortDateTime } from '../../lib/format';
 import { useSession } from '../../lib/session';
-import type { Conversation, Template } from '../../lib/types';
+import type { Conversation, Template, TemplateList } from '../../lib/types';
 import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
 import { Pill } from '../../ui/Pill';
@@ -31,18 +31,28 @@ function Preview({ t, params }: { t: Template; params: Record<string, string> })
   );
 }
 
+/** A quién y por dónde sale la plantilla: una conversación, o un contacto al que se le escribe primero (ADR-85). */
+export interface TemplateTarget {
+  channelName: string;
+  contact: { name: string; phone: string | null };
+  /** El cliente no ha escrito en las últimas 24 h: solo cabe una plantilla. */
+  outsideWindow: boolean;
+  list: { data?: TemplateList | undefined; isPending: boolean; isError: boolean; isSuccess: boolean; error: unknown; refetch: () => unknown };
+  sending: boolean;
+  send: (input: { template_id: string; params: Record<string, string> }, done: { onSuccess: () => void; onError: (e: unknown) => void }) => void;
+}
+
 /** Llenar las variables de una plantilla y enviarla. */
-function TemplateForm({ c, t, onBack, onClose }: { c: Conversation; t: Template; onBack: () => void; onClose: () => void }) {
+function TemplateForm({ target, t, onBack, onClose }: { target: TemplateTarget; t: Template; onBack: () => void; onClose: () => void }) {
   const { state } = useSession();
-  const send = useSendTemplate(c.id);
   const [params, setParams] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string>();
   const myName = state.status === 'authed' ? (state.me.user.full_name ?? '') : '';
   const insertions = [
-    { label: 'Primer nombre', value: c.contact.name.trim().split(/\s+/)[0] ?? '' },
-    { label: 'Nombre completo', value: c.contact.name.trim() },
-    { label: 'Teléfono', value: c.contact.phone ?? '' },
+    { label: 'Primer nombre', value: target.contact.name.trim().split(/\s+/)[0] ?? '' },
+    { label: 'Nombre completo', value: target.contact.name.trim() },
+    { label: 'Teléfono', value: target.contact.phone ?? '' },
     { label: 'Mi nombre', value: myName.trim() },
   ].filter((x) => x.value !== '');
 
@@ -57,7 +67,7 @@ function TemplateForm({ c, t, onBack, onClose }: { c: Conversation; t: Template;
     }
     setErrors(next);
     if (Object.keys(next).length > 0) return;
-    send.mutate(
+    target.send(
       { template_id: t.id, params: Object.fromEntries(t.variables.map((v) => [v.id, (params[v.id] ?? '').trim()])) },
       {
         onSuccess: onClose,
@@ -82,7 +92,7 @@ function TemplateForm({ c, t, onBack, onClose }: { c: Conversation; t: Template;
       <div className="flex flex-wrap items-center gap-1.5">
         <Pill kind={CATEGORY_KIND[t.category] ?? 'muted'}>{CATEGORY_LABEL[t.category] ?? t.category}</Pill>
         <Pill kind="muted">{t.language}</Pill>
-        {c.window.open ? null : <Pill kind="warn">Fuera de las 24 h</Pill>}
+        {target.outsideWindow ? <Pill kind="warn">Fuera de las 24 h</Pill> : null}
       </div>
       {t.category === 'marketing' ? <Alert kind="info">Es una plantilla de marketing: Meta la cobra por mensaje y el cliente debe haber aceptado recibir promociones.</Alert> : null}
       <Preview t={t} params={params} />
@@ -106,7 +116,7 @@ function TemplateForm({ c, t, onBack, onClose }: { c: Conversation; t: Template;
         <Button onClick={onBack}>Volver</Button>
         <span className="flex gap-2">
           <Button onClick={onClose}>Cancelar</Button>
-          <Button variant="primary" loading={send.isPending} onClick={submit}>Enviar plantilla</Button>
+          <Button variant="primary" loading={target.sending} onClick={submit}>Enviar plantilla</Button>
         </span>
       </div>
     </Modal>
@@ -118,7 +128,19 @@ function TemplateForm({ c, t, onBack, onClose }: { c: Conversation; t: Template;
  * se listan aparte con el motivo. Al elegir una se llenan sus variables y se envía; funciona dentro y fuera de las 24 h (fuera es lo único permitido).
  */
 export function TemplatePicker({ c, onClose }: { c: Conversation; onClose: () => void }) {
-  const q = useConversationTemplates(c.id, true);
+  const list = useConversationTemplates(c.id, true);
+  const send = useSendTemplate(c.id);
+  return (
+    <TemplateChooser
+      target={{ channelName: c.channel.name, contact: c.contact, outsideWindow: !c.window.open, list, sending: send.isPending, send: (input, done) => send.mutate(input, done) }}
+      onClose={onClose}
+    />
+  );
+}
+
+/** El selector en sí, para cualquier destino. */
+export function TemplateChooser({ target, onClose }: { target: TemplateTarget; onClose: () => void }) {
+  const q = target.list;
   const [chosen, setChosen] = useState<Template>();
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('');
@@ -127,10 +149,10 @@ export function TemplatePicker({ c, onClose }: { c: Conversation; onClose: () =>
   const sendable = items.filter((t) => t.sendable && match(t));
   const blocked = items.filter((t) => !t.sendable && match(t));
 
-  if (chosen) return <TemplateForm c={c} t={chosen} onBack={() => setChosen(undefined)} onClose={onClose} />;
+  if (chosen) return <TemplateForm target={target} t={chosen} onBack={() => setChosen(undefined)} onClose={onClose} />;
   return (
     <Modal title="Enviar una plantilla" onClose={onClose} wide>
-      <p className="text-[13px] text-muted">Plantillas aprobadas por Meta de «{c.channel.name}». Con ellas puedes escribirle al cliente aunque hayan pasado más de 24 horas desde su último mensaje.</p>
+      <p className="text-[13px] text-muted">Plantillas aprobadas por Meta de «{target.channelName}». Con ellas puedes escribirle al cliente aunque hayan pasado más de 24 horas desde su último mensaje.</p>
       <Alert kind="info">Meta cobra cada plantilla que se envía, según su categoría.</Alert>
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_170px]">
         <input type="search" aria-label="Buscar plantilla" placeholder="Buscar por nombre o texto" value={search} onChange={(e) => setSearch(e.target.value)} className="min-w-0 rounded-[10px] border border-line bg-surface px-3 py-2 text-[13.5px]" />

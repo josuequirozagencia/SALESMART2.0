@@ -6,9 +6,10 @@ import { ZodValidationPipe } from '../../http';
 import type { AuthedRequest } from '../../http/access.guard';
 import { RequirePermission } from '../../rbac';
 import { AssignmentViewService } from './assignment.view.service';
+import { ConversationStartService, type StartAccess } from './conversation-start.service';
 import { HeldMessagesService } from './held-messages.service';
 import type { InboxAccess } from './inbox.access';
-import { createScheduledSchema, editMessageSchema, type EditMessageDto, heldTextSchema, sendDelaySchema, type HeldTextDto, type SendDelayDto, forwardSchema, type ForwardDto, listConversationsQuerySchema, listScheduledQuerySchema, messagesQuerySchema, noteSchema, reactionSchema, replySchema, setQueueSchema, sendMediaSchema, sendTemplateSchema, type CreateScheduledDto, type ListConversationsQuery, type ListScheduledQuery, type MessagesQuery, type NoteDto, type ReactionDto, type ReplyDto, type SetQueueDto, type SendMediaDto, type SendTemplateDto } from './inbox.dto';
+import { createScheduledSchema, editMessageSchema, type EditMessageDto, heldTextSchema, sendDelaySchema, type HeldTextDto, type SendDelayDto, forwardSchema, type ForwardDto, listConversationsQuerySchema, listScheduledQuerySchema, messagesQuerySchema, noteSchema, reactionSchema, replySchema, setQueueSchema, sendMediaSchema, sendTemplateSchema, startConversationSchema, startTemplatesQuerySchema, type StartConversationDto, type StartTemplatesQuery, type CreateScheduledDto, type ListConversationsQuery, type ListScheduledQuery, type MessagesQuery, type NoteDto, type ReactionDto, type ReplyDto, type SetQueueDto, type SendMediaDto, type SendTemplateDto } from './inbox.dto';
 import { InboxService } from './inbox.service';
 import { MentionsService } from './mentions.service';
 import { MessageChangesService } from './message-changes.service';
@@ -30,6 +31,8 @@ const accessOf = (req: AuthedRequest): InboxAccess => ({
   canDelete: req.principal?.permissions?.has('conversations.delete') === true,
   canSetQueue: req.principal?.permissions?.has('inbox.set_queue') === true,
 });
+
+const startAccessOf = (req: AuthedRequest): StartAccess => ({ ...accessOf(req), contactsViewAll: req.principal?.permissions?.has('contacts.view_all') === true });
 
 /**
  * Inbox (M5.4, ADR-16/50). Tenant: la empresa sale del contexto verificado. `no-store`: son conversaciones con datos personales.
@@ -453,7 +456,40 @@ export class MessagesController {
  */
 @Controller('contacts')
 export class ContactConversationController {
-  constructor(@Inject(InboxService) private readonly inbox: InboxService) {}
+  constructor(
+    @Inject(InboxService) private readonly inbox: InboxService,
+    @Inject(ConversationStartService) private readonly starter: ConversationStartService,
+  ) {}
+
+  /** Por qué conexiones se le puede escribir primero a este contacto y cómo (ADR-85). */
+  @RequirePermission('inbox.reply')
+  @Get(':contactId/conversation/start-options')
+  @Header('Cache-Control', 'no-store')
+  startOptions(@Req() req: AuthedRequest, @Param('contactId', idParam) contactId: string) {
+    return this.starter.options(startAccessOf(req), contactId);
+  }
+
+  /** Las plantillas aprobadas de una de esas conexiones. */
+  @RequirePermission('inbox.reply')
+  @Get(':contactId/conversation/templates')
+  @Header('Cache-Control', 'no-store')
+  startTemplates(@Req() req: AuthedRequest, @Param('contactId', idParam) contactId: string, @Query(new ZodValidationPipe(startTemplatesQuerySchema)) q: StartTemplatesQuery) {
+    return this.starter.templatesFor(startAccessOf(req), contactId, q.channel_id);
+  }
+
+  /**
+   * Escribirle primero (ADR-85). `Idempotency-Key` obligatoria (201 la primera vez; 200 si se repite). 409 `CONTACT_OPTED_OUT`, `CONTACT_NO_PHONE`, `CHANNEL_UNSUPPORTED`, `CHANNEL_DISABLED`,
+   * `QR_SESSION_DOWN`, `WINDOW_CLOSED`, `TEMPLATE_UNSUPPORTED`, `CONVERSATION_ALREADY_OPEN` o `CONVERSATION_ATTENDED`; 403 `CHANNEL_NOT_YOURS`.
+   */
+  @RequirePermission('inbox.reply')
+  @Post(':contactId/conversation/start')
+  @Header('Cache-Control', 'no-store')
+  async start(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response, @Param('contactId', idParam) contactId: string, @Headers('idempotency-key') key: string | undefined, @Body(new ZodValidationPipe(startConversationSchema)) b: StartConversationDto) {
+    if (!key || !/^[A-Za-z0-9_.:-]{8,100}$/.test(key)) throw new ValidationError([{ path: 'Idempotency-Key', code: key ? 'invalid' : 'required', message: 'Envía una cabecera Idempotency-Key única por envío (8 a 100 caracteres)' }]);
+    const out = await this.starter.start(startAccessOf(req), contactId, b, key);
+    res.status(out.repeated ? 200 : 201);
+    return { conversation_id: out.conversation_id, message: out.message };
+  }
 
   @RequirePermission('inbox.read')
   @Get(':contactId/conversation')

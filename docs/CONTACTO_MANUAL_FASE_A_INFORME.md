@@ -4,6 +4,8 @@ Informe sin código (2026-12-08). **Es viable, sin migraciones y sin permisos nu
 
 **Aprobado el 2026-12-08** con las recomendaciones de la sección 5, más una: por **WhatsApp vía Zernio** el primer mensaje se envía con plantilla (entra en la fase 2; la sección 3 decía que quedaba fuera). La enmienda es **ADR-85**.
 
+**Construidas las dos fases el 2026-12-08.** Las precisiones de cada una y lo que queda sin validar están en ADR-85.
+
 ## 1. Choque con ADR (hay que aprobar la enmienda)
 - ADR-08, punto 3: «**Registrar venta** parte de la conversación».
 - ADR-51, M6.2: «Desde una conversación… La vendedora es la dueña de la conversación».

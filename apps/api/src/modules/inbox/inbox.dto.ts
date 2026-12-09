@@ -45,6 +45,22 @@ export type EditMessageDto = z.infer<typeof editMessageSchema>;
 export const forwardSchema = z.object({ to_conversation_id: z.uuid() }).strict();
 export type ForwardDto = z.infer<typeof forwardSchema>;
 
+/** Escribirle primero a un contacto (ADR-85): por qué conexión, con qué departamento y el primer mensaje, que es un texto O una plantilla. */
+export const startConversationSchema = z
+  .object({
+    channel_id: z.uuid(),
+    queue_id: z.uuid().nullable().optional(),
+    text: text(MAX_MESSAGE_LENGTH).optional(),
+    template_id: z.uuid().optional(),
+    params: z.record(z.string().max(100), z.string().max(2000)).refine((p) => Object.keys(p).length <= 30, 'demasiadas variables').optional(),
+  })
+  .strict()
+  .refine((v) => (v.text === undefined) !== (v.template_id === undefined), { path: ['text'], message: 'escribe un mensaje o elige una plantilla' });
+export type StartConversationDto = z.infer<typeof startConversationSchema>;
+
+export const startTemplatesQuerySchema = z.object({ channel_id: z.uuid() }).strict();
+export type StartTemplatesQuery = z.infer<typeof startTemplatesQuerySchema>;
+
 /** Asignar o cambiar el departamento de una conversación (V24). */
 export const setQueueSchema = z.object({ queue_id: z.uuid() }).strict();
 export type SetQueueDto = z.infer<typeof setQueueSchema>;

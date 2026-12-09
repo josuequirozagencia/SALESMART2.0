@@ -1,5 +1,5 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, asc, eq, isNull, lte, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, like, lte, ne, sql } from 'drizzle-orm';
 import { channelAccounts, contactPhones, conversations, Database, messageAttachments, messages, whatsappAccounts } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
@@ -10,7 +10,7 @@ import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
 import { QrOutboundService } from '../qr';
 import { RealtimeService } from '../realtime';
 import { SOCIAL_CHANNEL_PROVIDER, SocialError, SocialOutboundService } from '../social';
-import { attemptSocial, prepareSocial, SOCIAL_ERROR_TEXT, SOCIAL_RATE_GIVE_UP_MS, SOCIAL_RETRYABLE, socialFailureCode, type SocialPlan } from './social-send';
+import { attemptSocial, prepareSocial, SOCIAL_ERROR_TEXT, SOCIAL_RATE_GIVE_UP_MS, SOCIAL_RETRYABLE, socialFailureCode, type SocialPlan, NEW_SOCIAL_PEER } from './social-send';
 
 /** Mientras un envío está en curso el mensaje queda «reservado» este tiempo: si el proceso muere a mitad, otra pasada lo retoma. Debe superar el tiempo máximo de espera al proveedor. */
 export const SEND_LEASE_MS = 60_000;
@@ -162,14 +162,14 @@ export class OutboundDispatcher {
 
     let sentId: string | null = null;
     let code: string | null = null;
-    let extra: { echoIds: readonly string[]; textFailed: boolean } | null = null;
+    let extra: { echoIds: readonly string[]; textFailed: boolean; conversationId?: string | undefined } | null = null;
     let retryAfterSeconds: number | undefined;
     try {
       const credentials = { accessToken: plan.accessToken };
       if (plan.social) {
         const sent = await attemptSocial(this.social!, plan.social, plan.messageId);
         sentId = sent.messageIds[0];
-        extra = { echoIds: sent.messageIds.slice(1), textFailed: sent.textFailed };
+        extra = { echoIds: sent.messageIds.slice(1), textFailed: sent.textFailed, conversationId: sent.conversationId };
       } else if (plan.ghl) {
         sentId = (await this.ghl!.send(plan.ghl, plan.text)).id;
       } else if (plan.media) {
@@ -184,6 +184,8 @@ export class OutboundDispatcher {
       else if (e instanceof SocialError) {
         code = socialFailureCode(e);
         if (plan.social?.template && code === 'social_rejected') code = 'social_template';
+        // Abrir una conversación no se puede repetir con seguridad (ADR-85): si no sabemos si salió, no se reintenta solo
+        if (plan.social?.start && code === 'social_unavailable') code = 'social_unsure';
         retryAfterSeconds = e.retryAfterSeconds;
       } else if (e instanceof GhlError) {
         // Un token rechazado pide reconectar (queda a la vista en Configuración); un fallo pasajero se reintenta; el resto es definitivo
@@ -230,15 +232,17 @@ export class OutboundDispatcher {
    * Anota lo que salió por Zernio. Un archivo con texto puede haber salido como dos mensajes: el segundo identificador se guarda para reconocer su eco. Si el eco llegó tan tarde que ya está
    * registrado como «escrito fuera», el mensaje queda enviado sin identificador (nunca se vuelve a enviar).
    */
-  private async markSocialSent(plan: SendPlan, sentId: string, extra: { echoIds: readonly string[]; textFailed: boolean }, done: Date): Promise<void> {
+  private async markSocialSent(plan: SendPlan, sentId: string, extra: { echoIds: readonly string[]; textFailed: boolean; conversationId?: string | undefined }, done: Date): Promise<void> {
     await this.db.withTenant(async (tx) => {
       const [taken] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.channelAccountId, plan.channelAccountId), eq(messages.externalId, sentId), ne(messages.id, plan.messageId))).limit(1);
       const meta = { ...(extra.echoIds.length > 0 ? { echo_ids: extra.echoIds } : {}), ...(extra.textFailed ? { text_failed: true } : {}) };
       const rows = await tx
         .update(messages)
-        .set({ status: 'sent', externalId: taken ? null : sentId, dispatchedAt: done, nextAttemptAt: null, error: null, meta: sql`${messages.meta} || ${JSON.stringify(meta)}::jsonb` })
+        .set({ status: 'sent', externalId: taken || sentId === '' ? null : sentId, dispatchedAt: done, nextAttemptAt: null, error: null, meta: sql`${messages.meta} || ${JSON.stringify(meta)}::jsonb` })
         .where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued')))
         .returning({ conversationId: messages.conversationId });
+      // La conversación que abrimos ya existe en el proveedor: de aquí en adelante se le responde a ella (ADR-85)
+      if (extra.conversationId && rows[0]) await tx.update(conversations).set({ peerId: extra.conversationId }).where(and(eq(conversations.id, rows[0].conversationId), like(conversations.peerId, `${NEW_SOCIAL_PEER}%`)));
       if (extra.textFailed && rows[0]) {
         await tx.insert(messages).values({ conversationId: rows[0].conversationId, channelAccountId: plan.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: 'El archivo salió, pero la red social no aceptó el texto que lo acompañaba: envíalo en otro mensaje.', status: 'internal', sentAt: done });
         this.realtime?.touchHere(rows[0].conversationId, {});

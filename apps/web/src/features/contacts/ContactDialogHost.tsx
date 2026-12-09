@@ -4,7 +4,7 @@ import { friendlyError } from '../../lib/errors';
 import type { Contact } from '../../lib/types';
 import { Alert, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
-import { sellAccess } from './contactActions';
+import { messageAccess, sellAccess } from './contactActions';
 import { ContactDialog } from './ContactDialog';
 import type { ContactTab } from './ContactQuickActions';
 import { useContactAccess, useOwners } from './useContacts';
@@ -19,5 +19,5 @@ export function ContactDialogHost({ contactId, tab, onClose }: { contactId: stri
   const access = useContactAccess().data;
   if (q.isPending) return <Modal title="Contacto" onClose={onClose}><div className="grid place-items-center py-8 text-muted"><Spinner label="Cargando el contacto" /></div></Modal>;
   if (q.isError) return <Modal title="Contacto" onClose={onClose}><Alert>{friendlyError(q.error, 'No pudimos abrir el contacto.')}</Alert></Modal>;
-  return <ContactDialog contact={q.data} owners={owners.data ?? []} canAssign={(owners.data?.length ?? 0) > 0} canDelete={false} readOnly={false} {...(access ? { sell: sellAccess(access.sell, !access.write) } : {})} initialTab={tab} onClose={() => { onClose(); void q.refetch(); }} />;
+  return <ContactDialog contact={q.data} owners={owners.data ?? []} canAssign={(owners.data?.length ?? 0) > 0} canDelete={false} readOnly={false} {...(access ? { sell: sellAccess(access.sell, !access.write), start: messageAccess(access.message, !access.write) } : {})} initialTab={tab} onClose={() => { onClose(); void q.refetch(); }} />;
 }

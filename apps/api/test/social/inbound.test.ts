@@ -855,6 +855,70 @@ describe('Zernio · lo que sale (ADR-82, 82.3)', () => {
   });
 });
 
+describe('ADR-85 · iniciar una conversación por WhatsApp vía Zernio', () => {
+  const PHONE = '593987009999';
+  const CONTACT: Opts = { participant: PHONE, sender: { id: PHONE, phoneNumber: `+${PHONE}`, name: 'Marta' } };
+  interface Out { id: string; status: string; external_id: string | null; error: string | null; meta: Record<string, unknown>; kind: string }
+  const outRows = (id: string): Promise<Out[]> => rows<Out>(`SELECT id, status, external_id, error, meta, kind FROM messages WHERE conversation_id = $1 AND direction = 'out' AND status <> 'internal' ORDER BY sent_at, id`, [id]);
+  const peerOf = async (id: string): Promise<string> => (await rows<{ peer_id: string }>(`SELECT peer_id FROM conversations WHERE id = $1`, [id]))[0]!.peer_id;
+  const runQueue = (inMinutes: number): Promise<number> => TenantContext.run({ organizationId: ORG_A }, () => app.get(OutboundDispatcher, { strict: false }).runDue(new Date(Date.now() + inMinutes * 60_000)));
+
+  async function setup(): Promise<{ a: Linked; contact: string; template: string }> {
+    await configurePlatform();
+    const a = await link(T.alice, 'whatsapp');
+    const contact = (await rows<{ id: string }>(`INSERT INTO contacts(id, organization_id, name) VALUES (gen_random_uuid(), $1, 'Marta') RETURNING id`, [ORG_A]))[0]!.id;
+    await admin.query(`INSERT INTO contact_phones(id, organization_id, contact_id, e164, is_primary) VALUES (gen_random_uuid(), $1, $2, $3, true)`, [ORG_A, contact, `+${PHONE}`]);
+    await json(await call('POST', `/channels/${a.channelId}/templates/sync`, T.alice));
+    const template = (await rows<{ id: string }>(`SELECT id FROM message_templates WHERE channel_account_id = $1 AND name = 'bienvenida' AND language = 'es'`, [a.channelId]))[0]!.id;
+    return { a, contact, template };
+  }
+  const start = (contact: string, body: unknown) => call('POST', `/contacts/${contact}/conversation/start`, T.alice, body, { 'idempotency-key': `k-${randomUUID()}` });
+
+  it('abre la conversación con la plantilla, guarda la conversación del proveedor y lo siguiente sale a ella; el eco no duplica aunque traiga otro identificador', async () => {
+    const { a, contact, template } = await setup();
+    const opts = await json<{ connections: Array<{ id: string; kind: string; mode: string; blocked: string | null }> }>(await call('GET', `/contacts/${contact}/conversation/start-options`, T.alice));
+    expect(opts.connections).toEqual([expect.objectContaining({ id: a.channelId, kind: 'whatsapp_social', mode: 'template', blocked: null })]);
+    expect((await json<{ error: { code: string } }>(await start(contact, { channel_id: a.channelId, text: 'Hola' }), 409)).error.code).toBe('WINDOW_CLOSED');
+
+    const out = await json<{ conversation_id: string; message: { status: string; kind: string } }>(await start(contact, { channel_id: a.channelId, template_id: template, params: {} }), 201);
+    expect(out.message).toMatchObject({ kind: 'template', status: 'sent' });
+    expect(fake.started).toHaveLength(1);
+    expect(fake.started[0]).toMatchObject({ accountId: a.accountId, participantId: PHONE, template: { name: 'bienvenida', language: 'es' } });
+    expect(fake.sent).toEqual([]);
+    const conversation = fake.started[0]!.conversationId;
+    expect(await peerOf(out.conversation_id)).toBe(conversation);
+    const [m] = await outRows(out.conversation_id);
+    expect(m).toMatchObject({ status: 'sent', external_id: fake.started[0]!.messageId });
+
+    // El eco de Zernio: su identificador interno es el que devolvió al abrir, y el de WhatsApp es otro
+    const echo = notice(a, { ...CONTACT, event: 'message.sent', conversationId: conversation });
+    await received({ ...echo, message: { ...(echo['message'] as Record<string, unknown>), id: fake.started[0]!.messageId, platformMessageId: 'wamid.del-eco' } });
+    expect(await outRows(out.conversation_id)).toEqual([expect.objectContaining({ id: m!.id, external_id: 'wamid.del-eco' })]);
+
+    // El cliente contesta: entra en la MISMA conversación y ya se le responde con texto, a la conversación del proveedor
+    await received(notice(a, { ...CONTACT, conversationId: conversation }));
+    expect(await count('conversations', ORG_A)).toBe(1);
+    await json(await call('POST', `/conversations/${out.conversation_id}/messages`, T.alice, { text: 'Gracias' }), 201);
+    expect(fake.sent[0]).toMatchObject({ conversationId: conversation, text: 'Gracias' });
+  });
+
+  it('si no se sabe si la plantilla salió, no se reintenta solo; reintentar es decisión de la persona', async () => {
+    const { a, contact, template } = await setup();
+    fake.failNext = 'unavailable';
+    const out = await json<{ conversation_id: string; message: { status: string } }>(await start(contact, { channel_id: a.channelId, template_id: template, params: {} }), 201);
+    const [m] = await outRows(out.conversation_id);
+    expect(m).toMatchObject({ status: 'failed', meta: { error_code: 'social_unsure' } });
+    expect(m!.error).toContain('antes de reintentar');
+    expect(await peerOf(out.conversation_id)).toBe(`new:${PHONE}`);
+    await runQueue(30);
+    expect(fake.calls.filter((c) => c.op === 'startConversation')).toHaveLength(1);
+
+    await json(await call('POST', `/messages/${m!.id}/retry`, T.alice), 200);
+    expect(fake.started).toHaveLength(1);
+    expect(await peerOf(out.conversation_id)).toBe(fake.started[0]!.conversationId);
+  });
+});
+
 describe('Zernio · WhatsApp con la forma real de los avisos (V30)', () => {
   it('conversation.started y account.connected se aceptan sin guardar nada ni contarse como no compatibles', async () => {
     await configurePlatform();

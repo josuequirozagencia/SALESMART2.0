@@ -1,6 +1,6 @@
 import { createComponents, createdTemplate, keysInTemplate, normalizeMetaTemplate, providerReason, sendComponents, type CreatedTemplate, type NewTemplate, type NormalizedTemplate } from '../channels';
 import { downloadSocialMedia, type DownloadedFile } from './media-download';
-import { SOCIAL_CONVERSATION_SHAPE, SOCIAL_ID_SHAPE, SocialError, type SocialAccountInfo, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding } from './social.ports';
+import { SOCIAL_CONVERSATION_SHAPE, SOCIAL_ID_SHAPE, SocialError, type SocialAccountInfo, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding, type SocialStartInput, type SocialStarted } from './social.ports';
 
 const BASE_URL = 'https://zernio.com/api/v1';
 const TIMEOUT_MS = 15_000;
@@ -112,6 +112,29 @@ export class ZernioProvider implements SocialMessagingProvider {
     // Sin identificador no se puede reconocer el eco: se reintenta con la misma llave, que devuelve la misma respuesta sin enviar otra vez
     if (!first) throw new SocialError('unavailable');
     return { messageIds: [first, ...rest], textFailed: Boolean(data['partialFailure']) };
+  }
+
+  /**
+   * `POST /inbox/conversations` (ADR-85). Las variables van en UNA lista plana en el orden de la plantilla: encabezado, cuerpo y botones de enlace (el mismo orden en que `prepare` arma los
+   * componentes). Una respuesta sin identificador de conversación no sirve para seguir hablando: se trata como resultado dudoso.
+   */
+  async startConversation(apiKey: string, input: SocialStartInput): Promise<SocialStarted> {
+    if (!SOCIAL_ID_SHAPE.test(input.accountId) || !/^\d{6,15}$/.test(input.participantId)) throw new SocialError('rejected');
+    const params = input.template.components.flatMap((c) => c.parameters.map((p) => p.text));
+    const body = {
+      accountId: input.accountId,
+      participantId: input.participantId,
+      templateName: input.template.name,
+      templateLanguage: input.template.language,
+      ...(params.length > 0 ? { templateParams: params } : {}),
+    };
+    const res = await this.send(apiKey, 'POST', '/inbox/conversations', { body, headers: { 'Idempotency-Key': input.idempotencyKey }, timeoutMs: SEND_TIMEOUT_MS });
+    this.expectSent(res);
+    const data = obj(obj(res.body)['data']);
+    const conversationId = data['conversationId'];
+    if (typeof conversationId !== 'string' || !SOCIAL_CONVERSATION_SHAPE.test(conversationId)) throw new SocialError('unavailable');
+    const messageId = data['messageId'];
+    return { conversationId, messageId: typeof messageId === 'string' && messageId.length > 0 && messageId.length <= MAX_MESSAGE_ID ? messageId : null };
   }
 
   async listTemplates(apiKey: string, accountId: string): Promise<readonly NormalizedTemplate[]> {

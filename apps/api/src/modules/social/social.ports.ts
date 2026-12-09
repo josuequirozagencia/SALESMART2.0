@@ -81,6 +81,23 @@ export interface SocialSendInput {
   readonly template?: { readonly name: string; readonly language: string; readonly components: readonly TemplateSendComponent[] } | null;
 }
 
+/** Abrir una conversación de WhatsApp con alguien con quien aún no hay una en el proveedor (ADR-85): solo con una plantilla aprobada. */
+export interface SocialStartInput {
+  readonly accountId: string;
+  /** El teléfono del cliente, solo dígitos con el código de país. */
+  readonly participantId: string;
+  readonly template: { readonly name: string; readonly language: string; readonly components: readonly TemplateSendComponent[] };
+  /** El proveedor NO documenta que la respete al abrir: quien llama no debe reintentar solo un envío de resultado dudoso. */
+  readonly idempotencyKey: string;
+}
+
+export interface SocialStarted {
+  /** La conversación en el proveedor: de aquí en adelante se le responde a ella. */
+  readonly conversationId: string;
+  /** El identificador del mensaje, si lo informó. */
+  readonly messageId: string | null;
+}
+
 export interface SocialSent {
   /** Los identificadores de Meta de lo enviado; en Messenger e Instagram un archivo con texto sale como DOS mensajes (primero el archivo). */
   readonly messageIds: readonly [string, ...string[]];
@@ -102,6 +119,8 @@ export interface SocialMessagingProvider {
   downloadMedia(apiKey: string, url: string, maxBytes: number): Promise<{ bytes: Buffer; mimeType: string | null }>;
   /** Escribe en una conversación (82.3): texto, un archivo o, en WhatsApp, una plantilla aprobada (82.4a). */
   sendMessage(apiKey: string, input: SocialSendInput): Promise<SocialSent>;
+  /** Abre la conversación de WhatsApp con una plantilla aprobada (ADR-85). Si ya existía en el proveedor, la plantilla entra en ella. */
+  startConversation(apiKey: string, input: SocialStartInput): Promise<SocialStarted>;
   /** Las plantillas de una cuenta de WhatsApp, de cualquier estado (82.4a). */
   listTemplates(apiKey: string, accountId: string): Promise<readonly NormalizedTemplate[]>;
   /** Crea una plantilla en la cuenta de WhatsApp; Meta la revisa. `rejected` con `detail` si no la aceptó. */
@@ -127,6 +146,9 @@ export class NoSocialProvider implements SocialMessagingProvider {
     return Promise.reject(new SocialError('not_configured'));
   }
   sendMessage(): Promise<never> {
+    return Promise.reject(new SocialError('not_configured'));
+  }
+  startConversation(): Promise<never> {
     return Promise.reject(new SocialError('not_configured'));
   }
   listTemplates(): Promise<never> {

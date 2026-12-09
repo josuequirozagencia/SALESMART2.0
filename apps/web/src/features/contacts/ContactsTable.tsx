@@ -64,6 +64,8 @@ export function ContactsTable({
   onOpen,
   onQuickOpen,
   sell,
+  start,
+  onStart,
   onSell,
 }: {
   items: readonly Contact[];
@@ -79,6 +81,8 @@ export function ContactsTable({
   onQuickOpen: (c: Contact, tab: ContactTab) => void;
   /** «Registrar venta» en cada fila (ADR-85). */
   sell: SellAccess;
+  start: SellAccess;
+  onStart: (c: Contact) => void;
   onSell: (c: Contact) => void;
 }) {
   const compact = useBreakpoint() === 'mobile';
@@ -108,7 +112,7 @@ export function ContactsTable({
                 </td>
               ) : null}
               {columns.map((k) => <td key={k} className="px-3 py-2.5 align-middle"><Cell c={c} col={k} field={byKey.get(k)} onOpen={onOpen} /></td>)}
-              <td className={`sticky right-0 px-2 py-1.5 align-middle ${selected.has(c.id) ? 'bg-accent-soft' : 'bg-surface'}`}><ContactQuickActions contact={c} compact={compact} sell={{ ...sell, onSell: () => onSell(c) }} onOpenTab={(tab) => onQuickOpen(c, tab)} /></td>
+              <td className={`sticky right-0 px-2 py-1.5 align-middle ${selected.has(c.id) ? 'bg-accent-soft' : 'bg-surface'}`}><ContactQuickActions contact={c} compact={compact} start={{ ...start, onStart: () => onStart(c) }} sell={{ ...sell, onSell: () => onSell(c) }} onOpenTab={(tab) => onQuickOpen(c, tab)} /></td>
             </tr>
           ))}
         </tbody>
