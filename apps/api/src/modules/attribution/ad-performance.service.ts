@@ -76,12 +76,12 @@ export class AdPerformanceService {
         ap AS (
           SELECT b.ad_id, count(*)::int AS appointments
             FROM b JOIN appointments a ON a.organization_id = b.organization_id AND a.contact_id = b.id
-           WHERE a.status <> 'cancelled' GROUP BY b.ad_id
+           WHERE a.status <> 'cancelled' AND a.created_at >= b.first_touch_at GROUP BY b.ad_id
         ),
         sl AS (
           SELECT b.ad_id, count(*)::int AS sales, COALESCE(sum(s.amount), 0)::numeric(14,2)::text AS revenue
             FROM b JOIN sales s ON s.organization_id = b.organization_id AND s.contact_id = b.id
-           WHERE s.status = 'active' GROUP BY b.ad_id
+           WHERE s.status = 'active' AND s.created_at >= b.first_touch_at GROUP BY b.ad_id
         )
         SELECT ch.ad_id, ch.ad_name, ch.campaign_name, ch.adset_name, ch.leads,
                COALESCE(ap.appointments, 0) AS appointments, COALESCE(sl.sales, 0) AS sales, COALESCE(sl.revenue, '0.00') AS revenue

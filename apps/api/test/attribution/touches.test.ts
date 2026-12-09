@@ -433,6 +433,19 @@ describe('rendimiento de anuncios (M3.3 §12)', () => {
     expect(r.period).toEqual({ from: new Date(FROM).toISOString(), to: new Date(TO).toISOString() });
   });
 
+  it('lo vendido o agendado ANTES del primer toque no es del anuncio (un cliente de mostrador que después toca uno), ni en este reporte ni en «Anuncio ganador» (ADR-85)', async () => {
+    const c = await lead({ first: { ad: 'Corte promo', adId: '120001', at: '2026-10-10T15:00:00Z' } });
+    await sale(c, '2026-10-02T15:00:00Z', 500); // compró en persona antes de ver el anuncio
+    await appointment(c, '2026-10-02T14:00:00Z');
+    await sale(c, '2026-10-12T15:00:00Z', 30);
+    const r = await json<AdPerf>(await perf(T.alice));
+    expect(r.rows.map((x) => [x.ad_id, x.appointments, x.sales, x.revenue])).toEqual([['120001', 0, 1, '30.00']]);
+    for (const mode of ['cohort', 'conversion']) {
+      const w = await winning(T.alice, mode);
+      expect(w.rows.map((x) => [x.appointments, x.sales, x.revenue]), mode).toEqual([[0, 1, '30.00']]);
+    }
+  });
+
   it('solo cuentan los contactos vigentes, con id de anuncio y cuyo primer toque cae en el periodo; el nombre es el del contacto más reciente', async () => {
     await lead({ first: { ad: 'Nombre viejo', adId: '120001', at: '2026-10-05T15:00:00Z' } });
     await lead({ first: { ad: 'Nombre nuevo', adId: '120001', at: '2026-10-20T15:00:00Z' } });

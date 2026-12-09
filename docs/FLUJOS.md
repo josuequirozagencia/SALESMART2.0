@@ -127,6 +127,7 @@ Estado: **borrador para validar** contra el prototipo v8. Cada flujo indica acto
 
 ### F14. Registrar una venta con abono y saldo
 - **Pasos:** chat › **Registrar venta** › producto/servicio del **catálogo de la cola**, cantidad, total, abono, método de pago → el saldo se calcula → guardar → (después) **registrar pago del saldo** desde la venta.
+- **Desde un contacto (ADR-85):** ficha o fila de Contactos › **Registrar venta**. Si tiene una conversación abierta donde se puede vender, es el mismo formulario del chat; si no, se elige el **departamento** (de ahí el catálogo) y la venta queda sin conversación, a nombre del responsable del contacto o de quien registra. Sin conversación no hay SLA que detener; sin clic de anuncio no hay Purchase a Meta.
 - **Efectos:** etiqueta fija **Venta**; oportunidad a la etapa ganada; SLA se detiene (con historial); evento `sale.created`.
 - **Reglas (ADR-08):** saldo = total − Σ pagos (derivado); una cola sin productos no puede vender; deshacer la etapa ganada **no borra** la venta; anular una venta requiere permiso y motivo.
 - **Errores:** abono mayor al total → bloqueado; doble clic → idempotencia.

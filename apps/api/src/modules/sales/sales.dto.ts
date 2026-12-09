@@ -17,7 +17,11 @@ export const idempotencyKeySchema = z.string().trim().min(8).max(100).regex(/^[A
 
 export const createSaleSchema = z
   .object({
-    conversation_id: z.uuid(),
+    /** La venta parte de una conversación… */
+    conversation_id: z.uuid().optional(),
+    /** …o del contacto, sin conversación (ADR-85): entonces se elige también el departamento, que da el catálogo. */
+    contact_id: z.uuid().optional(),
+    queue_id: z.uuid().optional(),
     product_id: z.uuid(),
     quantity: z.number().int().min(1).max(9999).optional(),
     /** TOTAL de la venta (no el precio unitario): lo que se informa a Meta. */
@@ -28,6 +32,7 @@ export const createSaleSchema = z
     note: text500.optional(),
   })
   .strict()
+  .refine((b) => (b.conversation_id !== undefined ? b.contact_id === undefined && b.queue_id === undefined : b.contact_id !== undefined && b.queue_id !== undefined), { message: 'indica la conversación, o el contacto con su departamento', path: ['conversation_id'] })
   .refine((b) => b.down_payment === undefined || Number(b.down_payment) === 0 || b.method !== undefined, { message: 'indica el método de pago del abono', path: ['method'] })
   .refine((b) => b.down_payment === undefined || Number(b.down_payment) <= Number(b.amount), { message: 'el abono no puede ser mayor que el total', path: ['down_payment'] });
 export type CreateSaleDto = z.infer<typeof createSaleSchema>;
@@ -61,6 +66,9 @@ export type ListSalesQuery = z.infer<typeof listSalesQuerySchema>;
 
 export const optionsQuerySchema = z.object({ conversation_id: z.uuid() }).strict();
 export type OptionsQuery = z.infer<typeof optionsQuerySchema>;
+
+export const contactOptionsQuerySchema = z.object({ contact_id: z.uuid() }).strict();
+export type ContactOptionsQuery = z.infer<typeof contactOptionsQuerySchema>;
 
 export const requestsQuerySchema = z.object({ status: z.enum(['open', 'resolved', 'dismissed']).optional() }).strict();
 export type RequestsQuery = z.infer<typeof requestsQuerySchema>;

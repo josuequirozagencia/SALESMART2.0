@@ -6,8 +6,8 @@ import { authed, err, ME_ADMIN, ME_ADVISOR, mockApi, renderApp, resetWorld, type
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); window.localStorage.clear(); });
 
-const ALL: ContactAccess = { view_all: true, write: true, delete: true, import: true, export: true };
-const ADVISOR: ContactAccess = { view_all: false, write: true, delete: false, import: false, export: false };
+const ALL: ContactAccess = { sell: true, view_all: true, write: true, delete: true, import: true, export: true };
+const ADVISOR: ContactAccess = { sell: true, view_all: false, write: true, delete: false, import: false, export: false };
 const tag = (id: string, name: string): ContactTag => ({ id, name, color: '#6a44f2', system_key: null, is_system: false });
 const LEAD: ContactTag = { id: 't-lead', name: 'Lead', color: '#2563eb', system_key: 'lead', is_system: true };
 const VIP = tag('t-vip', 'VIP');

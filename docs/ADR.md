@@ -3848,3 +3848,36 @@ e. Si WhatsApp aplicó el cambio pero su respuesta no llegó, el reintento puede
 **Validado el 2026-12-08** por el responsable en una conexión QR real (Academia Sicp) desde la aplicación: editar y eliminar para todos un mensaje funcionaron (el servidor respondió 200 a ambas; informe sin detalle por punto).
 
 Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos, los plazos contra WhatsApp, teléfonos reales usando el menú y lector de pantalla.
+
+---
+
+## ADR-85 — Contactos creados a mano: registrar venta (y, después, iniciar conversación) sin partir de un chat (enmienda a ADR-08 punto 3 y ADR-51 M6.2) — APROBADO (2026-12-08; precisiones de la fase 1 PROPUESTAS)
+
+**Contexto.** Un contacto creado a mano (cliente de mostrador, referido) no tiene conversación: no se le podía registrar una venta ni escribirle. ADR-08 (punto 3) y ADR-51 (M6.2) decían que la venta parte de la conversación. Informe: `docs/CONTACTO_MANUAL_FASE_A_INFORME.md`.
+
+**Decisión (aprobada por el responsable el 2026-12-08).**
+1. «Registrar venta» también desde el contacto (ficha y fila de Contactos), con las mismas reglas de dinero: `Idempotency-Key`, saldo derivado, abonos solo de inserción, etiqueta «Venta» por el sistema y oportunidad abierta a ganada.
+2. **Vendedor sin conversación:** el responsable del contacto; si no tiene, quien registra.
+3. Si hay una **conversación abierta** donde la persona puede vender, la venta se registra en ella, como desde el chat.
+4. Se puede vender el catálogo de **cualquier departamento** con productos activos.
+5. Sin clic de anuncio no hay Purchase a Meta (queda omitido con su motivo, como hoy).
+6. En «Anuncio ganador» y en el rendimiento de anuncios solo cuentan las ventas y citas **posteriores al primer toque** del anuncio.
+7. **Fase 2 (sin construir):** «Iniciar conversación» desde el contacto. Un asesor solo por las conexiones de sus departamentos; consentimiento sin definir se permite con aviso y «No contactar» nunca; la conversación queda asignada a quien la inicia (`assignment_source = manual`), también si es un administrador; por QR texto libre, y por WhatsApp oficial **y WhatsApp vía Zernio** el primer mensaje con plantilla aprobada cuando no hay ventana abierta.
+
+**Alternativas.** Crear una conversación vacía para poder vender (ensucia la bandeja, el SLA y los reportes de respuesta); una pantalla de venta aparte (duplicaría las reglas de dinero).
+
+**Ventajas.** Sin migración (`sales.conversation_id` ya admitía nulo) ni permisos nuevos (`sales.create`). La venta desde el chat no cambia.
+
+**Desventajas.** Una venta sin conversación no detiene ningún SLA ni se ve en un hilo hasta que exista una conversación (sí en el panel del contacto). El administrador que venda desde un chat que inició él queda como vendedor.
+
+**Precisiones de la implementación de la fase 1 (PROPUESTAS).**
+- a) `POST /v1/sales` acepta `conversation_id` **o** `contact_id` + `queue_id` (exactamente una forma); `GET /v1/sales/contact-options` devuelve los departamentos con catálogo, el vendedor, la moneda y, si la hay, la conversación donde vender.
+- b) Si el responsable del contacto ya no está en el equipo y quien registra tampoco es del equipo (soporte o agencia), responde 409 `SALE_NO_SELLER`.
+- c) «Conversación donde vender»: la abierta más reciente, con asesor, con departamento propio o de la conexión, y propia salvo que la persona vea todas.
+- d) El reporte de Ventas y su CSV traen la columna «Origen» (el canal del contacto; «Manual» para los creados a mano).
+- e) `GET /v1/contacts` informa `access.sell`; sin permiso o en solo lectura la acción se ve desactivada con su motivo.
+- f) En el teléfono, las acciones de cada fila de Contactos van en una hoja inferior (siete botones de 44 px no caben a 360 px). Las tarjetas del tablero no ganan la acción.
+
+**Impacto en multi-tenancy y seguridad.** El contacto se comprueba con el alcance de la persona (el asesor, solo los suyos; 404 uniforme) y el departamento y el producto bajo RLS. Prueba A↔B incluida.
+
+**Sin validar.** Aparatos reales y lector de pantalla.

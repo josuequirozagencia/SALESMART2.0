@@ -76,6 +76,8 @@ export interface ReportView {
 }
 
 const DAY = 24 * 60 * 60_000;
+/** Origen del contacto en el reporte de ventas (`contacts.channel`): lo creado a mano se distingue de los canales digitales (ADR-85). */
+const CHANNEL_LABEL: Readonly<Record<string, string>> = { facebook: 'Facebook', instagram: 'Instagram', whatsapp: 'WhatsApp', manual: 'Manual', other: 'Otro' };
 const num = (v: unknown): number => Number(v ?? 0);
 const money = (v: unknown): string => Number(v ?? 0).toFixed(2);
 const own = (scope: AnalyticsScope, column: SQL): SQL => (scope.viewAll ? sql`TRUE` : sql`${column} = ${scope.userId}`);
@@ -285,9 +287,9 @@ export class AnalyticsService {
           ),
           ch AS (SELECT k, max(ad) AS ad, max(campaign) AS campaign, max(ad_id) AS ad_id, (count(*) FILTER (WHERE ${inPeriod}))::int AS chats FROM b GROUP BY k),
           ap AS (SELECT b.k, count(DISTINCT a.contact_id)::int AS appts FROM b JOIN appointments a ON a.organization_id = b.organization_id AND a.contact_id = b.id
-                  WHERE a.status <> 'cancelled' AND ${cohortOnly} AND ${apptTime} GROUP BY b.k),
+                  WHERE a.status <> 'cancelled' AND a.created_at >= b.first_touch_at AND ${cohortOnly} AND ${apptTime} GROUP BY b.k),
           sl AS (SELECT b.k, count(*)::int AS sales, COALESCE(sum(s.amount), 0)::text AS revenue FROM b JOIN sales s ON s.organization_id = b.organization_id AND s.contact_id = b.id
-                  WHERE s.status = 'active' AND ${cohortOnly} AND ${saleTime} GROUP BY b.k)
+                  WHERE s.status = 'active' AND s.created_at >= b.first_touch_at AND ${cohortOnly} AND ${saleTime} GROUP BY b.k)
           SELECT ch.k, ch.ad, ch.campaign, ch.ad_id, ch.chats, COALESCE(ap.appts, 0) AS appts, COALESCE(sl.sales, 0) AS sales, COALESCE(sl.revenue, '0') AS revenue,
                  pic.headline, pic.thumbnail_url
             FROM ch
@@ -327,8 +329,8 @@ export class AnalyticsService {
         };
       }
       case 'sales': {
-        const res = await tx.execute<{ created: string; contact: string; seller_id: string; product: string; quantity: number; amount: string; paid: string; status: string }>(sql`
-          SELECT to_char(s.created_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI') AS created, c.name AS contact, s.seller_id, s.product_name AS product, s.quantity, s.amount::text AS amount,
+        const res = await tx.execute<{ created: string; contact: string; channel: string; seller_id: string; product: string; quantity: number; amount: string; paid: string; status: string }>(sql`
+          SELECT to_char(s.created_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI') AS created, c.name AS contact, c.channel, s.seller_id, s.product_name AS product, s.quantity, s.amount::text AS amount,
                  COALESCE(pay.paid, 0)::text AS paid, s.status
             FROM sales s
             JOIN contacts c ON c.organization_id = s.organization_id AND c.id = s.contact_id
@@ -338,14 +340,14 @@ export class AnalyticsService {
         const truncated = res.rows.length > MAX_REPORT_ROWS;
         const rows = res.rows.slice(0, MAX_REPORT_ROWS).map((r) => {
           const active = r.status === 'active';
-          return { created: r.created, contact: r.contact, seller: pendingPerson(r.seller_id), product: r.product, quantity: r.quantity, amount: money(r.amount), paid: money(r.paid), balance: active ? money(Math.max(num(r.amount) - num(r.paid), 0)) : '0.00', status: active ? 'Vigente' : 'Anulada' };
+          return { created: r.created, contact: r.contact, channel: CHANNEL_LABEL[r.channel] ?? 'Otro', seller: pendingPerson(r.seller_id), product: r.product, quantity: r.quantity, amount: money(r.amount), paid: money(r.paid), balance: active ? money(Math.max(num(r.amount) - num(r.paid), 0)) : '0.00', status: active ? 'Vigente' : 'Anulada' };
         });
         const act = res.rows.slice(0, MAX_REPORT_ROWS).filter((r) => r.status === 'active');
         return {
           ...base,
           title: 'Ventas',
           columns: [
-            { key: 'created', label: 'Fecha', type: 'date' }, { key: 'contact', label: 'Cliente', type: 'text' }, { key: 'seller', label: 'Vendedor', type: 'person' }, { key: 'product', label: 'Producto', type: 'text' },
+            { key: 'created', label: 'Fecha', type: 'date' }, { key: 'contact', label: 'Cliente', type: 'text' }, { key: 'channel', label: 'Origen', type: 'text' }, { key: 'seller', label: 'Vendedor', type: 'person' }, { key: 'product', label: 'Producto', type: 'text' },
             { key: 'quantity', label: 'Cantidad', type: 'number' }, { key: 'amount', label: 'Total', type: 'money' }, { key: 'paid', label: 'Cobrado', type: 'money' }, { key: 'balance', label: 'Saldo', type: 'money' }, { key: 'status', label: 'Estado', type: 'status' },
           ],
           rows,

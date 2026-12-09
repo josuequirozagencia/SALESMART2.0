@@ -3,10 +3,12 @@ import { friendlyError } from '../../lib/errors';
 import type { Contact, ContactAccess, SavedFilters, SavedList } from '../../lib/types';
 import { Alert, Button, Spinner } from '../../ui/controls';
 import { useCustomFields } from '../custom-fields/useCustomFields';
+import { ContactSaleDialog } from '../sales/SaleDialog';
 import { useTags } from '../tags/useTags';
 import { ColumnMenu } from './ColumnMenu';
 import { ContactsTabs } from './ContactsTabs';
 import { catalogOf, loadColumns, normalizeColumns, saveColumns } from './columns';
+import { sellAccess } from './contactActions';
 import { ContactDialog } from './ContactDialog';
 import type { ContactTab } from './ContactQuickActions';
 import { ContactsTable } from './ContactsTable';
@@ -21,7 +23,7 @@ import { PAGE_TITLE } from '../../ui/PageHeader';
 
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-2 text-[13px]';
 // Mientras llega la primera página no se sabe qué puede hacer la persona: no se ofrece nada
-const NO_ACCESS: ContactAccess = { view_all: false, write: false, delete: false, import: false, export: false };
+const NO_ACCESS: ContactAccess = { sell: false, view_all: false, write: false, delete: false, import: false, export: false };
 
 const sortKeyOf = (s: { key: string; order: string } | null): SortKey => (Object.keys(SORT_PARAMS) as SortKey[]).find((k) => SORT_PARAMS[k].sort === s?.key && SORT_PARAMS[k].order === s.order) ?? 'recent';
 const sortOf = (k: SortKey) => ({ key: SORT_PARAMS[k].sort, order: SORT_PARAMS[k].order });
@@ -54,6 +56,7 @@ export function ContactsPage() {
   const [cols, setCols] = useState<string[] | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [dialog, setDialog] = useState<{ contact?: Contact; tab?: ContactTab } | null>(null);
+  const [selling, setSelling] = useState<Contact | null>(null);
   const [listDialog, setListDialog] = useState<ListMode | null>(null);
   const [importing, setImporting] = useState(false);
   const [exporting, setExporting] = useState(false);
@@ -243,6 +246,8 @@ export function ContactsPage() {
           onToggleAll={(all) => setSelected(all ? new Set(items.map((c) => c.id)) : new Set())}
           onOpen={(c) => setDialog({ contact: c })}
           onQuickOpen={(c, tab) => setDialog({ contact: c, tab })}
+          sell={sellAccess(access.sell, readOnly)}
+          onSell={setSelling}
         />
       ) : null}
       {q.hasNextPage ? <div className="grid place-items-center"><Button loading={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>Cargar más</Button></div> : null}
@@ -268,9 +273,11 @@ export function ContactsPage() {
           canDelete={access.delete}
           readOnly={readOnly}
           initialTab={dialog.tab ?? 'data'}
+          sell={sellAccess(access.sell, readOnly)}
           onClose={() => setDialog(null)}
         />
       ) : null}
+      {selling ? <ContactSaleDialog contactId={selling.id} onClose={() => setSelling(null)} /> : null}
       {listDialog ? (
         <ListDialog
           mode={listDialog}
