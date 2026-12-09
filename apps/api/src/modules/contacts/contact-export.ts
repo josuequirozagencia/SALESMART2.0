@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { contactFiltersShape } from './contact-filters';
+import { contactDateIssues, contactFiltersShape } from './contact-filters';
 import type { ContactView } from './contacts.service';
 import { SORTS } from './contacts.dto';
 
@@ -21,7 +21,10 @@ export const exportSchema = z
     order: z.enum(['asc', 'desc']).default('desc'),
   })
   .strict()
-  .refine((b) => b.scope !== 'selection' || (b.ids !== undefined && b.ids.length > 0), { path: ['ids'], message: 'elige al menos un contacto' });
+  .refine((b) => b.scope !== 'selection' || (b.ids !== undefined && b.ids.length > 0), { path: ['ids'], message: 'elige al menos un contacto' })
+  .superRefine((f, ctx) => {
+    for (const i of contactDateIssues(f)) ctx.addIssue({ code: 'custom', path: [i.path], message: i.message });
+  });
 export type ExportDto = z.infer<typeof exportSchema>;
 
 /** Columnas fijas y su rótulo (las mismas del catálogo de la tabla). Cada campo personalizado activo suma la suya: `cf:<variable>`. */

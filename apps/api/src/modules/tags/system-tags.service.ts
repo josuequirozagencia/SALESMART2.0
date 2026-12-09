@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
-import { contactTags, Database, tags, type TenantTx } from '../../db';
+import { contactTags, Database, tags, touchContacts, type TenantTx } from '../../db';
 import { writeAudit } from '../audit';
 import { TagChangeBus } from './tag-change.bus';
 
@@ -56,6 +56,7 @@ export class SystemTagsService {
     const tagId = (await this.ensure(tx)).get(key)!;
     const inserted = await tx.insert(contactTags).values({ contactId, tagId, setBy: 'system' }).onConflictDoNothing().returning({ tagId: contactTags.tagId });
     if (inserted.length === 0) return false;
+    await touchContacts(tx, [contactId]);
     await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'tag', oldValue: null, newValue: key, source: 'automation' });
     await this.bus.emit(tx, { contactId, tagName: SYSTEM_TAGS[key].name, tagKind: 'system', op: 'add', origin: 'local' });
     return true;
@@ -74,6 +75,7 @@ export class SystemTagsService {
       const removed = await tx.delete(contactTags).where(and(eq(contactTags.contactId, contactId), eq(contactTags.tagId, tagId))).returning({ tagId: contactTags.tagId });
       if (removed.length === 0) return false;
     }
+    await touchContacts(tx, [contactId]);
     await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'tag', oldValue: on ? null : 'lead', newValue: on ? 'lead' : null, source: 'manual' });
     await this.bus.emit(tx, { contactId, tagName: SYSTEM_TAGS.lead.name, tagKind: 'system', op: on ? 'add' : 'remove', origin: 'local' });
     return true;

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { companies, contactCompanies, contacts, Database, type TenantTx } from '../../db';
+import { companies, contactCompanies, contacts, Database, touchContacts, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
@@ -241,6 +241,7 @@ export class CompaniesService {
     out.added = todo.filter((c) => !full.has(c));
     if (out.added.length === 0) return out;
     await tx.insert(contactCompanies).values(out.added.map((contactId) => ({ contactId, companyId, addedBy: sc.userId }))).onConflictDoNothing();
+    await touchContacts(tx, out.added);
     await writeAudit(tx, { entityType: AUDIT, entityId: companyId, field: 'contacts_linked', newValue: { count: out.added.length, contact_ids: out.added }, source: 'manual' });
     for (const contactId of out.added) await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'company_linked', newValue: { company_id: companyId }, source: 'manual' });
     return out;
@@ -252,6 +253,7 @@ export class CompaniesService {
     const gone = await tx.delete(contactCompanies).where(and(eq(contactCompanies.companyId, companyId), inArray(contactCompanies.contactId, visible))).returning({ contactId: contactCompanies.contactId });
     const ids = gone.map((r) => r.contactId);
     if (ids.length === 0) return [];
+    await touchContacts(tx, ids);
     await writeAudit(tx, { entityType: AUDIT, entityId: companyId, field: 'contacts_unlinked', newValue: { count: ids.length, contact_ids: ids }, source: 'manual' });
     for (const contactId of ids) await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'company_unlinked', newValue: { company_id: companyId }, source: 'manual' });
     return ids;

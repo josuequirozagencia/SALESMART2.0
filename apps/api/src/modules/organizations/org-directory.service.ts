@@ -24,6 +24,7 @@ const FALLBACK_ZONE = 'UTC';
 export class OrgDirectoryService {
   private readonly cache = new Map<string, { at: number; value: OrgDirectory }>();
   private readonly welcome = new Map<string, { at: number; value: number }>();
+  private readonly zones = new Map<string, { at: number; value: string }>();
 
   constructor(
     @Inject(Database) private readonly db: Database,
@@ -40,6 +41,21 @@ export class OrgDirectoryService {
     const people = await this.members.assignable();
     const value: OrgDirectory = { timeZone: row?.timezone || FALLBACK_ZONE, assignable: new Set(people.map((p) => p.id)) };
     this.cache.set(org, { at: now, value });
+    return value;
+  }
+
+  /**
+   * Solo la zona horaria de la empresa del contexto (más liviana que `current`: no consulta a las personas asignables). Para los filtros por fecha de Contactos (los límites de cada día son los de la
+   * EMPRESA). Se lee ANTES de abrir la transacción de negocio y se guarda 30 s.
+   */
+  async timeZone(opts: { now?: number } = {}): Promise<string> {
+    const org = TenantContext.current().organizationId;
+    const now = opts.now ?? Date.now();
+    const hit = this.zones.get(org);
+    if (hit && now - hit.at < CACHE_MS) return hit.value;
+    const [row] = await this.db.withIdentity((tx) => tx.select({ timezone: organizations.timezone }).from(organizations).where(eq(organizations.id, org)).limit(1));
+    const value = row?.timezone || FALLBACK_ZONE;
+    this.zones.set(org, { at: now, value });
     return value;
   }
 

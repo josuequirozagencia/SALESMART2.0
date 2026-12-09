@@ -1,14 +1,15 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { auditLogs, contactPhones, contacts, Database, opportunities, type TenantTx } from '../../db';
+import { auditLogs, contactPhones, contacts, Database, opportunities, touchContacts, type TenantTx } from '../../db';
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { ContactOwnerChangedBus } from './contact-owner-changed.bus';
 import { DomainEventBus } from '../events';
 import { writeAudit, type AuditSource } from '../audit';
 import { CustomValuesService, type CustomValues } from '../custom-fields';
-import { OrgMembersService, type OrgPerson } from '../organizations';
+import { OrgDirectoryService, OrgMembersService, type OrgPerson } from '../organizations';
 import { ContactTaggingService, SystemTagsService, type TagView } from '../tags';
+import { resolveDateFilter } from './contact-dates';
 import { checkCfValue, mergeFilters, parseCf, type ContactFilters, type ResolvedCf } from './contact-filters';
 import { MAX_EXPORT_ROWS, type ExportDto } from './contact-export';
 import { ContactListsRepository } from './contact-lists.repository';
@@ -88,6 +89,8 @@ export interface ContactList {
   next_cursor: string | null;
   /** Solo en la primera página (sin cursor). */
   total: number | null;
+  /** Zona horaria de la empresa: con ella la pantalla muestra «Creado» y «Actualizado» y arma los días de los filtros. */
+  timezone: string;
 }
 
 /** Lo que el controlador sabe del que pregunta (de sus permisos verificados). El id de la persona sale de TenantContext. */
@@ -130,6 +133,12 @@ const asConsent = (v: string): ContactView['consent'] => (v === 'granted' || v =
 /** Nombre de reserva de un contacto de GoHighLevel que llegó sin teléfono ni nombre: se reemplaza cuando GHL informe el nombre. */
 const GHL_PLACEHOLDER_NAME = 'Contacto de GoHighLevel';
 
+/** El «ahora» y la zona horaria de la empresa con que se resuelven los filtros por fecha: se fijan UNA vez por operación (una exportación o una audiencia recorren muchas páginas). */
+export interface DateContext {
+  readonly zone: string;
+  readonly now: Date;
+}
+
 @Injectable()
 export class ContactsService {
   constructor(
@@ -141,19 +150,26 @@ export class ContactsService {
     @Inject(CompaniesService) private readonly companies: CompaniesService,
     @Inject(ContactTaggingService) private readonly tagging: ContactTaggingService,
     @Inject(ContactListsRepository) private readonly lists: ContactListsRepository,
+    @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Optional() @Inject(DomainEventBus) private readonly events?: DomainEventBus,
     /** Aviso del cambio de responsable (V28, D15): las citas abiertas del contacto lo siguen. Opcional: sin oyentes no pasa nada. */
     @Optional() @Inject(ContactOwnerChangedBus) private readonly ownerChanged?: ContactOwnerChangedBus,
   ) {}
 
+  /** La zona horaria de la empresa y el instante actual, para los filtros por fecha. Se lee ANTES de abrir la transacción de negocio (la zona es de identidad). */
+  async dateContext(): Promise<DateContext> {
+    return { zone: await this.directory.timeZone(), now: new Date() };
+  }
+
   async list(scope: ContactScope, q: ListContactsQuery): Promise<ContactList> {
     const sc = this.scope(scope);
+    const dates = await this.dateContext();
     const page = await this.db.withTenant(async (tx) => {
-      const p = await this.pageFor(tx, sc, q);
+      const p = await this.pageFor(tx, sc, q, dates);
       const ids = p.rows.map((r) => r.id);
       return { ...p, phones: await this.repo.phonesOf(tx, ids), extras: await this.extras(tx, ids) };
     });
-    return { items: await this.views(page.rows, page.phones, page.extras), next_cursor: page.next, total: page.total };
+    return { items: await this.views(page.rows, page.phones, page.extras), next_cursor: page.next, total: page.total, timezone: dates.zone };
   }
 
   async get(scope: ContactScope, id: string): Promise<ContactView> {
@@ -390,6 +406,7 @@ export class ContactsService {
       // El contacto que se reconocía por su código aprende el teléfono (si ya tenía otro, no se toca)
       if (!(await this.repo.hasPhone(tx, known))) {
         await tx.insert(contactPhones).values({ contactId: known, e164: phone, isPrimary: true });
+        await touchContacts(tx, [known]);
         await writeAudit(tx, { entityType: 'contact', entityId: known, field: 'phones', newValue: [phone], source: audit });
       }
       return { id: known, created: false };
@@ -438,6 +455,7 @@ export class ContactsService {
     }
     if (await this.repo.hasPhone(tx, contactId)) return 'kept';
     await tx.insert(contactPhones).values({ contactId, e164: phone, isPrimary: true });
+    await touchContacts(tx, [contactId]);
     await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'phones', newValue: [phone], source: audit });
     return 'learned';
   }
@@ -609,7 +627,7 @@ export class ContactsService {
    * Los contactos de una exportación (ADR-47 #8), dentro de la transacción del que llama (que también audita). Respeta el alcance de la persona y, en «vista»,
    * los mismos filtros y la lista abierta del listado; en «todos» ignora filtros. Más de `MAX_EXPORT_ROWS` es un 400: hay que filtrar.
    */
-  async exportRowsIn(tx: TenantTx, scope: ContactScope, q: ExportDto): Promise<ExportBundle> {
+  async exportRowsIn(tx: TenantTx, scope: ContactScope, q: ExportDto, dates: DateContext): Promise<ExportBundle> {
     const sc = this.scope(scope);
     const out: ExportBundle = { rows: [], phones: new Map(), extras: { custom: new Map(), tags: new Map(), capi: new Map(), companies: new Map() } };
     const push = async (rows: ContactRow[]) => {
@@ -637,10 +655,16 @@ export class ContactsService {
       ...(q.tag && q.tag.length > 0 ? { tag: q.tag } : {}),
       ...(q.cf && q.cf.length > 0 ? { cf: q.cf } : {}),
       ...(q.list ? { list: q.list } : {}),
+      ...(q.created_preset ? { created_preset: q.created_preset } : {}),
+      ...(q.created_from ? { created_from: q.created_from } : {}),
+      ...(q.created_to ? { created_to: q.created_to } : {}),
+      ...(q.updated_preset ? { updated_preset: q.updated_preset } : {}),
+      ...(q.updated_from ? { updated_from: q.updated_from } : {}),
+      ...(q.updated_to ? { updated_to: q.updated_to } : {}),
     };
     let cursor: string | undefined;
     for (;;) {
-      const p = await this.pageFor(tx, sc, { ...filters, sort: q.sort, order: q.order, limit: 100, ...(cursor ? { cursor } : {}) });
+      const p = await this.pageFor(tx, sc, { ...filters, sort: q.sort, order: q.order, limit: 100, ...(cursor ? { cursor } : {}) }, dates);
       await push(p.rows);
       if (out.rows.length > MAX_EXPORT_ROWS) throw new AppError(400, 'EXPORT_TOO_LARGE', `Son más de ${MAX_EXPORT_ROWS} contactos: aplica filtros o elige una lista para exportar menos`);
       if (!p.next) return out;
@@ -653,7 +677,7 @@ export class ContactsService {
    * la persona (sin `contacts.view_all`, solo los suyos). Devuelve solo lo que la campaña necesita (id, nombre, consentimiento y teléfono principal), más cuántos contactos de la
    * empresa cumplen lo mismo SIN el alcance (`company`, para decir «el resto no está disponible para ti» como en el prototipo). Más de `max` es un 400: hay que filtrar.
    */
-  async audienceIn(tx: TenantTx, scope: ContactScope, src: { list?: string | undefined; filters?: ContactFilters | undefined }, max: number): Promise<{ contacts: AudienceContact[]; visible: number; company: number }> {
+  async audienceIn(tx: TenantTx, scope: ContactScope, src: { list?: string | undefined; filters?: ContactFilters | undefined }, max: number, dates: DateContext): Promise<{ contacts: AudienceContact[]; visible: number; company: number }> {
     const sc = this.scope(scope);
     const base = (limit: number, viewAll: boolean): [Scope, ListContactsQuery] => [
       { userId: sc.userId, viewAll },
@@ -664,7 +688,7 @@ export class ContactsService {
     let cursor: string | undefined;
     for (;;) {
       const [s, q] = base(100, scope.viewAll);
-      const p = await this.pageFor(tx, s, cursor ? { ...q, cursor } : q);
+      const p = await this.pageFor(tx, s, cursor ? { ...q, cursor } : q, dates);
       if (p.total !== null) visible = p.total;
       const phones = await this.repo.phonesOf(tx, p.rows.map((r) => r.id));
       for (const r of p.rows) out.push({ id: r.id, name: r.name, consent: r.consent as AudienceContact['consent'], phone: phones.get(r.id)?.[0]?.e164 ?? null });
@@ -675,7 +699,7 @@ export class ContactsService {
     let company = visible;
     if (!scope.viewAll) {
       const [s, q] = base(1, true);
-      company = (await this.pageFor(tx, s, q)).total ?? visible;
+      company = (await this.pageFor(tx, s, q, dates)).total ?? visible;
     }
     return { contacts: out, visible, company };
   }
@@ -686,7 +710,7 @@ export class ContactsService {
   }
 
   /** Una página del listado: mezcla los filtros de la petición con los de la lista guardada (si la hay) y resuelve los filtros por campo personalizado. */
-  private async pageFor(tx: TenantTx, sc: Scope, q: ListContactsQuery) {
+  private async pageFor(tx: TenantTx, sc: Scope, q: ListContactsQuery, dates: DateContext) {
     let filters: ContactFilters = {
       ...(q.q ? { q: q.q } : {}),
       ...(q.owner ? { owner: q.owner } : {}),
@@ -695,6 +719,12 @@ export class ContactsService {
       ...(q.company ? { company: q.company } : {}),
       ...(q.tag && q.tag.length > 0 ? { tag: q.tag } : {}),
       ...(q.cf && q.cf.length > 0 ? { cf: q.cf } : {}),
+      ...(q.created_preset ? { created_preset: q.created_preset } : {}),
+      ...(q.created_from ? { created_from: q.created_from } : {}),
+      ...(q.created_to ? { created_to: q.created_to } : {}),
+      ...(q.updated_preset ? { updated_preset: q.updated_preset } : {}),
+      ...(q.updated_from ? { updated_from: q.updated_from } : {}),
+      ...(q.updated_to ? { updated_to: q.updated_to } : {}),
     };
     let memberOf: string | undefined;
     if (q.list) {
@@ -704,7 +734,10 @@ export class ContactsService {
       else filters = mergeFilters(savedFilters(l), filters);
     }
     const cf = await this.resolveCf(tx, filters.cf ?? []);
-    return this.repo.page(tx, sc, { sort: q.sort, order: q.order, limit: q.limit, cursor: q.cursor, q: filters.q, owner: filters.owner, source: filters.source, consent: filters.consent, company: filters.company, tag: filters.tag }, { cf, memberOf });
+    return this.repo.page(tx, sc, { sort: q.sort, order: q.order, limit: q.limit, cursor: q.cursor, q: filters.q, owner: filters.owner, source: filters.source, consent: filters.consent, company: filters.company, tag: filters.tag,
+      created: resolveDateFilter({ preset: filters.created_preset, from: filters.created_from, to: filters.created_to }, dates.zone, dates.now),
+      updated: resolveDateFilter({ preset: filters.updated_preset, from: filters.updated_from, to: filters.updated_to }, dates.zone, dates.now),
+    }, { cf, memberOf });
   }
 
   /** `variable:operador[:valor]` → filtro contra la definición del campo. Un campo que no existe o un operador que no corresponde al tipo es un 400. */
