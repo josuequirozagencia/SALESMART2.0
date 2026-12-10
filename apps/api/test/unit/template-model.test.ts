@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { FAKE_TEMPLATES } from '../../src/modules/channels';
 import type { NormalizedTemplate } from '../../src/modules/channels';
-import { analyze, checkValue, componentsOf, fromRow, keysIn, prepare, renderedText, variablesOf } from '../../src/modules/templates/template-model';
+import { analyze, checkHeaderFile, checkValue, componentsOf, fromRow, keysIn, prepare, renderedText, variablesOf } from '../../src/modules/templates/template-model';
 
 const t = (name: string, language = 'es'): NormalizedTemplate => FAKE_TEMPLATES.find((x) => x.name === name && x.language === language)!;
 
@@ -151,5 +151,50 @@ describe('fila ⇄ plantilla', () => {
       const back = fromRow({ externalId: x.externalId, name: x.name, language: x.language, category: x.category, status: x.status, parameterFormat: x.parameterFormat, components: JSON.parse(JSON.stringify(componentsOf(x))) as Record<string, unknown>, rejectedReason: x.rejectedReason });
       expect(back, x.name).toEqual(x);
     }
+  });
+});
+
+describe('plantillas con archivo en el encabezado (ADR-86)', () => {
+  it('`sendable` no cambia (campañas, automatizaciones y formularios siguen sin enviarlas) pero el Inbox sí las puede enviar eligiendo el archivo', () => {
+    const a = analyze(t('catalogo_imagen'));
+    expect(a.sendable).toBe(false);
+    expect(a.unsupportedReason).toBe('Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos');
+    expect(a.headerMedia).toBe('image');
+    expect(a.inboxSendable).toBe(true);
+    expect(a.inboxUnsupportedReason).toBeNull();
+    for (const format of ['video', 'document'] as const) {
+      const b = analyze({ ...t('bienvenida'), header: { format, text: null, examples: {} } });
+      expect([b.sendable, b.headerMedia, b.inboxSendable]).toEqual([false, format, true]);
+    }
+  });
+
+  it('una plantilla sin archivo en el encabezado no cambia; ubicación y otros encabezados siguen sin poder enviarse', () => {
+    const a = analyze(t('bienvenida'));
+    expect([a.sendable, a.headerMedia, a.inboxSendable]).toEqual([true, null, true]);
+    const loc = analyze({ ...t('bienvenida'), header: { format: 'location', text: null, examples: {} } });
+    expect([loc.headerMedia, loc.inboxSendable]).toEqual([null, false]);
+    expect(loc.inboxUnsupportedReason).toContain('una ubicación');
+    expect(analyze({ ...t('bienvenida'), header: { format: 'other', text: null, examples: {} } }).inboxSendable).toBe(false);
+  });
+
+  it('aun con archivo, lo demás sigue mandando: sin aprobar, de autenticación o con partes no soportadas no se puede enviar desde ningún lado', () => {
+    const base = t('catalogo_imagen');
+    expect(analyze({ ...base, status: 'pending' }).inboxUnsupportedReason).toBe('Meta todavía la está revisando');
+    expect(analyze({ ...base, category: 'authentication' }).inboxSendable).toBe(false);
+    expect(analyze({ ...base, unsupported: ['carousel'] }).inboxSendable).toBe(false);
+    expect(analyze({ ...base, body: null }).inboxSendable).toBe(false);
+  });
+
+  it('checkHeaderFile: imagen JPEG o PNG, video MP4 o 3GPP y, por ahora, documento solo PDF', () => {
+    expect(checkHeaderFile('image', { kind: 'image', mimeType: 'image/jpeg' })).toBeNull();
+    expect(checkHeaderFile('image', { kind: 'image', mimeType: 'image/png; charset=binary' })).toBeNull();
+    expect(checkHeaderFile('image', { kind: 'image', mimeType: 'image/webp' })).toContain('una imagen JPEG o PNG');
+    expect(checkHeaderFile('image', { kind: 'document', mimeType: 'image/png' })).not.toBeNull();
+    expect(checkHeaderFile('video', { kind: 'video', mimeType: 'video/mp4' })).toBeNull();
+    expect(checkHeaderFile('video', { kind: 'video', mimeType: 'video/3gpp' })).toBeNull();
+    expect(checkHeaderFile('video', { kind: 'video', mimeType: 'video/webm' })).toContain('un video MP4 o 3GPP');
+    expect(checkHeaderFile('document', { kind: 'document', mimeType: 'application/pdf' })).toBeNull();
+    expect(checkHeaderFile('document', { kind: 'document', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).toContain('un documento PDF');
+    expect(checkHeaderFile('document', { kind: 'audio', mimeType: 'audio/ogg' })).not.toBeNull();
   });
 });

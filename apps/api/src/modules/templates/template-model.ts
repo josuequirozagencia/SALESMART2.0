@@ -19,12 +19,21 @@ export interface TemplateVariable {
   example: string | null;
 }
 
+/** El formato multimedia del encabezado de una plantilla (Parte 3, ADR-86): lo que hay que elegir al enviarla. */
+export type HeaderMedia = 'image' | 'video' | 'document';
+
 export interface Analysis {
   variables: TemplateVariable[];
+  /** Se puede enviar desde todas partes (Inbox, campañas, automatizaciones, formularios): NO lleva archivo en el encabezado. */
   sendable: boolean;
   /** Por qué no se puede enviar (estado en Meta o parte que no soportamos); null si se puede. */
   unsupportedReason: string | null;
   bodyText: string;
+  /** El archivo que pide el encabezado (imagen, video o documento); null si no lleva. */
+  headerMedia: HeaderMedia | null;
+  /** Se puede enviar desde una conversación del Inbox ELIGIENDO el archivo del encabezado: lo mismo que `sendable` pero con las plantillas con archivo incluidas. */
+  inboxSendable: boolean;
+  inboxUnsupportedReason: string | null;
 }
 
 const VAR_RE = /\{\{\s*([A-Za-z0-9_]+)\s*\}\}/g;
@@ -55,12 +64,15 @@ const STATUS_REASON: Readonly<Record<string, string>> = {
 };
 const MEDIA_HEADER: Readonly<Record<string, string>> = { image: 'una imagen', video: 'un video', document: 'un documento', location: 'una ubicación' };
 
-/** Si se puede enviar desde el Inbox y, si no, por qué (en palabras para la persona). */
-function reasonNotSendable(t: NormalizedTemplate, variables: TemplateVariable[]): string | null {
+/** El formato multimedia del encabezado de la plantilla, si lo tiene y es uno de los que se pueden enviar. */
+export const headerMediaOf = (t: Pick<NormalizedTemplate, 'header'>): HeaderMedia | null => (t.header?.format === 'image' || t.header?.format === 'video' || t.header?.format === 'document' ? t.header.format : null);
+
+/** Si se puede enviar y, si no, por qué (en palabras para la persona). Con `allowMediaHeader`, el encabezado con archivo no lo impide (el Inbox deja elegir el archivo). */
+function reasonNotSendable(t: NormalizedTemplate, variables: TemplateVariable[], allowMediaHeader = false): string | null {
   if (t.status !== 'approved') return `${STATUS_REASON[t.status] ?? STATUS_REASON['other']}${t.status === 'rejected' && t.rejectedReason ? `: ${t.rejectedReason}` : ''}`;
   if (t.category === 'authentication') return 'Es de autenticación (código de un solo uso): no se envía desde el Inbox';
   if (t.unsupported.length > 0) return `Tiene partes que aún no se pueden enviar desde aquí (${t.unsupported.join(', ')})`;
-  if (t.header && t.header.format !== 'text') {
+  if (t.header && t.header.format !== 'text' && !(allowMediaHeader && headerMediaOf(t) !== null)) {
     const media = MEDIA_HEADER[t.header.format];
     return media ? `Lleva ${media} en el encabezado: se podrá usar cuando estén los adjuntos` : 'Tiene un encabezado que aún no se puede enviar desde aquí';
   }
@@ -74,7 +86,28 @@ function reasonNotSendable(t: NormalizedTemplate, variables: TemplateVariable[])
 export function analyze(t: NormalizedTemplate): Analysis {
   const variables = variablesOf(t);
   const unsupportedReason = reasonNotSendable(t, variables);
-  return { variables, sendable: unsupportedReason === null, unsupportedReason, bodyText: t.body?.text ?? '' };
+  const inboxReason = reasonNotSendable(t, variables, true);
+  return { variables, sendable: unsupportedReason === null, unsupportedReason, bodyText: t.body?.text ?? '', headerMedia: headerMediaOf(t), inboxSendable: inboxReason === null, inboxUnsupportedReason: inboxReason };
+}
+
+// ── Archivo del encabezado (Parte 3, ADR-86) ───────────────────────────────
+
+/** Lo que cada formato de encabezado admite, según Meta (imagen JPEG o PNG, video MP4 o 3GPP y, en esta versión, solo PDF como documento). */
+const HEADER_FILE: Readonly<Record<HeaderMedia, { kind: string; mimes: readonly string[]; need: string }>> = {
+  image: { kind: 'image', mimes: ['image/jpeg', 'image/png'], need: 'una imagen JPEG o PNG' },
+  video: { kind: 'video', mimes: ['video/mp4', 'video/3gpp'], need: 'un video MP4 o 3GPP' },
+  document: { kind: 'document', mimes: ['application/pdf'], need: 'un documento PDF' },
+};
+
+/** Las etiquetas para los textos de error (`una imagen`, `un video`, `un documento`). */
+export const headerMediaLabel = (f: HeaderMedia): string => HEADER_FILE[f].need;
+
+/** ¿El archivo (tipo según su contenido y MIME) sirve para ese encabezado? null si sirve; si no, el motivo en palabras para la persona. */
+export function checkHeaderFile(format: HeaderMedia, file: { kind: string; mimeType: string }): string | null {
+  const rule = HEADER_FILE[format];
+  const mime = file.mimeType.split(';')[0]!.trim().toLowerCase();
+  if (file.kind === rule.kind && rule.mimes.includes(mime)) return null;
+  return `El encabezado de esta plantilla necesita ${rule.need}`;
 }
 
 // ── Valores de las variables ───────────────────────────────────────────────

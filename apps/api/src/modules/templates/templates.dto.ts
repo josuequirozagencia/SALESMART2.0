@@ -17,3 +17,7 @@ export const createTemplateSchema = z
   })
   .strict();
 export type CreateTemplateDto = z.infer<typeof createTemplateSchema>;
+
+/** Elegir el archivo por defecto de una plantilla con archivo en el encabezado: un archivo de la biblioteca (ADR-86). */
+export const setTemplateMediaSchema = z.object({ asset_id: z.uuid() }).strict();
+export type SetTemplateMediaDto = z.infer<typeof setTemplateMediaSchema>;

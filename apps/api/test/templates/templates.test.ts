@@ -201,7 +201,7 @@ describe('sincronización', () => {
     expect(cita).toMatchObject({ category: 'utility', status: 'approved', sendable: true, unsupported_reason: null, footer: 'Responde para confirmar', channel_id: channelA });
     expect(cita.variables.map((v) => [v.id, v.example])).toEqual([['body:1', 'Ana'], ['body:2', 'viernes 24'], ['body:3', '10:00']]);
     expect(cita.buttons.map((b) => b.text)).toEqual(['Confirmar', 'Reprogramar']);
-    expect(byName(list, 'catalogo_imagen')).toMatchObject({ sendable: false, unsupported_reason: 'Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos', header: { format: 'image' } });
+    expect(byName(list, 'catalogo_imagen')).toMatchObject({ sendable: false, unsupported_reason: 'Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos', inbox_sendable: true, header: { format: 'image' } });
     expect(byName(list, 'codigo_acceso')).toMatchObject({ sendable: false, category: 'authentication' });
     expect(byName(list, 'en_revision')).toMatchObject({ sendable: false, status: 'pending', unsupported_reason: 'Meta todavía la está revisando' });
     expect(byName(list, 'rechazada_ejemplo')).toMatchObject({ sendable: false, status: 'rejected', rejected_reason: 'Contenido promocional en una plantilla que no es de marketing' });
@@ -461,12 +461,15 @@ describe('enviar una plantilla', () => {
 
   it('una plantilla que no se puede enviar es 409 con su motivo; una que no existe, borrada o de otra conexión es 404', async () => {
     const { conv, list } = await prep();
-    const cases: Array<[string, string]> = [['catalogo_imagen', 'Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos'], ['codigo_acceso', 'Es de autenticación (código de un solo uso): no se envía desde el Inbox'], ['en_revision', 'Meta todavía la está revisando'], ['pausada_calidad', 'Meta la pausó (suele ser por baja calidad)']];
+    const cases: Array<[string, string]> = [['codigo_acceso', 'Es de autenticación (código de un solo uso): no se envía desde el Inbox'], ['en_revision', 'Meta todavía la está revisando'], ['pausada_calidad', 'Meta la pausó (suele ser por baja calidad)']];
     for (const [name, reason] of cases) {
       const r = await sendTpl(T.carol, conv, { template_id: byName(list, name).id, params: {} });
       expect([r.status, await code(r)], name).toEqual([409, 'TEMPLATE_NOT_AVAILABLE']);
       expect((await json<{ error: { message: string } }>(await sendTpl(T.carol, conv, { template_id: byName(list, name).id, params: {} }))).error.message).toBe(reason);
     }
+    // la de imagen en el encabezado ya se envía desde el Inbox (ADR-86): sin archivo pide elegirlo, no es «no disponible»
+    const withFile = await sendTpl(T.carol, conv, { template_id: byName(list, 'catalogo_imagen').id, params: {} });
+    expect([withFile.status, await code(withFile)]).toEqual([400, 'TEMPLATE_MEDIA_REQUIRED']);
     expect((await sendTpl(T.carol, conv, { template_id: NOBODY, params: {} })).status).toBe(404);
     // borrada en Meta
     fake().templates = fake().templates.filter((t) => t.name !== 'bienvenida' || t.language !== 'es');

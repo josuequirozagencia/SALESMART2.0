@@ -18,10 +18,13 @@ interface Subject {
   phoneId: string;
   unknownPhone: string;
   /** Cómo provocar cada resultado de enviar una plantilla con este proveedor. */
-  send: { ok: SendTemplateInput; gone: SendTemplateInput; params: SendTemplateInput; recipient: SendTemplateInput; limit: SendTemplateInput; down: SendTemplateInput; rejected: SendTemplateInput };
+  send: { media: SendTemplateInput; ok: SendTemplateInput; gone: SendTemplateInput; params: SendTemplateInput; recipient: SendTemplateInput; limit: SendTemplateInput; down: SendTemplateInput; rejected: SendTemplateInput };
 }
 
 const TO = '593984217730';
+const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('imagen-de-prueba')]);
+const catalog = (headerMedia?: SendTemplateInput['headerMedia']): SendTemplateInput => ({ to: TO, name: 'catalogo_imagen', language: 'es', components: [], ...(headerMedia ? { headerMedia } : {}) });
+const IMG = { kind: 'image' as const, bytes: PNG, mimeType: 'image/png', filename: null };
 const body3 = (...texts: string[]): SendTemplateInput['components'] => [{ type: 'body', subType: null, index: null, parameters: texts.map((text) => ({ name: null, text })) }];
 
 function contract(name: string, make: () => Subject): void {
@@ -91,6 +94,12 @@ function contract(name: string, make: () => Subject): void {
       expect(sent.externalId.length).toBeGreaterThan(3);
     });
 
+    it('sendTemplate con archivo en el encabezado devuelve el identificador del mensaje (ADR-86)', async () => {
+      const s = make();
+      const sent = await s.provider.sendTemplate({ accessToken: s.validToken }, s.phoneId, s.send.media);
+      expect(sent.externalId.length).toBeGreaterThan(3);
+    });
+
     it('sendTemplate traduce cada fallo a un código propio; plantilla borrada o datos que no coinciden no se reintentan', async () => {
       const s = make();
       const run = (token: string, input: SendTemplateInput, phone = s.phoneId) => code(s.provider.sendTemplate({ accessToken: token }, phone, input));
@@ -134,6 +143,7 @@ contract('fake', () => ({
   phoneId: '1090123456789',
   unknownPhone: `${FAKE_UNKNOWN_PREFIX}1`,
   send: {
+    media: catalog(IMG),
     ok: { to: TO, name: 'recordatorio_cita', language: 'es', components: body3('Anabel Quintero', 'viernes 24', '10:00') },
     gone: { to: TO, name: 'ya_no_existe', language: 'es', components: [] },
     params: { to: TO, name: 'recordatorio_cita', language: 'es', components: body3('Anabel Quintero') },
@@ -185,6 +195,7 @@ let origin = '';
 const seen: string[] = [];
 const sentBodies: Array<Record<string, unknown>> = [];
 const createdBodies: Array<Record<string, unknown>> = [];
+const uploads: Array<{ auth: string; size: number; contentType: string }> = [];
 /** Resultado simulado según el destino: [estado HTTP, código de error de Meta]. */
 const FAIL_BY_TO: Record<string, [number, number]> = { '593000000011': [400, 132001], '593000000012': [400, 132000], '593000000002': [400, 131026], '593000000003': [400, 130429], '593000000004': [503, 2], '593000000005': [400, 131000] };
 
@@ -226,6 +237,17 @@ function handler(req: IncomingMessage, res: ServerResponse): void {
     });
     return;
   }
+  const uploading = /^\/v26.0\/(\d+)\/media$/.exec(url)?.[1];
+  if (uploading && req.method === 'POST') {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      uploads.push({ auth, size: Buffer.concat(chunks).length, contentType: String(req.headers['content-type'] ?? '') });
+      if (auth !== `Bearer ${VALID}`) return send(401, { error: { message: 'sin credencial' } });
+      return send(200, { id: '778899001122' });
+    });
+    return;
+  }
   const target = /^\/v26.0\/(\d+)\/messages$/.exec(url)?.[1];
   if (target && req.method === 'POST') {
     const chunks: Buffer[] = [];
@@ -264,6 +286,7 @@ contract('Meta Cloud (servidor simulado)', () => ({
   phoneId: '1090123456789',
   unknownPhone: '000001234',
   send: {
+    media: catalog(IMG),
     ok: { to: TO, name: 'recordatorio_cita', language: 'es', components: body3('Anabel Quintero', 'viernes 24', '10:00') },
     gone: { to: '593000000011', name: 'recordatorio_cita', language: 'es', components: body3('Anabel Quintero', 'viernes 24', '10:00') },
     params: { to: '593000000012', name: 'recordatorio_cita', language: 'es', components: body3('Anabel Quintero') },
@@ -362,6 +385,53 @@ describe('MetaCloudProvider · plantillas · detalles de la Graph API', () => {
     for (const [c, expected] of [[132015, 'template_unavailable'], [132016, 'template_unavailable'], [132005, 'template_params'], [132007, 'template_params'], [132012, 'template_params']] as const) {
       await expect(new MetaCloudProvider({ fetchFn: fail(c) }).sendTemplate({ accessToken: VALID }, '1090123456789', { to: TO, name: 'bienvenida', language: 'es', components: [] }), String(c)).rejects.toMatchObject({ code: expected });
     }
+  });
+});
+
+describe('MetaCloudProvider · plantillas con archivo en el encabezado (ADR-86)', () => {
+  it('sube el archivo a /media (multipart, con el token) y el encabezado lo referencia por su identificador; el documento lleva su nombre', async () => {
+    sentBodies.length = 0;
+    uploads.length = 0;
+    const p = new MetaCloudProvider({ baseUrl: origin });
+    await p.sendTemplate({ accessToken: VALID }, '1090123456789', catalog(IMG));
+    await p.sendTemplate({ accessToken: VALID }, '1090123456789', { to: TO, name: 'catalogo_imagen', language: 'es', components: body3('x'), headerMedia: { kind: 'document', bytes: Buffer.from('%PDF-1.4 x'), mimeType: 'application/pdf', filename: 'Catálogo.pdf' } });
+    expect(uploads).toHaveLength(2);
+    expect(uploads[0]).toMatchObject({ auth: `Bearer ${VALID}` });
+    expect(uploads[0]!.contentType).toMatch(/^multipart\/form-data/);
+    const tpl = (i: number) => (sentBodies[i]!['template'] as { components: Array<Record<string, unknown>> }).components;
+    expect(tpl(0)).toEqual([{ type: 'header', parameters: [{ type: 'image', image: { id: '778899001122' } }] }]);
+    expect(tpl(1)).toEqual([
+      { type: 'header', parameters: [{ type: 'document', document: { id: '778899001122', filename: 'Catálogo.pdf' } }] },
+      { type: 'body', parameters: [{ type: 'text', text: 'x' }] },
+    ]);
+  });
+
+  it('un archivo vacío o con tipo inválido no sale a la red; sin credencial la subida falla con código propio y sin mandar el mensaje', async () => {
+    sentBodies.length = 0;
+    uploads.length = 0;
+    const p = new MetaCloudProvider({ baseUrl: origin });
+    await expect(p.sendTemplate({ accessToken: VALID }, '1090123456789', catalog({ ...IMG, bytes: Buffer.alloc(0) }))).rejects.toMatchObject({ code: 'media_rejected' });
+    await expect(p.sendTemplate({ accessToken: VALID }, '1090123456789', catalog({ ...IMG, mimeType: 'no es un tipo' }))).rejects.toMatchObject({ code: 'media_rejected' });
+    expect(uploads).toEqual([]);
+    await expect(p.sendTemplate({ accessToken: 'otro-token', }, '1090123456789', catalog(IMG))).rejects.toBeInstanceOf(WhatsAppProviderError);
+    expect(sentBodies).toEqual([]);
+  });
+});
+
+describe('FakeWhatsAppProvider · plantillas con archivo en el encabezado (ADR-86)', () => {
+  const sendTpl = (input: SendTemplateInput) => new FakeWhatsAppProvider().sendTemplate({ accessToken: FAKE_WHATSAPP_TOKEN }, '1090123456789', input);
+
+  it('exige el archivo del mismo tipo que pide el encabezado y no admite uno que la plantilla no pide', async () => {
+    await expect(sendTpl(catalog())).rejects.toMatchObject({ code: 'template_params' });
+    await expect(sendTpl(catalog({ ...IMG, kind: 'video', mimeType: 'video/mp4' }))).rejects.toMatchObject({ code: 'template_params' });
+    await expect(sendTpl({ to: TO, name: 'recordatorio_cita', language: 'es', components: body3('Anabel', 'viernes 24', '10:00'), headerMedia: IMG })).rejects.toMatchObject({ code: 'template_params' });
+  });
+
+  it('registra el archivo enviado y rechaza el que el proveedor no acepta', async () => {
+    const f = new FakeWhatsAppProvider();
+    await f.sendTemplate({ accessToken: FAKE_WHATSAPP_TOKEN }, '1090123456789', catalog(IMG));
+    expect(f.outbox[0]!.template!.headerMedia).toMatchObject({ kind: 'image', mimeType: 'image/png', size: PNG.length });
+    await expect(sendTpl(catalog({ ...IMG, bytes: Buffer.from('FAKE-REJECTED-MEDIA') }))).rejects.toMatchObject({ code: 'media_rejected' });
   });
 });
 

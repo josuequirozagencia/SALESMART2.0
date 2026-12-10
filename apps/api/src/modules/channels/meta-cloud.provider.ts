@@ -290,6 +290,13 @@ export class MetaCloudProvider implements WhatsAppProvider {
     if (!validTo(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
     if (!TEMPLATE_NAME_RE.test(input.name) || !TEMPLATE_LANG_RE.test(input.language)) throw new WhatsAppProviderError('template_unavailable', 'El nombre o el idioma de la plantilla no son válidos');
     const components = sendComponents(input.components);
+    // Plantilla con archivo en el encabezado (ADR-86): primero se SUBE a Meta (igual que un adjunto) y el encabezado lo referencia por su identificador
+    if (input.headerMedia) {
+      const h = input.headerMedia;
+      const mediaId = await this.uploadMedia(credentials, phoneNumberId, h.bytes, h.mimeType);
+      const media = { id: mediaId, ...(h.kind === 'document' && h.filename ? { filename: h.filename.slice(0, 200) } : {}) };
+      components.unshift({ type: 'header', parameters: [{ type: h.kind, [h.kind]: media }] });
+    }
     let res: Response;
     try {
       res = await this.fetchFn(`${this.base}/${this.version}/${phoneNumberId}/messages`, {
@@ -304,18 +311,13 @@ export class MetaCloudProvider implements WhatsAppProvider {
     return this.sentOrThrow(res);
   }
 
-  /**
-   * Envía un archivo: lo SUBE a Meta (`POST /{número}/media`, multipart) y manda el mensaje que lo referencia por su identificador. El identificador que devuelve Meta
-   * debe tener forma de número antes de usarse. Imagen, video y documento admiten pie; el documento, además, nombre; el audio y el sticker no llevan texto.
-   */
-  async sendMedia(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendMediaInput): Promise<SentMessage> {
-    if (!ID_RE.test(phoneNumberId)) throw new WhatsAppProviderError('number_not_found', 'El identificador del número no es válido');
-    if (!validTo(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
-    if (input.bytes.length === 0 || !/^[a-z]+\/[a-z0-9.+-]+$/.test(input.mimeType)) throw new WhatsAppProviderError('media_rejected', 'El archivo no es válido para WhatsApp');
+  /** Sube un archivo a Meta (`POST /{número}/media`, multipart) y devuelve su identificador; debe tener forma de número antes de usarse. */
+  private async uploadMedia(credentials: WhatsAppCredentials, phoneNumberId: string, bytes: Buffer, mimeType: string): Promise<string> {
+    if (bytes.length === 0 || !/^[a-z]+\/[a-z0-9.+-]+$/.test(mimeType)) throw new WhatsAppProviderError('media_rejected', 'El archivo no es válido para WhatsApp');
     const form = new FormData();
     form.set('messaging_product', 'whatsapp');
-    form.set('type', input.mimeType);
-    form.set('file', new Blob([new Uint8Array(input.bytes)], { type: input.mimeType }), 'archivo');
+    form.set('type', mimeType);
+    form.set('file', new Blob([new Uint8Array(bytes)], { type: mimeType }), 'archivo');
     let up: Response;
     try {
       up = await this.fetchFn(`${this.base}/${this.version}/${phoneNumberId}/media`, { method: 'POST', headers: { authorization: `Bearer ${credentials.accessToken}`, accept: 'application/json' }, body: form, signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS) });
@@ -326,6 +328,17 @@ export class MetaCloudProvider implements WhatsAppProvider {
     if (!up.ok) throw this.failure(up.status, typeof upBody?.error?.code === 'number' ? upBody.error.code : null);
     const mediaId = typeof upBody?.id === 'string' && ID_RE.test(upBody.id) ? upBody.id : null;
     if (mediaId === null) throw new WhatsAppProviderError('unavailable', 'Meta respondió con un formato inesperado');
+    return mediaId;
+  }
+
+  /**
+   * Envía un archivo: lo SUBE a Meta (`POST /{número}/media`, multipart) y manda el mensaje que lo referencia por su identificador. El identificador que devuelve Meta
+   * debe tener forma de número antes de usarse. Imagen, video y documento admiten pie; el documento, además, nombre; el audio y el sticker no llevan texto.
+   */
+  async sendMedia(credentials: WhatsAppCredentials, phoneNumberId: string, input: SendMediaInput): Promise<SentMessage> {
+    if (!ID_RE.test(phoneNumberId)) throw new WhatsAppProviderError('number_not_found', 'El identificador del número no es válido');
+    if (!validTo(input.to)) throw new WhatsAppProviderError('recipient_invalid', 'El número de destino no es válido');
+    const mediaId = await this.uploadMedia(credentials, phoneNumberId, input.bytes, input.mimeType);
     const caption = input.caption !== null && input.caption !== '' && (input.kind === 'image' || input.kind === 'video' || input.kind === 'document') ? input.caption.slice(0, 1024) : null;
     const media = { id: mediaId, ...(caption !== null ? { caption } : {}), ...(input.kind === 'document' && input.filename ? { filename: input.filename.slice(0, 200) } : {}) };
     let res: Response;

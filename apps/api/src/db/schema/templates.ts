@@ -1,8 +1,10 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, jsonb, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, foreignKey, index, jsonb, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
 import { channelAccounts } from './channels';
 import { tenantTable } from './helpers';
+import { users } from './identity';
+import { mediaAssets } from './library';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
@@ -48,5 +50,29 @@ export const messageTemplates = tenantTable(
     check('message_templates_sendable_clean', sql`NOT ${t['sendable']!} OR ${t['unsupportedReason']!} IS NULL`),
     uniqueIndex('message_templates_channel_name_uq').on(t['organizationId']!, t['channelAccountId']!, t['name']!, t['language']!),
     index('message_templates_channel_idx').on(t['organizationId']!, t['channelAccountId']!, t['deletedAt']!),
+  ],
+);
+
+/**
+ * El archivo por defecto de una plantilla con imagen, video o documento en el encabezado (Tres mejoras · Parte 3, ADR-86): un archivo de la BIBLIOTECA (ADR-75) que se propone al enviarla
+ * (se COPIA a un adjunto propio del mensaje). TABLA DE ENLACE (tenant): `organization_id` + RLS FORZADA; una fila por plantilla; cambiarlo o quitarlo borra y vuelve a escribir la fila (como
+ * `quick_reply_assets`). Las claves foráneas compuestas impiden enlazar una plantilla o un archivo de otra empresa. No guarda nombres de archivo ni direcciones.
+ */
+export const messageTemplateMedia = tenantTable(
+  'message_template_media',
+  {
+    templateId: uuid('template_id').notNull(),
+    assetId: uuid('asset_id').notNull(),
+    /** El formato del encabezado para el que se eligió (`image|video|document`): si la plantilla cambia de formato en Meta, el archivo deja de proponerse. */
+    format: text('format').notNull(),
+    createdBy: uuid('created_by').references(() => users.id),
+    createdAt: ts('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ name: 'message_template_media_pk', columns: [t['organizationId']!, t['templateId']!] }),
+    foreignKey({ name: 'message_template_media_template_fk', columns: [t['organizationId']!, t['templateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
+    foreignKey({ name: 'message_template_media_asset_fk', columns: [t['organizationId']!, t['assetId']!], foreignColumns: [mediaAssets.organizationId, mediaAssets.id] }),
+    check('message_template_media_format_valid', sql`${t['format']!} IN ('image', 'video', 'document')`),
+    index('message_template_media_asset_idx').on(t['organizationId']!, t['assetId']!),
   ],
 );

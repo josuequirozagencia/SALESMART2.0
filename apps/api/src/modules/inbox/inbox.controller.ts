@@ -5,7 +5,9 @@ import { ValidationError } from '../../errors';
 import { ZodValidationPipe } from '../../http';
 import type { AuthedRequest } from '../../http/access.guard';
 import { RequirePermission } from '../../rbac';
+import { LibraryService } from '../library';
 import { AssignmentViewService } from './assignment.view.service';
+import { ConversationAttachmentsService } from './conversation-attachments.service';
 import { ConversationStartService, type StartAccess } from './conversation-start.service';
 import { HeldMessagesService } from './held-messages.service';
 import type { InboxAccess } from './inbox.access';
@@ -52,6 +54,8 @@ export class InboxController {
     @Inject(MessageForwardService) private readonly forwarder: MessageForwardService,
     @Inject(MessageChangesService) private readonly changes: MessageChangesService,
     @Inject(HeldMessagesService) private readonly held: HeldMessagesService,
+    @Inject(ConversationAttachmentsService) private readonly attachments: ConversationAttachmentsService,
+    @Inject(LibraryService) private readonly library: LibraryService,
   ) {}
 
   @RequirePermission('inbox.read')
@@ -314,8 +318,20 @@ export class InboxController {
   @Post(':id/template')
   @HttpCode(201)
   @Header('Cache-Control', 'no-store')
-  sendTemplate(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Body(new ZodValidationPipe(sendTemplateSchema)) b: SendTemplateDto) {
-    return this.outbound.sendTemplate(accessOf(req), id, b);
+  async sendTemplate(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Body(new ZodValidationPipe(sendTemplateSchema)) b: SendTemplateDto) {
+    const access = accessOf(req);
+    let dto = b;
+    // Una plantilla con archivo en el encabezado y sin archivo elegido usa el que tiene por defecto (ADR-86): se COPIA a un adjunto propio de la conversación, como al enviar desde la biblioteca.
+    // Quien no ve la biblioteca no lo recibe: tendrá que subir uno (400 `TEMPLATE_MEDIA_REQUIRED`).
+    const perms = req.principal?.permissions;
+    if (!b.header_attachment_id && perms?.has('library.read') === true) {
+      const assetId = await this.outbound.defaultHeaderAsset(access, id, b.template_id);
+      if (assetId) {
+        const att = await this.attachments.fromLibrary(access, id, () => this.library.readForSend({ manage: perms.has('library.manage') }, assetId, id));
+        dto = { ...b, header_attachment_id: att.id };
+      }
+    }
+    return this.outbound.sendTemplate(access, id, dto);
   }
 
   /** Envía un adjunto ya subido (M5.6d): un mensaje cuyo contenido es el archivo. Un adjunto por mensaje. */

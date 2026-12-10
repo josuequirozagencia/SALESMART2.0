@@ -3,7 +3,7 @@ import { and, asc, eq, isNull, like, lte, ne, sql } from 'drizzle-orm';
 import { channelAccounts, contactPhones, conversations, Database, messageAttachments, messages, whatsappAccounts } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
-import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
+import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateHeaderFile, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
 import { AttachmentsService } from '../attachments';
 import { DEPENDENCY_WAIT_MS, networkOf, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
 import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
@@ -81,7 +81,7 @@ interface SendPlan {
   phoneNumberId: string;
   accessToken: string;
   /** Si es una plantilla: lo que se manda en vez del texto. */
-  template: { name: string; language: string; components: readonly TemplateSendComponent[] } | null;
+  template: { name: string; language: string; components: readonly TemplateSendComponent[]; /** El archivo del encabezado (imagen, video o documento), ya leído del almacenamiento (ADR-86). */ headerMedia?: TemplateHeaderFile } | null;
   /** Si es un adjunto: el archivo que se sube al proveedor y luego el mensaje que lo referencia. */
   media: { kind: MediaKind; mimeType: string; filename: string | null; bytes: Buffer; caption: string | null } | null;
   /** Si el canal es GoHighLevel (M7.4): token, contacto y canal de GHL por el que se responde. */
@@ -177,7 +177,7 @@ export class OutboundDispatcher {
       } else if (plan.contactRequest) {
         sentId = (await this.provider.requestContactInfo(credentials, plan.phoneNumberId, { to: plan.to, text: plan.text })).externalId;
       } else {
-        sentId = (plan.template ? await this.provider.sendTemplate(credentials, plan.phoneNumberId, { to: plan.to, name: plan.template.name, language: plan.template.language, components: plan.template.components }) : await this.provider.sendText(credentials, plan.phoneNumberId, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined })).externalId;
+        sentId = (plan.template ? await this.provider.sendTemplate(credentials, plan.phoneNumberId, { to: plan.to, name: plan.template.name, language: plan.template.language, components: plan.template.components, headerMedia: plan.template.headerMedia }) : await this.provider.sendText(credentials, plan.phoneNumberId, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined })).externalId;
       }
     } catch (e) {
       if (e instanceof WhatsAppProviderError) code = e.code;
@@ -392,10 +392,18 @@ export class OutboundDispatcher {
         if (q?.externalId) replyTo = { externalId: q.externalId, fromMe: q.direction === 'out', text: q.body };
       }
       let template: SendPlan['template'] = null;
+      let headerInfo: { storageKey: string; mimeType: string; filename: string | null; kind: TemplateHeaderFile['kind'] } | null = null;
       if (m.kind === 'template') {
         const t = m.meta['template'] as { name?: unknown; language?: unknown; send?: unknown } | undefined;
         if (!t || typeof t.name !== 'string' || typeof t.language !== 'string' || !Array.isArray(t.send)) return fail('template_data', TEMPLATE_DATA);
         template = { name: t.name, language: t.language, components: t.send as TemplateSendComponent[] };
+        // Plantilla con archivo en el encabezado (ADR-86): su archivo es el adjunto saliente del mismo mensaje (la lectura del almacenamiento va FUERA de la transacción, abajo)
+        const hm = (m.meta['template'] as { header_media?: { format?: unknown } }).header_media;
+        if (hm) {
+          const [att] = await tx.select({ storageKey: messageAttachments.storageKey, mimeType: messageAttachments.mimeType, filename: messageAttachments.filename, kind: messageAttachments.kind, state: messageAttachments.state, scanStatus: messageAttachments.scanStatus }).from(messageAttachments).where(and(eq(messageAttachments.messageId, m.id), eq(messageAttachments.direction, 'out'))).limit(1);
+          if (!att || att.state !== 'ready' || !att.storageKey || att.scanStatus === 'infected' || att.kind !== hm.format) return fail('attachment_data', ATTACHMENT_DATA);
+          headerInfo = { storageKey: att.storageKey, mimeType: att.mimeType, filename: att.filename, kind: att.kind as TemplateHeaderFile['kind'] };
+        }
       }
       // Adjunto: resolver su archivo (la lectura del storage va FUERA de la transacción, abajo)
       let attInfo: { storageKey: string; mimeType: string; filename: string | null; kind: MediaKind } | null = null;
@@ -406,7 +414,7 @@ export class OutboundDispatcher {
       }
       const contactRequest = m.kind === 'interactive' && m.meta['contact_request'] === true;
       if (contactRequest && m.body === null) return fail('no_recipient', NO_RECIPIENT);
-      return { kind: 'plan' as const, plan: { messageId: m.id, channelAccountId: m.channelAccountId, attempts: m.attempts, text: m.body ?? '', to, phoneNumberId: ctx.phoneNumberId, accessToken, template, attInfo, replyTo, contactRequest } as unknown as SendPlan & { attInfo: typeof attInfo } };
+      return { kind: 'plan' as const, plan: { messageId: m.id, channelAccountId: m.channelAccountId, attempts: m.attempts, text: m.body ?? '', to, phoneNumberId: ctx.phoneNumberId, accessToken, template, attInfo, headerInfo, replyTo, contactRequest } as unknown as SendPlan & { attInfo: typeof attInfo; headerInfo: typeof headerInfo } };
     });
     if (result.kind !== 'plan') return result;
     const plan = result.plan;
@@ -436,6 +444,16 @@ export class OutboundDispatcher {
       const captionable = mediaInfo.kind === 'image' || mediaInfo.kind === 'video' || mediaInfo.kind === 'document';
       return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: plan.to, phoneNumberId: plan.phoneNumberId, accessToken: plan.accessToken, template: null, media: { kind: mediaInfo.kind, mimeType: mediaInfo.mimeType, filename: mediaInfo.filename, bytes: mediaBytes, caption: captionable ? mediaInfo.caption : null } } };
     }
-    return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: plan.to, phoneNumberId: plan.phoneNumberId, accessToken: plan.accessToken, template: plan.template, media: null, replyTo: plan.replyTo ?? null, contactRequest: plan.contactRequest ?? false } };
+    // Plantilla con archivo en el encabezado: se lee del almacenamiento y viaja con la plantilla (el adaptador lo sube al proveedor)
+    let template = plan.template;
+    if (template && plan.headerInfo) {
+      try {
+        template = { ...template, headerMedia: { kind: plan.headerInfo.kind, mimeType: plan.headerInfo.mimeType, filename: plan.headerInfo.filename, bytes: await this.files.read(plan.headerInfo.storageKey) } };
+      } catch {
+        await this.db.withTenant((tx) => tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: STORAGE_UNAVAILABLE, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: 'storage_unavailable' })}::jsonb` }).where(eq(messages.id, plan.messageId)));
+        return { kind: 'failed', code: 'storage_unavailable' as const };
+      }
+    }
+    return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: plan.to, phoneNumberId: plan.phoneNumberId, accessToken: plan.accessToken, template, media: null, replyTo: plan.replyTo ?? null, contactRequest: plan.contactRequest ?? false } };
   }
 }

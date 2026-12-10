@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
-import { channelAccounts, Database, messageTemplates, socialAccounts, whatsappAccounts, type TenantTx } from '../../db';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { channelAccounts, Database, mediaAssets, messageTemplateMedia, messageTemplates, socialAccounts, whatsappAccounts, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ServiceUnavailableError, ValidationError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
@@ -8,7 +8,7 @@ import { writeAudit } from '../audit';
 import { ChannelVault, WHATSAPP_PROVIDER, WhatsAppProviderError, type CreatedTemplate, type NewTemplate, type NormalizedTemplate, type WhatsAppProvider } from '../channels';
 import { SOCIAL_CHANNEL_PROVIDER, SocialError, SocialOutboundService } from '../social';
 import { pendingTemplate, validateNewTemplate } from './new-template';
-import { analyze, componentsOf, fromRow, prepare, variablesOf, type Prepared, type TemplateVariable } from './template-model';
+import { analyze, checkHeaderFile, componentsOf, fromRow, headerMediaOf, prepare, variablesOf, type HeaderMedia, type Prepared, type TemplateVariable } from './template-model';
 import type { CreateTemplateDto } from './templates.dto';
 
 /** Si lo último sincronizado tiene más que esto, el selector de plantillas de una conversación vuelve a consultar a Meta antes de listar. */
@@ -34,6 +34,13 @@ export interface TemplateView {
   /** ¿Se puede enviar desde el Inbox? Si no, `unsupported_reason` dice por qué. */
   sendable: boolean;
   unsupported_reason: string | null;
+  /** El archivo que pide el encabezado (imagen, video o documento); null si no lleva. */
+  header_media: HeaderMedia | null;
+  /** ¿Se puede enviar desde una conversación del Inbox eligiendo ese archivo? (`sendable` no cuenta las plantillas con archivo: campañas, automatizaciones y formularios no lo envían.) */
+  inbox_sendable: boolean;
+  inbox_unsupported_reason: string | null;
+  /** El archivo de la biblioteca que se propone al enviarla (ADR-86); null si no hay o ya no sirve. */
+  default_media: { asset_id: string; name: string; format: HeaderMedia } | null;
   rejected_reason: string | null;
   synced_at: string;
 }
@@ -102,8 +109,12 @@ export interface SyncSummary {
   removed: number;
 }
 
-const view = (r: Row): TemplateView => {
+/** Un archivo por defecto vigente: de la biblioteca, sin archivar y del formato que hoy pide el encabezado. */
+type DefaultMedia = TemplateView['default_media'];
+
+const view = (r: Row, defaultMedia: DefaultMedia = null): TemplateView => {
   const t = fromRow(r);
+  const a = analyze(t);
   return {
     id: r.id,
     channel_id: r.channelAccountId,
@@ -119,6 +130,10 @@ const view = (r: Row): TemplateView => {
     variables: variablesOf(t),
     sendable: r.sendable,
     unsupported_reason: r.unsupportedReason,
+    header_media: a.headerMedia,
+    inbox_sendable: a.inboxSendable,
+    inbox_unsupported_reason: a.inboxUnsupportedReason,
+    default_media: a.headerMedia !== null && defaultMedia?.format === a.headerMedia ? defaultMedia : null,
     rejected_reason: r.rejectedReason,
     synced_at: r.syncedAt.toISOString(),
   };
@@ -335,7 +350,8 @@ export class TemplatesService {
         .from(messageTemplates)
         .where(and(eq(messageTemplates.channelAccountId, channelId), isNull(messageTemplates.deletedAt)))
         .orderBy(sql`${messageTemplates.sendable} DESC`, asc(messageTemplates.name), asc(messageTemplates.language));
-      return { items: rows.map(view), synced_at: t.syncedAt?.toISOString() ?? null, sync_error: t.syncError };
+      const defaults = await this.defaultsOf(tx, rows.map((r) => r.id));
+      return { items: rows.map((r) => view(r, defaults.get(r.id) ?? null)), synced_at: t.syncedAt?.toISOString() ?? null, sync_error: t.syncError };
     });
   }
 
@@ -361,6 +377,81 @@ export class TemplatesService {
     if (!row) throw new NotFoundError();
     if (!row.sendable) throw new ConflictError('TEMPLATE_NOT_AVAILABLE', row.unsupportedReason ?? 'Esta plantilla no se puede enviar');
     return row;
+  }
+
+  /**
+   * La plantilla vigente de ESA conexión que se puede enviar desde una conversación del Inbox, con o sin archivo en el encabezado (ADR-86). 404 si no existe, 409 si ya no se puede enviar. Es la
+   * que usa el Inbox; campañas, automatizaciones, formularios y citas siguen con `getSendable`, que NO deja pasar las plantillas con archivo.
+   */
+  async getInboxSendable(tx: TenantTx, channelId: string, templateId: string): Promise<Row> {
+    const [row] = await tx.select().from(messageTemplates).where(and(eq(messageTemplates.id, templateId), eq(messageTemplates.channelAccountId, channelId), isNull(messageTemplates.deletedAt))).limit(1);
+    if (!row) throw new NotFoundError();
+    const a = analyze(fromRow(row));
+    if (!a.inboxSendable) throw new ConflictError('TEMPLATE_NOT_AVAILABLE', a.inboxUnsupportedReason ?? 'Esta plantilla no se puede enviar');
+    return row;
+  }
+
+  /** El archivo que pide el encabezado de la plantilla; null si no lleva. */
+  headerMediaOf(row: Row): HeaderMedia | null {
+    return headerMediaOf(fromRow(row));
+  }
+
+  /** Los archivos por defecto de varias plantillas (solo los vigentes: de la biblioteca, sin archivar y del formato que hoy pide el encabezado). */
+  private async defaultsOf(tx: TenantTx, ids: readonly string[]): Promise<Map<string, NonNullable<DefaultMedia>>> {
+    const out = new Map<string, NonNullable<DefaultMedia>>();
+    if (ids.length === 0) return out;
+    const rows = await tx
+      .select({ templateId: messageTemplateMedia.templateId, assetId: messageTemplateMedia.assetId, format: messageTemplateMedia.format, name: mediaAssets.name })
+      .from(messageTemplateMedia)
+      .innerJoin(mediaAssets, and(eq(mediaAssets.organizationId, messageTemplateMedia.organizationId), eq(mediaAssets.id, messageTemplateMedia.assetId)))
+      .where(and(inArray(messageTemplateMedia.templateId, [...ids]), eq(mediaAssets.state, 'ready')));
+    for (const r of rows) out.set(r.templateId, { asset_id: r.assetId, name: r.name, format: r.format as HeaderMedia });
+    return out;
+  }
+
+  /** El archivo por defecto vigente de una plantilla (dentro de la transacción de quien llama); null si no hay o ya no sirve. */
+  async defaultMediaOf(tx: TenantTx, row: Row): Promise<NonNullable<DefaultMedia> | null> {
+    const format = headerMediaOf(fromRow(row));
+    if (format === null) return null;
+    const d = (await this.defaultsOf(tx, [row.id])).get(row.id) ?? null;
+    return d !== null && d.format === format ? d : null;
+  }
+
+  /**
+   * Elige el archivo por defecto de una plantilla con imagen, video o documento en el encabezado (ADR-86): uno de la biblioteca, vigente, del tipo que pide el encabezado (imagen JPEG o PNG,
+   * video MP4 o 3GPP, documento PDF) y marcado para asesores (si no, un asesor no podría enviarlo). Reemplaza al anterior. La auditoría lleva ids, nunca nombres.
+   */
+  async setDefaultMedia(channelId: string, templateId: string, assetId: string): Promise<TemplateView> {
+    return this.db.withTenant(async (tx) => {
+      await this.lock(tx, channelId);
+      const [row] = await tx.select().from(messageTemplates).where(and(eq(messageTemplates.id, templateId), eq(messageTemplates.channelAccountId, channelId), isNull(messageTemplates.deletedAt))).limit(1);
+      if (!row) throw new NotFoundError();
+      const format = headerMediaOf(fromRow(row));
+      if (format === null) throw new ConflictError('TEMPLATE_NO_MEDIA_HEADER', 'Esta plantilla no lleva imagen, video ni documento en el encabezado');
+      const [asset] = await tx.select().from(mediaAssets).where(eq(mediaAssets.id, assetId)).limit(1);
+      if (!asset) throw new NotFoundError();
+      if (asset.state !== 'ready') throw new ConflictError('LIBRARY_ASSET_ARCHIVED', 'Ese archivo está archivado');
+      const problem = checkHeaderFile(format, { kind: asset.kind, mimeType: asset.mimeType });
+      if (problem) throw new ConflictError('TEMPLATE_MEDIA_MISMATCH', problem);
+      if (!asset.usableByAdvisors) throw new ConflictError('LIBRARY_ASSET_NOT_FOR_ADVISORS', 'Ese archivo no está marcado para asesores: los asesores no podrían enviarlo. Márcalo en la biblioteca o elige otro');
+      const before = await this.defaultsOf(tx, [templateId]);
+      await tx.delete(messageTemplateMedia).where(eq(messageTemplateMedia.templateId, templateId));
+      await tx.insert(messageTemplateMedia).values({ templateId, assetId, format });
+      await writeAudit(tx, { entityType: 'message_template', entityId: templateId, field: 'default_media', oldValue: before.get(templateId) ? { asset_id: before.get(templateId)!.asset_id } : null, newValue: { asset_id: assetId, format } });
+      return view(row, { asset_id: assetId, name: asset.name, format });
+    });
+  }
+
+  /** Quita el archivo por defecto (quien envía deberá elegir uno). Repetirlo no falla. */
+  async clearDefaultMedia(channelId: string, templateId: string): Promise<TemplateView> {
+    return this.db.withTenant(async (tx) => {
+      await this.lock(tx, channelId);
+      const [row] = await tx.select().from(messageTemplates).where(and(eq(messageTemplates.id, templateId), eq(messageTemplates.channelAccountId, channelId), isNull(messageTemplates.deletedAt))).limit(1);
+      if (!row) throw new NotFoundError();
+      const removed = await tx.delete(messageTemplateMedia).where(eq(messageTemplateMedia.templateId, templateId)).returning({ assetId: messageTemplateMedia.assetId });
+      if (removed.length > 0) await writeAudit(tx, { entityType: 'message_template', entityId: templateId, field: 'default_media', oldValue: { asset_id: removed[0]!.assetId }, newValue: null });
+      return view(row, null);
+    });
   }
 
   /** Los ids de las variables que pide la plantilla (`body:1`, `button:0:1`…), para comprobar de antemano lo que una campaña promete llenar. */

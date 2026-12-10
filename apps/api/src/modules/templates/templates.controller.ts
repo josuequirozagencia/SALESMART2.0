@@ -1,8 +1,8 @@
-import { Body, Controller, Get, Header, HttpCode, Inject, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Put } from '@nestjs/common';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../../http';
 import { RequirePermission } from '../../rbac';
-import { createTemplateSchema, type CreateTemplateDto } from './templates.dto';
+import { createTemplateSchema, setTemplateMediaSchema, type CreateTemplateDto, type SetTemplateMediaDto } from './templates.dto';
 import { TemplatesService } from './templates.service';
 
 const idParam = new ZodValidationPipe(z.uuid());
@@ -28,6 +28,22 @@ export class TemplatesController {
   @Header('Cache-Control', 'no-store')
   create(@Param('id', idParam) id: string, @Body(new ZodValidationPipe(createTemplateSchema)) dto: CreateTemplateDto) {
     return this.templates.create(id, dto);
+  }
+
+  /** Elige el archivo de la biblioteca que se propone al enviar una plantilla con imagen, video o documento en el encabezado (ADR-86). */
+  @RequirePermission('channels.manage')
+  @Put(':templateId/media')
+  @Header('Cache-Control', 'no-store')
+  setMedia(@Param('id', idParam) id: string, @Param('templateId', idParam) templateId: string, @Body(new ZodValidationPipe(setTemplateMediaSchema)) dto: SetTemplateMediaDto) {
+    return this.templates.setDefaultMedia(id, templateId, dto.asset_id);
+  }
+
+  /** Quita el archivo por defecto: quien envía la plantilla deberá elegir uno. */
+  @RequirePermission('channels.manage')
+  @Delete(':templateId/media')
+  @Header('Cache-Control', 'no-store')
+  clearMedia(@Param('id', idParam) id: string, @Param('templateId', idParam) templateId: string) {
+    return this.templates.clearDefaultMedia(id, templateId);
   }
 
   /** Vuelve a pedirle a Meta las plantillas de la conexión. */
