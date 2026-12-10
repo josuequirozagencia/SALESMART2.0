@@ -2030,7 +2030,9 @@ test('plantillas de WhatsApp: el administrador sincroniza las de su número; fue
     const list = dlg.getByRole('list', { name: 'Plantillas de la conexión' });
     await expect(list.getByRole('listitem')).toHaveCount(10);
     await expect(list.getByText('Meta la rechazó: Contenido promocional en una plantilla que no es de marketing')).toBeVisible();
-    await expect(list.getByText('Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos')).toBeVisible();
+    // ADR-86: la de imagen en el encabezado ya se puede enviar desde el Inbox (con su archivo por defecto o uno que se elija)
+    await expect(list.getByText('Con imagen')).toBeVisible();
+    await expect(list.getByText('Se puede enviar desde el Inbox')).toBeVisible();
     expect((await db.query(`SELECT count(*)::int AS n FROM message_templates WHERE organization_id = $1 AND deleted_at IS NULL`, [orgId])).rows[0].n).toBe(10);
     await dlg.getByRole('button', { name: 'Cerrar' }).click();
 
@@ -2058,8 +2060,8 @@ test('plantillas de WhatsApp: el administrador sincroniza las de su número; fue
     await expect(thread.getByText(/solo permite escribirle con una plantilla aprobada: usa el botón «Plantillas»/)).toBeVisible();
     await thread.getByRole('button', { name: 'Plantillas' }).click();
     const pick = carlos.getByRole('dialog', { name: 'Enviar una plantilla' });
-    await expect(pick.getByRole('list', { name: 'Plantillas' }).getByRole('listitem')).toHaveCount(5);
-    await pick.getByText('No se pueden enviar desde aquí (5)').click();
+    await expect(pick.getByRole('list', { name: 'Plantillas' }).getByRole('listitem')).toHaveCount(6);
+    await pick.getByText('No se pueden enviar desde aquí (4)').click();
     await expect(pick.getByText('Meta todavía la está revisando')).toBeVisible();
     await pick.getByRole('searchbox', { name: 'Buscar plantilla' }).fill('recordatorio');
     await pick.getByRole('button', { name: 'Usar la plantilla recordatorio_cita (es)' }).click();
