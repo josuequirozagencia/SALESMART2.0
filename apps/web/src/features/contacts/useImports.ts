@@ -43,8 +43,15 @@ export interface ExportInput {
   q?: string;
   owner?: string;
   consent?: string;
+  company?: string;
   tag?: string[];
   cf?: string[];
+  created_preset?: string;
+  created_from?: string;
+  created_to?: string;
+  updated_preset?: string;
+  updated_from?: string;
+  updated_to?: string;
   list?: string;
   sort?: string;
   order?: 'asc' | 'desc';

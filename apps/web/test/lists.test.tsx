@@ -73,7 +73,8 @@ describe('Contactos · columnas', () => {
     mockApi(world().routes);
     const a = renderApp('/contacts');
     const table = await screen.findByRole('table', { name: 'Contactos' });
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['', 'Nombre', 'Teléfono', 'Responsable', 'Consentimiento', 'Etiquetas', 'Creado', 'Acciones']);
+    // «Creado» es un título ordenable: lleva la flecha del orden y su texto para lector de pantalla después del nombre
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent?.replace(/[↕↑↓].*$/, ''))).toEqual(['', 'Nombre', 'Teléfono', 'Responsable', 'Consentimiento', 'Etiquetas', 'Creado', 'Acciones']);
     expect(within(tableRow('Ana Torres').getByRole('list', { name: 'Etiquetas' })).getByText('VIP')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: 'Columnas · 6' }));
