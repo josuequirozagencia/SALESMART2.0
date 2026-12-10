@@ -59,6 +59,7 @@ export const contacts = tenantTable(
     check('contacts_ctwa_cl_id_shape', sql`${t['ctwaClId']!} IS NULL OR length(btrim(${t['ctwaClId']!})) BETWEEN 1 AND 500`),
     check('contacts_touch_source_shape', sql`(${t['firstTouchSource']!} IS NULL OR ${t['firstTouchSource']!} ~ '^[a-z][a-z0-9_]{1,31}$') AND (${t['lastTouchSource']!} IS NULL OR ${t['lastTouchSource']!} ~ '^[a-z][a-z0-9_]{1,31}$')`),
     index('contacts_org_created_idx').on(t['organizationId']!, t['createdAt']!, t['id']!).where(sql`${t['deletedAt']!} IS NULL`),
+    index('contacts_org_updated_idx').on(t['organizationId']!, t['updatedAt']!, t['id']!).where(sql`${t['deletedAt']!} IS NULL`),
     index('contacts_org_name_idx').on(t['organizationId']!, sql`lower(${t['name']!})`, t['id']!).where(sql`${t['deletedAt']!} IS NULL`),
     index('contacts_org_owner_idx').on(t['organizationId']!, t['ownerId']!).where(sql`${t['deletedAt']!} IS NULL`),
   ],

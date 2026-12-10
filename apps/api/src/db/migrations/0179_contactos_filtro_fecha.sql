@@ -1,0 +1,1 @@
+CREATE INDEX "contacts_org_updated_idx" ON "contacts" USING btree ("organization_id","updated_at","id") WHERE "contacts"."deleted_at" IS NULL;

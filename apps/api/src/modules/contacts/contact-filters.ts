@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DATE_PRESETS, dateFilterIssues } from './contact-dates';
 
 /**
  * Filtros de contactos (M3.4, ADR-46): los mismos en `GET /contacts` y en las listas dinámicas guardadas. Esquema estricto. Los campos personalizados se
@@ -20,8 +21,34 @@ export const contactFiltersShape = {
   tag: arrayOf(z.uuid(), 10),
   /** `variable:operador[:valor]`; todas deben cumplirse. */
   cf: arrayOf(z.string().min(3).max(260), 10),
+  /**
+   * Fechas de creación y de última actualización de la ficha. Un atajo (`*_preset`) O un rango de días (`*_from`/`*_to`, `AAAA-MM-DD`, inclusivos y opcionales), nunca los dos. Los días son los de la
+   * zona horaria de la EMPRESA. Que el rango tenga sentido (desde ≤ hasta, fechas reales) se comprueba con `contactDateIssues`: la forma no puede llevarlo (se reparte en varios esquemas).
+   */
+  created_preset: z.enum(DATE_PRESETS).optional(),
+  created_from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa AAAA-MM-DD').optional(),
+  created_to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa AAAA-MM-DD').optional(),
+  updated_preset: z.enum(DATE_PRESETS).optional(),
+  updated_from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa AAAA-MM-DD').optional(),
+  updated_to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa AAAA-MM-DD').optional(),
 };
-export const contactFiltersSchema = z.object(contactFiltersShape).strict();
+
+type DateFields = Pick<z.infer<z.ZodObject<typeof contactFiltersShape>>, 'created_preset' | 'created_from' | 'created_to' | 'updated_preset' | 'updated_from' | 'updated_to'>;
+
+/** Errores de los dos filtros de fecha (vacío si están bien): atajo y rango a la vez, fecha inexistente o «hasta» antes de «desde». */
+export function contactDateIssues(f: DateFields): ReturnType<typeof dateFilterIssues> {
+  return [
+    ...dateFilterIssues('created', { preset: f.created_preset, from: f.created_from, to: f.created_to }),
+    ...dateFilterIssues('updated', { preset: f.updated_preset, from: f.updated_from, to: f.updated_to }),
+  ];
+}
+
+export const contactFiltersSchema = z
+  .object(contactFiltersShape)
+  .strict()
+  .superRefine((f, ctx) => {
+    for (const i of contactDateIssues(f)) ctx.addIssue({ code: 'custom', path: [i.path], message: i.message });
+  });
 export type ContactFilters = z.infer<typeof contactFiltersSchema>;
 
 export const CF_OPS = ['eq', 'contains', 'gte', 'lte', 'is_set', 'is_empty'] as const;
@@ -74,6 +101,11 @@ export function checkCfValue(type: string, op: CfOp, value: string | null): stri
 export function mergeFilters(saved: ContactFilters, asked: ContactFilters): ContactFilters {
   const out: ContactFilters = { ...saved };
   for (const k of ['q', 'owner', 'source', 'consent', 'company'] as const) if (asked[k] !== undefined) (out as Record<string, unknown>)[k] = asked[k];
+  // Cada filtro de fecha manda COMPLETO: un atajo de la petición reemplaza el rango guardado (y al revés), no se mezclan
+  for (const g of ['created', 'updated'] as const) {
+    const keys = [`${g}_preset`, `${g}_from`, `${g}_to`] as const;
+    if (keys.some((k) => asked[k] !== undefined)) for (const k of keys) (out as Record<string, unknown>)[k] = asked[k];
+  }
   const tag = [...new Set([...(saved.tag ?? []), ...(asked.tag ?? [])])];
   const cf = [...(saved.cf ?? []), ...(asked.cf ?? [])];
   if (tag.length > 0) out.tag = tag;

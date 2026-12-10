@@ -21,6 +21,7 @@ export class ContactExportService {
   ) {}
 
   async export(scope: ContactScope, q: ExportDto): Promise<{ filename: string; csv: string; count: number }> {
+    const dates = await this.contacts.dateContext();
     // Se lee y se audita en UNA transacción (no hay descarga sin rastro); los nombres de los responsables viven en identidad y se resuelven después, fuera de ella
     const { bundle, used } = await this.db.withTenant(async (tx) => {
       const fields = await this.custom.labels(tx, 'contact');
@@ -29,7 +30,7 @@ export class ContactExportService {
       const columns = catalog.filter((c) => wanted.includes(c.key));
       // Una columna de un campo que ya no existe se ignora; si no queda ninguna válida, se exporta todo
       const used = columns.length > 0 ? columns : catalog;
-      const bundle = await this.contacts.exportRowsIn(tx, scope, q);
+      const bundle = await this.contacts.exportRowsIn(tx, scope, q, dates);
       await writeAudit(tx, {
         entityType: 'contact_export',
         entityId: uuidv7(),
@@ -37,7 +38,7 @@ export class ContactExportService {
           scope: q.scope,
           count: bundle.rows.length,
           columns: used.map((c) => c.key),
-          ...(q.scope === 'view' ? { filters: { q: q.q ?? null, owner: q.owner ?? null, source: q.source ?? null, consent: q.consent ?? null, company: q.company ?? null, tag: q.tag ?? [], cf: q.cf ?? [], list: q.list ?? null } } : {}),
+          ...(q.scope === 'view' ? { filters: { q: q.q ?? null, owner: q.owner ?? null, source: q.source ?? null, consent: q.consent ?? null, company: q.company ?? null, tag: q.tag ?? [], cf: q.cf ?? [], list: q.list ?? null, created_preset: q.created_preset ?? null, created_from: q.created_from ?? null, created_to: q.created_to ?? null, updated_preset: q.updated_preset ?? null, updated_from: q.updated_from ?? null, updated_to: q.updated_to ?? null } } : {}),
           ...(q.scope === 'selection' ? { selected: q.ids?.length ?? 0 } : {}),
           by: TenantContext.current().userId ?? null,
         },

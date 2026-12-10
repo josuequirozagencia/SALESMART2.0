@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { customFieldValuesSchema } from '../custom-fields';
 import { tagIdsSchema } from '../tags';
 import { contactChannelSchema } from './contact-channel';
-import { contactFiltersShape } from './contact-filters';
+import { contactDateIssues, contactFiltersShape } from './contact-filters';
 
 const name = z.string().trim().min(1).max(200).refine((v) => !/\p{Cc}/u.test(v), 'caracteres no permitidos');
 const email = z.string().trim().max(254).pipe(z.email()).transform((v) => v.toLowerCase());
@@ -64,5 +64,8 @@ export const listContactsQuerySchema = z
     limit: z.coerce.number().int().min(1).max(100).default(25),
     cursor: z.string().min(1).max(300).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((f, ctx) => {
+    for (const i of contactDateIssues(f)) ctx.addIssue({ code: 'custom', path: [i.path], message: i.message });
+  });
 export type ListContactsQuery = z.infer<typeof listContactsQuerySchema>;

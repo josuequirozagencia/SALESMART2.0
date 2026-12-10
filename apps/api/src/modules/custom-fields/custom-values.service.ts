@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import type { TenantTx } from '../../db';
+import { touchContacts, type TenantTx } from '../../db';
 import { ValidationError, type ErrorDetail } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { DomainEventBus } from '../events';
@@ -127,6 +127,7 @@ export class CustomValuesService {
       out.changes.push({ key: def.varKey, oldValue: null, newValue: display(norm) });
       await this.announce(tx, 'contact', contactId, def.varKey, null, display(norm));
     }
+    if (out.changes.length > 0) await touchContacts(tx, [contactId]);
     return out;
   }
 
@@ -177,6 +178,7 @@ export class CustomValuesService {
       out.changes.push({ key: def.varKey, oldValue, newValue });
       await this.announce(tx, 'contact', contactId, def.varKey, oldValue, newValue);
     }
+    if (out.changes.length > 0) await touchContacts(tx, [contactId]);
     return out;
   }
 
@@ -225,6 +227,7 @@ export class CustomValuesService {
       changes.push({ key: def.varKey, oldValue, newValue });
       await this.announce(tx, entity, entityId, def.varKey, oldValue, newValue);
     }
+    if (entity === 'contact' && changes.length > 0) await touchContacts(tx, [entityId]);
     return changes;
   }
 }

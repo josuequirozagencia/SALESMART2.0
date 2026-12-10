@@ -7,3 +7,4 @@ export { LeakedTransactionError, DatabaseContextMismatchError } from './errors';
 export { DB_ROLES } from './roles';
 export { DbModule } from './db.module';
 export { hasHeldPending, noHeldPending } from './held-pending';
+export { touchContacts } from './contact-touch';

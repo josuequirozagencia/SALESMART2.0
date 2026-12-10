@@ -4,7 +4,7 @@ import { campaignAdvisorLimits, campaignRecipients, campaignSettings, campaigns,
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError, type ErrorDetail } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
-import { ContactsService, type ContactFilters } from '../contacts';
+import { ContactsService, type ContactFilters, type DateContext } from '../contacts';
 import { CustomValuesService, type CustomValues } from '../custom-fields';
 import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { dailyLimit } from '../qr';
@@ -291,11 +291,12 @@ export class CampaignsService {
    */
   async preview(a: CampaignAccess, id: string): Promise<AudiencePreview> {
     await this.assertPlan();
+    const dates = await this.contacts.dateContext();
     return this.db.withTenant(async (tx) => {
       const [row] = await tx.select().from(campaigns).where(and(eq(campaigns.id, id), isNull(campaigns.deletedAt), eq(campaigns.createdBy, a.userId))).limit(1);
       if (!row) throw new NotFoundError();
       const c = fromRow(row);
-      return this.buildPreview(tx, a, { ...c, templateId: c.templateId, gapSeconds: c.gapSeconds, dailyCap: c.dailyCap }, id, true);
+      return this.buildPreview(tx, a, { ...c, templateId: c.templateId, gapSeconds: c.gapSeconds, dailyCap: c.dailyCap }, id, true, dates);
     });
   }
 
@@ -303,6 +304,7 @@ export class CampaignsService {
   async previewDraft(a: CampaignAccess, input: PreviewDto): Promise<AudiencePreview> {
     await this.assertPlan();
     if (input.include_unknown_consent && !a.viewAll) throw new ForbiddenError('CONSENT_DECLARATION_FORBIDDEN', 'Solo el administrador puede incluir contactos sin consentimiento definido');
+    const dates = await this.contacts.dateContext();
     return this.db.withTenant((tx) =>
       this.buildPreview(
         tx,
@@ -323,6 +325,7 @@ export class CampaignsService {
         },
         null,
         false,
+        dates,
       ),
     );
   }
@@ -337,8 +340,9 @@ export class CampaignsService {
       if (!Number.isInteger(n) || n < 0) throw new ValidationError([{ path: 'cursor', code: 'invalid', message: 'Cursor inválido' }]);
       return n;
     })();
+    const dates = await this.contacts.dateContext();
     return this.db.withTenant(async (tx) => {
-      const aud = await this.contacts.audienceIn(tx, { viewAll: a.contactsViewAll }, this.source(input.audience), MAX_AUDIENCE);
+      const aud = await this.contacts.audienceIn(tx, { viewAll: a.contactsViewAll }, this.source(input.audience), MAX_AUDIENCE, dates);
       const out = classify(aud.contacts, { excluded: new Set(input.audience.excluded_contact_ids ?? []), includeUnknownConsent: input.include_unknown_consent ?? false });
       const page = out.states.slice(offset, offset + input.limit);
       const next = offset + input.limit < out.states.length ? Buffer.from(String(offset + input.limit)).toString('base64url') : null;
@@ -369,10 +373,10 @@ export class CampaignsService {
   }
 
   /** Arma la vista previa. `strict`: un borrador guardado con la conexión caída es un 409; en vivo, simplemente no hay límites que mostrar. */
-  private async buildPreview(tx: TenantTx, a: CampaignAccess, c: Composed, campaignId: string | null, strict: boolean): Promise<AudiencePreview> {
+  private async buildPreview(tx: TenantTx, a: CampaignAccess, c: Composed, campaignId: string | null, strict: boolean, dates: DateContext): Promise<AudiencePreview> {
     const kind = c.channelId ? await this.usableKind(tx, a, c.channelId) : null;
     if (strict && !kind) throw new ConflictError('CHANNEL_UNAVAILABLE', 'La conexión de esta campaña ya no está disponible');
-    const aud = await this.contacts.audienceIn(tx, { viewAll: a.contactsViewAll }, this.source(c.audience), MAX_AUDIENCE);
+    const aud = await this.contacts.audienceIn(tx, { viewAll: a.contactsViewAll }, this.source(c.audience), MAX_AUDIENCE, dates);
     const out = classify(aud.contacts, { excluded: new Set(c.audience.excluded_contact_ids ?? []), includeUnknownConsent: c.includeUnknownConsent });
     let limits: AudiencePreview['limits'] = null;
     let est: AudiencePreview['estimate'] = null;
@@ -473,6 +477,7 @@ export class CampaignsService {
    */
   async launch(a: CampaignAccess, id: string, input: LaunchDto = {}): Promise<{ campaign: CampaignView; created: boolean }> {
     await this.assertPlan();
+    const dates = await this.contacts.dateContext();
     const out = await this.db.withTenant(async (tx) => {
       const [row] = await tx.select().from(campaigns).where(and(eq(campaigns.id, id), isNull(campaigns.deletedAt), eq(campaigns.createdBy, a.userId))).for('update').limit(1);
       if (!row) throw new NotFoundError();
@@ -488,7 +493,7 @@ export class CampaignsService {
         const [q] = await tx.select({ state: qrAccounts.state }).from(qrAccounts).where(eq(qrAccounts.channelAccountId, c.channelId)).limit(1);
         if (q?.state !== 'open') throw new ConflictError('QR_SESSION_DOWN', 'La sesión de WhatsApp por QR no está conectada: vuelve a escanear el QR en Configuración › Conexiones y lanza la campaña de nuevo');
       }
-      const aud = await this.contacts.audienceIn(tx, { viewAll: a.contactsViewAll }, this.source(c.audience), MAX_AUDIENCE);
+      const aud = await this.contacts.audienceIn(tx, { viewAll: a.contactsViewAll }, this.source(c.audience), MAX_AUDIENCE, dates);
       const classified = classify(aud.contacts, { excluded: new Set(c.audience.excluded_contact_ids ?? []), includeUnknownConsent: c.includeUnknownConsent });
       if (classified.eligible.length === 0) throw new ConflictError('NO_RECIPIENTS', 'No hay a quién enviarle: revisa la base elegida, los destinatarios desmarcados y el consentimiento');
       const rows = classified.states.map((s) => ({ campaignId: id, contactId: s.id, phone: s.phone, ...(s.state === 'eligible' ? { status: 'pending' } : { status: 'skipped', skipReason: s.state }) }));

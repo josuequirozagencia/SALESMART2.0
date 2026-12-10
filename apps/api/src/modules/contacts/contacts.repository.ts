@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
-import { and, desc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, exists, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { contactCompanies, contactIdentities, contactListMembers, contactPhones, contactTags, contacts, customFieldValues, metaEvents, type TenantTx } from '../../db';
 import { ValidationError } from '../../errors';
 import { likeEscape } from '../organizations';
+import type { DateRange } from './contact-dates';
 import type { ResolvedCf } from './contact-filters';
 import type { ContactSort, ListContactsQuery } from './contacts.dto';
 
@@ -55,6 +56,9 @@ export type PageFilter = Pick<ListContactsQuery, 'sort' | 'order' | 'limit'> & {
   consent?: string | undefined;
   company?: string | undefined;
   tag?: readonly string[] | undefined;
+  /** Intervalos semiabiertos `[from, to)` ya resueltos en la zona de la empresa (contact-dates.ts). */
+  created?: DateRange | undefined;
+  updated?: DateRange | undefined;
 };
 export interface PageExtras {
   /** Filtros por campo personalizado ya resueltos contra sus definiciones. */
@@ -107,6 +111,10 @@ export class ContactsRepository {
     if (f.company) where.push(exists(tx.select({ one: sql`1` }).from(contactCompanies).where(and(eq(contactCompanies.contactId, contacts.id), eq(contactCompanies.companyId, f.company)))));
     for (const t of f.tag ?? []) where.push(exists(tx.select({ one: sql`1` }).from(contactTags).where(and(eq(contactTags.contactId, contacts.id), eq(contactTags.tagId, t)))));
     for (const c of x.cf) where.push(cfCondition(tx, c));
+    for (const [col, r] of [[contacts.createdAt, f.created], [contacts.updatedAt, f.updated]] as const) {
+      if (r?.from) where.push(gte(col, r.from));
+      if (r?.to) where.push(lt(col, r.to));
+    }
     if (x.memberOf) where.push(exists(tx.select({ one: sql`1` }).from(contactListMembers).where(and(eq(contactListMembers.listId, x.memberOf), eq(contactListMembers.contactId, contacts.id)))));
     if (f.q) {
       const like = `%${likeEscape(f.q)}%`;

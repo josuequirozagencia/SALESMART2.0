@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
-import { contactTags, tags, type TenantTx } from '../../db';
+import { contactTags, tags, touchContacts, type TenantTx } from '../../db';
 import { ValidationError } from '../../errors';
 import { TagChangeBus, type TagChangeOrigin } from './tag-change.bus';
 
@@ -17,6 +17,7 @@ export class ContactTaggingService {
   async addCustom(tx: TenantTx, contactId: string, tagIds: readonly string[]): Promise<number> {
     if (tagIds.length === 0) return 0;
     const rows = await tx.insert(contactTags).values(tagIds.map((tagId) => ({ contactId, tagId, setBy: 'user' }))).onConflictDoNothing().returning({ tagId: contactTags.tagId });
+    if (rows.length > 0) await touchContacts(tx, [contactId]);
     if (rows.length > 0 && this.bus.size > 0) await this.announce(tx, contactId, rows.map((r) => r.tagId), 'add', 'local');
     return rows.length;
   }
@@ -46,6 +47,7 @@ export class ContactTaggingService {
     if (toAdd.length === 0 && toRemove.length === 0) return null;
     if (toAdd.length > 0) await tx.insert(contactTags).values(toAdd.map((t) => ({ contactId, tagId: t.id, setBy: 'user' }))).onConflictDoNothing();
     if (toRemove.length > 0) await tx.delete(contactTags).where(and(eq(contactTags.contactId, contactId), inArray(contactTags.tagId, toRemove.map((t) => t.id))));
+    await touchContacts(tx, [contactId]);
     for (const t of toAdd) await this.bus.emit(tx, { contactId, tagName: t.name, tagKind: 'custom', op: 'add', origin: 'local' });
     for (const t of toRemove) await this.bus.emit(tx, { contactId, tagName: t.name, tagKind: 'custom', op: 'remove', origin: 'local' });
     const names = (rows: ReadonlyArray<{ name: string }>) => rows.map((r) => r.name).sort((a, b) => a.localeCompare(b));
@@ -67,6 +69,7 @@ export class ContactTaggingService {
       const rows = await tx.delete(contactTags).where(and(eq(contactTags.contactId, contactId), inArray(contactTags.tagId, [...change.remove]))).returning({ tagId: contactTags.tagId });
       for (const n of await this.namesOf(tx, rows.map((r) => r.tagId))) removed.push(n);
     }
+    if (added.length > 0 || removed.length > 0) await touchContacts(tx, [contactId]);
     for (const tagName of added) await this.bus.emit(tx, { contactId, tagName, tagKind: 'custom', op: 'add', origin });
     for (const tagName of removed) await this.bus.emit(tx, { contactId, tagName, tagKind: 'custom', op: 'remove', origin });
     return { added, removed };
