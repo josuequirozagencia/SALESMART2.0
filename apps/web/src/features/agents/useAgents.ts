@@ -37,6 +37,8 @@ export interface Agent extends AgentCard {
   /** Variables de campos del contacto que el agente puede rellenar (M8.5b). */
   capture_fields: string[];
   tasks_enabled: boolean;
+  /** El agente puede poner el nombre que el cliente dice (nunca pisa lo que escribió una persona). */
+  update_name_enabled?: boolean;
   /** Las personas del equipo pueden pedirle un borrador de respuesta en el Inbox (v11 S4). */
   suggestions_enabled: boolean;
   /** El agente lee las imágenes del cliente (v13 S5, ADR-70). */
@@ -123,6 +125,7 @@ export type AgentPatch = Partial<{
   reply_delay_seconds?: number;
   capture_fields: string[];
   tasks_enabled: boolean;
+  update_name_enabled?: boolean;
   suggestions_enabled: boolean;
   read_images: boolean;
   transcribe_audio: boolean;
