@@ -11,7 +11,7 @@ export { AgentRuntimeService, AGENT_RUNTIME_BATCH, AGENT_FRESH_MS, AGENT_LEASE_M
 export { AgentTurnService, type TurnRequest, type TurnResult } from './agents/agent-turn.service';
 export { AgentReplyBus, type AgentReplyEvent } from './runtime/agent-reply.bus';
 export { AgentToolsService, type ToolContext, type ToolResult, type ToolOutcome } from './tools/agent-tools.service';
-export { toolDefinitions, toolGuidance, parseArgs, hasTools, TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, MAX_TOOL_ROUNDS, MAX_CALLS_PER_ROUND, MAX_AI_TASKS_PER_DAY, type ToolConfig } from './tools/tool-defs';
+export { toolDefinitions, toolGuidance, parseArgs, hasTools, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, MAX_TOOL_ROUNDS, MAX_CALLS_PER_ROUND, MAX_AI_TASKS_PER_DAY, type ToolConfig } from './tools/tool-defs';
 export { buildCatalog, catalogGuidance, photoCaption, photoMessageId, oneLine, MAX_CATALOG_PRODUCTS, MAX_CATALOG_DESCRIPTION, MAX_PHOTOS_PER_TURN, MAX_PHOTOS_PER_CONVERSATION_DAY, PHOTO_REPEAT_MS, type CatalogItem, type CatalogProduct } from './tools/product-catalog';
 export { asksForPerson, MAX_AGENT_TURNS, HANDOFF_MESSAGE } from './runtime/handoff';
 export { KnowledgeProcessorService, KNOWLEDGE_BATCH, KNOWLEDGE_MAX_ATTEMPTS, KNOWLEDGE_LEASE_MS } from './knowledge/knowledge-processor.service';

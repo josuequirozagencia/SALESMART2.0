@@ -36,6 +36,8 @@ export const updateAgentSchema = z
     /** Variables de campos personalizados del contacto que el agente puede rellenar (M8.5b); [] = ninguno. */
     capture_fields: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,39}$/)).max(10),
     tasks_enabled: z.boolean(),
+    /** El agente puede poner el nombre que el cliente dice (Tres mejoras · Parte 1): nunca pisa lo que escribió una persona. */
+    update_name_enabled: z.boolean(),
     /** Las personas del equipo pueden pedir un borrador de respuesta en el Inbox (v11 S4). */
     suggestions_enabled: z.boolean(),
     /** El agente lee las imágenes del cliente (v13 S5, ADR-70): se envían al proveedor de IA. Solo con un modelo con visión. */

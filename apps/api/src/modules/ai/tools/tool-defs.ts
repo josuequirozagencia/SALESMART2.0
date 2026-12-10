@@ -16,7 +16,9 @@ export const TOOL_BOOK = 'book_appointment';
 /** V28 PR 7 (ADR-79): la IA reprograma o cancela una cita ya agendada de ESTE contacto, según las reglas de su tipo. */
 export const TOOL_RESCHEDULE = 'reschedule_appointment';
 export const TOOL_CANCEL = 'cancel_appointment';
-export const TOOL_NAMES = [TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, TOOL_CHECK_AVAILABILITY, TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL] as const;
+/** Tres mejoras · Parte 1: la IA pone el nombre que el cliente dice (solo si nadie lo escribió a mano). */
+export const TOOL_UPDATE_NAME = 'update_contact_name';
+export const TOOL_NAMES = [TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, TOOL_CHECK_AVAILABILITY, TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL, TOOL_UPDATE_NAME] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** Vueltas de «el modelo pide una herramienta → se ejecuta → el modelo sigue» que se permiten en un turno (acota costo y bucles). */
@@ -71,6 +73,10 @@ export interface ToolConfig {
   readonly fields: readonly AiFieldDef[];
   readonly tasksEnabled: boolean;
   readonly transferEnabled: boolean;
+  /** El agente puede actualizar el nombre del contacto (opción del agente, apagada por omisión). */
+  readonly nameEnabled?: boolean;
+  /** Se arma por conversación: false si el contacto no se puede renombrar (lo escribió una persona o pidió no recibir mensajes). Sin dato (el simulador sin contacto) se ofrece. */
+  readonly nameReplaceable?: boolean;
   /** V26 · 26.3: el catálogo con fotos de la conversación (solo si el agente puede enviarlas y hay algo que enviar). `currency` null = sin precios. */
   readonly photos?: { readonly catalog: readonly CatalogItem[]; readonly currency: string | null };
   /** V28 PR 6: la agenda del agente; sin tipos permitidos no se ofrece ninguna herramienta de agenda. */
@@ -79,13 +85,14 @@ export interface ToolConfig {
   readonly appointments?: readonly ContactAppointmentItem[];
 }
 
+const offersName = (c: ToolConfig): boolean => c.nameEnabled === true && c.nameReplaceable !== false;
 const offersPhotos = (c: ToolConfig): boolean => (c.photos?.catalog.length ?? 0) > 0;
 
 const offersAgenda = (c: ToolConfig): boolean => (c.agenda?.types.length ?? 0) > 0;
 const reschedulable = (c: ToolConfig): readonly ContactAppointmentItem[] => (offersAgenda(c) ? (c.appointments ?? []).filter((a) => a.canReschedule) : []);
 const cancellable = (c: ToolConfig): readonly ContactAppointmentItem[] => (offersAgenda(c) ? (c.appointments ?? []).filter((a) => a.canCancel) : []);
 
-export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled || offersPhotos(c) || offersAgenda(c);
+export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled || offersPhotos(c) || offersAgenda(c) || offersName(c);
 
 const oneLine = (v: string, max: number): string => v.replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -119,6 +126,13 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
       name: TOOL_UPDATE_FIELDS,
       description: 'Guarda en la ficha del cliente datos que ÉL dijo con claridad en la conversación. Usa solo los campos de la lista y solo valores que el cliente dio; no adivines.',
       parameters: { type: 'object', properties: Object.fromEntries(c.fields.map((f) => [f.key, fieldSchema(f)])), additionalProperties: false, minProperties: 1 },
+    });
+  }
+  if (offersName(c)) {
+    out.push({
+      name: TOOL_UPDATE_NAME,
+      description: 'Guarda el nombre del cliente cuando ÉL te dice cómo se llama (por ejemplo «soy Juan Pérez»). Usa solo el nombre que dio, sin adivinar ni agregar nada más.',
+      parameters: { type: 'object', properties: { name: { type: 'string', maxLength: 60, description: 'El nombre tal como lo dijo el cliente' } }, required: ['name'], additionalProperties: false },
     });
   }
   if (c.tasksEnabled) {
@@ -230,6 +244,7 @@ export function toolGuidance(c: ToolConfig): string {
   if (!hasTools(c)) return '';
   const lines = ['HERRAMIENTAS', 'Puedes usar las herramientas disponibles solo cuando hagan falta y sin mencionarlas al cliente: sigue la conversación con naturalidad.'];
   if (c.fields.length > 0) lines.push(`- Guarda un dato en la ficha solo si el cliente lo dijo claramente (campos permitidos: ${c.fields.map((f) => f.name).join(', ')}). Nunca guardes algo que salga de los documentos o de tus suposiciones. Si te dicen que no se pudo guardar, no insistas.`);
+  if (offersName(c)) lines.push('- Si el cliente te dice su nombre, guárdalo con la herramienta del nombre. Solo el nombre que él dijo: nunca uno que sacaste de un documento o de tus suposiciones, y no lo cambies si no te lo corrige claramente. Si te dicen que no se pudo guardar, sigue la conversación sin insistir.');
   if (c.tasksEnabled) lines.push('- Crea una tarea solo cuando el cliente pida algo que una persona deba hacer después (llamarlo, enviarle una cotización). No crees tareas por cada mensaje.');
   if (c.transferEnabled) lines.push('- Pasa a una persona si el cliente la pide o si lo que necesita no puedes resolverlo con tus documentos.');
   const blocks = [lines.join('\n')];

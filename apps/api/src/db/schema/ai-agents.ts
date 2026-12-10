@@ -51,6 +51,8 @@ export const agents = tenantTable(
     captureFields: text('capture_fields').array().notNull().default(sql`'{}'::text[]`),
     /** El agente puede crear tareas de seguimiento para el responsable de la conversación (M8.5b). */
     tasksEnabled: boolean('tasks_enabled').notNull().default(false),
+    /** La IA puede poner el nombre que el cliente dice (apagado por omisión; nunca pisa lo que escribió una persona). */
+    updateNameEnabled: boolean('update_name_enabled').notNull().default(false),
     /** Las personas del equipo pueden pedirle un borrador de respuesta en el Inbox (v11 S4, ADR-61): el agente no envía nada, solo sugiere. Por omisión apagado (cada sugerencia gasta créditos). */
     suggestionsEnabled: boolean('suggestions_enabled').notNull().default(false),
     /** El agente lee las imágenes que manda el cliente (v13 S5, ADR-70): se envían al proveedor de IA; solo con un modelo con visión. Por omisión apagado. */
