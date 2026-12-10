@@ -3919,6 +3919,12 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 - e) El adaptador de Meta sube el archivo a `/{número}/media` y referencia su identificador en el componente `header`; el envío lee el archivo del almacenamiento fuera de la transacción (si falta, el mensaje falla con `storage_unavailable`).
 - f) «Iniciar conversación» sigue rechazando estas plantillas (no puede elegir archivo todavía).
 
+**Precisiones de la implementación de la fase 2 — interfaz (PROPUESTAS; sin migraciones).**
+- a) El selector del Inbox ofrece las plantillas con `inbox_sendable` (con su marca «Con imagen/video/documento»); «Iniciar conversación» sigue usando `sendable` y explica que estas solo salen desde una conversación.
+- b) El formulario de la plantilla tiene «Archivo del encabezado»: el archivo por defecto (si existe), subir uno (tipo y tamaño comprobados al elegirlo; el servidor vuelve a comprobarlos) o elegir uno de la biblioteca (solo con acceso a ella). Sin archivo no se envía.
+- c) `POST /v1/conversations/:id/template` acepta `header_asset_id` (archivo de la biblioteca copiado a un adjunto propio, como ADR-75; exige `library.read`; no se combina con `header_attachment_id`).
+- d) Configuración › Plantillas permite elegir, cambiar o quitar el archivo por defecto de cada plantilla con archivo.
+
 **Impacto en multi-tenancy y seguridad.** Tabla de negocio con `organization_id` y RLS forzada; el adjunto se busca acotado por la conversación (404 uniforme). Prueba A↔B incluida (`test/templates/template-media.test.ts`).
 
 **Sin validar.** Meta real (forma del componente `header` con identificador subido, límites de tamaño por formato, aceptación del PDF) y navegador real. La pantalla para elegir el archivo es la fase 2.

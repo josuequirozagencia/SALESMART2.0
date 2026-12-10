@@ -10,7 +10,7 @@ beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
 const tpl = (over: Partial<Template> = {}): Template => ({
   id: 't1', channel_id: 'chz', name: 'recordatorio_cita', language: 'es', category: 'utility', status: 'approved', parameter_format: 'positional', header: null, body: 'Hola, te esperamos.', footer: null, buttons: [], variables: [],
-  sendable: true, unsupported_reason: null, rejected_reason: null, synced_at: '2026-12-05T15:00:00.000Z', ...over,
+  header_media: null, inbox_sendable: true, inbox_unsupported_reason: null, default_media: null, sendable: true, unsupported_reason: null, rejected_reason: null, synced_at: '2026-12-05T15:00:00.000Z', ...over,
 });
 const channel = (over: Partial<TemplateChannel> = {}): TemplateChannel => ({ id: 'chz', name: 'WhatsApp Ventas', via: 'zernio', detail: '+1 555 000 0000', connected: true, synced_at: null, sync_error: null, ...over });
 
@@ -40,6 +40,67 @@ const openForm = async () => {
 const box = (d: ReturnType<typeof within>, name: string | RegExp) => d.getByRole('textbox', { name });
 
 describe('Configuración › Plantillas', () => {
+  describe('archivo por defecto de una plantilla con archivo en el encabezado (ADR-86)', () => {
+    const photo = (over: Partial<Template> = {}) => tpl({ id: 't7', name: 'catalogo_imagen', header: { format: 'image', text: null }, header_media: 'image', sendable: false, unsupported_reason: 'Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos', ...over });
+    const LIBRARY = { folders: [], items: [{ id: 'x1', name: 'Oferta.jpg', description: null, kind: 'image', mime_type: 'image/jpeg', size_bytes: 2048, folder_id: null, usable_by_advisors: true, usable_by_ai: false, state: 'ready', scan_status: 'clean', created_at: '2026-12-05T15:00:00.000Z', archived_at: null }], next_cursor: null, usage: null, access: { manage: true }, storage_available: true };
+
+    it('se ve «Con imagen» y que se puede enviar desde el Inbox, sin el motivo viejo de «cuando estén los adjuntos»', async () => {
+      const s = server();
+      s.lists['chz'] = [photo()];
+      mockApi(s.routes);
+      renderApp('/settings/templates');
+      const row = within(await screen.findByRole('listitem'));
+      expect(row.getByText('Con imagen')).toBeInTheDocument();
+      expect(row.getByText('Se puede enviar desde el Inbox')).toBeInTheDocument();
+      expect(row.getByText(/Sin archivo por defecto: quien la envíe elegirá el archivo/)).toBeInTheDocument();
+      expect(row.queryByText(/cuando estén los adjuntos/)).not.toBeInTheDocument();
+    });
+
+    it('elegir un archivo de la biblioteca lo guarda y quitarlo lo borra', async () => {
+      const s = server();
+      s.lists['chz'] = [photo()];
+      const calls: string[] = [];
+      s.routes['PUT /channels/chz/templates/t7/media'] = (call) => {
+        calls.push(`PUT ${JSON.stringify(call.body)}`);
+        s.lists['chz'] = [photo({ default_media: { asset_id: 'x1', name: 'Oferta.jpg', format: 'image' } })];
+        return { body: s.lists['chz']![0] };
+      };
+      s.routes['DELETE /channels/chz/templates/t7/media'] = () => {
+        calls.push('DELETE');
+        s.lists['chz'] = [photo()];
+        return { body: s.lists['chz']![0] };
+      };
+      s.routes['GET /library'] = () => ({ body: LIBRARY });
+      s.routes['GET /library/assets/x1/url'] = () => ({ body: { url: 'https://storage.test/x1', expires_at: '2099-01-01T00:00:00.000Z', kind: 'image', mime_type: 'image/jpeg', name: 'Oferta.jpg' } });
+      mockApi(s.routes);
+      renderApp('/settings/templates');
+      await userEvent.click(await screen.findByRole('button', { name: 'Elegir el archivo por defecto de catalogo_imagen' }));
+      const picker = within(await screen.findByRole('dialog', { name: /Archivo por defecto/ }));
+      await userEvent.click(await picker.findByText('Oferta.jpg'));
+      await userEvent.click(picker.getByRole('button', { name: 'Usar este archivo' }));
+      await waitFor(() => expect(calls).toEqual(['PUT {"asset_id":"x1"}']));
+      expect(await screen.findByText('Oferta.jpg', { selector: 'b' })).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: 'Quitar el archivo por defecto de catalogo_imagen' }));
+      await waitFor(() => expect(calls).toEqual(['PUT {"asset_id":"x1"}', 'DELETE']));
+      expect(await screen.findByText(/Sin archivo por defecto/)).toBeInTheDocument();
+    });
+
+    it('si el servidor rechaza el archivo (formato o permiso) se explica en la misma tarjeta', async () => {
+      const s = server();
+      s.lists['chz'] = [photo()];
+      s.routes['PUT /channels/chz/templates/t7/media'] = () => err(409, 'TEMPLATE_MEDIA_MISMATCH', 'El encabezado de esta plantilla necesita una imagen JPEG o PNG');
+      s.routes['GET /library'] = () => ({ body: LIBRARY });
+      s.routes['GET /library/assets/x1/url'] = () => ({ body: { url: 'https://storage.test/x1', expires_at: '2099-01-01T00:00:00.000Z', kind: 'image', mime_type: 'image/jpeg', name: 'Oferta.jpg' } });
+      mockApi(s.routes);
+      renderApp('/settings/templates');
+      await userEvent.click(await screen.findByRole('button', { name: 'Elegir el archivo por defecto de catalogo_imagen' }));
+      const picker = within(await screen.findByRole('dialog', { name: /Archivo por defecto/ }));
+      await userEvent.click(await picker.findByText('Oferta.jpg'));
+      await userEvent.click(picker.getByRole('button', { name: 'Usar este archivo' }));
+      expect(await screen.findByText(/necesita una imagen JPEG o PNG/)).toBeInTheDocument();
+    });
+  });
+
   it('la pestaña existe, muestra las plantillas de la primera cuenta con el motivo de Meta y deja elegir otra', async () => {
     mockApi(server().routes);
     renderApp('/settings/templates');

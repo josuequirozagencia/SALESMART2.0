@@ -252,7 +252,7 @@ describe('Plantillas de una conexión (M5.6a)', () => {
   const tpl = (over: Partial<Template> = {}): Template => ({
     id: 't1', channel_id: 'ch1', name: 'recordatorio_cita', language: 'es', category: 'utility', status: 'approved', parameter_format: 'positional', header: null, body: 'Hola {{1}}, tu cita es el {{2}}.', footer: null, buttons: [],
     variables: [{ id: 'body:1', part: 'body', key: '1', buttonIndex: null, example: 'Ana' }, { id: 'body:2', part: 'body', key: '2', buttonIndex: null, example: 'viernes' }],
-    sendable: true, unsupported_reason: null, rejected_reason: null, synced_at: '2026-10-19T15:00:00.000Z', ...over,
+    header_media: null, inbox_sendable: true, inbox_unsupported_reason: null, default_media: null, sendable: true, unsupported_reason: null, rejected_reason: null, synced_at: '2026-10-19T15:00:00.000Z', ...over,
   });
   const ITEMS: Template[] = [
     tpl(),

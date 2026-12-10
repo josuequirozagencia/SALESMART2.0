@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { z } from 'zod';
-import { ValidationError } from '../../errors';
+import { ForbiddenError, ValidationError } from '../../errors';
 import { ZodValidationPipe } from '../../http';
 import type { AuthedRequest } from '../../http/access.guard';
 import { RequirePermission } from '../../rbac';
@@ -324,12 +324,16 @@ export class InboxController {
     // Una plantilla con archivo en el encabezado y sin archivo elegido usa el que tiene por defecto (ADR-86): se COPIA a un adjunto propio de la conversación, como al enviar desde la biblioteca.
     // Quien no ve la biblioteca no lo recibe: tendrá que subir uno (400 `TEMPLATE_MEDIA_REQUIRED`).
     const perms = req.principal?.permissions;
-    if (!b.header_attachment_id && perms?.has('library.read') === true) {
-      const assetId = await this.outbound.defaultHeaderAsset(access, id, b.template_id);
-      if (assetId) {
-        const att = await this.attachments.fromLibrary(access, id, () => this.library.readForSend({ manage: perms.has('library.manage') }, assetId, id));
-        dto = { ...b, header_attachment_id: att.id };
-      }
+    if (b.header_attachment_id && b.header_asset_id) throw new ValidationError([{ path: 'header_asset_id', code: 'conflict', message: 'Elige un archivo subido o uno de la biblioteca, no los dos' }]);
+    let assetId: string | null = b.header_asset_id ?? null;
+    if (assetId && perms?.has('library.read') !== true) throw new ForbiddenError();
+    if (!b.header_attachment_id && !assetId && perms?.has('library.read') === true) assetId = await this.outbound.defaultHeaderAsset(access, id, b.template_id);
+    if (assetId) {
+      const from = assetId;
+      const att = await this.attachments.fromLibrary(access, id, () => this.library.readForSend({ manage: perms?.has('library.manage') === true }, from, id));
+      const { header_asset_id: _unused, ...rest } = b;
+      void _unused;
+      dto = { ...rest, header_attachment_id: att.id };
     }
     return this.outbound.sendTemplate(access, id, dto);
   }

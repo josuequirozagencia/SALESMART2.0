@@ -4,11 +4,44 @@ import { shortDateTime } from '../../lib/format';
 import { Alert, Button, Spinner } from '../../ui/controls';
 import { Pill } from '../../ui/Pill';
 import { useChannelTemplates, useSyncTemplates } from '../channels/useChannels';
+import { LibraryAssetPicker } from '../library/LibraryPicker';
+import type { Template } from '../../lib/types';
 import { NewTemplateDialog } from './NewTemplateDialog';
+import { useDefaultTemplateMedia } from './useTemplates';
 import { CATEGORY_KIND, CATEGORY_LABEL, STATUS_KIND, STATUS_LABEL } from './templateFormat';
 
 const SMALL = '!px-3 !py-1.5 !text-[12.5px] max-md:!min-h-[44px]';
 const CONTROL = 'w-full min-w-0 rounded-[10px] border border-line bg-surface px-3 py-2 text-[13.5px] max-md:min-h-[44px]';
+
+const MEDIA_LABEL = { image: 'imagen', video: 'video', document: 'documento PDF' } as const;
+
+/** El archivo por defecto de una plantilla con archivo en el encabezado (ADR-86): el de la biblioteca que se propone al enviarla. */
+function DefaultFile({ channelId, t, canEdit }: { channelId: string; t: Template; canEdit: boolean }) {
+  const media = useDefaultTemplateMedia(channelId);
+  const [picking, setPicking] = useState(false);
+  const [error, setError] = useState<string>();
+  const format = t.header_media!;
+  return (
+    <div role="group" aria-label={`Archivo por defecto de ${t.name}`} className="grid gap-1.5 rounded-lg bg-accent-soft p-2.5 text-[12.5px]">
+      <span>Lleva {format === 'image' ? 'una imagen' : format === 'video' ? 'un video' : 'un documento'} en el encabezado. {t.default_media ? <>Archivo por defecto: <b>{t.default_media.name}</b>.</> : 'Sin archivo por defecto: quien la envíe elegirá el archivo.'}</span>
+      {canEdit ? (
+        <span className="flex flex-wrap gap-2">
+          <Button className={SMALL} aria-label={`${t.default_media ? 'Cambiar' : 'Elegir'} el archivo por defecto de ${t.name}`} onClick={() => { setError(undefined); setPicking(true); }}>{t.default_media ? 'Cambiar archivo' : 'Elegir archivo'}</Button>
+          {t.default_media ? <Button className={SMALL} loading={media.clear.isPending} aria-label={`Quitar el archivo por defecto de ${t.name}`} onClick={() => media.clear.mutate(t.id, { onError: (e) => setError(friendlyError(e, 'No pudimos quitar el archivo.')) })}>Quitar</Button> : null}
+        </span>
+      ) : null}
+      {error ? <Alert>{error}</Alert> : null}
+      {picking ? (
+        <LibraryAssetPicker
+          title={`Archivo por defecto: ${MEDIA_LABEL[format]}`}
+          kind={format}
+          onPick={(a) => { setPicking(false); media.set.mutate({ templateId: t.id, assetId: a.id }, { onError: (e) => setError(friendlyError(e, 'No pudimos guardar el archivo.')) }); }}
+          onClose={() => setPicking(false)}
+        />
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * Las plantillas de una conexión de WhatsApp (M5.6a y 82.4a): lo que Meta tiene aprobado, en revisión o rechazado para ese número (con su motivo), «Sincronizar ahora» y
@@ -66,10 +99,12 @@ export function TemplatesPanel({ channelId, channelName, connected = true }: { c
                 <Pill kind="muted">{t.language}</Pill>
                 <Pill kind={CATEGORY_KIND[t.category] ?? 'muted'}>{CATEGORY_LABEL[t.category] ?? t.category}</Pill>
                 <Pill kind={STATUS_KIND[t.status] ?? 'muted'}>{STATUS_LABEL[t.status] ?? t.status}</Pill>
-                {t.sendable ? <Pill kind="ok">Se puede enviar</Pill> : null}
+                {t.header_media ? <Pill kind="muted">{`Con ${MEDIA_LABEL[t.header_media]}`}</Pill> : null}
+                {t.sendable ? <Pill kind="ok">Se puede enviar</Pill> : t.header_media && t.inbox_sendable ? <Pill kind="ok">Se puede enviar desde el Inbox</Pill> : null}
               </span>
               <span className="line-clamp-3 whitespace-pre-wrap break-words text-[12.5px] text-muted">{t.body}</span>
-              {!t.sendable && t.unsupported_reason ? <span className={`break-words text-[12.5px] ${t.status === 'rejected' ? 'text-crit' : 'text-warn'}`}>{t.unsupported_reason}</span> : null}
+              {t.header_media && t.inbox_sendable ? <DefaultFile channelId={channelId} t={t} canEdit={connected} /> : null}
+              {!t.sendable && !(t.header_media && t.inbox_sendable) && (t.header_media ? t.inbox_unsupported_reason : t.unsupported_reason) ? <span className={`break-words text-[12.5px] ${t.status === 'rejected' ? 'text-crit' : 'text-warn'}`}>{t.header_media ? t.inbox_unsupported_reason : t.unsupported_reason}</span> : null}
             </li>
           ))}
         </ul>

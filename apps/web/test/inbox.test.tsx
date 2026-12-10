@@ -636,6 +636,10 @@ describe('Inbox · plantillas de WhatsApp', () => {
     footer: 'Barbería Norte',
     buttons: [{ type: 'quick_reply', text: 'Confirmar', url: null, phone: null }],
     variables: [{ id: 'body:1', part: 'body', key: '1', buttonIndex: null, example: 'Ana' }, { id: 'body:2', part: 'body', key: '2', buttonIndex: null, example: 'viernes 24' }],
+    header_media: null,
+    inbox_sendable: true,
+    inbox_unsupported_reason: null,
+    default_media: null,
     sendable: true,
     unsupported_reason: null,
     rejected_reason: null,
@@ -645,7 +649,7 @@ describe('Inbox · plantillas de WhatsApp', () => {
   const list = (items: Template[], over: Partial<TemplateList> = {}): TemplateList => ({ items, synced_at: ago(5 * MIN), sync_error: null, ...over });
   const welcome = tpl({ id: 't2', name: 'bienvenida', body: 'Hola, gracias por escribirnos.', variables: [], buttons: [], footer: null });
   const promo = tpl({ id: 't3', name: 'promo_corte', category: 'marketing', body: 'Este mes tu corte tiene 20% de descuento.', variables: [], buttons: [] });
-  const blocked = tpl({ id: 't4', name: 'catalogo_imagen', sendable: false, unsupported_reason: 'Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos', variables: [] });
+  const blocked = tpl({ id: 't4', name: 'catalogo_imagen', sendable: false, unsupported_reason: 'Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos', inbox_sendable: false, inbox_unsupported_reason: 'Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos', variables: [] });
   const open = async () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Plantillas' }));
     return within(await screen.findByRole('dialog', { name: 'Enviar una plantilla' }));
@@ -796,6 +800,84 @@ describe('Inbox · plantillas de WhatsApp', () => {
     expect(log.getByText(/Hola Ana, tu cita es el viernes 24\./)).toBeInTheDocument();
     expect(within(log.getByLabelText('Botones de la plantilla')).getByText('Confirmar')).toBeInTheDocument();
     expect(log.getByRole('img', { name: 'Enviado' })).toBeInTheDocument();
+  });
+
+  describe('con archivo en el encabezado (ADR-86)', () => {
+    const photo = tpl({ id: 't9', name: 'catalogo_imagen', body: 'Mira el catálogo.', variables: [], buttons: [], header: { format: 'image', text: null }, header_media: 'image', sendable: false, unsupported_reason: 'Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos' });
+    const LIBRARY = { folders: [], items: [{ id: 'x1', name: 'Oferta.jpg', description: null, kind: 'image', mime_type: 'image/jpeg', size_bytes: 2048, folder_id: null, usable_by_advisors: true, usable_by_ai: false, state: 'ready', scan_status: 'clean', created_at: ago(HOUR), archived_at: null }], next_cursor: null, usage: null, access: { manage: false }, storage_available: true };
+    const png = () => new File(['png'], 'logo.png', { type: 'image/png' });
+    /** Sube a un servidor de mentira: la subida es un fetch directo con el archivo como cuerpo. */
+    function stubUpload(uploads: string[]) {
+      const real = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (!url.includes('/attachments')) return real(input, init);
+        uploads.push(url);
+        return new Response(JSON.stringify({ id: 'a9', kind: 'image', mime_type: 'image/png', filename: 'logo.png', size_bytes: 3, scan_status: 'clean' }), { status: 201, headers: { 'content-type': 'application/json' } });
+      });
+    }
+    async function choose(w: World, extra: Record<string, Handler> = {}, uploads?: string[]) {
+      mockApi({ ...server(w), ...extra });
+      if (uploads) stubUpload(uploads); // después de mockApi, que también sustituye fetch
+      renderApp('/inbox/c1');
+      await userEvent.click(await (await open()).findByRole('button', { name: 'Usar la plantilla catalogo_imagen (es)' }));
+      return within(await screen.findByRole('dialog', { name: 'Plantilla catalogo_imagen' }));
+    }
+
+    it('la plantilla con imagen se ofrece en el selector con su marca y pide el archivo antes de enviar', async () => {
+      const w = world({ templates: list([welcome, photo]) });
+      const form = await choose(w);
+      expect(form.getByRole('group', { name: 'Archivo del encabezado' })).toHaveTextContent('Esta plantilla lleva una imagen JPEG o PNG en el encabezado');
+      expect(form.getByText('Todavía no elegiste el archivo.')).toBeInTheDocument();
+      await userEvent.click(form.getByRole('button', { name: 'Enviar plantilla' }));
+      expect(await form.findByText('Elige el archivo del encabezado para enviar la plantilla.')).toBeInTheDocument();
+      expect(w.posts.filter((p) => p.path.endsWith('/template'))).toEqual([]);
+    });
+
+    it('un archivo subido se envía como adjunto del encabezado', async () => {
+      const uploads: string[] = [];
+      const w = world({ templates: list([photo]) });
+      const form = await choose(w, {}, uploads);
+      await userEvent.upload(form.getByLabelText('Subir el archivo del encabezado'), png());
+      expect(await form.findByText(/Se enviará: logo.png/)).toBeInTheDocument();
+      await userEvent.click(form.getByRole('button', { name: 'Enviar plantilla' }));
+      await waitFor(() => expect(w.posts.at(-1)).toEqual({ path: '/conversations/c1/template', body: { template_id: 't9', params: {}, header_attachment_id: 'a9' } }));
+      expect(uploads).toEqual(['/v1/conversations/c1/attachments']);
+    });
+
+    it('un archivo del tipo equivocado se rechaza al elegirlo, sin subir nada', async () => {
+      const uploads: string[] = [];
+      const form = await choose(world({ templates: list([photo]) }), {}, uploads);
+      await userEvent.upload(form.getByLabelText('Subir el archivo del encabezado'), new File(['x'], 'precios.pdf', { type: 'application/pdf' }), { applyAccept: false });
+      expect(await form.findByText('El encabezado de esta plantilla necesita una imagen JPEG o PNG.')).toBeInTheDocument();
+      expect(uploads).toEqual([]);
+    });
+
+    it('con archivo por defecto no hay que elegir nada: se envía sin archivo y el servidor usa el de la plantilla', async () => {
+      const w = world({ templates: list([{ ...photo, default_media: { asset_id: 'x1', name: 'Oferta.jpg', format: 'image' } }]) });
+      const form = await choose(w);
+      expect(form.getByText(/Se enviará: Oferta.jpg \(archivo por defecto de la plantilla\)/)).toBeInTheDocument();
+      await userEvent.click(form.getByRole('button', { name: 'Enviar plantilla' }));
+      await waitFor(() => expect(w.posts.at(-1)).toEqual({ path: '/conversations/c1/template', body: { template_id: 't9', params: {} } }));
+    });
+
+    it('un archivo de la biblioteca se envía por su id', async () => {
+      const w = world({ templates: list([photo]) });
+      const form = await choose(w, { 'GET /library': () => ({ body: LIBRARY }), 'GET /library/assets/x1/url': () => ({ body: { url: 'https://storage.test/x1', expires_at: ago(-HOUR), kind: 'image', mime_type: 'image/jpeg', name: 'Oferta.jpg' } }) });
+      await userEvent.click(await form.findByRole('button', { name: 'Elegir de la biblioteca' }));
+      const picker = within(await screen.findByRole('dialog', { name: 'Archivo del encabezado' }));
+      await userEvent.click(await picker.findByText('Oferta.jpg'));
+      await userEvent.click(picker.getByRole('button', { name: 'Usar este archivo' }));
+      expect(await form.findByText(/Se enviará: Oferta.jpg \(de la biblioteca\)/)).toBeInTheDocument();
+      await userEvent.click(form.getByRole('button', { name: 'Enviar plantilla' }));
+      await waitFor(() => expect(w.posts.at(-1)).toEqual({ path: '/conversations/c1/template', body: { template_id: 't9', params: {}, header_asset_id: 'x1' } }));
+    });
+
+    it('sin acceso a la biblioteca no se ofrece «Elegir de la biblioteca»', async () => {
+      const form = await choose(world({ templates: list([photo]) }));
+      expect(form.getByRole('button', { name: 'Subir un archivo' })).toBeInTheDocument();
+      expect(form.queryByRole('button', { name: 'Elegir de la biblioteca' })).not.toBeInTheDocument();
+    });
   });
 });
 

@@ -278,7 +278,7 @@ export function useCancelScheduled(id: string) {
 /** Envía una plantilla aprobada con el valor de cada variable (clave = id de la variable). El mensaje vuelve con su estado. */
 export function useSendTemplate(id: string) {
   const refresh = useRefresh(id);
-  return useMutation({ mutationFn: (input: { template_id: string; params: Record<string, string> }) => api<ChatMessage>(`/conversations/${id}/template`, { method: 'POST', body: input }), onSettled: refresh });
+  return useMutation({ mutationFn: (input: { template_id: string; params: Record<string, string>; header_attachment_id?: string; header_asset_id?: string }) => api<ChatMessage>(`/conversations/${id}/template`, { method: 'POST', body: input }), onSettled: refresh });
 }
 
 /** Guarda una nota interna; `mentions` son las personas nombradas con «@» (el servidor valida a cada una y les avisa). */

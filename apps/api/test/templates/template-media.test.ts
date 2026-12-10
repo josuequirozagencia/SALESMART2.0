@@ -329,3 +329,22 @@ describe('enviar una plantilla con archivo desde una conversación', () => {
     expect((await msgs(conv)).find((m) => m.id === sent.id)).toMatchObject({ status: 'failed' });
   });
 });
+
+describe('archivo de la biblioteca elegido al enviar (header_asset_id)', () => {
+  it('se copia a un adjunto propio y sale; no se combina con un archivo subido; hace falta ver la biblioteca; uno de otra empresa es 404', async () => {
+    const conv = await mkConv();
+    const image = byName(await catalog(channelA), 'catalogo_imagen');
+    const photo = await asset(T.alice, JPEG, 'image/jpeg', 'foto.jpg');
+    const sent = await ok<{ id: string }>(await sendTpl(T.carol, conv, { template_id: image.id, params: {}, header_asset_id: photo.id }), 201);
+    expect(await linked(sent.id)).toBe(1);
+    await dispatch();
+    expect(fake().outbox[0]!.template!.headerMedia).toMatchObject({ kind: 'image' });
+    const att = await upload(T.carol, conv, JPEG, 'image/jpeg', 'otra.jpg');
+    const both = await sendTpl(T.carol, conv, { template_id: image.id, params: {}, header_asset_id: photo.id, header_attachment_id: att.id });
+    expect(both.status).toBe(400);
+    const pdf = await asset(T.alice, PDF, 'application/pdf', 'precios.pdf');
+    expect(await code(await sendTpl(T.carol, conv, { template_id: image.id, params: {}, header_asset_id: pdf.id }))).toBe('TEMPLATE_MEDIA_MISMATCH');
+    const bPhoto = await asset(T.bob, JPEG, 'image/jpeg', 'foto-b.jpg');
+    expect((await sendTpl(T.carol, conv, { template_id: image.id, params: {}, header_asset_id: bPhoto.id })).status).toBe(404);
+  });
+});
