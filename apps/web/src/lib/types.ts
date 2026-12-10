@@ -327,6 +327,8 @@ export interface ContactList {
   total: number | null;
   /** Qué puede hacer quien consulta: la UI muestra u oculta acciones con esto (el servidor vuelve a verificar cada una). */
   access: ContactAccess;
+  /** Zona horaria de la empresa: en ella se cuentan los días de los filtros «Creado» y «Actualizado» y se muestran esas fechas. */
+  timezone?: string;
 }
 
 export interface ContactAccess {
@@ -468,6 +470,13 @@ export interface SavedFilters {
   company?: string;
   tag?: string[];
   cf?: string[];
+  /** Fecha de creación y de actualización: un atajo relativo (se evalúa al abrir la lista) o un rango `AAAA-MM-DD`. */
+  created_preset?: string;
+  created_from?: string;
+  created_to?: string;
+  updated_preset?: string;
+  updated_from?: string;
+  updated_to?: string;
 }
 export interface SavedList {
   id: string;

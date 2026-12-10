@@ -1,8 +1,9 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type { Consent, Contact, ContactAccess, ContactList, CustomValue, OwnerOption } from '../../lib/types';
+import { NO_DATE, dateParams, isActiveDate, type DateFilter } from './contactDates';
 
-export type SortKey = 'recent' | 'oldest' | 'az' | 'za';
+export type SortKey = 'recent' | 'oldest' | 'updated' | 'updated_oldest' | 'az' | 'za';
 export interface ContactFilters {
   q: string;
   /** '' = todos · 'me' = míos · 'none' = sin asignar · otro = id de la persona (solo quien ve todos los contactos). */
@@ -15,20 +16,25 @@ export interface ContactFilters {
   tags: string[];
   /** Filtros de campos personalizados, `variable:operador[:valor]`. */
   cf: string[];
+  /** Fecha de creación y de última actualización de la ficha (días de la zona de la empresa; ver `contactDates`). */
+  created: DateFilter;
+  updated: DateFilter;
   sort: SortKey;
 }
-export const NO_CONTACT_FILTERS: ContactFilters = { q: '', owner: '', consent: '', company: '', companyName: '', tags: [], cf: [], sort: 'recent' };
-export const SORT_LABEL: Record<SortKey, string> = { recent: 'Más recientes', oldest: 'Más antiguos', az: 'Nombre (A–Z)', za: 'Nombre (Z–A)' };
+export const NO_CONTACT_FILTERS: ContactFilters = { q: '', owner: '', consent: '', company: '', companyName: '', tags: [], cf: [], created: NO_DATE, updated: NO_DATE, sort: 'recent' };
+export const SORT_LABEL: Record<SortKey, string> = { recent: 'Más recientes', oldest: 'Más antiguos', updated: 'Actualizados hace poco', updated_oldest: 'Actualizados hace más tiempo', az: 'Nombre (A–Z)', za: 'Nombre (Z–A)' };
 export const SORT_PARAMS: Record<SortKey, { sort: 'created_at' | 'updated_at' | 'name'; order: 'asc' | 'desc' }> = {
   recent: { sort: 'created_at', order: 'desc' },
   oldest: { sort: 'created_at', order: 'asc' },
+  updated: { sort: 'updated_at', order: 'desc' },
+  updated_oldest: { sort: 'updated_at', order: 'asc' },
   az: { sort: 'name', order: 'asc' },
   za: { sort: 'name', order: 'desc' },
 };
 const PAGE = 25;
 
 /** ¿Hay algún filtro puesto? (el orden no cuenta). */
-export const hasFilters = (f: ContactFilters): boolean => f.q.trim() !== '' || f.owner !== '' || f.consent !== '' || f.company !== '' || f.tags.length > 0 || f.cf.length > 0;
+export const hasFilters = (f: ContactFilters): boolean => f.q.trim() !== '' || f.owner !== '' || f.consent !== '' || f.company !== '' || f.tags.length > 0 || f.cf.length > 0 || isActiveDate(f.created) || isActiveDate(f.updated);
 
 export function contactsQuery(f: ContactFilters, cursor?: string, list?: string): string {
   const p = new URLSearchParams();
@@ -38,6 +44,7 @@ export function contactsQuery(f: ContactFilters, cursor?: string, list?: string)
   if (f.company) p.set('company', f.company);
   for (const t of f.tags) p.append('tag', t);
   for (const c of f.cf) p.append('cf', c);
+  for (const [k, v] of [...dateParams('created', f.created), ...dateParams('updated', f.updated)]) p.set(k, v);
   if (list) p.set('list', list);
   const s = SORT_PARAMS[f.sort];
   p.set('sort', s.sort);

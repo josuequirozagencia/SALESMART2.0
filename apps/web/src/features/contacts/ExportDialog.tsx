@@ -3,6 +3,7 @@ import { saveBlob } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
 import { Alert, Button } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
+import { dateParams } from './contactDates';
 import { SORT_PARAMS, hasFilters, type ContactFilters } from './useContacts';
 import { exportContacts, type ExportInput } from './useImports';
 
@@ -53,6 +54,7 @@ export function ExportDialog({
           ...(filters.company ? { company: filters.company } : {}),
           ...(filters.tags.length > 0 ? { tag: filters.tags } : {}),
           ...(filters.cf.length > 0 ? { cf: filters.cf } : {}),
+          ...Object.fromEntries([...dateParams('created', filters.created), ...dateParams('updated', filters.updated)]),
           ...(listId ? { list: listId } : {}),
         };
     try {
