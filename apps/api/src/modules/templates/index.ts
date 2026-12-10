@@ -4,4 +4,4 @@ export { validateNewTemplate, pendingTemplate, TEMPLATE_LIMITS } from './new-tem
 export { createTemplateSchema, type CreateTemplateDto } from './templates.dto';
 export { TEMPLATE_LANGUAGES } from './template-languages';
 export { TemplatesSyncJob } from './templates-sync.job';
-export { analyze, checkValue, prepare, renderedText, variablesOf, keysIn, type Analysis, type Prepared, type RenderedTemplate, type TemplateVariable, type VariablePart } from './template-model';
+export { analyze, checkHeaderFile, headerMediaLabel, headerMediaOf, checkValue, prepare, renderedText, variablesOf, keysIn, type Analysis, type HeaderMedia, type Prepared, type RenderedTemplate, type TemplateVariable, type VariablePart } from './template-model';

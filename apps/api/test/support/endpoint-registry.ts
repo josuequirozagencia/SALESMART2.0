@@ -451,6 +451,9 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   // Plantillas de WhatsApp (M5.6a, ADR-50). Pruebas: test/templates/templates.test.ts (A↔B, permisos, sincronización, selector de la conversación, envío con variables, errores de Meta)
   { route: 'GET /v1/channels/:id/templates', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
   { route: 'POST /v1/channels/:id/templates/sync', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
+  // Archivo en el encabezado de una plantilla (Tres mejoras · Parte 3, ADR-86). Pruebas: test/templates/template-media.test.ts (A↔B, permisos, formatos, envío con el archivo por defecto)
+  { route: 'PUT /v1/channels/:id/templates/:templateId/media', kind: 'tenant', isolationTest: '../../templates/template-media.test.ts' },
+  { route: 'DELETE /v1/channels/:id/templates/:templateId/media', kind: 'tenant', isolationTest: '../../templates/template-media.test.ts' },
   // Panel y creación de plantillas (ADR-82, 82.4a). Pruebas: test/templates/templates.test.ts (oficial) y test/social/inbound.test.ts (Zernio), ambas con A↔B
   { route: 'POST /v1/channels/:id/templates', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },
   { route: 'GET /v1/whatsapp-templates/channels', kind: 'tenant', isolationTest: '../../templates/templates.test.ts' },

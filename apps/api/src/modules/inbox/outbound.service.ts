@@ -1,7 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { contactPhones, conversations, Database, messageAttachments, messages, type TenantTx } from '../../db';
-import { ConflictError, ForbiddenError, NotFoundError } from '../../errors';
+import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { TenantContext } from '../../tenant';
@@ -14,7 +14,7 @@ import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { QuickRepliesService, type ResolvedQuickReplyView } from '../quick-replies';
 import { RealtimeService } from '../realtime';
 import { SlaService } from '../sla';
-import { renderedText, TemplatesService, type TemplateList } from '../templates';
+import { checkHeaderFile, renderedText, TemplatesService, type TemplateList } from '../templates';
 import { assertCanReply, assertWindowOpen, loadConversation, scopeOf, type ConversationRow, type InboxAccess, type InboxScope } from './inbox.access';
 import { typedByPerson } from './typed-by-person';
 import type { NoteDto, ReplyDto, SendMediaDto, SendTemplateDto } from './inbox.dto';
@@ -34,6 +34,14 @@ interface Outgoing {
   typedNow?: boolean;
   /** El mensaje de la misma conversación al que esta respuesta cita (v13 S3.3). */
   replyToId?: string | null;
+  /** Un adjunto ya subido que acompaña al mensaje (el archivo del encabezado de una plantilla, ADR-86): se enlaza al mensaje al guardarlo. */
+  attachmentId?: string;
+}
+
+/** Lo que `enqueue` le dice a quien arma el mensaje sobre la conexión por la que saldrá. */
+interface ChannelInfo {
+  provider: string;
+  network: SocialNetwork | null;
 }
 
 /**
@@ -124,7 +132,10 @@ export class OutboundService {
     });
     // GoHighLevel (M7.4), Messenger e Instagram no tienen plantillas de WhatsApp: lista vacía en vez de consultar por un canal que no las admite
     if (found.provider === 'ghl' || (found.provider === 'zernio' && found.network !== 'whatsapp')) return { items: [], synced_at: null, sync_error: null };
-    return this.templates.forChannel(found.channelId);
+    const list = await this.templates.forChannel(found.channelId);
+    // Las plantillas con archivo en el encabezado solo se envían por la conexión oficial de WhatsApp (por Zernio aún no, ADR-86)
+    if (found.provider === 'zernio') return { ...list, items: list.items.map((t) => (t.header_media === null ? t : { ...t, inbox_sendable: false, inbox_unsupported_reason: 'Lleva un archivo en el encabezado y por esta conexión aún no se puede enviar' })) };
+    return list;
   }
 
   /**
@@ -146,15 +157,60 @@ export class OutboundService {
 
   /** Envía una plantilla aprobada de la conexión de la conversación. 404 si no es de esa conexión, 409 si ya no se puede enviar, 400 con el campo si una variable no vale. */
   async sendTemplate(access: InboxAccess, conversationId: string, dto: SendTemplateDto): Promise<MessageView> {
-    return this.send(scopeOf(access), conversationId, (tx, c) => this.templateMessage(tx, c, dto.template_id, dto.params));
+    return this.send(scopeOf(access), conversationId, (tx, c, channel) => this.templateMessage(tx, c, channel, dto.template_id, dto.params, dto.header_attachment_id ?? null, true));
   }
 
-  /** La plantilla ya armada con sus variables, como mensaje. */
-  private async templateMessage(tx: TenantTx, c: ConversationRow, templateId: string, params: Record<string, string>): Promise<Outgoing> {
-    const row = await this.templates.getSendable(tx, c.channelAccountId, templateId);
+  /**
+   * La plantilla ya armada con sus variables, como mensaje. Con `allowMedia` (solo desde una conversación del Inbox) admite las plantillas con imagen, video o documento en el encabezado: el
+   * archivo debe venir como un adjunto de ESTA conversación, listo, sin enviar, del tipo que pide el encabezado, y solo por la conexión oficial de WhatsApp (por Zernio aún no, ADR-86).
+   * Sin `allowMedia` (iniciar una conversación) esas plantillas se rechazan igual que en campañas y automatizaciones.
+   */
+  private async templateMessage(tx: TenantTx, c: ConversationRow, channel: ChannelInfo, templateId: string, params: Record<string, string>, attachmentId: string | null, allowMedia: boolean): Promise<Outgoing> {
+    const row = allowMedia ? await this.templates.getInboxSendable(tx, c.channelAccountId, templateId) : await this.templates.getSendable(tx, c.channelAccountId, templateId);
+    const format = this.templates.headerMediaOf(row);
+    let attachment: string | undefined;
+    if (format !== null) {
+      if (channel.provider !== 'meta_cloud') throw new ConflictError('TEMPLATE_MEDIA_UNSUPPORTED', 'Esta plantilla lleva un archivo en el encabezado y por esta conexión aún no se puede enviar');
+      if (attachmentId === null) throw new AppError(400, 'TEMPLATE_MEDIA_REQUIRED', 'Esta plantilla lleva un archivo en el encabezado: elige el archivo para enviarla');
+      attachment = await this.headerFile(tx, c.id, format, attachmentId);
+    } else if (attachmentId !== null) {
+      throw new AppError(400, 'TEMPLATE_MEDIA_NOT_USED', 'Esta plantilla no lleva archivo en el encabezado');
+    }
     const p = this.templates.prepare(row, params);
-    const template = { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send };
-    return { kind: 'template', body: renderedText(p.rendered), meta: { template }, needsWindow: false };
+    const template = { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send, ...(format !== null ? { header_media: { format } } : {}) };
+    return { kind: 'template', body: renderedText(p.rendered), meta: { template }, needsWindow: false, ...(attachment ? { attachmentId: attachment } : {}) };
+  }
+
+  /** El adjunto que será el archivo del encabezado: de ESTA conversación (404 uniforme si no), saliente, sin enviar, listo, limpio y del tipo que pide el encabezado. Devuelve su id. */
+  private async headerFile(tx: TenantTx, conversationId: string, format: 'image' | 'video' | 'document', attachmentId: string): Promise<string> {
+    const [att] = await tx
+      .select({ id: messageAttachments.id, kind: messageAttachments.kind, mimeType: messageAttachments.mimeType, state: messageAttachments.state, scanStatus: messageAttachments.scanStatus, storageKey: messageAttachments.storageKey, messageId: messageAttachments.messageId })
+      .from(messageAttachments)
+      .where(and(eq(messageAttachments.id, attachmentId), eq(messageAttachments.conversationId, conversationId), eq(messageAttachments.direction, 'out')))
+      .limit(1);
+    if (!att) throw new NotFoundError();
+    if (att.messageId !== null) throw new ConflictError('ATTACHMENT_ALREADY_SENT', 'El archivo ya se envió');
+    if (att.scanStatus === 'infected' || att.state === 'infected') throw new ConflictError('ATTACHMENT_INFECTED', 'El antivirus bloqueó este archivo');
+    if (att.state === 'expired') throw new ConflictError('ATTACHMENT_EXPIRED', 'El archivo venció');
+    if (att.state === 'failed') throw new ConflictError('ATTACHMENT_FAILED', 'El archivo no se pudo obtener: súbelo de nuevo');
+    if (att.state !== 'ready' || att.scanStatus === 'pending' || att.scanStatus === 'error' || !att.storageKey) throw new ConflictError('ATTACHMENT_NOT_READY', 'El archivo todavía no está listo');
+    const problem = checkHeaderFile(format, { kind: att.kind, mimeType: att.mimeType });
+    if (problem) throw new ConflictError('TEMPLATE_MEDIA_MISMATCH', problem);
+    return att.id;
+  }
+
+  /**
+   * El archivo por defecto de la plantilla para esta conversación (ADR-86): el id del archivo de la biblioteca, si la plantilla lleva archivo en el encabezado y tiene uno vigente; null si no.
+   * Quien llama lo copia a un adjunto propio (como al enviar desde la biblioteca) y luego envía la plantilla. 404 si la persona no ve la conversación o la plantilla no es de su conexión.
+   */
+  async defaultHeaderAsset(access: InboxAccess, conversationId: string, templateId: string): Promise<string | null> {
+    const scope = scopeOf(access);
+    if (!scope.canReply) throw new ForbiddenError();
+    return this.db.withTenant(async (tx) => {
+      const { c } = await loadConversation(tx, scope, conversationId);
+      const row = await this.templates.getInboxSendable(tx, c.channelAccountId, templateId);
+      return (await this.templates.defaultMediaOf(tx, row))?.asset_id ?? null;
+    });
   }
 
   /**
@@ -169,7 +225,7 @@ export class OutboundService {
   }
 
   /** Lo común de escribirle al cliente: permisos, ventana, guardar el mensaje en cola, mover la conversación, detener el SLA e intentar el envío al instante. */
-  private async send(scope: InboxScope, conversationId: string, make: (tx: TenantTx, c: ConversationRow) => Promise<Outgoing>): Promise<MessageView> {
+  private async send(scope: InboxScope, conversationId: string, make: (tx: TenantTx, c: ConversationRow, channel: ChannelInfo) => Promise<Outgoing>): Promise<MessageView> {
     if (!scope.canReply) throw new ForbiddenError();
     const now = new Date();
     const timeZone = (await this.directory.current()).timeZone;
@@ -181,16 +237,21 @@ export class OutboundService {
    * Guarda un mensaje humano en cola dentro de la transacción de quien llama: permisos, ventana, mover la conversación, detener el SLA. Lo comparten responder y los mensajes
    * programados (que salen en nombre de quien los programó).
    */
-  private async enqueue(tx: TenantTx, scope: InboxScope, conversationId: string, now: Date, timeZone: string, make: (tx: TenantTx, c: ConversationRow) => Promise<Outgoing>): Promise<string> {
+  private async enqueue(tx: TenantTx, scope: InboxScope, conversationId: string, now: Date, timeZone: string, make: (tx: TenantTx, c: ConversationRow, channel: ChannelInfo) => Promise<Outgoing>): Promise<string> {
     const { c, channel, collab } = await loadConversation(tx, scope, conversationId, true);
     assertCanReply(scope, c, channel.state, collab, channel.provider);
-    const out = await make(tx, c);
+    const out = await make(tx, c, channel);
     if (out.needsWindow) assertWindowOpen(c.lastInboundAt, now, channel, out.typedNow === true);
     if (out.replyToId) await this.assertReplyTarget(tx, conversationId, out.replyToId, channel);
     const [m] = await tx
       .insert(messages)
       .values({ conversationId, channelAccountId: c.channelAccountId, direction: 'out', senderType: 'human', kind: out.kind, body: out.body, meta: out.meta, replyToMessageId: out.replyToId ?? null, status: 'queued', sentAt: now, createdBy: scope.userId, attempts: 0, nextAttemptAt: now })
       .returning({ id: messages.id });
+    // El archivo del encabezado de una plantilla (ADR-86) queda enlazado a este mensaje; si otro mensaje lo tomó entre la comprobación y aquí, no se envía nada
+    if (out.attachmentId) {
+      const linked = await tx.update(messageAttachments).set({ messageId: m!.id, updatedAt: now }).where(and(eq(messageAttachments.id, out.attachmentId), isNull(messageAttachments.messageId))).returning({ id: messageAttachments.id });
+      if (linked.length === 0) throw new ConflictError('ATTACHMENT_ALREADY_SENT', 'El archivo ya se envió');
+    }
     const at = now.toISOString();
     await tx
       .update(conversations)
@@ -234,9 +295,9 @@ export class OutboundService {
    * misma petición no lo mande dos veces. Devuelve el id del mensaje.
    */
   enqueueFirst(tx: TenantTx, scope: InboxScope, conversationId: string, content: { text: string } | { templateId: string; params: Record<string, string> }, key: string, now: Date, timeZone: string): Promise<string> {
-    return this.enqueue(tx, scope, conversationId, now, timeZone, async (t, c) => {
+    return this.enqueue(tx, scope, conversationId, now, timeZone, async (t, c, channel) => {
       if ('text' in content) return { kind: 'text', body: content.text, meta: { start_key: key }, needsWindow: true, typedNow: true };
-      const out = await this.templateMessage(t, c, content.templateId, content.params);
+      const out = await this.templateMessage(t, c, channel, content.templateId, content.params, null, false);
       return { ...out, meta: { ...out.meta, start_key: key } };
     });
   }

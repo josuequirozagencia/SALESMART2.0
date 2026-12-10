@@ -28,7 +28,7 @@ export interface FakeSent {
   readonly externalId: string;
   /** Si fue una respuesta citada (v13 S3.3): el mensaje citado. */
   readonly replyTo?: { readonly externalId: string; readonly fromMe: boolean; readonly text: string | null };
-  readonly template?: { readonly name: string; readonly language: string; readonly components: readonly TemplateSendComponent[] };
+  readonly template?: { readonly name: string; readonly language: string; readonly components: readonly TemplateSendComponent[]; /** El archivo del encabezado, si la plantilla lo llevó (ADR-86). */ readonly headerMedia?: { readonly kind: MediaKind; readonly mimeType: string; readonly size: number; readonly filename: string | null; readonly bytes: Buffer } };
   /** Si fue un archivo: de qué tipo, cuánto pesó, su nombre y su pie. `text` es `[archivo] <tipo>` (más el pie, si lo hubo). */
   readonly media?: { readonly kind: MediaKind; readonly mimeType: string; readonly size: number; readonly filename: string | null; readonly caption: string | null; readonly bytes: Buffer };
 }
@@ -222,6 +222,10 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
     if (given('header') !== variablesIn(t.header?.text).size || given('body') !== variablesIn(t.body?.text).size || given('button') !== urlVars) {
       return Promise.reject(new WhatsAppProviderError('template_params', 'Los datos de la plantilla no coinciden con lo que pide'));
     }
+    // Como Meta: una plantilla con imagen, video o documento en el encabezado EXIGE el archivo (del mismo tipo) y una sin él no lo admite
+    const wanted = t.header?.format === 'image' || t.header?.format === 'video' || t.header?.format === 'document' ? t.header.format : null;
+    if ((wanted ?? null) !== (input.headerMedia?.kind ?? null)) return Promise.reject(new WhatsAppProviderError('template_params', 'Los datos de la plantilla no coinciden con lo que pide'));
+    if (input.headerMedia && (input.headerMedia.bytes.length === 0 || input.headerMedia.bytes.toString('latin1').includes('FAKE-REJECTED-MEDIA'))) return Promise.reject(new WhatsAppProviderError('media_rejected', 'El proveedor no aceptó el archivo'));
     const first = input.components.flatMap((c) => c.parameters.map((p) => p.text));
     for (const text of first) {
       const tag = Object.keys(FAKE_SEND_FAILURES).find((k) => text.startsWith(k));
@@ -232,7 +236,8 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
     }
     this.counter += 1;
     const externalId = `wamid.FAKE.${this.counter}`;
-    this.outbox.push({ phoneNumberId, to: input.to, text: `[plantilla] ${input.name}`, externalId, template: { name: input.name, language: input.language, components: input.components } });
+    const h = input.headerMedia;
+    this.outbox.push({ phoneNumberId, to: input.to, text: `[plantilla] ${input.name}`, externalId, template: { name: input.name, language: input.language, components: input.components, ...(h ? { headerMedia: { kind: h.kind, mimeType: h.mimeType, size: h.bytes.length, filename: h.filename, bytes: Buffer.from(h.bytes) } } : {}) } });
     return Promise.resolve({ externalId });
   }
 

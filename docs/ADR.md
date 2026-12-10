@@ -3892,3 +3892,33 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 **Impacto en multi-tenancy y seguridad.** El contacto se comprueba con el alcance de la persona (el asesor, solo los suyos; 404 uniforme) y el departamento y el producto bajo RLS. Prueba A↔B incluida.
 
 **Sin validar.** Aparatos reales y lector de pantalla; envío real de la primera plantilla por Meta; texto en frío por Evolution (y que la respuesta de un cliente identificado solo por `@lid` no cree otro contacto); y en Zernio la apertura de la conversación, los identificadores que devuelve y su eco.
+
+## ADR-86 — Plantillas de WhatsApp con imagen, video o documento en el encabezado — APROBADO (2026-12-10; precisiones de la fase 1 PROPUESTAS)
+
+**Contexto.** Las plantillas con un archivo en el encabezado se listaban pero no se podían enviar («se podrá usar cuando estén los adjuntos», M5.6a). Los adjuntos ya existen (M5.6d) y la Biblioteca de archivos también (ADR-75). Informe: `docs/FASE_A_TRES_MEJORAS.md` §3.
+
+**Decisión (aprobada por el responsable el 2026-12-09, «Apruebo tienes mi Ok»).**
+1. **Enviar antes que crear.** La fase 1 envía por WhatsApp oficial las plantillas con archivo que Meta ya tiene aprobadas; crearlas desde Sales Smart (subida reanudable de Meta) queda para una fase posterior y solo si una prueba real del token lo permite.
+2. **Formatos de la v1:** imagen JPEG o PNG, video MP4 o 3GPP y documento **solo PDF**. Sin GIF ni audio en encabezados.
+3. **El archivo se elige al enviar.** Quien envía sube un archivo, lo toma de la Biblioteca o usa el **archivo por defecto** de la plantilla (un archivo de la Biblioteca que el administrador elige por plantilla, tabla `message_template_media`).
+4. **El archivo siempre es un adjunto propio del mensaje**: el de la Biblioteca se COPIA (como ADR-75), de modo que archivar o borrar el original nunca rompe un mensaje ya encolado.
+5. **`sendable` no cambia de significado**: sigue diciendo «se puede enviar desde cualquier parte» y las plantillas con archivo siguen en falso. Campañas, automatizaciones, formularios y citas **siguen rechazándolas** (`OutreachService`/`getSendable`); el Inbox usa `inbox_sendable` y `getInboxSendable`. Ampliar esas piezas es una fase aparte con su aprobación.
+6. **Por Zernio aún no** (409 `TEMPLATE_MEDIA_UNSUPPORTED`): no se ha comprobado que Zernio acepte encabezados multimedia.
+
+**Alternativas.** Cambiar `sendable` a verdadero (habría hecho que campañas y automatizaciones intentaran enviar plantillas con archivo sin que nadie lo haya diseñado); guardar la dirección firmada del archivo en el mensaje (vence); subir el archivo a Meta al elegirlo (el identificador de Meta caduca a los 30 días y obligaría a una tarea de renovación).
+
+**Ventajas.** Una sola migración pequeña (una tabla de enlace). El camino de adjuntos, antivirus y almacenamiento es el que ya existe; el mensaje se reintenta con su archivo guardado.
+
+**Desventajas.** El archivo se sube a Meta en cada envío (un envío de más). Quien no tiene permiso para ver la Biblioteca debe subir un archivo propio si la plantilla no lo trae por defecto.
+
+**Precisiones de la implementación de la fase 1 (PROPUESTAS).**
+- a) Migración `0181`: tabla `message_template_media` (una fila por plantilla; RLS forzada; `app_rw` con SELECT, INSERT y DELETE como tabla de enlace; claves foráneas compuestas a la plantilla y al archivo de la Biblioteca). `format` guarda para qué formato de encabezado se eligió: si Meta cambia el formato de la plantilla, el archivo deja de proponerse.
+- b) `PUT|DELETE /v1/channels/:id/templates/:templateId/media` (`channels.manage`; auditado con ids, nunca nombres). El archivo debe estar vigente, ser del formato del encabezado y estar marcado para asesores (si no, un asesor no podría enviarlo).
+- c) Cada plantilla trae `header_media`, `inbox_sendable`, `inbox_unsupported_reason` y `default_media`; `POST /v1/conversations/:id/template` acepta `header_attachment_id`. Sin él se usa el archivo por defecto si la persona ve la Biblioteca (se copia a un adjunto propio); si no hay ninguno, 400 `TEMPLATE_MEDIA_REQUIRED`.
+- d) El adjunto debe ser de la conversación, saliente, sin enviar, listo, limpio y del tipo del encabezado (409 `TEMPLATE_MEDIA_MISMATCH`, `ATTACHMENT_ALREADY_SENT`, `ATTACHMENT_INFECTED`…). Una plantilla sin archivo en el encabezado rechaza un adjunto (400 `TEMPLATE_MEDIA_NOT_USED`).
+- e) El adaptador de Meta sube el archivo a `/{número}/media` y referencia su identificador en el componente `header`; el envío lee el archivo del almacenamiento fuera de la transacción (si falta, el mensaje falla con `storage_unavailable`).
+- f) «Iniciar conversación» sigue rechazando estas plantillas (no puede elegir archivo todavía).
+
+**Impacto en multi-tenancy y seguridad.** Tabla de negocio con `organization_id` y RLS forzada; el adjunto se busca acotado por la conversación (404 uniforme). Prueba A↔B incluida (`test/templates/template-media.test.ts`).
+
+**Sin validar.** Meta real (forma del componente `header` con identificador subido, límites de tamaño por formato, aceptación del PDF) y navegador real. La pantalla para elegir el archivo es la fase 2.

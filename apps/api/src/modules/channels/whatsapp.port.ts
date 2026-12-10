@@ -140,6 +140,16 @@ export interface SendTemplateInput {
   readonly language: string;
   /** Solo las partes que llevan variables; una plantilla sin variables va sin componentes. */
   readonly components: readonly TemplateSendComponent[];
+  /** El archivo del encabezado, si la plantilla lo lleva (imagen, video o documento): el adaptador lo sube al proveedor y lo referencia en el encabezado (Parte 3, ADR-86). */
+  readonly headerMedia?: TemplateHeaderFile | undefined;
+}
+
+/** El archivo que va en el encabezado de una plantilla. `filename` solo para documentos (el nombre con el que lo ve el cliente). */
+export interface TemplateHeaderFile {
+  readonly kind: 'image' | 'video' | 'document';
+  readonly bytes: Buffer;
+  readonly mimeType: string;
+  readonly filename: string | null;
 }
 
 // ── Crear plantillas (ADR-82, 82.4a) ────────────────────────────────────────
