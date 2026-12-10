@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { friendlyError } from '../../lib/errors';
 import type { Contact, ContactAccess, SavedFilters, SavedList } from '../../lib/types';
 import { Alert, Button, Spinner } from '../../ui/controls';
@@ -8,6 +9,8 @@ import { useTags } from '../tags/useTags';
 import { ColumnMenu } from './ColumnMenu';
 import { ContactsTabs } from './ContactsTabs';
 import { catalogOf, loadColumns, normalizeColumns, saveColumns } from './columns';
+import { dateFromParams, dateParams } from './contactDates';
+import { filtersFromParams, filtersToParams } from './contactUrl';
 import { messageAccess, sellAccess } from './contactActions';
 import { StartConversationDialog } from './StartConversationDialog';
 import { ContactDialog } from './ContactDialog';
@@ -38,11 +41,13 @@ function toSaved(f: ContactFilters): SavedFilters {
     ...(f.company ? { company: f.company } : {}),
     ...(f.tags.length > 0 ? { tag: f.tags } : {}),
     ...(f.cf.length > 0 ? { cf: f.cf } : {}),
+    ...Object.fromEntries([...dateParams('created', f.created), ...dateParams('updated', f.updated)]),
   };
 }
 /** Filtros guardados de una lista dinámica → los de la pantalla. */
 function fromSaved(s: SavedFilters, sort: SavedList['sort']): ContactFilters {
-  return { q: s.q ?? '', owner: s.owner ?? '', consent: s.consent ?? '', company: s.company ?? '', companyName: '', tags: s.tag ?? [], cf: s.cf ?? [], sort: sortKeyOf(sort) };
+  const get = (k: string): string | undefined => (s as Record<string, string | undefined>)[k];
+  return { q: s.q ?? '', owner: s.owner ?? '', consent: s.consent ?? '', company: s.company ?? '', companyName: '', tags: s.tag ?? [], cf: s.cf ?? [], created: dateFromParams(get, 'created'), updated: dateFromParams(get, 'updated'), sort: sortKeyOf(sort) };
 }
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 
@@ -51,8 +56,10 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
  * con filtros y fijas con contactos elegidos) y selección. El servidor decide qué contactos ve la persona y qué puede hacer (`access`); aquí solo se muestra.
  */
 export function ContactsPage() {
-  const [text, setText] = useState('');
-  const [filters, setFilters] = useState<ContactFilters>(NO_CONTACT_FILTERS);
+  // Los filtros viven también en la dirección de la página: se puede copiar, volver con «atrás» desde una ficha o recargar sin perderlos
+  const [params, setParams] = useSearchParams();
+  const [filters, setFilters] = useState<ContactFilters>(() => filtersFromParams(params));
+  const [text, setText] = useState(filters.q);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [cols, setCols] = useState<string[] | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
@@ -98,6 +105,11 @@ export function ContactsPage() {
     const filtersChanged = active.kind === 'dynamic' && !same(toSaved(filters), toSaved(fromSaved(active.filters, active.sort)));
     return filtersChanged || !same(columns, baseCols) || sortKeyOf(active.sort) !== filters.sort;
   }, [active, catalog, columns, filters]);
+
+  useEffect(() => {
+    const next = filtersToParams(filters, params);
+    if (next.toString() !== params.toString()) setParams(next, { replace: true });
+  }, [filters, params, setParams]);
 
   // Búsqueda con espera: no se consulta en cada tecla
   useEffect(() => {
@@ -244,6 +256,9 @@ export function ContactsPage() {
           fields={fields}
           selected={selected}
           selectable={!readOnly}
+          timezone={first?.timezone}
+          sort={filters.sort}
+          onSort={(k) => setFilters((f) => ({ ...f, sort: k }))}
           onToggle={toggle}
           onToggleAll={(all) => setSelected(all ? new Set(items.map((c) => c.id)) : new Set())}
           onOpen={(c) => setDialog({ contact: c })}

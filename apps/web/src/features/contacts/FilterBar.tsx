@@ -4,6 +4,8 @@ import { Button } from '../../ui/controls';
 import { FIELD_TYPE_LABEL } from '../custom-fields/useCustomFields';
 import { useCompany } from '../crm/useCrm';
 import { CompanyFilter } from './CompanyFilter';
+import { NO_DATE, describeDate, isActiveDate } from './contactDates';
+import { DateRangeFilter } from './DateRangeFilter';
 import type { ContactFilters } from './useContacts';
 
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-2 text-[13px] font-normal';
@@ -41,7 +43,7 @@ function Chip({ text, onRemove }: { text: string; onRemove: () => void }) {
   return (
     <li className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface2 py-0.5 pl-2.5 pr-1 text-[12.5px]">
       {text}
-      <button type="button" aria-label={`Quitar el filtro ${text}`} onClick={onRemove} className="grid size-5 place-items-center rounded-full text-muted hover:bg-line hover:text-fg">×</button>
+      <button type="button" aria-label={`Quitar el filtro ${text}`} onClick={onRemove} className="grid size-5 place-items-center rounded-full text-muted hover:bg-line hover:text-fg max-md:-my-3 max-md:-mr-1 max-md:size-11">×</button>
     </li>
   );
 }
@@ -117,6 +119,8 @@ export function FilterBar({
   const chips: Array<{ key: string; text: string; remove: () => void }> = [
     ...(filters.consent ? [{ key: 'consent', text: CONSENT_LABEL[filters.consent], remove: () => onChange({ ...filters, consent: '' }) }] : []),
     ...filters.tags.map((id) => ({ key: `t:${id}`, text: `Etiqueta: ${tagName(id)}`, remove: () => onChange({ ...filters, tags: filters.tags.filter((x) => x !== id) }) })),
+    ...(isActiveDate(filters.created) ? [{ key: 'created', text: `Creado: ${describeDate(filters.created)}`, remove: () => onChange({ ...filters, created: NO_DATE }) }] : []),
+    ...(isActiveDate(filters.updated) ? [{ key: 'updated', text: `Actualizado: ${describeDate(filters.updated)}`, remove: () => onChange({ ...filters, updated: NO_DATE }) }] : []),
     ...filters.cf.map((raw, i) => ({ key: `c:${i}`, text: describeCf(raw, fields), remove: () => onChange({ ...filters, cf: filters.cf.filter((_, j) => j !== i) }) })),
   ];
   return (
@@ -137,6 +141,8 @@ export function FilterBar({
             </select>
           </label>
         ) : null}
+        <DateRangeFilter label="Creado" value={filters.created} onChange={(created) => onChange({ ...filters, created })} />
+        <DateRangeFilter label="Actualizado" value={filters.updated} onChange={(updated) => onChange({ ...filters, updated })} />
         {fields.length > 0 ? <Button className="!px-3 !py-2 !text-[13px]" aria-expanded={adding} onClick={() => setAdding((a) => !a)}>Filtrar por campo</Button> : null}
       </div>
       {adding && fields.length > 0 ? <CfForm key={fields.map((f) => f.id).join()} fields={fields} onAdd={(raw) => onChange({ ...filters, cf: [...filters.cf, raw] })} /> : null}
