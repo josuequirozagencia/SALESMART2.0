@@ -7,6 +7,16 @@ export function useTemplateChannels() {
   return useQuery({ queryKey: ['template-channels'], retry: false, queryFn: () => api<{ items: TemplateChannel[] }>('/whatsapp-templates/channels') });
 }
 
+/** Elige (o quita) el archivo de la biblioteca que se propone al enviar una plantilla con imagen, video o documento en el encabezado (ADR-86). */
+export function useDefaultTemplateMedia(channelId: string) {
+  const qc = useQueryClient();
+  const done = () => Promise.all([qc.invalidateQueries({ queryKey: ['channel-templates', channelId] }), qc.invalidateQueries({ queryKey: ['conversation-templates'] })]);
+  return {
+    set: useMutation({ mutationFn: ({ templateId, assetId }: { templateId: string; assetId: string }) => api<Template>(`/channels/${channelId}/templates/${templateId}/media`, { method: 'PUT', body: { asset_id: assetId } }), onSuccess: done }),
+    clear: useMutation({ mutationFn: (templateId: string) => api<Template>(`/channels/${channelId}/templates/${templateId}/media`, { method: 'DELETE' }), onSuccess: done }),
+  };
+}
+
 /** Crea una plantilla en esa conexión: queda «En revisión» hasta que Meta responda. */
 export function useCreateTemplate(channelId: string) {
   const qc = useQueryClient();

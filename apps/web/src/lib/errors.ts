@@ -45,6 +45,8 @@ export function friendlyError(e: unknown, fallback = 'No pudimos completar la ac
     case 'PERSON_BUSY': case 'AGENDA_FULL': case 'AGENDA_BUSY': case 'FORCE_NOT_ALLOWED': return e.message;
     // Agendas y tipos de cita (V28): el servidor redacta el motivo (nombre repetido, tope, agenda en uso…)
     case 'AGENDA_EXISTS': case 'TYPE_EXISTS': case 'AGENDA_LIMIT': case 'TYPE_LIMIT': case 'AGENDA_IN_USE': case 'AGENDA_HAS_APPOINTMENTS': return e.message;
+    // Plantillas con archivo en el encabezado (ADR-86): el servidor redacta el motivo (formato, archivo en uso, sin permiso para asesores, conexión sin soporte…)
+    case 'TEMPLATE_MEDIA_MISMATCH': case 'TEMPLATE_MEDIA_REQUIRED': case 'TEMPLATE_MEDIA_NOT_USED': case 'TEMPLATE_MEDIA_UNSUPPORTED': case 'TEMPLATE_NO_MEDIA_HEADER': case 'LIBRARY_ASSET_NOT_FOR_ADVISORS': return e.message;
     // Modelos de IA de la plataforma (v11 S4): el servidor ya redacta el motivo
     case 'MODEL_EXISTS': case 'MODEL_NO_VISION': case 'VISION_ONLY_CHAT': return e.message;
     // Sugerencias de respuesta (v11 S4, ADR-61): el servidor ya redacta el motivo

@@ -1075,6 +1075,13 @@ export interface Template {
   /** ¿Se puede enviar desde el Inbox? Si no, `unsupported_reason` dice por qué. */
   sendable: boolean;
   unsupported_reason: string | null;
+  /** El archivo que pide el encabezado (imagen, video o documento); null si no lleva (ADR-86). */
+  header_media: 'image' | 'video' | 'document' | null;
+  /** ¿Se puede enviar desde una conversación del Inbox, eligiendo el archivo? (`sendable` no cuenta las plantillas con archivo.) */
+  inbox_sendable: boolean;
+  inbox_unsupported_reason: string | null;
+  /** El archivo de la biblioteca que se propone al enviarla; null si no hay o ya no sirve. */
+  default_media: { asset_id: string; name: string; format: 'image' | 'video' | 'document' } | null;
   rejected_reason: string | null;
   synced_at: string;
 }

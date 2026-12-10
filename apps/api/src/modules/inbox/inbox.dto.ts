@@ -89,6 +89,8 @@ export const sendTemplateSchema = z
     params: z.record(z.string().max(100), z.string().max(2000)).refine((p) => Object.keys(p).length <= 30, 'demasiadas variables').default({}),
     /** El archivo del encabezado de una plantilla con imagen, video o documento: un adjunto de ESTA conversación ya subido (equipo o biblioteca). Sin él se usa el archivo por defecto de la plantilla, si lo tiene. */
     header_attachment_id: z.uuid().optional(),
+    /** O un archivo de la biblioteca (se copia a un adjunto propio de la conversación; hace falta verla). No se combina con `header_attachment_id`. */
+    header_asset_id: z.uuid().optional(),
   })
   .strict();
 export type SendTemplateDto = z.infer<typeof sendTemplateSchema>;
