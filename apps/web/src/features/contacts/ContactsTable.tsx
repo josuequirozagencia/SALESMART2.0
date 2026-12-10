@@ -1,4 +1,5 @@
 import { shortDate } from '../../lib/format';
+import { dateTimeIn } from '../../lib/zone';
 import { formatPhone } from '../../lib/phone';
 import type { Consent, Contact, CustomField } from '../../lib/types';
 import { useBreakpoint } from '../../ui/breakpoints';
@@ -8,10 +9,17 @@ import { TagBadges } from './AttributionSection';
 import { customText, type ColumnDef } from './columns';
 import type { SellAccess } from './contactActions';
 import { ContactQuickActions, type ContactTab } from './ContactQuickActions';
+import type { SortKey } from './useContacts';
 
 const CONSENT: Record<Consent, [PillKind, string]> = { granted: ['ok', 'Con consentimiento'], revoked: ['crit', 'Sin consentimiento'], unknown: ['muted', 'Sin definir'] };
 
-function Cell({ c, col, field, onOpen }: { c: Contact; col: string; field: CustomField | undefined; onOpen: (c: Contact) => void }) {
+/** Fecha y hora en la zona de la empresa (con el año); sin zona conocida, la fecha corta de siempre. */
+const when = (iso: string, timezone: string | undefined): string => (timezone ? dateTimeIn(iso, timezone) : shortDate(iso));
+
+/** Columnas que se ordenan al pulsar su título: cada una con su orden «reciente primero» y su opuesto. */
+const SORTABLE: Record<string, { desc: SortKey; asc: SortKey }> = { created_at: { desc: 'recent', asc: 'oldest' }, updated_at: { desc: 'updated', asc: 'updated_oldest' } };
+
+function Cell({ c, col, field, timezone, onOpen }: { c: Contact; col: string; field: CustomField | undefined; timezone: string | undefined; onOpen: (c: Contact) => void }) {
   switch (col) {
     case 'name':
       return <button type="button" aria-label={`Abrir el contacto ${c.name}`} onClick={() => onOpen(c)} className="max-w-[260px] truncate text-left font-semibold text-accent hover:underline">{c.name}</button>;
@@ -38,9 +46,9 @@ function Cell({ c, col, field, onOpen }: { c: Contact; col: string; field: Custo
     case 'campaign':
       return c.attribution?.last_touch?.campaign ? <span className="block max-w-[200px] truncate">{c.attribution.last_touch.campaign}</span> : <span className="text-muted">—</span>;
     case 'created_at':
-      return <span>{shortDate(c.created_at)}</span>;
+      return <span className="whitespace-nowrap">{when(c.created_at, timezone)}</span>;
     case 'updated_at':
-      return <span>{shortDate(c.updated_at)}</span>;
+      return <span className="whitespace-nowrap">{when(c.updated_at, timezone)}</span>;
     default: {
       const text = customText(field, c.custom_fields[col.slice(3)]);
       return text ? <span className="block max-w-[200px] truncate" title={text}>{text}</span> : <span className="text-muted">—</span>;
@@ -59,6 +67,9 @@ export function ContactsTable({
   fields,
   selected,
   selectable,
+  timezone,
+  sort,
+  onSort,
   onToggle,
   onToggleAll,
   onOpen,
@@ -74,6 +85,11 @@ export function ContactsTable({
   fields: readonly CustomField[];
   selected: ReadonlySet<string>;
   selectable: boolean;
+  /** Zona horaria de la empresa, para mostrar «Creado» y «Actualizado». */
+  timezone?: string | undefined;
+  /** Orden actual y cómo cambiarlo desde los títulos de «Creado» y «Actualizado». */
+  sort: SortKey;
+  onSort: (k: SortKey) => void;
   onToggle: (id: string) => void;
   onToggleAll: (all: boolean) => void;
   onOpen: (c: Contact) => void;
@@ -99,7 +115,19 @@ export function ContactsTable({
                 <input type="checkbox" aria-label="Seleccionar todos los contactos que se ven" checked={all} onChange={(e) => onToggleAll(e.target.checked)} />
               </th>
             ) : null}
-            {columns.map((k) => <th key={k} scope="col" className="whitespace-nowrap px-3 py-2.5 font-semibold">{label.get(k) ?? k}</th>)}
+            {columns.map((k) => {
+              const s = SORTABLE[k];
+              if (!s) return <th key={k} scope="col" className="whitespace-nowrap px-3 py-2.5 font-semibold">{label.get(k) ?? k}</th>;
+              const dir = sort === s.desc ? 'descending' : sort === s.asc ? 'ascending' : 'none';
+              return (
+                <th key={k} scope="col" aria-sort={dir} className="whitespace-nowrap px-1 py-1 font-semibold">
+                  <button type="button" onClick={() => onSort(dir === 'descending' ? s.asc : s.desc)} className="relative inline-flex min-h-9 items-center gap-1 rounded-lg px-2 font-semibold hover:bg-surface2 hover:text-fg max-md:min-h-11">
+                    {label.get(k) ?? k}<span aria-hidden="true">{dir === 'descending' ? '↓' : dir === 'ascending' ? '↑' : '↕'}</span>
+                    <span className="sr-only">{dir === 'descending' ? ', de más reciente a más antiguo. Pulsa para invertir' : dir === 'ascending' ? ', de más antiguo a más reciente. Pulsa para invertir' : '. Pulsa para ordenar por esta columna'}</span>
+                  </button>
+                </th>
+              );
+            })}
             <th scope="col" className="sticky right-0 whitespace-nowrap bg-surface px-3 py-2.5 font-semibold">Acciones</th>
           </tr>
         </thead>
@@ -111,7 +139,7 @@ export function ContactsTable({
                   <input type="checkbox" aria-label={`Seleccionar a ${c.name}`} checked={selected.has(c.id)} onChange={() => onToggle(c.id)} />
                 </td>
               ) : null}
-              {columns.map((k) => <td key={k} className="px-3 py-2.5 align-middle"><Cell c={c} col={k} field={byKey.get(k)} onOpen={onOpen} /></td>)}
+              {columns.map((k) => <td key={k} className="px-3 py-2.5 align-middle"><Cell c={c} col={k} field={byKey.get(k)} timezone={timezone} onOpen={onOpen} /></td>)}
               <td className={`sticky right-0 px-2 py-1.5 align-middle ${selected.has(c.id) ? 'bg-accent-soft' : 'bg-surface'}`}><ContactQuickActions contact={c} compact={compact} start={{ ...start, onStart: () => onStart(c) }} sell={{ ...sell, onSell: () => onSell(c) }} onOpenTab={(tab) => onQuickOpen(c, tab)} /></td>
             </tr>
           ))}
