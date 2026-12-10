@@ -272,7 +272,7 @@ describe('proceso de los avisos de contacto', () => {
     expect(evs[0]!['note']).toContain('GoHighLevel no lo informó');
     expect(evs[1]!['note']).toContain('formato internacional');
     const cs = await contactsOf();
-    expect(cs.map((c) => [c['name'], c['e164'], c['source'], c['email']])).toEqual([['Sin Teléfono', null, 'ghl', 'x@y.test'], ['Tel Malo', null, 'ghl', null]]);
+    expect(cs.map((c) => [c['name'], c['e164'], c['source'], c['email']]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([['Sin Teléfono', null, 'ghl', 'x@y.test'], ['Tel Malo', null, 'ghl', null]]);
     expect((await links()).map((l) => l.ghl_contact_id).sort()).toEqual(['SIN-TEL', 'TEL-MALO']);
   });
 
