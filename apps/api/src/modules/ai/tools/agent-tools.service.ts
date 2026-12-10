@@ -7,13 +7,14 @@ import type { AppLogger } from '../../../logger';
 import { APP_LOGGER } from '../../../tokens';
 import { AiBookingService, formatWhen, type AiAgendaSetting, type AiRefused } from '../../appointments';
 import { writeAudit } from '../../audit';
+import { canAiReplaceName, ContactsService, MAX_AI_NAME_CHANGES, validateContactName } from '../../contacts';
 import { CustomValuesService } from '../../custom-fields';
 import { AiLimitsService } from '../../platform';
 import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
-import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, type AgendaConfig, type ContactAppointmentItem, type ToolConfig, type ToolName } from './tool-defs';
+import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
   readonly agentId: string;
@@ -82,6 +83,7 @@ export class AgentToolsService {
     @Inject(ProductShareService) private readonly share: ProductShareService,
     @Inject(AiLimitsService) private readonly limits: AiLimitsService,
     @Inject(AiBookingService) private readonly booking: AiBookingService,
+    @Inject(ContactsService) private readonly contactsSvc: ContactsService,
   ) {}
 
   /** Qué puede hacer el agente: sus campos permitidos que siguen existiendo y activos, y sus interruptores. */
@@ -89,7 +91,17 @@ export class AgentToolsService {
     const s = await this.agents.runtimeSettings(agentId);
     const fields = s.captureFields.length > 0 ? await this.db.withTenant((tx) => this.custom.contactFields(tx, s.captureFields)) : [];
     const agenda = await this.agendaConfig(s);
-    return { fields, tasksEnabled: s.tasksEnabled, transferEnabled: s.transferEnabled, ...(agenda ? { agenda } : {}) };
+    return { fields, tasksEnabled: s.tasksEnabled, transferEnabled: s.transferEnabled, nameEnabled: s.updateNameEnabled, ...(agenda ? { agenda } : {}) };
+  }
+
+  /**
+   * Se le ofrece al modelo la herramienta del nombre solo si ESTE contacto se puede renombrar: lo puso un perfil, la IA o es un nombre automático, y no pidió dejar de recibir mensajes. Sin contacto (el simulador sin
+   * elegir uno) se deja ofrecida y se prueba en seco. El servidor lo vuelve a comprobar al ejecutar: lo que el modelo diga no cuenta.
+   */
+  async nameFor(cfg: ToolConfig, contactId: string | null): Promise<ToolConfig> {
+    if (cfg.nameEnabled !== true || contactId === null) return cfg;
+    const [c] = await this.db.withTenant((tx) => tx.select({ name: contacts.name, nameSource: contacts.nameSource, consent: contacts.consent }).from(contacts).where(and(eq(contacts.id, contactId), isNull(contacts.deletedAt))).limit(1));
+    return { ...cfg, nameReplaceable: c !== undefined && c.consent !== 'revoked' && canAiReplaceName(c.nameSource, c.name) };
   }
 
   /** Los tipos de cita que el agente puede agendar HOY: los que tiene vinculados, siguen vigentes y permiten que la IA agende. Sin ninguno, no hay herramientas de agenda. */
@@ -128,6 +140,8 @@ export class AgentToolsService {
       switch (tool) {
         case TOOL_UPDATE_FIELDS:
           return await this.updateFields(cfg, ctx, args);
+        case TOOL_UPDATE_NAME:
+          return await this.updateName(cfg, ctx, args);
         case TOOL_CREATE_TASK:
           return await this.createTask(cfg, ctx, args);
         case TOOL_TRANSFER:
@@ -187,6 +201,38 @@ export class AgentToolsService {
         const detail = [out.changes.length > 0 ? `guardado: ${out.changes.map((ch) => `${ch.key} = ${short(ch.newValue)}`).join(', ')}` : '', out.unchanged.length > 0 ? `ya estaba igual: ${out.unchanged.join(', ')}` : '', rejected.length > 0 ? `no se guardó: ${why()}` : ''].filter(Boolean).join(' · ');
         const outcome: ToolOutcome = out.changes.length > 0 ? 'done' : rejected.length > 0 ? 'rejected' : 'unchanged';
         r = result(TOOL_UPDATE_FIELDS, outcome, detail, { args: saved, summary: out.changes.length > 0 ? `guardó en la ficha: ${out.changes.map((ch) => `${ch.key} = ${short(ch.newValue)}`).join(', ')}` : null });
+      }
+      await this.record(tx, ctx, conversationId, contactId, r, null);
+      return r;
+    });
+  }
+
+  // ------------------------------------------------------------------ nombre del contacto (Tres mejoras · Parte 1)
+
+  /** Valida el nombre, aplica las reglas de quién puede cambiarlo y deja registro. Dos cambios por conversación como máximo (el primero y una corrección). */
+  private async updateName(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    if (cfg.nameEnabled !== true) return this.finish(ctx, TOOL_UPDATE_NAME, result(TOOL_UPDATE_NAME, 'rejected', 'este agente no puede cambiar el nombre del contacto'));
+    const checked = validateContactName(args['name']);
+    if (!checked.ok) return this.finish(ctx, TOOL_UPDATE_NAME, result(TOOL_UPDATE_NAME, 'rejected', checked.reason));
+    const name = checked.name;
+    if (ctx.dryRun || ctx.contactId === null || ctx.conversationId === null) {
+      // Simulador: dice qué haría, sin escribir. Con un contacto elegido comprueba también si se podría renombrar.
+      if (ctx.contactId !== null && cfg.nameReplaceable === false) return result(TOOL_UPDATE_NAME, 'rejected', 'no se cambiaría: el nombre de este contacto lo escribió una persona o el contacto pidió no recibir mensajes', { args: { name } });
+      return result(TOOL_UPDATE_NAME, 'simulated', `cambiaría el nombre del contacto a «${name}»`, { args: { name } });
+    }
+    const { contactId, conversationId } = ctx;
+    return this.db.withTenant(async (tx) => {
+      const [made] = await tx.select({ n: sql<number>`count(*)::int` }).from(aiToolCalls).where(and(eq(aiToolCalls.conversationId, conversationId), eq(aiToolCalls.tool, TOOL_UPDATE_NAME), eq(aiToolCalls.outcome, 'done')));
+      let r: ToolResult;
+      if ((made?.n ?? 0) >= MAX_AI_NAME_CHANGES) r = result(TOOL_UPDATE_NAME, 'rejected', `ya cambiaste el nombre ${MAX_AI_NAME_CHANGES} veces en esta conversación: no lo cambies más`, { args: { name } });
+      else {
+        const out = await this.contactsSvc.setNameByAi(tx, contactId, name);
+        if (out.status === 'changed') {
+          r = result(TOOL_UPDATE_NAME, 'done', `nombre guardado: ${name}`, { args: { name }, summary: `actualizó el nombre del contacto de «${short(out.before)}» a «${name}»` });
+        } else if (out.status === 'unchanged') r = result(TOOL_UPDATE_NAME, 'unchanged', 'el contacto ya se llama así', { args: { name } });
+        else if (out.status === 'revoked') r = result(TOOL_UPDATE_NAME, 'rejected', 'el contacto pidió no recibir mensajes: no se modifica su ficha', { args: { name } });
+        else if (out.status === 'not_replaceable') r = result(TOOL_UPDATE_NAME, 'rejected', 'el nombre de este contacto lo escribió una persona: no se cambia', { args: { name } });
+        else r = result(TOOL_UPDATE_NAME, 'rejected', 'el contacto no está disponible', { args: { name } });
       }
       await this.record(tx, ctx, conversationId, contactId, r, null);
       return r;

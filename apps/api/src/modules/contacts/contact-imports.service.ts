@@ -256,7 +256,7 @@ export class ContactImportsService {
     const now = new Date();
     const [c] = await tx
       .insert(contacts)
-      .values({ name: plan.name ?? plan.phones[0]!, email: plan.email, ownerId: opts.owner_id, source: 'import', consent: opts.consent, consentUpdatedAt: opts.consent === 'unknown' ? null : now, createdBy: userId })
+      .values({ name: plan.name ?? plan.phones[0]!, nameSource: 'import', email: plan.email, ownerId: opts.owner_id, source: 'import', consent: opts.consent, consentUpdatedAt: opts.consent === 'unknown' ? null : now, createdBy: userId })
       .returning();
     await tx.insert(contactPhones).values(plan.phones.map((e164, i) => ({ contactId: c!.id, e164, isPrimary: i === 0 })));
     if (Object.keys(plan.cf).length > 0) await this.custom.apply(tx, 'contact', c!.id, plan.cf, { creating: false });

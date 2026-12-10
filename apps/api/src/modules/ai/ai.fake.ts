@@ -85,7 +85,15 @@ export class FakeAiProvider implements AIProvider {
 
   /** Marca para las pruebas en navegador (no pueden programar el fake): «[fotos:P1]» en el último mensaje del cliente hace que pida las fotos de ese producto, si tiene la herramienta. */
   private marked(request: ChatRequest): { text?: string; toolCalls?: ToolCall[] } | undefined {
-    return this.markedAgenda(request) ?? this.markedPhotos(request);
+    return this.markedAgenda(request) ?? this.markedPhotos(request) ?? this.markedName(request);
+  }
+
+  /** «[nombre:Juan Pérez]» en el último mensaje del cliente hace que pida guardar ese nombre, si el agente tiene la herramienta (pruebas en navegador). */
+  private markedName(request: ChatRequest): { text?: string; toolCalls?: ToolCall[] } | undefined {
+    const lastUser = [...request.messages].reverse().find((m) => m.role === 'user');
+    const name = lastUser ? /\[nombre:([^\]]{1,80})\]/.exec(messageText(lastUser))?.[1] : undefined;
+    if (!name || !request.tools?.some((t) => t.name === 'update_contact_name')) return undefined;
+    return request.messages.some((m) => m.role === 'tool') ? { text: 'Mucho gusto, ya te tengo anotado.' } : { toolCalls: [{ id: 'fake_name', name: 'update_contact_name', arguments: JSON.stringify({ name }) }] };
   }
 
   /**

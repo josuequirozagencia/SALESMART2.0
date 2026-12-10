@@ -59,6 +59,7 @@ export interface AgentDetail extends AgentCard {
   reply_delay_seconds: number;
   capture_fields: string[];
   tasks_enabled: boolean;
+  update_name_enabled: boolean;
   suggestions_enabled: boolean;
   read_images: boolean;
   transcribe_audio: boolean;
@@ -281,6 +282,7 @@ export class AgentsService {
           }
         }
         if (patch.tasks_enabled !== undefined) note('tasks_enabled', cur.tasksEnabled, patch.tasks_enabled, () => (set.tasksEnabled = patch.tasks_enabled!));
+        if (patch.update_name_enabled !== undefined) note('update_name_enabled', cur.updateNameEnabled, patch.update_name_enabled, () => (set.updateNameEnabled = patch.update_name_enabled!));
         if (patch.suggestions_enabled !== undefined) note('suggestions_enabled', cur.suggestionsEnabled, patch.suggestions_enabled, () => (set.suggestionsEnabled = patch.suggestions_enabled!));
         if (patch.read_images !== undefined) note('read_images', cur.readImages, patch.read_images, () => (set.readImages = patch.read_images!));
         if (patch.audio_fallback_text !== undefined) note('audio_fallback_text', cur.audioFallbackText === null ? 'sin texto' : 'con texto', patch.audio_fallback_text === null ? 'sin texto' : 'con texto', () => (set.audioFallbackText = patch.audio_fallback_text ?? null));
@@ -480,9 +482,9 @@ export class AgentsService {
   }
 
   /** Los ajustes que necesita el simulador (y, después, el agente en vivo): modelo, límites y cómo dividir. 404 si no existe. */
-  async runtimeSettings(id: string): Promise<{ id: string; name: string; model: string; temperature: number; maxTokens: number; maxChars: number; splitEnabled: boolean; splitBlocks: number; transferEnabled: boolean; audioFallbackText: string | null; alwaysOn: boolean; captureFields: string[]; tasksEnabled: boolean; suggestionsEnabled: boolean; readImages: boolean; transcribeAudio: boolean; transferQueueId: string | null; shareProductsEnabled: boolean; sharePrices: boolean; agendaEnabled: boolean; agendaMode: 'owner' | 'shared'; agendaId: string | null; appointmentTypeIds: string[] }> {
+  async runtimeSettings(id: string): Promise<{ id: string; name: string; model: string; temperature: number; maxTokens: number; maxChars: number; splitEnabled: boolean; splitBlocks: number; transferEnabled: boolean; audioFallbackText: string | null; alwaysOn: boolean; captureFields: string[]; tasksEnabled: boolean; updateNameEnabled: boolean; suggestionsEnabled: boolean; readImages: boolean; transcribeAudio: boolean; transferQueueId: string | null; shareProductsEnabled: boolean; sharePrices: boolean; agendaEnabled: boolean; agendaMode: 'owner' | 'shared'; agendaId: string | null; appointmentTypeIds: string[] }> {
     const { r, typeIds } = await this.db.withTenant(async (tx) => ({ r: await this.byId(tx, id, false), typeIds: await this.typeIdsOf(tx, id) }));
-    return { id: r.id, name: r.name, model: r.model, temperature: Number(r.temperature), maxTokens: r.maxTokens, maxChars: r.maxChars, splitEnabled: r.splitEnabled, splitBlocks: r.splitBlocks, transferEnabled: r.transferEnabled, audioFallbackText: r.audioFallbackText, alwaysOn: r.alwaysOn, captureFields: r.captureFields, tasksEnabled: r.tasksEnabled, suggestionsEnabled: r.suggestionsEnabled, readImages: r.readImages, transcribeAudio: r.transcribeAudio, transferQueueId: r.transferQueueId, shareProductsEnabled: r.shareProductsEnabled, sharePrices: r.sharePrices, agendaEnabled: r.agendaEnabled, agendaMode: r.agendaMode as 'owner' | 'shared', agendaId: r.agendaId, appointmentTypeIds: typeIds };
+    return { id: r.id, name: r.name, model: r.model, temperature: Number(r.temperature), maxTokens: r.maxTokens, maxChars: r.maxChars, splitEnabled: r.splitEnabled, splitBlocks: r.splitBlocks, transferEnabled: r.transferEnabled, audioFallbackText: r.audioFallbackText, alwaysOn: r.alwaysOn, captureFields: r.captureFields, tasksEnabled: r.tasksEnabled, updateNameEnabled: r.updateNameEnabled, suggestionsEnabled: r.suggestionsEnabled, readImages: r.readImages, transcribeAudio: r.transcribeAudio, transferQueueId: r.transferQueueId, shareProductsEnabled: r.shareProductsEnabled, sharePrices: r.sharePrices, agendaEnabled: r.agendaEnabled, agendaMode: r.agendaMode as 'owner' | 'shared', agendaId: r.agendaId, appointmentTypeIds: typeIds };
   }
 
   // ------------------------------------------------------------------ interno
@@ -527,6 +529,7 @@ export class AgentsService {
       reply_delay_seconds: r.replyDelaySeconds,
       capture_fields: r.captureFields,
       tasks_enabled: r.tasksEnabled,
+      update_name_enabled: r.updateNameEnabled,
       suggestions_enabled: r.suggestionsEnabled,
       read_images: r.readImages,
       transcribe_audio: r.transcribeAudio,

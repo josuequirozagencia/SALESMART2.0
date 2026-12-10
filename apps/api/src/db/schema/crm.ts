@@ -25,6 +25,8 @@ export const contacts = tenantTable(
     source: text('source').notNull().default('manual'),
     /** Canal de entrada en lenguaje humano (M3.3 §11): se fija al CREAR el contacto y no se sobreescribe. */
     channel: varchar('channel', { length: 20 }).notNull().default('manual'),
+    /** De dónde vino el nombre (Tres mejoras · Parte 1): la IA solo reemplaza el de un perfil, uno suyo o uno automático; nunca lo que escribió una persona. */
+    nameSource: text('name_source').notNull().default('manual'),
     consent: text('consent').notNull().default('unknown'),
     consentUpdatedAt: ts('consent_updated_at'),
     // Atribución de Meta Ads (M3.3, ADR-45): primer clic (inmutable una vez grabado) y último clic de Click-to-WhatsApp. `ctwa_cl_id` es el del último clic.
@@ -55,6 +57,7 @@ export const contacts = tenantTable(
     check('contacts_email_shape', sql`${t['email']!} IS NULL OR (${t['email']!} = lower(${t['email']!}) AND length(${t['email']!}) <= 254 AND ${t['email']!} ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]{2,}$')`),
     check('contacts_channel_valid', sql`${t['channel']!} IN ('facebook', 'instagram', 'whatsapp', 'manual', 'other')`),
     check('contacts_source_shape', sql`${t['source']!} ~ '^[a-z][a-z0-9_]{1,31}$'`),
+    check('contacts_name_source_valid', sql`${t['nameSource']!} IN ('profile', 'manual', 'ai', 'import', 'form')`),
     check('contacts_consent_valid', sql`${t['consent']!} IN ('unknown', 'granted', 'revoked')`),
     check('contacts_ctwa_cl_id_shape', sql`${t['ctwaClId']!} IS NULL OR length(btrim(${t['ctwaClId']!})) BETWEEN 1 AND 500`),
     check('contacts_touch_source_shape', sql`(${t['firstTouchSource']!} IS NULL OR ${t['firstTouchSource']!} ~ '^[a-z][a-z0-9_]{1,31}$') AND (${t['lastTouchSource']!} IS NULL OR ${t['lastTouchSource']!} ~ '^[a-z][a-z0-9_]{1,31}$')`),

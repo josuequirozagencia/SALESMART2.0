@@ -75,7 +75,7 @@ export const aiToolCalls = tenantTable(
     foreignKey({ name: 'ai_tool_calls_conversation_fk', columns: [t['organizationId']!, t['conversationId']!], foreignColumns: [conversations.organizationId, conversations.id] }),
     foreignKey({ name: 'ai_tool_calls_agent_fk', columns: [t['organizationId']!, t['agentId']!], foreignColumns: [agents.organizationId, agents.id] }),
     foreignKey({ name: 'ai_tool_calls_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
-    check('ai_tool_calls_tool_valid', sql`${t['tool']!} IN ('update_contact_fields', 'create_task', 'transfer_to_person', 'share_product_photos', 'check_availability', 'book_appointment', 'reschedule_appointment', 'cancel_appointment')`),
+    check('ai_tool_calls_tool_valid', sql`${t['tool']!} IN ('update_contact_fields', 'create_task', 'transfer_to_person', 'share_product_photos', 'check_availability', 'book_appointment', 'reschedule_appointment', 'cancel_appointment', 'update_contact_name')`),
     check('ai_tool_calls_outcome_valid', sql`${t['outcome']!} IN ('done', 'unchanged', 'rejected', 'error')`),
     check('ai_tool_calls_detail_len', sql`${t['detail']!} IS NULL OR length(${t['detail']!}) <= 500`),
     index('ai_tool_calls_conversation_idx').on(t['organizationId']!, t['conversationId']!, t['createdAt']!),

@@ -64,7 +64,7 @@ export class AgentTestService {
     // V26 · 26.4: «como cliente del departamento…»: el catálogo que vería en vivo (404 antes de gastar si el departamento no existe)
     const preview = input.queue_id ? await this.share.preview({ queueId: input.queue_id, contactId: input.contact_id ?? null, enabled: settings.shareProductsEnabled, sharePrices: settings.sharePrices, clientText: [...(input.history ?? []).filter((h) => h.role === 'user').map((h) => h.text), input.message].join('\n') }) : null;
     // Las herramientas se ofrecen igual que en vivo, pero en la prueba solo se VALIDAN: no se escribe nada (dryRun)
-    const base = await this.tools.configFor(agentId);
+    const base = await this.tools.nameFor(await this.tools.configFor(agentId), input.contact_id ?? null);
     const config = preview ? { ...base, photos: { catalog: preview.catalog, currency: preview.currency } } : base;
     const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId, agentName: settings.name, conversationId: null, contactId: input.contact_id ?? null, dryRun: true, now: new Date(), preview, queueId: input.queue_id ?? null }, call) } : undefined;
     const r = await this.turns.run({ agentId, message: input.message, history: input.history ?? [], contactId: input.contact_id ?? null, kind: 'test', ...(tools ? { tools } : {}) });

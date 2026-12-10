@@ -17,6 +17,7 @@ import { savedFilters } from './contact-lists.service';
 import type { CreateContactDto, ListContactsQuery, UpdateContactDto } from './contacts.dto';
 import { CompaniesService } from './companies.service';
 import { channelOf, CONTACT_CHANNELS, type ContactChannel } from './contact-channel';
+import { canAiReplaceName } from './contact-name';
 import { ContactsRepository, type ContactRow, type IdentityKind, type PhoneRow, type Scope } from './contacts.repository';
 
 export interface ContactView {
@@ -225,6 +226,7 @@ export class ContactsService {
       const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
       if (input.name !== undefined && input.name !== row.name) {
         set.name = input.name;
+        set.nameSource = 'manual'; // lo escribió una persona: la IA ya no lo cambia
         changes.push({ field: 'name', oldValue: row.name, newValue: input.name });
       }
       if (input.email !== undefined && (input.email ?? null) !== row.email) {
@@ -364,7 +366,7 @@ export class ContactsService {
     // El nombre del perfil lo escribe quien tiene el teléfono: sin caracteres de control y dentro del largo permitido
     const profile = (name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
     const finalName = profile === '' ? e164 : profile;
-    const [c] = await tx.insert(contacts).values({ name: finalName, source, channel: channelOf(source), consent: 'unknown', createdBy: null }).returning();
+    const [c] = await tx.insert(contacts).values({ name: finalName, nameSource: source === 'form' ? 'form' : 'profile', source, channel: channelOf(source), consent: 'unknown', createdBy: null }).returning();
     await tx.insert(contactPhones).values({ contactId: c!.id, e164, isPrimary: true });
     await writeAudit(tx, { entityType: 'contact', entityId: c!.id, newValue: { name: finalName, source, consent: 'unknown', phones: [e164] }, source: audit });
     await this.events?.emit(tx, { type: 'contact_created', contactId: c!.id, key: `contact_created:${c!.id}`, source });
@@ -393,7 +395,7 @@ export class ContactsService {
       if (known) return { id: known, created: false };
       const profile = (input.name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
       const finalName = profile === '' ? 'Contacto sin teléfono' : profile;
-      const [c] = await tx.insert(contacts).values({ name: finalName, source: 'whatsapp', channel: channelOf('whatsapp'), consent: 'unknown', createdBy: null }).returning();
+      const [c] = await tx.insert(contacts).values({ name: finalName, nameSource: 'profile', source: 'whatsapp', channel: channelOf('whatsapp'), consent: 'unknown', createdBy: null }).returning();
       await this.repo.addIdentity(tx, c!.id, identity.kind, identity.value);
       await writeAudit(tx, { entityType: 'contact', entityId: c!.id, newValue: { name: finalName, source: 'whatsapp', consent: 'unknown', phones: [], identity: identity.kind }, source: audit });
       await this.events?.emit(tx, { type: 'contact_created', contactId: c!.id, key: `contact_created:${c!.id}`, source: 'whatsapp' });
@@ -485,7 +487,7 @@ export class ContactsService {
     const source = kind === 'fb_sender' ? 'messenger' : 'instagram';
     const profile = (input.name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
     const finalName = profile !== '' ? profile : kind === 'fb_sender' ? 'Contacto de Messenger' : 'Contacto de Instagram';
-    const [c] = await tx.insert(contacts).values({ name: finalName, source, channel: channelOf(source), consent: 'unknown', createdBy: null }).returning();
+    const [c] = await tx.insert(contacts).values({ name: finalName, nameSource: 'profile', source, channel: channelOf(source), consent: 'unknown', createdBy: null }).returning();
     await this.repo.addIdentity(tx, c!.id, kind, value);
     await writeAudit(tx, { entityType: 'contact', entityId: c!.id, newValue: { name: finalName, source, consent: 'unknown', phones: [], identity: kind }, source: input.audit ?? 'meta' });
     await this.events?.emit(tx, { type: 'contact_created', contactId: c!.id, key: `contact_created:${c!.id}`, source });
@@ -499,7 +501,7 @@ export class ContactsService {
   async createGhlWithoutPhone(tx: TenantTx, name: string | null): Promise<{ id: string; created: true }> {
     const profile = (name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
     const finalName = profile === '' ? GHL_PLACEHOLDER_NAME : profile;
-    const [c] = await tx.insert(contacts).values({ name: finalName, source: 'ghl', channel: channelOf('ghl'), consent: 'unknown', createdBy: null }).returning();
+    const [c] = await tx.insert(contacts).values({ name: finalName, nameSource: 'profile', source: 'ghl', channel: channelOf('ghl'), consent: 'unknown', createdBy: null }).returning();
     await writeAudit(tx, { entityType: 'contact', entityId: c!.id, newValue: { name: finalName, source: 'ghl', consent: 'unknown', phones: [] }, source: 'ghl' });
     await this.events?.emit(tx, { type: 'contact_created', contactId: c!.id, key: `contact_created:${c!.id}`, source: 'ghl' });
     return { id: c!.id, created: true };
@@ -552,6 +554,7 @@ export class ContactsService {
     const placeholder = /^\+\d{8,15}$/.test(row.name) || row.name === GHL_PLACEHOLDER_NAME;
     if (input.name && placeholder && input.name !== row.name) {
       set.name = input.name;
+      set.nameSource = 'profile';
       changes.push(['name', row.name, input.name]);
     }
     if (changes.length === 0) return false;
@@ -559,6 +562,22 @@ export class ContactsService {
     await tx.update(contacts).set(set).where(eq(contacts.id, id));
     for (const [field, before, after] of changes) await writeAudit(tx, { entityType: 'contact', entityId: id, field, oldValue: before, newValue: after, source: audit });
     return true;
+  }
+
+  /**
+   * El agente de IA pone el nombre que el cliente dijo (Tres mejoras · Parte 1). **El servidor decide, no el modelo:** solo reemplaza el nombre de un perfil, uno puesto antes por la IA o uno automático
+   * (`canAiReplaceName`); nunca lo que escribió una persona, una importación o un formulario, y nunca el de un contacto que pidió no recibir mensajes. El nombre ya viene validado (`validateContactName`).
+   * Deja `name_source = 'ai'`, mueve «Actualizado» y audita con origen `ai`. Dentro de la transacción del que llama.
+   */
+  async setNameByAi(tx: TenantTx, id: string, name: string): Promise<{ status: 'changed' | 'unchanged' | 'not_replaceable' | 'revoked' | 'missing'; before: string | null }> {
+    const row = await this.repo.lockById(tx, id);
+    if (!row) return { status: 'missing', before: null };
+    if (row.consent === 'revoked') return { status: 'revoked', before: row.name };
+    if (!canAiReplaceName(row.nameSource, row.name)) return { status: 'not_replaceable', before: row.name };
+    if (row.name === name) return { status: 'unchanged', before: row.name };
+    await tx.update(contacts).set({ name, nameSource: 'ai', updatedAt: new Date() }).where(eq(contacts.id, id));
+    await writeAudit(tx, { entityType: 'contact', entityId: id, field: 'name', oldValue: row.name, newValue: name, source: 'ai' });
+    return { status: 'changed', before: row.name };
   }
 
   /**
