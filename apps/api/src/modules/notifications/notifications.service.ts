@@ -21,7 +21,7 @@ export interface NotificationsAccess {
 export type AppointmentNoticeType = 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash';
 const APPOINTMENT_NOTICE_TYPES: readonly AppointmentNoticeType[] = ['appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash'];
 
-export type NotificationType = 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | AppointmentNoticeType;
+export type NotificationType = 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'follow_up_replied' | AppointmentNoticeType;
 
 export interface NotificationView {
   id: string;
@@ -108,6 +108,21 @@ export class NotificationsService {
   }
 
   /**
+   * «El cliente respondió a tu seguimiento» (ADR-87): un aviso por persona y mensaje, en la transacción de quien llama (la que guarda el mensaje del cliente). Repetirlo no duplica. Devuelve solo a quienes
+   * se les creó ahora, con su conversación, para el aviso en vivo.
+   */
+  async recordFollowUpReply(tx: TenantTx, input: { conversationId: string; messageId: string; recipients: readonly string[] }): Promise<CreatedNotice[]> {
+    const ids = [...new Set(input.recipients)];
+    if (ids.length === 0) return [];
+    const rows = await tx
+      .insert(notifications)
+      .values(ids.map((userId) => ({ userId, type: 'follow_up_replied', conversationId: input.conversationId, messageId: input.messageId })))
+      .onConflictDoNothing()
+      .returning({ id: notifications.id, userId: notifications.userId });
+    return rows.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'follow_up_replied' as const, conversationId: input.conversationId }));
+  }
+
+  /**
    * Un aviso de una cita por persona (V28, PR 5b), en la transacción de quien llama. Repetirlo no duplica: «sin asesor» es uno por persona y cita para siempre; los demás, uno SIN LEER por persona, cita y tipo.
    * Devuelve solo a quienes se les creó ahora.
    */
@@ -167,13 +182,24 @@ export class NotificationsService {
     );
     // Alerta de sistema (v11 67c): no depende de ninguna conversación ni tarea; es de quien la recibe
     const system = inArray(notifications.type, ['calendar_reconnect', 'connection_health']);
+    // «Respondió a tu seguimiento» (ADR-87): como una mención, solo mientras la conversación se pueda abrir
+    const followUp = and(
+      eq(notifications.type, 'follow_up_replied'),
+      exists(
+        tx
+          .select({ one: sql`1` })
+          .from(conversations)
+          .innerJoin(contacts, and(eq(contacts.organizationId, conversations.organizationId), eq(contacts.id, conversations.contactId)))
+          .where(and(eq(conversations.organizationId, notifications.organizationId), eq(conversations.id, notifications.conversationId), isNull(contacts.deletedAt), conversationVisibleTo(me, viewAll))),
+      ),
+    );
     // Venta nueva (v13 S4.2): solo la ve quien ve toda la empresa (la administración) y mientras la venta exista; un asesor nunca ve avisos de ventas ajenas
     const sale = and(eq(notifications.type, 'sale_created'), viewAll ? exists(tx.select({ one: sql`1` }).from(sales).where(and(eq(sales.organizationId, notifications.organizationId), eq(sales.id, notifications.saleId)))) : sql`false`);
     // Citas (V28): los avisos a quien atiende solo mientras la cita siga siendo suya; los de la administración, solo a quien ve toda la empresa
     const appointmentOf = (mine: boolean) => exists(tx.select({ one: sql`1` }).from(appointments).where(and(eq(appointments.organizationId, notifications.organizationId), eq(appointments.id, notifications.appointmentId), mine ? eq(appointments.ownerId, me) : undefined)));
     const ownAppointment = and(inArray(notifications.type, ['appointment_assigned', 'appointment_changed']), appointmentOf(true));
     const adminAppointment = and(inArray(notifications.type, ['appointment_unassigned', 'appointment_clash']), viewAll ? appointmentOf(false) : sql`false`);
-    return [eq(notifications.userId, me), gt(notifications.createdAt, since), or(mention, task, system, sale, ownAppointment, adminAppointment), extra];
+    return [eq(notifications.userId, me), gt(notifications.createdAt, since), or(mention, followUp, task, system, sale, ownAppointment, adminAppointment), extra];
   }
 
   async list(access: NotificationsAccess, q: ListNotificationsQuery): Promise<NotificationPage> {

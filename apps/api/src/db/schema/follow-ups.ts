@@ -3,6 +3,7 @@ import { boolean, check, foreignKey, index, integer, smallint, text, timestamp, 
 import { uuidv7 } from '@sales-smart/shared';
 import { agents } from './ai-agents';
 import { automations } from './automations';
+import { contacts } from './crm';
 import { conversations } from './conversations';
 import { tenantTable } from './helpers';
 import { users } from './identity';
@@ -20,6 +21,8 @@ export const agentFollowUps = tenantTable(
     agentId: uuid('agent_id').notNull(),
     scenario: text('scenario').notNull().default('stopped_replying'),
     enabled: boolean('enabled').notNull().default(false),
+    /** ADR-87: si el agente arma solo una cadena cuando responde (`true`, como siempre) o la secuencia se usa solo cuando una persona la activa en una conversación. */
+    autoStart: boolean('auto_start').notNull().default(true),
     updatedBy: uuid('updated_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
@@ -62,6 +65,63 @@ export const agentFollowUpSteps = tenantTable(
 );
 
 /**
+ * Una CADENA de seguimiento de una conversación (ADR-87): el dato que ven la lista, los filtros, las reglas y los reportes. Una fila por cadena (no por conversación) para no perder historia: la vigente
+ * de cada conversación lleva `is_current` (índice único parcial). Nace sola cuando el agente responde (`origin = auto`) o cuando una persona la activa en una conversación (`manual`). Los pasos que la
+ * componen son las filas de `agent_follow_up_runs`. Sin DELETE. Las transiciones las hace SOLO `FollowUpStateService`, en la misma transacción que las causa.
+ * `status`: `active` · `paused` (la pausó una persona) · `finished_no_reply` (la secuencia corrió completa sin respuesta) · `replied` (el cliente escribió) · `cancelled` (con `ended_reason`).
+ * `silence_kind` se calcula UNA vez al armarla: `never_replied` (el contacto jamás escribió en esa conversación) o `stopped_replying`. `chain_inbound_at` es la clave con que se enlazan los pasos.
+ */
+export const agentFollowUpChains = tenantTable(
+  'agent_follow_up_chains',
+  {
+    id: uuid('id').primaryKey().$defaultFn(uuidv7),
+    conversationId: uuid('conversation_id').notNull(),
+    contactId: uuid('contact_id').notNull(),
+    agentId: uuid('agent_id').notNull(),
+    origin: text('origin').notNull().default('auto'),
+    activatedBy: uuid('activated_by').references(() => users.id),
+    status: text('status').notNull().default('active'),
+    totalSteps: smallint('total_steps').notNull(),
+    lastStepSent: smallint('last_step_sent').notNull().default(0),
+    nextSendAt: ts('next_send_at'),
+    silenceKind: text('silence_kind').notNull(),
+    chainInboundAt: ts('chain_inbound_at').notNull(),
+    endedReason: text('ended_reason'),
+    startedAt: ts('started_at').notNull().defaultNow(),
+    endedAt: ts('ended_at'),
+    repliedAt: ts('replied_at'),
+    repliedStep: smallint('replied_step'),
+    /** El cliente respondió DESPUÉS de que la secuencia terminó sin respuesta (dentro de la ventana de recuperación). */
+    recovered: boolean('recovered').notNull().default(false),
+    pausedAt: ts('paused_at'),
+    pausedBy: uuid('paused_by').references(() => users.id),
+    isCurrent: boolean('is_current').notNull().default(true),
+    createdAt: ts('created_at').notNull().defaultNow(),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({ name: 'agent_follow_up_chains_agent_fk', columns: [t['organizationId']!, t['agentId']!], foreignColumns: [agents.organizationId, agents.id] }),
+    foreignKey({ name: 'agent_follow_up_chains_conversation_fk', columns: [t['organizationId']!, t['conversationId']!], foreignColumns: [conversations.organizationId, conversations.id] }),
+    foreignKey({ name: 'agent_follow_up_chains_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
+    check('agent_follow_up_chains_origin_valid', sql`${t['origin']!} IN ('auto', 'manual')`),
+    check('agent_follow_up_chains_status_valid', sql`${t['status']!} IN ('active', 'paused', 'finished_no_reply', 'replied', 'cancelled')`),
+    check('agent_follow_up_chains_silence_valid', sql`${t['silenceKind']!} IN ('never_replied', 'stopped_replying')`),
+    check('agent_follow_up_chains_steps_valid', sql`${t['totalSteps']!} BETWEEN 1 AND 5 AND ${t['lastStepSent']!} BETWEEN 0 AND ${t['totalSteps']!}`),
+    check('agent_follow_up_chains_reason_len', sql`${t['endedReason']!} IS NULL OR length(${t['endedReason']!}) <= 80`),
+    // Una cadena viva no ha terminado; las demás sí. Pausada ⇔ tiene hora de pausa. Respondió ⇒ tiene hora de respuesta. Manual ⇒ dice quién la activó
+    check('agent_follow_up_chains_live_shape', sql`(${t['status']!} IN ('active', 'paused')) = (${t['endedAt']!} IS NULL)`),
+    check('agent_follow_up_chains_paused_shape', sql`(${t['status']!} = 'paused') = (${t['pausedAt']!} IS NOT NULL)`),
+    check('agent_follow_up_chains_replied_shape', sql`${t['status']!} <> 'replied' OR (${t['repliedAt']!} IS NOT NULL AND ${t['repliedStep']!} IS NOT NULL)`),
+    check('agent_follow_up_chains_manual_shape', sql`${t['origin']!} <> 'manual' OR ${t['activatedBy']!} IS NOT NULL`),
+    // La cadena vigente de cada conversación: una sola (y la lista une contra ella con un índice)
+    uniqueIndex('agent_follow_up_chains_current_uq').on(t['organizationId']!, t['conversationId']!).where(sql`${t['isCurrent']!}`),
+    index('agent_follow_up_chains_status_idx').on(t['organizationId']!, t['status']!).where(sql`${t['isCurrent']!}`),
+    index('agent_follow_up_chains_contact_idx').on(t['organizationId']!, t['contactId']!).where(sql`${t['isCurrent']!}`),
+    index('agent_follow_up_chains_agent_idx').on(t['organizationId']!, t['agentId']!, t['startedAt']!),
+  ],
+);
+
+/**
  * Lo que ocurre en cada conversación (v11 S5, ADR-68): un paso programado o ya resuelto. **Un solo paso pendiente por conversación y escenario** (índice único parcial) y **una sola vez cada paso de cada cadena**
  * (índice único): repetir o reintentar nunca duplica. `chain_inbound_at` es la hora del último mensaje del cliente al armar la cadena: cada mensaje del cliente gana a lo sumo UNA cadena. `anchor_at` es la hora del
  * mensaje (de la IA o del paso anterior) desde el que se cuenta la espera; `owner_id` es el responsable al armarla (si cambia, se cancela). Sin DELETE.
@@ -75,6 +135,8 @@ export const agentFollowUpRuns = tenantTable(
     scenario: text('scenario').notNull().default('stopped_replying'),
     chainInboundAt: ts('chain_inbound_at').notNull(),
     anchorAt: ts('anchor_at').notNull(),
+    /** ADR-87: la cadena a la que pertenece este paso. */
+    chainId: uuid('chain_id').notNull(),
     ownerId: uuid('owner_id').references(() => users.id),
     stepPosition: smallint('step_position').notNull(),
     dueAt: ts('due_at').notNull(),
@@ -90,6 +152,8 @@ export const agentFollowUpRuns = tenantTable(
   (t) => [
     foreignKey({ name: 'agent_follow_up_runs_agent_fk', columns: [t['organizationId']!, t['agentId']!], foreignColumns: [agents.organizationId, agents.id] }),
     foreignKey({ name: 'agent_follow_up_runs_conversation_fk', columns: [t['organizationId']!, t['conversationId']!], foreignColumns: [conversations.organizationId, conversations.id] }),
+    foreignKey({ name: 'agent_follow_up_runs_chain_fk', columns: [t['organizationId']!, t['chainId']!], foreignColumns: [agentFollowUpChains.organizationId, agentFollowUpChains.id] }),
+    index('agent_follow_up_runs_chain_idx').on(t['organizationId']!, t['chainId']!),
     uniqueIndex('agent_follow_up_runs_step_uq').on(t['organizationId']!, t['conversationId']!, t['scenario']!, t['chainInboundAt']!, t['stepPosition']!),
     uniqueIndex('agent_follow_up_runs_one_pending_uq').on(t['organizationId']!, t['conversationId']!, t['scenario']!).where(sql`${t['status']!} = 'pending'`),
     index('agent_follow_up_runs_due_idx').on(t['organizationId']!, t['status']!, t['dueAt']!),

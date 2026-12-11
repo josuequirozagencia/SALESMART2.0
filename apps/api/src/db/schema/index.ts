@@ -31,7 +31,7 @@ export { aiWallets, aiLedger, aiHolds, aiPricing, aiLimits, aiOrgPricing } from 
 export { knowledgeDocuments, documentChunks, aiModelPrices } from './ai-knowledge';
 export { agents, agentDocuments, agentAppointmentTypes, agentChannels, agentTestRuns, aiSuggestionRuns, aiMediaRuns } from './ai-agents';
 export { aiConversationState, aiToolCalls } from './ai-runtime';
-export { agentFollowUps, agentFollowUpSteps, agentFollowUpRuns, agentFollowUpFiles } from './follow-ups';
+export { agentFollowUps, agentFollowUpSteps, agentFollowUpChains, agentFollowUpRuns, agentFollowUpFiles } from './follow-ups';
 export { calendarConnections, appointmentCalendarEvents } from './calendar';
 export { socialProfiles, socialAccounts, socialRoutes } from './social';
 export { forms, formFields, formSubmissions } from './forms';

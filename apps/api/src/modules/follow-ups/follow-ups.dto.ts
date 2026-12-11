@@ -23,6 +23,8 @@ export const stepSchema = z
 /** La secuencia COMPLETA del escenario (reemplaza la anterior). Hasta 5 pasos, en orden. */
 export const setFollowUpsSchema = z.strictObject({
   enabled: z.boolean(),
+  /** ADR-87: si el agente arma solo la secuencia al responder (por omisión sí) o solo se usa cuando una persona la activa en una conversación. Sin enviarlo, no cambia. */
+  auto_start: z.boolean().optional(),
   steps: z.array(stepSchema).max(MAX_STEPS),
 });
 export type SetFollowUpsDto = z.infer<typeof setFollowUpsSchema>;
@@ -53,6 +55,8 @@ export interface FollowUpStepView {
 export interface FollowUpsView {
   scenario: 'stopped_replying';
   enabled: boolean;
+  /** ADR-87: si el agente arma solo la secuencia al responder. */
+  auto_start: boolean;
   steps: FollowUpStepView[];
   /** Archivos subidos que aún no están en ningún paso (esperan a guardar; vencen a las 24 h). */
   loose_files: FollowUpFileView[];
