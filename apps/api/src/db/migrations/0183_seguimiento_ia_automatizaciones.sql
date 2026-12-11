@@ -1,0 +1,5 @@
+-- ADR-87 (Fase 4): disparadores del seguimiento de la IA en las automatizaciones y «detenerse si el cliente responde» en la acción de esperar.
+-- Sin tablas nuevas: la lista de disparadores permitidos crece y `automation_runs` gana la hora desde la que se vigila una espera (nula = sin vigilancia).
+ALTER TABLE "automations" DROP CONSTRAINT "automations_trigger_valid";--> statement-breakpoint
+ALTER TABLE "automation_runs" ADD COLUMN "wait_guard_since" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "automations" ADD CONSTRAINT "automations_trigger_valid" CHECK ("automations"."trigger_type" IN ('contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', 'appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed', 'follow_up_activated', 'follow_up_step_sent', 'follow_up_finished_no_reply', 'follow_up_replied'));

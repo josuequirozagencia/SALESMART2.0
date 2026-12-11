@@ -10,7 +10,7 @@ import { OrgDirectoryService, OrgMembersService } from '../organizations';
 import { LibraryService } from '../library';
 import { OutreachService } from '../outreach';
 import { APPOINTMENT_REFUSAL, NO_TARGET } from './automation-actions.service';
-import { AutomationEnqueueService } from './automation-enqueue.service';
+import { AutomationEnqueueService, needsFollowUpFacts } from './automation-enqueue.service';
 import { ACTION_LABEL, actionSchema, meetsConditions, renderParam, renderText, waitText, type ActionDef, type ConditionDef, type ContactFacts } from './automation-model';
 
 /** Qué haría una acción con este contacto, ahora: `do` la haría, `skip` la omitiría (ya estaba hecho, no hay a quién…), `fail` no podría (algo que nombra ya no existe). */
@@ -62,8 +62,10 @@ export class AutomationDryRunService {
       const base = await this.enqueue.factsOf(tx, contactId);
       // Una regla de citas se prueba con una cita del contacto: la próxima agendada o, si no hay, la más reciente
       const appointmentId = isAppointmentEventType(rule.triggerType) ? await this.sampleAppointment(tx, contactId, now) : null;
-      const facts = base ? { ...base, appointment: appointmentId ? await this.enqueue.appointmentFacts(tx, appointmentId) : null } : null;
       const conditions = rule.conditions as ConditionDef[];
+      // Lo del seguimiento de la IA solo se lee si alguna condición lo pide: se prueba con el seguimiento más reciente del contacto
+      const followUp = base && needsFollowUpFacts(conditions) ? await this.enqueue.followUpFactsOf(tx, contactId, null) : {};
+      const facts = base ? { ...base, ...followUp, appointment: appointmentId ? await this.enqueue.appointmentFacts(tx, appointmentId) : null } : null;
       const met = conditions.map((cond, index) => ({ index, met: facts ? meetsConditions([cond], facts) : false }));
       const meets = met.every((m) => m.met);
       const out: DryRunView = { contact: { id: c.id, name: c.name }, conditions: met, meets, actions: [] };
@@ -117,7 +119,7 @@ export class AutomationDryRunService {
         return doIt(`Asignaría el asesor de la cita ${who}${a.also_owner ? ' (y la conversación y el contacto, si no tienen responsable)' : ''}`);
       }
       case 'wait':
-        return doIt(`Esperaría ${waitText(a)} y seguiría con las acciones siguientes`);
+        return doIt(`Esperaría ${waitText(a)}${a.cancel_if_client_replies ? '; si el cliente escribe mientras tanto, se detendría' : ''} y seguiría con las acciones siguientes`);
       case 'run_rule': {
         const [target] = await tx.select().from(automations).where(and(eq(automations.id, a.automation_id), isNull(automations.deletedAt))).limit(1);
         if (!target) return fail('La automatización que debía ejecutar ya no existe');

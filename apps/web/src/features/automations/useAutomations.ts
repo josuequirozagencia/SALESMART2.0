@@ -1,16 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 
-export type TriggerType = 'contact_created' | 'message_received' | 'opportunity_created' | 'stage_changed' | 'field_changed' | 'sale_created' | 'appointment_scheduled' | 'appointment_rescheduled' | 'appointment_cancelled' | 'appointment_completed';
+export type TriggerType = 'contact_created' | 'message_received' | 'opportunity_created' | 'stage_changed' | 'field_changed' | 'sale_created' | 'appointment_scheduled' | 'appointment_rescheduled' | 'appointment_cancelled' | 'appointment_completed' | 'follow_up_activated' | 'follow_up_step_sent' | 'follow_up_finished_no_reply' | 'follow_up_replied';
 /** Los disparadores de citas (V28): son los únicos que admiten condiciones sobre la cita. */
 export const isAppointmentTrigger = (t: TriggerType): boolean => t.startsWith('appointment_');
+/** Los disparadores del seguimiento de la IA (ADR-87): admiten condiciones sobre el seguimiento, igual que cualquier otro disparador. */
+export const isFollowUpTrigger = (t: TriggerType): boolean => t.startsWith('follow_up_');
 export type ActionType = 'assign_user' | 'assign_queue' | 'assign_appointment_owner' | 'move_stage' | 'set_field' | 'add_tag' | 'remove_tag' | 'create_task' | 'send_text' | 'send_template' | 'wait' | 'run_rule' | 'start_agent' | 'http_request';
 export type WaitUnit = 'minutes' | 'hours' | 'days';
 export type AutomationStatus = 'draft' | 'active' | 'paused';
 
 export interface Trigger {
   type: TriggerType;
-  /** Según el disparador: `source`, `channel_id`, `pipeline_id`, `to_stage_id`, `to_status`, `field`, `value`. */
+  /** Según el disparador: `source`, `channel_id`, `pipeline_id`, `to_stage_id`, `to_status`, `field`, `value` o `step` (el paso: el servidor lo guarda y lo devuelve como número, así que se lee siempre con `String()`). */
   filter: Record<string, string>;
 }
 /** `field`: `custom:<variable>`, `tag`, `source`, `owner`, `consent` o, con un disparador de citas, `appointment_type|agenda|owner|created_by|status`. */
@@ -44,6 +46,8 @@ export interface Action {
   /** Esperar: cuánto y en qué unidad (de 1 minuto a 30 días). */
   amount?: number;
   unit?: WaitUnit;
+  /** Esperar: si el cliente escribe mientras tanto, la ejecución se detiene (ADR-87). */
+  cancel_if_client_replies?: boolean;
   /** Ejecutar otra automatización. */
   automation_id?: string;
   /** Llamada HTTP: método, dirección (https, sin variables) y cuerpo JSON (solo POST). */
@@ -131,7 +135,7 @@ export function cleanAction(a: Action): Action {
     case 'send_template':
       return { type: a.type, channel_id: a.channel_id ?? '', template_id: a.template_id ?? '', params: a.params ?? {} };
     case 'wait':
-      return { type: a.type, amount: a.amount ?? 1, unit: a.unit ?? 'hours' };
+      return { type: a.type, amount: a.amount ?? 1, unit: a.unit ?? 'hours', ...(a.cancel_if_client_replies ? { cancel_if_client_replies: true } : {}) };
     case 'run_rule':
       return { type: a.type, automation_id: a.automation_id ?? '' };
     case 'start_agent':

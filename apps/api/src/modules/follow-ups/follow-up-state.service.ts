@@ -18,7 +18,7 @@ import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
 import { AgentRuntimeService, AiCreditsService } from '../ai';
 import { writeAudit } from '../audit';
-import { DomainEventBus, type DomainEvent } from '../events';
+import { DomainEventBus, type DomainEvent, type FollowUpEvent } from '../events';
 import { abilities, loadConversation, scopeOf, windowOf, type InboxAccess } from '../inbox';
 import { NotificationsService } from '../notifications';
 import { OrgDirectoryService, OrgMembersService } from '../organizations';
@@ -329,7 +329,24 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
         startedAt: i.startedAt,
       })
       .returning({ id: agentFollowUpChains.id });
+    await this.announce(tx, { type: 'follow_up_activated', contactId: i.contactId, key: `${row!.id}:activated`, chainId: row!.id, conversationId: i.conversationId, step: 0, totalSteps: i.totalSteps, origin: i.origin });
     return row!.id;
+  }
+
+  /**
+   * Anuncia un hecho del seguimiento a las automatizaciones (ADR-87, Fase 4), dentro de la transacción que lo causa y en su propio `SAVEPOINT`: si una regla no se puede encolar, el seguimiento sigue su
+   * curso (se registra, sin datos del cliente). La clave identifica el hecho —cadena y suceso—, así una regla corre una sola vez por cada uno. Los emite el motor de seguimientos o una persona: nunca una
+   * ejecución de reglas, así que empiezan en profundidad 0.
+   */
+  private async announce(tx: TenantTx, event: FollowUpEvent): Promise<void> {
+    await tx.execute(sql`SAVEPOINT follow_up_announce`);
+    try {
+      await this.bus.emit(tx, event);
+      await tx.execute(sql`RELEASE SAVEPOINT follow_up_announce`);
+    } catch (e) {
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT follow_up_announce`);
+      this.log.error({ err: e instanceof Error ? e.message : 'desconocido', chain_id: event.chainId, event: event.type }, 'no se pudo anunciar un hecho del seguimiento a las automatizaciones');
+    }
   }
 
   /** Cuántos mensajes del cliente tiene la conversación (los recuperados cuentan; las notas y los estados no son mensajes del cliente). */
@@ -363,12 +380,16 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
     if (!chain || !isLive(chain.status as ChainStatus)) return;
     const sent = r.stepStatus === 'sent' ? r.position : chain.lastStepSent;
     const end = r.nextDue ? null : endOfChain({ stepStatus: r.stepStatus, reason: r.reason, endsChain: r.endsChain, sequenceDone: r.sequenceDone });
+    const fact = (type: FollowUpEvent['type'], step: number, suffix: string): FollowUpEvent => ({ type, contactId: chain.contactId, key: `${chainId}:${suffix}`, chainId, conversationId: chain.conversationId, step, totalSteps: chain.totalSteps, origin: chain.origin as FollowUpEvent['origin'] });
     if (end) {
       await tx.update(agentFollowUpChains).set({ lastStepSent: sent, updatedAt: now }).where(eq(agentFollowUpChains.id, chainId));
       await this.finishChain(tx, { id: chainId, lastStepSent: sent }, end, now);
+      if (r.stepStatus === 'sent') await this.announce(tx, fact('follow_up_step_sent', r.position, `step:${r.position}`));
+      if (end.status === 'finished_no_reply') await this.announce(tx, fact('follow_up_finished_no_reply', sent, 'finished'));
       return;
     }
     await tx.update(agentFollowUpChains).set({ lastStepSent: sent, nextSendAt: r.nextDue, updatedAt: now }).where(eq(agentFollowUpChains.id, chainId));
+    if (r.stepStatus === 'sent') await this.announce(tx, fact('follow_up_step_sent', r.position, `step:${r.position}`));
   }
 
   // ------------------------------------------------------------------ el cliente responde
@@ -407,7 +428,8 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
       await tx.update(agentFollowUpChains).set({ status: 'replied', repliedAt: m.sentAt, repliedStep: chain.lastStepSent, recovered: true, endedReason: 'client_replied', updatedAt: now }).where(eq(agentFollowUpChains.id, chain.id));
     }
     await writeAudit(tx, { entityType: 'conversation', entityId: conv.id, field: 'ai_follow_up_chain', oldValue: { status: chain.status }, newValue: { status: 'replied', step: chain.lastStepSent, recovered: applies === 'recovered' }, source: 'automation' });
-    if (event.historical) return; // lo recuperado de días atrás se anota, pero no avisa a nadie
+    if (event.historical) return; // lo recuperado de días atrás se anota, pero no avisa a nadie ni dispara reglas
+    await this.announce(tx, { type: 'follow_up_replied', contactId: chain.contactId, key: `${chain.id}:replied`, chainId: chain.id, conversationId: conv.id, step: chain.lastStepSent, totalSteps: chain.totalSteps, origin: chain.origin as FollowUpEvent['origin'] });
     await this.note(tx, { id: conv.id, channelAccountId: conv.channelAccountId }, chain.lastStepSent > 0 ? `El cliente respondió al seguimiento (después del paso ${chain.lastStepSent}).` : 'El cliente respondió antes de que saliera el primer paso del seguimiento.', now);
     const recipients = [...new Set([conv.ownerId, chain.activatedBy].filter((x): x is string => !!x))];
     if (recipients.length === 0) return;

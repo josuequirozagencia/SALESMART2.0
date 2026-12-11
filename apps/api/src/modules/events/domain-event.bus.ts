@@ -13,7 +13,8 @@ export type DomainEvent =
   | { type: 'stage_changed'; contactId: string; key: string; opportunityId: string; pipelineId: string; fromStageId: string | null; toStageId: string; status: 'open' | 'won' | 'lost' }
   | { type: 'field_changed'; contactId: string; key: string; field: string; oldValue: string | null; newValue: string | null }
   | { type: 'sale_created'; contactId: string; key: string; saleId: string; total: string }
-  | AppointmentEvent;
+  | AppointmentEvent
+  | FollowUpEvent;
 
 export const APPOINTMENT_EVENT_TYPES = ['appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed'] as const;
 export type AppointmentEventType = (typeof APPOINTMENT_EVENT_TYPES)[number];
@@ -30,8 +31,18 @@ export interface AppointmentFacts {
 
 export type AppointmentEvent = AppointmentFacts & { type: AppointmentEventType; contactId: string; key: string; appointmentId: string };
 
+export const FOLLOW_UP_EVENT_TYPES = ['follow_up_activated', 'follow_up_step_sent', 'follow_up_finished_no_reply', 'follow_up_replied'] as const;
+export type FollowUpEventType = (typeof FOLLOW_UP_EVENT_TYPES)[number];
+
+/**
+ * Lo que una regla necesita saber de un hecho del seguimiento de la IA (ADR-87, Fase 4): la cadena y la conversación a la que pertenece, el paso (el último enviado; 0 si aún no salió ninguno) y cuántos
+ * pasos tiene. `key` incluye la cadena y el hecho, así que una regla corre una sola vez por cada hecho de cada cadena. Solo identificadores y números: nunca texto de mensajes.
+ */
+export type FollowUpEvent = { type: FollowUpEventType; contactId: string; key: string; chainId: string; conversationId: string; step: number; totalSteps: number; origin: 'auto' | 'manual' };
+
 export type DomainEventType = DomainEvent['type'];
-export const DOMAIN_EVENT_TYPES: readonly DomainEventType[] = ['contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', ...APPOINTMENT_EVENT_TYPES];
+export const DOMAIN_EVENT_TYPES: readonly DomainEventType[] = ['contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', ...APPOINTMENT_EVENT_TYPES, ...FOLLOW_UP_EVENT_TYPES];
+export const isFollowUpEventType = (t: string): t is FollowUpEventType => (FOLLOW_UP_EVENT_TYPES as readonly string[]).includes(t);
 export const isAppointmentEventType = (t: string): t is AppointmentEventType => (APPOINTMENT_EVENT_TYPES as readonly string[]).includes(t);
 
 /**

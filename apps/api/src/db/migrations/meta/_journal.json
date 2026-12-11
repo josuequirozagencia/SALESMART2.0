@@ -1282,6 +1282,13 @@
       "when": 1799700000000,
       "tag": "0182_seguimiento_ia_dato",
       "breakpoints": true
+    },
+    {
+      "idx": 183,
+      "version": "7",
+      "when": 1799800000000,
+      "tag": "0183_seguimiento_ia_automatizaciones",
+      "breakpoints": true
     }
   ]
 }

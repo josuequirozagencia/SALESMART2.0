@@ -57,7 +57,7 @@ export const automations = tenantTable(
     check('automations_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 80`),
     check('automations_description_len', sql`${t['description']!} IS NULL OR length(${t['description']!}) <= 300`),
     check('automations_status_valid', sql`${t['status']!} IN ('draft', 'active', 'paused')`),
-    check('automations_trigger_valid', sql`${t['triggerType']!} IN ('contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', 'appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed')`),
+    check('automations_trigger_valid', sql`${t['triggerType']!} IN ('contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', 'appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed', 'follow_up_activated', 'follow_up_step_sent', 'follow_up_finished_no_reply', 'follow_up_replied')`),
     check('automations_shape', sql`jsonb_typeof(${t['triggerFilter']!}) = 'object' AND jsonb_typeof(${t['conditions']!}) = 'array' AND jsonb_typeof(${t['actions']!}) = 'array' AND jsonb_array_length(${t['conditions']!}) <= 10 AND jsonb_array_length(${t['actions']!}) <= 10`),
     uniqueIndex('automations_sample_key_uq').on(t['organizationId']!, t['sampleKey']!).where(sql`${t['sampleKey']!} IS NOT NULL`),
     uniqueIndex('automations_name_uq').on(t['organizationId']!, sql`lower(${t['name']!})`).where(sql`${t['deletedAt']!} IS NULL`),
@@ -87,6 +87,8 @@ export const automationRuns = tenantTable(
     causeRunId: uuid('cause_run_id'),
     /** Las acciones que faltan por hacer cuando la ejecución está ESPERANDO (M9.5, ADR-54): una acción «esperar» deja la ejecución en cola con la hora en que sigue (`next_attempt_at`) y estas acciones, tal como eran al empezar (editar la regla no cambia lo que ya empezó). Nulo = no está esperando. */
     resumeActions: jsonb('resume_actions').$type<Array<Record<string, unknown>>>(),
+    /** ADR-87 (Fase 4): si la espera en curso lleva «detenerse si el cliente responde», desde cuándo se vigila (el instante en que empezó a esperar). Nulo = sin vigilancia. Al despertar, una respuesta del cliente posterior a esta hora cierra la ejecución. */
+    waitGuardSince: ts('wait_guard_since'),
     attempts: integer('attempts').notNull().default(0),
     nextAttemptAt: ts('next_attempt_at').notNull().defaultNow(),
     startedAt: ts('started_at'),

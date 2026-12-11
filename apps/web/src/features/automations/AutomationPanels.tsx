@@ -5,7 +5,7 @@ import { friendlyError } from '../../lib/errors';
 import type { ContactList } from '../../lib/types';
 import { Alert, Button, Input, Spinner } from '../../ui/controls';
 import { Pill } from '../../ui/Pill';
-import { APPOINTMENT_FIELD_LABEL, APPOINTMENT_STATUS_LABEL, CREATED_VIA_LABEL, isAppointmentField, opLabel, RUN_KIND, RUN_LABEL, STEP_KIND, STEP_LABEL, TRIGGER_LABEL, WOULD_KIND, WOULD_LABEL } from './labels';
+import { APPOINTMENT_FIELD_LABEL, APPOINTMENT_STATUS_LABEL, CREATED_VIA_LABEL, FOLLOW_UP_FIELD_LABEL, FOLLOW_UP_SILENCE_LABEL, FOLLOW_UP_STATUS_LABEL, isAppointmentField, isFollowUpField, opLabel, RUN_KIND, RUN_LABEL, STEP_KIND, STEP_LABEL, TRIGGER_LABEL, WOULD_KIND, WOULD_LABEL } from './labels';
 import { useAutomationMutations, useAutomationRuns, type Automation, type Condition, type DryRun } from './useAutomations';
 
 /** Describe una condición en una frase (para decir cuál no se cumplió). */
@@ -13,6 +13,10 @@ function conditionText(c: Condition, names: { tag: (id: string) => string; field
   if (isAppointmentField(c.field)) {
     const shown = !c.value ? '' : c.field === 'appointment_created_by' ? (CREATED_VIA_LABEL[c.value] ?? c.value) : c.field === 'appointment_status' ? (APPOINTMENT_STATUS_LABEL[c.value] ?? c.value) : names.ref(c.value);
     return `${APPOINTMENT_FIELD_LABEL[c.field]} ${opLabel(c.field, c.op)}${shown ? ` «${shown}»` : ''}`;
+  }
+  if (isFollowUpField(c.field)) {
+    const shown = !c.value ? '' : c.field === 'follow_up_status' ? (FOLLOW_UP_STATUS_LABEL[c.value] ?? c.value) : c.field === 'follow_up_silence' ? (FOLLOW_UP_SILENCE_LABEL[c.value] ?? c.value) : c.field === 'client_never_replied' ? (c.value === 'yes' ? 'Sí' : 'No') : c.value;
+    return `${FOLLOW_UP_FIELD_LABEL[c.field]} ${opLabel(c.field, c.op)}${shown ? ` «${shown}»` : ''}`;
   }
   const what = c.field.startsWith('custom:') ? names.field(c.field.slice(7)) : { tag: 'Etiquetas', source: 'Origen', owner: 'Responsable', consent: 'Consentimiento' }[c.field] ?? c.field;
   const value = c.field === 'tag' && c.value ? names.tag(c.value) : (c.value ?? '');
