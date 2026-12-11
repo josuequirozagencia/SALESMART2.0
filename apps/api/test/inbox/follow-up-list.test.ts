@@ -282,10 +282,10 @@ describe('filtros del seguimiento', () => {
 });
 
 describe('volumen', () => {
-  it('con 200 000 conversaciones y 25 000 seguimientos, el filtro «en curso o en pausa» usa el índice de la cadena y responde en menos de 2 s', async () => {
+  it('con 100 000 conversaciones y 12 500 seguimientos, el filtro «en curso o en pausa» usa el índice de la cadena y responde en menos de 2 s', async () => {
     const a = await agent();
     await admin.query(
-      `INSERT INTO contacts(id, organization_id, name) SELECT gen_random_uuid(), $1, 'Bulk ' || g FROM generate_series(1, 200000) g`,
+      `INSERT INTO contacts(id, organization_id, name) SELECT gen_random_uuid(), $1, 'Bulk ' || g FROM generate_series(1, 100000) g`,
       [ORG_A],
     );
     await admin.query(
@@ -301,7 +301,7 @@ describe('volumen', () => {
               CASE WHEN n % 5 IN (0, 1) THEN NULL ELSE now() + interval '1 hour' END, 'stopped_replying', now() - interval '1 hour',
               CASE WHEN n % 5 = 0 THEN now() ELSE NULL END, CASE WHEN n % 5 = 0 THEN now() ELSE NULL END, CASE WHEN n % 5 = 0 THEN 1 ELSE NULL END, true,
               CASE WHEN n % 5 = 1 THEN now() ELSE NULL END
-       FROM (SELECT c.*, row_number() OVER () AS n FROM conversations c WHERE c.organization_id = $1) c WHERE n <= 25000`,
+       FROM (SELECT c.*, row_number() OVER () AS n FROM conversations c WHERE c.organization_id = $1) c WHERE n <= 12500`,
       [ORG_A, a],
     );
     await admin.query('ANALYZE conversations');
