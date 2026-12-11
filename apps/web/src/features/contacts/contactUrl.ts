@@ -2,8 +2,9 @@ import { dateFromParams, dateParams } from './contactDates';
 import { NO_CONTACT_FILTERS, SORT_PARAMS, type ContactFilters, type SortKey } from './useContacts';
 
 /** Parámetros de la dirección de la página que pertenecen a los filtros (los demás se respetan tal cual). */
-const KEYS = ['q', 'owner', 'consent', 'company', 'tag', 'cf', 'sort', 'created_preset', 'created_from', 'created_to', 'updated_preset', 'updated_from', 'updated_to'] as const;
+const KEYS = ['q', 'owner', 'consent', 'company', 'follow_up', 'tag', 'cf', 'sort', 'created_preset', 'created_from', 'created_to', 'updated_preset', 'updated_from', 'updated_to'] as const;
 const CONSENTS: ReadonlySet<string> = new Set(['granted', 'revoked', 'unknown']);
+const FOLLOW_UPS: ReadonlySet<string> = new Set(['any', 'active', 'paused', 'finished_no_reply', 'replied', 'cancelled']);
 /** En la dirección el orden se escribe con el nombre del filtro, no con el parámetro interno del servidor. */
 const SORT_KEYS = Object.keys(SORT_PARAMS) as SortKey[];
 
@@ -15,6 +16,7 @@ export function filtersToParams(f: ContactFilters, base: URLSearchParams = new U
   if (f.owner) p.set('owner', f.owner);
   if (f.consent) p.set('consent', f.consent);
   if (f.company) p.set('company', f.company);
+  if (f.followUp) p.set('follow_up', f.followUp);
   for (const t of f.tags) p.append('tag', t);
   for (const c of f.cf) p.append('cf', c);
   for (const [k, v] of [...dateParams('created', f.created), ...dateParams('updated', f.updated)]) p.set(k, v);
@@ -25,6 +27,7 @@ export function filtersToParams(f: ContactFilters, base: URLSearchParams = new U
 /** Lo contrario: lee los filtros de la dirección. Un valor que no se entiende se ignora (nunca rompe la pantalla ni llega al servidor). */
 export function filtersFromParams(p: URLSearchParams): ContactFilters {
   const consent = p.get('consent') ?? '';
+  const followUp = p.get('follow_up') ?? '';
   const sort = p.get('sort') ?? '';
   return {
     ...NO_CONTACT_FILTERS,
@@ -32,6 +35,7 @@ export function filtersFromParams(p: URLSearchParams): ContactFilters {
     owner: p.get('owner') ?? '',
     consent: CONSENTS.has(consent) ? (consent as ContactFilters['consent']) : '',
     company: p.get('company') ?? '',
+    followUp: FOLLOW_UPS.has(followUp) ? (followUp as ContactFilters['followUp']) : '',
     tags: p.getAll('tag'),
     cf: p.getAll('cf'),
     created: dateFromParams((k) => p.get(k), 'created'),

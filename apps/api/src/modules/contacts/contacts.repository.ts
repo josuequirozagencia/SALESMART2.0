@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, exists, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
-import { contactCompanies, contactIdentities, contactListMembers, contactPhones, contactTags, contacts, customFieldValues, metaEvents, type TenantTx } from '../../db';
+import { agentFollowUpChains, contactCompanies, contactIdentities, contactListMembers, contactPhones, contactTags, contacts, conversations, customFieldValues, metaEvents, type TenantTx } from '../../db';
 import { ValidationError } from '../../errors';
 import { likeEscape } from '../organizations';
 import type { DateRange } from './contact-dates';
@@ -55,6 +55,7 @@ export type PageFilter = Pick<ListContactsQuery, 'sort' | 'order' | 'limit'> & {
   source?: string | undefined;
   consent?: string | undefined;
   company?: string | undefined;
+  followUp?: string | undefined;
   tag?: readonly string[] | undefined;
   /** Intervalos semiabiertos `[from, to)` ya resueltos en la zona de la empresa (contact-dates.ts). */
   created?: DateRange | undefined;
@@ -109,6 +110,11 @@ export class ContactsRepository {
     if (f.source) where.push(eq(contacts.source, f.source));
     if (f.consent) where.push(eq(contacts.consent, f.consent));
     if (f.company) where.push(exists(tx.select({ one: sql`1` }).from(contactCompanies).where(and(eq(contactCompanies.contactId, contacts.id), eq(contactCompanies.companyId, f.company)))));
+    if (f.followUp) {
+      // ADR-87: alguna conversación abierta del contacto con su cadena vigente en ese estado
+      const inState = f.followUp === 'any' ? inArray(agentFollowUpChains.status, ['active', 'paused']) : eq(agentFollowUpChains.status, f.followUp);
+      where.push(exists(tx.select({ one: sql`1` }).from(agentFollowUpChains).innerJoin(conversations, and(eq(conversations.organizationId, agentFollowUpChains.organizationId), eq(conversations.id, agentFollowUpChains.conversationId))).where(and(eq(agentFollowUpChains.contactId, contacts.id), eq(agentFollowUpChains.isCurrent, true), inState, sql`${conversations.status} <> 'closed'`, isNull(conversations.deletedAt)))));
+    }
     for (const t of f.tag ?? []) where.push(exists(tx.select({ one: sql`1` }).from(contactTags).where(and(eq(contactTags.contactId, contacts.id), eq(contactTags.tagId, t)))));
     for (const c of x.cf) where.push(cfCondition(tx, c));
     for (const [col, r] of [[contacts.createdAt, f.created], [contacts.updatedAt, f.updated]] as const) {

@@ -6,7 +6,7 @@ import { useCompany } from '../crm/useCrm';
 import { CompanyFilter } from './CompanyFilter';
 import { NO_DATE, describeDate, isActiveDate } from './contactDates';
 import { DateRangeFilter } from './DateRangeFilter';
-import type { ContactFilters } from './useContacts';
+import { FOLLOW_UP_FILTER_LABEL, type ContactFilters } from './useContacts';
 
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-2 text-[13px] font-normal';
 const CONSENT_LABEL: Record<Consent, string> = { granted: 'Con consentimiento', revoked: 'Sin consentimiento (lo retiró)', unknown: 'Consentimiento sin definir' };
@@ -117,6 +117,7 @@ export function FilterBar({
   const tagName = (id: string) => tags.find((t) => t.id === id)?.name ?? 'Etiqueta';
   const free = tags.filter((t) => !filters.tags.includes(t.id));
   const chips: Array<{ key: string; text: string; remove: () => void }> = [
+    ...(filters.followUp ? [{ key: 'follow_up', text: `Seguimiento con IA: ${FOLLOW_UP_FILTER_LABEL[filters.followUp]}`, remove: () => onChange({ ...filters, followUp: '' }) }] : []),
     ...(filters.consent ? [{ key: 'consent', text: CONSENT_LABEL[filters.consent], remove: () => onChange({ ...filters, consent: '' }) }] : []),
     ...filters.tags.map((id) => ({ key: `t:${id}`, text: `Etiqueta: ${tagName(id)}`, remove: () => onChange({ ...filters, tags: filters.tags.filter((x) => x !== id) }) })),
     ...(isActiveDate(filters.created) ? [{ key: 'created', text: `Creado: ${describeDate(filters.created)}`, remove: () => onChange({ ...filters, created: NO_DATE }) }] : []),
@@ -130,6 +131,12 @@ export function FilterBar({
           <select aria-label="Consentimiento" value={filters.consent} onChange={(e) => onChange({ ...filters, consent: e.target.value as ContactFilters['consent'] })} className={selectCls}>
             <option value="">Todos</option>
             {(Object.keys(CONSENT_LABEL) as Consent[]).map((c) => <option key={c} value={c}>{CONSENT_LABEL[c]}</option>)}
+          </select>
+        </label>
+        <label className="grid min-w-0 max-w-full gap-1 text-[12px] font-semibold">Seguimiento con IA
+          <select aria-label="Seguimiento con IA" value={filters.followUp} onChange={(e) => onChange({ ...filters, followUp: e.target.value as ContactFilters['followUp'] })} className={`${selectCls} max-w-full`}>
+            <option value="">Todos</option>
+            {(Object.keys(FOLLOW_UP_FILTER_LABEL) as Array<keyof typeof FOLLOW_UP_FILTER_LABEL>).map((k) => <option key={k} value={k}>{FOLLOW_UP_FILTER_LABEL[k]}</option>)}
           </select>
         </label>
         <CompanyFilter onPick={(c) => onChange({ ...filters, company: c.id, companyName: c.name })} />

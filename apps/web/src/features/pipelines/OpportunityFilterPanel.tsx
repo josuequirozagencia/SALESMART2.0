@@ -8,7 +8,7 @@ const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-2 text-[
 /** Filtros del tablero (ADR-49 #7): búsqueda, responsable (solo quien ve todo), origen, etiqueta y valor mínimo. */
 export function OpportunityFilterPanel({ filters, onChange, text, onText, viewAll, owners, tags }: { filters: OpportunityFilters; onChange: (f: OpportunityFilters) => void; text: string; onText: (t: string) => void; viewAll: boolean; owners: OwnerOption[]; tags: ContactTag[] }) {
   return (
-    <div role="group" aria-label="Filtros de oportunidades" className="grid gap-3 rounded-2xl border border-line bg-surface p-3 min-[640px]:grid-cols-2 min-[900px]:grid-cols-5">
+    <div role="group" aria-label="Filtros de oportunidades" className="grid gap-3 rounded-2xl border border-line bg-surface p-3 min-[640px]:grid-cols-2 min-[900px]:grid-cols-6">
       <label className="grid gap-1 text-[12px] font-semibold">Buscar
         <input type="search" value={text} onChange={(e) => onText(e.target.value)} placeholder="Nombre, correo o teléfono" aria-label="Buscar oportunidades" className={selectCls} />
       </label>
@@ -32,6 +32,17 @@ export function OpportunityFilterPanel({ filters, onChange, text, onText, viewAl
         <select aria-label="Filtrar por etiqueta" value={filters.tags[0] ?? ''} onChange={(e) => onChange({ ...filters, tags: e.target.value ? [e.target.value] : [] })} className={selectCls}>
           <option value="">Todas</option>
           {tags.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+      </label>
+      <label className="grid min-w-0 gap-1 text-[12px] font-semibold">Seguimiento con IA
+        <select aria-label="Filtrar por seguimiento con IA" value={filters.followUp} onChange={(e) => onChange({ ...filters, followUp: e.target.value })} className={`${selectCls} min-w-0 max-w-full`}>
+          <option value="">Todos</option>
+          <option value="any">En curso o en pausa</option>
+          <option value="active">En curso</option>
+          <option value="paused">En pausa</option>
+          <option value="finished_no_reply">Terminó sin respuesta</option>
+          <option value="replied">Respondió</option>
+          <option value="cancelled">Cancelado</option>
         </select>
       </label>
       <label className="grid gap-1 text-[12px] font-semibold">Valor mínimo (USD)

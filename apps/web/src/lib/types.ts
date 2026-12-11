@@ -468,6 +468,8 @@ export interface SavedFilters {
   consent?: Consent;
   /** Id de la empresa (M10.2). */
   company?: string;
+  /** Seguimiento con IA (ADR-87): `any` = en curso o en pausa, o un estado de la cadena. */
+  follow_up?: 'any' | 'active' | 'paused' | 'finished_no_reply' | 'replied' | 'cancelled';
   tag?: string[];
   cf?: string[];
   /** Fecha de creación y de actualización: un atajo relativo (se evalúa al abrir la lista) o un rango `AAAA-MM-DD`. */
@@ -609,6 +611,8 @@ export interface OpportunityContact {
   phone: string | null;
   source: string;
   tags: ContactTag[];
+  /** Seguimiento con IA del contacto (ADR-87): la cadena vigente de una conversación abierta, o null. */
+  follow_up?: { status: string; step: number; total: number } | null;
 }
 export interface Opportunity {
   id: string;

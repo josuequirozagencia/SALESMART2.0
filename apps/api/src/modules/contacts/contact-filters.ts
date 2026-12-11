@@ -17,6 +17,11 @@ export const contactFiltersShape = {
   consent: z.enum(CONSENTS).optional(),
   /** Solo los contactos vinculados a esta empresa (M10.2, ADR-56). Una empresa que no existe o es de otra organización no da resultados. */
   company: z.uuid().optional(),
+  /**
+   * Seguimiento de la IA (ADR-87, Fase 5): el contacto tiene alguna conversación ABIERTA cuya cadena vigente está en ese estado (`any` = en curso o en pausa). No hay «contacto con seguimiento» en otro sentido: el
+   * seguimiento es de la conversación.
+   */
+  follow_up: z.enum(['any', 'active', 'paused', 'finished_no_reply', 'replied', 'cancelled']).optional(),
   /** El contacto debe tener TODAS estas etiquetas. */
   tag: arrayOf(z.uuid(), 10),
   /** `variable:operador[:valor]`; todas deben cumplirse. */
@@ -100,7 +105,7 @@ export function checkCfValue(type: string, op: CfOp, value: string | null): stri
 /** Mezcla los filtros guardados de una lista con los que pide la petición: lo escalar de la petición manda y las listas (etiquetas, campos) se suman. */
 export function mergeFilters(saved: ContactFilters, asked: ContactFilters): ContactFilters {
   const out: ContactFilters = { ...saved };
-  for (const k of ['q', 'owner', 'source', 'consent', 'company'] as const) if (asked[k] !== undefined) (out as Record<string, unknown>)[k] = asked[k];
+  for (const k of ['q', 'owner', 'source', 'consent', 'company', 'follow_up'] as const) if (asked[k] !== undefined) (out as Record<string, unknown>)[k] = asked[k];
   // Cada filtro de fecha manda COMPLETO: un atajo de la petición reemplaza el rango guardado (y al revés), no se mezclan
   for (const g of ['created', 'updated'] as const) {
     const keys = [`${g}_preset`, `${g}_from`, `${g}_to`] as const;
