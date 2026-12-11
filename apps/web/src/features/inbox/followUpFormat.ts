@@ -1,5 +1,6 @@
 import { shortDateTime } from '../../lib/format';
-import type { FollowUpChain, FollowUpPanel, FollowUpStatus, FollowUpStep } from '../../lib/types';
+import type { PillKind } from '../../ui/Pill';
+import type { FollowUpChain, FollowUpMark, FollowUpPanel, FollowUpStatus, FollowUpStep } from '../../lib/types';
 import { compactSpan } from './inboxFormat';
 
 /** Cuánto tiempo se muestra «Respondió al paso N» en la fila y la barra (D5 del informe: 48 h). */
@@ -55,6 +56,26 @@ export const currentStep = (c: Pick<FollowUpChain, 'step' | 'total'>): number =>
 export function progressText(c: FollowUpChain): string {
   if (c.status === 'active' || c.status === 'paused') return `Paso ${currentStep(c)} de ${c.total}`;
   return `${c.step} de ${c.total} ${c.step === 1 ? 'enviado' : 'enviados'}`;
+}
+
+/** El chip de la fila de la lista (ADR-87): siempre ícono + texto, nunca solo color. `null` = nada que mostrar. */
+export interface RowChip { kind: PillKind; text: string; label: string }
+
+/**
+ * Qué dice la fila de la lista del Inbox sobre el seguimiento: en curso y en pausa siempre; «sin respuesta» mientras sea la cadena vigente; «respondió al paso N» solo 48 h. Lo cancelado no se
+ * marca. El texto es corto (en el teléfono, aún más) y la etiqueta accesible lo dice completo.
+ */
+export function rowChip(m: FollowUpMark | null | undefined, now: number, mobile: boolean): RowChip | null {
+  if (!m) return null;
+  const n = `${m.step}/${m.total}`;
+  if (m.status === 'active') return { kind: 'accent', text: mobile ? `IA ${n}` : `Seguimiento ${n}`, label: `Seguimiento con IA en curso: paso ${m.step} de ${m.total}${m.next_send_at ? `, próximo envío ${shortDateTime(m.next_send_at)}` : ''}` };
+  if (m.status === 'paused') return { kind: 'warn', text: mobile ? `IA en pausa ${n}` : `Seguimiento en pausa ${n}`, label: `Seguimiento con IA en pausa: paso ${m.step} de ${m.total}` };
+  if (m.status === 'finished_no_reply') return { kind: 'muted', text: mobile ? 'IA sin respuesta' : 'Seguimiento sin respuesta', label: 'El seguimiento con IA terminó y el cliente no respondió' };
+  if (m.status === 'replied' && m.replied_at && now - Date.parse(m.replied_at) < REPLIED_CHIP_MS) {
+    const step = m.replied_step ?? m.step;
+    return { kind: 'ok', text: mobile ? `IA respondió ${step}` : `Respondió al paso ${step}`, label: `El cliente respondió al paso ${step} del seguimiento con IA` };
+  }
+  return null;
 }
 
 /** Lo que la barra del chat dice y ofrece, calculado aparte para probarlo (la pantalla solo lo dibuja). */

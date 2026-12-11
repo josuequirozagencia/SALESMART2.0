@@ -16,6 +16,7 @@ import { ThemeToggle } from '../../ui/ThemeToggle';
 import { AppNavContext } from '../app/AppNav';
 import { ViewAsMenu } from '../context/ViewAs';
 import { NotificationsBell } from '../notifications/NotificationsBell';
+import { rowChip } from './followUpFormat';
 import { channelTag, chatTime, firstName, listPreview, STATUS_PILL } from './inboxFormat';
 import { SlaPill } from './SlaPill';
 import { usePhotos } from '../photos/usePhotos';
@@ -55,6 +56,8 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
   const delivery = last?.direction === 'out' ? (DELIVERY[last.status] ?? DELIVERY['sent']) : null;
   const shown = c.tags.slice(0, 2);
   const more = c.tags.length - shown.length;
+  // ADR-87: el seguimiento con IA, con ícono y texto; en el teléfono, más corto
+  const chip = rowChip(c.follow_up, now, mobile);
   // v11 S4: la estrella por persona (ADR-66) también se pone desde la fila. En pantallas táctiles: mantener pulsado abre las acciones y deslizar a la izquierda deja ver «Destacar»; con ratón, un botón al pasar el cursor.
   const fav = useFavorite(c.id);
   const [sheet, setSheet] = useState(false);
@@ -87,7 +90,7 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
         style={g.style}
         {...g.handlers}
         aria-current={active ? 'true' : undefined}
-        aria-label={`${c.contact.name}${unread ? `, ${c.unread_count} sin leer` : ''}${c.favorite ? ', destacada' : ''}`}
+        aria-label={`${c.contact.name}${unread ? `, ${c.unread_count} sin leer` : ''}${c.favorite ? ', destacada' : ''}${chip ? `, ${chip.label}` : ''}`}
         className={`grid gap-2.5 border-b border-line px-3 hover:bg-surface2 ${mobile ? 'min-h-[76px] grid-cols-[48px_minmax(0,1fr)] gap-3 py-[14px] active:bg-accent-soft' : 'grid-cols-[42px_minmax(0,1fr)] py-2.5'} ${active ? 'bg-accent-soft' : mobile ? 'relative bg-surface' : ''}`}
       >
         <Avatar name={c.contact.name} src={photo} size={mobile ? 48 : 42} className="self-start" />
@@ -107,6 +110,7 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
           <span className={`${mobile ? 'mt-1 flex h-5 min-w-0 flex-nowrap items-center gap-1 overflow-hidden [&>*]:max-w-full [&>*]:truncate [&>*]:whitespace-nowrap [&>*]:leading-[18px]' : 'mt-1 flex flex-wrap items-center gap-1'} ${canAccept ? 'mr-[84px]' : ''}`}>
             {mobile ? null : <Pill kind={status.kind}>{status.label}</Pill>}
             <SlaPill sla={c.sla} now={now} hideDone />
+            {chip ? <span title={chip.label} data-follow-up=""><Pill kind={chip.kind}><Icon name="bot" size={11} aria-hidden="true" className="mr-0.5 inline-block align-[-1px]" />{chip.text}</Pill></span> : null}
             <ChannelMark channel={c.channel} />
             {mobile ? null : c.queue ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{c.queue.name}</span> : null}
             {mobile ? null : c.owner ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{firstName(c.owner.name)}</span> : null}
@@ -185,6 +189,7 @@ function FilterFields({ filters, set, opts, filtered, onClear, unreadCount }: { 
         <QuickChip on={filters.unread} onClick={() => set({ unread: !filters.unread })}>No leídas{unreadCount > 0 ? ` · ${unreadCount}` : ''}</QuickChip>
         <QuickChip on={filters.recent} onClick={() => set({ recent: !filters.recent })} hint="Las que tuvieron un mensaje en las últimas 24 horas">Recientes</QuickChip>
         <QuickChip on={filters.favorite} onClick={() => set({ favorite: !filters.favorite })} hint="Las que marcaste con la estrella">Destacadas</QuickChip>
+        <QuickChip on={filters.followUp === 'any'} onClick={() => set({ followUp: filters.followUp === 'any' ? '' : 'any' })} hint="Las que tienen un seguimiento con IA en curso o en pausa">Con seguimiento</QuickChip>
       </div>
       {opts && opts.owners.length > 0 ? (
         <label className="grid gap-1 text-[12px] font-semibold">Responsable
@@ -226,6 +231,33 @@ function FilterFields({ filters, set, opts, filtered, onClear, unreadCount }: { 
           <option value="ok">Al día</option>
         </select>
       </label>
+      <label className="grid gap-1 text-[12px] font-semibold">Seguimiento con IA
+        <select aria-label="Seguimiento con IA" value={filters.followUp} onChange={(e) => set({ followUp: e.target.value as InboxFilters['followUp'] })} className={`${selectCls} font-normal`}>
+          <option value="">Todas</option>
+          <option value="any">Con seguimiento (en curso o en pausa)</option>
+          <option value="active">En curso</option>
+          <option value="paused">En pausa</option>
+          <option value="finished_no_reply">Terminó sin respuesta</option>
+          <option value="replied">Respondió</option>
+        </select>
+      </label>
+      {filters.followUp || filters.followUpStep || filters.followUpSilence ? (
+        <>
+          <label className="grid gap-1 text-[12px] font-semibold">Paso del seguimiento
+            <select aria-label="Paso del seguimiento" value={filters.followUpStep} onChange={(e) => set({ followUpStep: e.target.value as InboxFilters['followUpStep'] })} className={`${selectCls} font-normal`}>
+              <option value="">Cualquiera</option>
+              {(['1', '2', '3', '4', '5'] as const).map((n) => <option key={n} value={n}>Paso {n}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1 text-[12px] font-semibold">Silencio del cliente
+            <select aria-label="Silencio del cliente" value={filters.followUpSilence} onChange={(e) => set({ followUpSilence: e.target.value as InboxFilters['followUpSilence'] })} className={`${selectCls} font-normal`}>
+              <option value="">Cualquiera</option>
+              <option value="never_replied">Nunca había respondido</option>
+              <option value="stopped_replying">Dejó de responder</option>
+            </select>
+          </label>
+        </>
+      ) : null}
       <label className="flex items-center gap-2 text-[13px]">
         <input type="checkbox" aria-label="Solo no leídas" checked={filters.unread} onChange={(e) => set({ unread: e.target.checked })} />
         Solo no leídas

@@ -30,10 +30,10 @@ export function useInboxUnread(enabled: boolean): number {
   return q.data ?? 0;
 }
 
-export const DEFAULT_INBOX_FILTERS: InboxFilters = { tab: 'working', q: '', owner: '', queue: '', channel: '', tag: '', unread: false, recent: false, favorite: false, sla: '' };
+export const DEFAULT_INBOX_FILTERS: InboxFilters = { tab: 'working', q: '', owner: '', queue: '', channel: '', tag: '', unread: false, recent: false, favorite: false, sla: '', followUp: '', followUpStep: '', followUpSilence: '' };
 
 /** Cuántos filtros (además de la pestaña) están puestos. */
-export const activeFilterCount = (f: InboxFilters): number => [f.owner, f.queue, f.channel, f.tag, f.sla].filter(Boolean).length + (f.unread ? 1 : 0) + (f.recent ? 1 : 0) + (f.favorite ? 1 : 0);
+export const activeFilterCount = (f: InboxFilters): number => [f.owner, f.queue, f.channel, f.tag, f.sla, f.followUp, f.followUpStep, f.followUpSilence].filter(Boolean).length + (f.unread ? 1 : 0) + (f.recent ? 1 : 0) + (f.favorite ? 1 : 0);
 
 function listQuery(f: InboxFilters, cursor: string | undefined): string {
   const p = new URLSearchParams({ tab: f.tab });
@@ -42,6 +42,9 @@ function listQuery(f: InboxFilters, cursor: string | undefined): string {
   if (f.sla) p.set('sla', f.sla);
   if (f.unread) p.set('unread', '1');
   if (f.favorite) p.set('favorite', '1');
+  if (f.followUp) p.set('follow_up', f.followUp);
+  if (f.followUpStep) p.set('follow_up_step', f.followUpStep);
+  if (f.followUpSilence) p.set('follow_up_silence', f.followUpSilence);
   if (cursor) p.set('cursor', cursor);
   p.set('limit', '30');
   return `?${p.toString()}`;

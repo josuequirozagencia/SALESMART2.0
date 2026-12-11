@@ -908,6 +908,19 @@ export interface FollowUpPanel {
   preview: Array<{ position: number; mode: string; delay_minutes: number; estimated_at: string; outside_window: boolean }>;
 }
 
+/** La marca del seguimiento con IA en la lista del Inbox (ADR-87): la cadena vigente de la conversación. */
+export interface FollowUpMark {
+  status: FollowUpStatus;
+  /** El paso que dice el chip: el que sigue si está en curso o en pausa; el que respondió; el último enviado en lo demás. */
+  step: number;
+  total: number;
+  next_send_at: string | null;
+  silence_kind: 'never_replied' | 'stopped_replying';
+  replied_step: number | null;
+  replied_at: string | null;
+  recovered: boolean;
+}
+
 export interface Conversation {
   id: string;
   status: ConversationStatus;
@@ -934,6 +947,8 @@ export interface Conversation {
   can: { reply: boolean; note: boolean; accept: boolean; take: boolean; close: boolean; transfer: boolean; share: boolean; delete?: boolean; set_queue?: boolean };
   /** El cronómetro de respuesta; null si no hay nada que medir (sin asignar, o finalizada sin respuesta). */
   sla: ConversationSla | null;
+  /** El seguimiento con IA vigente de la conversación (ADR-87); null si nunca lo tuvo. Opcional: las respuestas de antes no lo traen. */
+  follow_up?: FollowUpMark | null;
 }
 export interface ConversationList {
   items: Conversation[];
@@ -1255,6 +1270,12 @@ export interface InboxFilters {
   favorite: boolean;
   /** Por el cronómetro de respuesta: `late` vencidas · `risk` en riesgo · `ok` al día; vacío = todas. */
   sla: '' | 'late' | 'risk' | 'ok';
+  /** Seguimiento con IA (ADR-87): `any` = en curso o en pausa; o un estado en concreto; vacío = todas. */
+  followUp: '' | 'any' | 'active' | 'paused' | 'finished_no_reply' | 'replied';
+  /** El paso que dice la marca (1 a 5); vacío = cualquiera. */
+  followUpStep: '' | '1' | '2' | '3' | '4' | '5';
+  /** Si el cliente nunca había respondido o dejó de responder; vacío = cualquiera. */
+  followUpSilence: '' | 'never_replied' | 'stopped_replying';
 }
 
 // ── Usuarios del equipo (M10.3–M10.4, ADR-56) ──────────────────────────────────────────────

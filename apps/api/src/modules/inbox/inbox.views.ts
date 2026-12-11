@@ -1,4 +1,5 @@
 import type { messages } from '../../db';
+import type { FollowUpMark } from './follow-up-mark';
 import type { PendingChangeView } from './message-changes.service';
 import type { QuoteView } from './message-quotes.service';
 import type { SocialNetwork } from '../conversations';
@@ -52,6 +53,8 @@ export interface ConversationView {
   window: WindowState;
   /** El cronómetro de respuesta (M5.5b): en regla, en riesgo, vencido, en pausa fuera de horario o ya respondido; null si no hay medición. */
   sla: SlaView | null;
+  /** El seguimiento con IA vigente de la conversación (ADR-87); null si nunca lo tuvo. */
+  follow_up: FollowUpMark | null;
   /** Qué puede hacer quien consulta; la interfaz solo lo muestra, cada acción lo vuelve a verificar. */
   can: Abilities;
 }
@@ -159,6 +162,8 @@ export interface ConversationParts {
   /** ¿La destacó quien consulta? (la estrella es personal: nunca se ve la de otra persona). */
   favorite: boolean;
   sla: SlaView | null;
+  /** La cadena de seguimiento con IA vigente (ADR-87), si la hay. */
+  followUp: FollowUpMark | null;
   last: { direction: string; kind: string; body: string | null; status: string; sentAt: Date; deleted?: boolean } | null;
 }
 
@@ -186,6 +191,7 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
     last_message: p.last ? { direction: p.last.direction as 'in' | 'out', kind: p.last.kind, preview: p.last.deleted ? 'Mensaje eliminado' : previewOf(p.last.kind, p.last.body), status: p.last.status, at: p.last.sentAt.toISOString() } : null,
     window: windowOf(c.lastInboundAt, now, p.channelProvider, p.channelNetwork),
     sla: p.sla,
+    follow_up: p.followUp,
     can: abilities(scope, c, p.channelState, p.collab),
   };
 }

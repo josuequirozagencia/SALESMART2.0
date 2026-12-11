@@ -142,6 +142,12 @@ export const listConversationsQuerySchema = z
     unread: flag.optional(),
     /** Solo las que ESTA persona destacó con la estrella (v10b, ADR-66; la estrella es personal). */
     favorite: flag.optional(),
+    /** Seguimiento con IA (ADR-87), sobre la cadena VIGENTE de la conversación: `any` = en curso o en pausa; o un estado en concreto. */
+    follow_up: z.enum(['any', 'active', 'paused', 'finished_no_reply', 'replied', 'cancelled']).optional(),
+    /** El paso que dice el chip (el que sigue si está en curso o en pausa; el que respondió; el último enviado). */
+    follow_up_step: z.coerce.number().int().min(1).max(5).optional(),
+    /** Si el cliente nunca había respondido o dejó de responder cuando empezó el seguimiento. */
+    follow_up_silence: z.enum(['never_replied', 'stopped_replying']).optional(),
     /** Por el cronómetro de respuesta abierto: `late` vencido · `risk` en riesgo · `ok` al día (sin cronómetro o lejos de vencer). */
     sla: z.enum(['late', 'risk', 'ok']).optional(),
     /** Nombre o teléfono del contacto. */

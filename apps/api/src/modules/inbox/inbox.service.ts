@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, desc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
-import { channelAccounts, contactPhones, contactTags, contacts, conversationFavorites, conversationParticipants, conversations, Database, messageAttachments, messages, qrAccounts, queueMembers, queues, responseTimers, type TenantTx } from '../../db';
+import { agentFollowUpChains, channelAccounts, contactPhones, contactTags, contacts, conversationFavorites, conversationParticipants, conversations, Database, messageAttachments, messages, qrAccounts, queueMembers, queues, responseTimers, type TenantTx } from '../../db';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import { writeAudit } from '../audit';
 import { AttachmentsService } from '../attachments';
@@ -20,6 +20,7 @@ import { setConversationQueue } from './conversation-queue';
 import type { InboxTab, ListConversationsQuery, MessagesQuery } from './inbox.dto';
 import { conversationView, messageView, type ConversationParts, type ConversationView, type MessageView, type ParticipantView } from './inbox.views';
 import { MessageQuotesService } from './message-quotes.service';
+import { markOf, stepSql } from './follow-up-mark';
 
 export interface ConversationList {
   items: ConversationView[];
@@ -373,6 +374,15 @@ export class InboxService {
     if (q.sla) where.push(slaCondition(q.sla, sla.now, sla.riskMinutes));
     // La estrella es personal: solo las que quien consulta destacó (y que además puede ver)
     if (q.favorite) where.push(exists(tx.select({ one: sql`1` }).from(conversationFavorites).where(and(eq(conversationFavorites.conversationId, conversations.id), eq(conversationFavorites.userId, scope.userId)))));
+    if (q.follow_up || q.follow_up_step || q.follow_up_silence) {
+      // la cadena VIGENTE de la conversación (índice único por empresa y conversación); la RLS ya acota por empresa
+      const chain: SQL[] = [eq(agentFollowUpChains.organizationId, conversations.organizationId), eq(agentFollowUpChains.conversationId, conversations.id), eq(agentFollowUpChains.isCurrent, true)];
+      if (q.follow_up === 'any') chain.push(inArray(agentFollowUpChains.status, ['active', 'paused']));
+      else if (q.follow_up) chain.push(eq(agentFollowUpChains.status, q.follow_up));
+      if (q.follow_up_step) chain.push(sql`${stepSql} = ${q.follow_up_step}`);
+      if (q.follow_up_silence) chain.push(eq(agentFollowUpChains.silenceKind, q.follow_up_silence));
+      where.push(exists(tx.select({ one: sql`1` }).from(agentFollowUpChains).where(and(...chain))));
+    }
     if (q.tag) where.push(exists(tx.select({ one: sql`1` }).from(contactTags).where(and(eq(contactTags.contactId, conversations.contactId), eq(contactTags.tagId, q.tag)))));
     if (q.q) {
       const like = `%${likeEscape(q.q)}%`;
@@ -438,6 +448,12 @@ export class InboxService {
       .orderBy(asc(conversationParticipants.addedAt), asc(conversationParticipants.id));
     const slaViews = await this.sla.views(tx, rows.map((r) => ({ id: r.c.id, queueId: r.c.queueId })), ctx);
     const starred = new Set((await tx.select({ id: conversationFavorites.conversationId }).from(conversationFavorites).where(and(eq(conversationFavorites.userId, scope.userId), inArray(conversationFavorites.conversationId, convIds)))).map((f) => f.id));
+    const chains = new Map(
+      (await tx
+        .select({ conversationId: agentFollowUpChains.conversationId, status: agentFollowUpChains.status, totalSteps: agentFollowUpChains.totalSteps, lastStepSent: agentFollowUpChains.lastStepSent, repliedStep: agentFollowUpChains.repliedStep, nextSendAt: agentFollowUpChains.nextSendAt, silenceKind: agentFollowUpChains.silenceKind, repliedAt: agentFollowUpChains.repliedAt, recovered: agentFollowUpChains.recovered })
+        .from(agentFollowUpChains)
+        .where(and(inArray(agentFollowUpChains.conversationId, convIds), eq(agentFollowUpChains.isCurrent, true)))).map((r) => [r.conversationId, markOf(r)] as const),
+    );
     const participants = new Map<string, Hydrated['participantRows']>();
     for (const p of partRows) participants.set(p.conversationId, [...(participants.get(p.conversationId) ?? []), { userId: p.userId, permission: p.permission, addedBy: p.addedBy, addedAt: p.addedAt }]);
     return rows.map((r) => ({
@@ -454,6 +470,7 @@ export class InboxService {
       favorite: starred.has(r.c.id),
       last: last.get(r.c.id) ?? null,
       sla: slaViews.get(r.c.id) ?? null,
+      followUp: chains.get(r.c.id) ?? null,
       collab: r.c.ownerId === scope.userId ? null : r.collab,
       participantRows: participants.get(r.c.id) ?? [],
     }));
