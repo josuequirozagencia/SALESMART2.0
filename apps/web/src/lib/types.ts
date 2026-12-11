@@ -868,6 +868,46 @@ export interface AgentStatus {
   can_control: boolean;
 }
 
+/** El seguimiento con IA de una conversación como dato (ADR-87). */
+export type FollowUpStatus = 'active' | 'paused' | 'finished_no_reply' | 'replied' | 'cancelled';
+export interface FollowUpChain {
+  id: string;
+  status: FollowUpStatus;
+  origin: 'auto' | 'manual';
+  /** Último paso enviado (0 = todavía ninguno). */
+  step: number;
+  total: number;
+  next_send_at: string | null;
+  silence_kind: 'never_replied' | 'stopped_replying';
+  ended_reason: string | null;
+  activated_by: { id: string; name: string } | null;
+  started_at: string;
+  ended_at: string | null;
+  replied_at: string | null;
+  replied_step: number | null;
+  recovered: boolean;
+  paused_at: string | null;
+}
+export interface FollowUpStep {
+  position: number;
+  mode: string;
+  status: 'pending' | 'sent' | 'skipped' | 'cancelled' | 'upcoming';
+  due_at: string | null;
+  processed_at: string | null;
+  reason: string | null;
+}
+export interface FollowUpPanel {
+  chain: FollowUpChain | null;
+  steps: FollowUpStep[];
+  agent: { id: string; name: string } | null;
+  /** Desde cuándo el último mensaje (del equipo o del agente) no tiene respuesta. */
+  silent_since: string | null;
+  can: { activate: boolean; pause: boolean; resume: boolean; cancel: boolean };
+  /** Por qué no se puede activar (null si se puede o si ya hay una cadena viva). */
+  block: { code: string; message: string } | null;
+  preview: Array<{ position: number; mode: string; delay_minutes: number; estimated_at: string; outside_window: boolean }>;
+}
+
 export interface Conversation {
   id: string;
   status: ConversationStatus;
@@ -985,7 +1025,7 @@ export interface MentionOption {
 /** Un aviso del centro de avisos: menciones en notas (F1, ADR-57) y avisos de tareas (F2, ADR-58). */
 export interface AppNotification {
   id: string;
-  type: 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash';
+  type: 'mention' | 'follow_up_replied' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash';
   created_at: string;
   read_at: string | null;
   /** Null en un aviso de vencimiento o de una tarea que creó el sistema. */

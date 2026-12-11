@@ -18,6 +18,7 @@ import { GhlFlowsDialog } from '../ghl/GhlFlowsPanel';
 import { SaleDialog } from '../sales/SaleDialog';
 import { usePhotos } from '../photos/usePhotos';
 import { AgentSwitch } from './AgentBanner';
+import { FollowUpBar } from './FollowUpBar';
 import { Composer } from './Composer';
 import { ConversationTags, TagsPopoverButton } from './ConversationTags';
 import { HeaderActionBar, type HeaderAction } from './HeaderActions';
@@ -454,6 +455,7 @@ export function Thread({ id, meId, layout }: { id: string; meId: string; layout:
       <Header c={c} meId={meId} onBackError={setActionError} layout={layout} />
       {actionError ? <div className="px-3 pt-2"><Alert>{actionError}</Alert></div> : null}
       <Messages c={c} onReply={setReplyTo} />
+      <FollowUpBar c={c} />
       <Composer key={c.id} c={c} replyTo={replyTo} onReplyDone={() => setReplyTo(null)} />
     </section>
   );
