@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
-import { contactPhones, contacts, Database, opportunities, pipelines, pipelineStages, stageHistory, type TenantTx } from '../../db';
+import { agentFollowUpChains, contactPhones, contacts, conversations, Database, opportunities, pipelines, pipelineStages, stageHistory, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { DomainEventBus } from '../events';
@@ -17,7 +17,7 @@ interface Scope {
   readonly userId: string;
   readonly viewAll: boolean;
 }
-type Filters = Pick<ListOpportunitiesQuery, 'contact' | 'status' | 'q' | 'owner' | 'source' | 'tag' | 'min'>;
+type Filters = Pick<ListOpportunitiesQuery, 'contact' | 'status' | 'q' | 'owner' | 'source' | 'tag' | 'min' | 'follow_up'>;
 
 export interface OpportunityContact {
   id: string;
@@ -27,6 +27,11 @@ export interface OpportunityContact {
   phone: string | null;
   source: string;
   tags: TagView[];
+  /**
+   * Seguimiento de la IA del contacto (ADR-87): la cadena vigente de una de sus conversaciones abiertas —la que está en curso o en pausa si hay varias, si no la más reciente—. `null` si no hay ninguna.
+   * Solo datos para el chip; el detalle vive en la conversación.
+   */
+  follow_up: { status: string; step: number; total: number } | null;
 }
 export interface OpportunityView {
   id: string;
@@ -345,6 +350,10 @@ export class OpportunitiesService {
     else if (f.owner === 'none') w.push(isNull(opportunities.ownerId));
     else if (f.owner) w.push(eq(opportunities.ownerId, f.owner));
     if (f.source) w.push(eq(contacts.source, f.source));
+    if (f.follow_up) {
+      const inState = f.follow_up === 'any' ? sql`afc.status IN ('active', 'paused')` : sql`afc.status = ${f.follow_up}`;
+      w.push(sql`EXISTS (SELECT 1 FROM agent_follow_up_chains afc JOIN conversations cv ON cv.organization_id = afc.organization_id AND cv.id = afc.conversation_id WHERE afc.organization_id = ${contacts.organizationId} AND afc.contact_id = ${contacts.id} AND afc.is_current AND ${inState} AND cv.status <> 'closed' AND cv.deleted_at IS NULL)`);
+    }
     if (f.min !== undefined) w.push(sql`${opportunities.amount} >= ${f.min}`);
     for (const t of f.tag ?? []) w.push(sql`EXISTS (SELECT 1 FROM contact_tags ct WHERE ct.organization_id = ${contacts.organizationId} AND ct.contact_id = ${contacts.id} AND ct.tag_id = ${t}::uuid)`);
     if (f.q) {
@@ -421,8 +430,29 @@ export class OpportunitiesService {
       .from(contactPhones)
       .where(and(inArray(contactPhones.contactId, unique), isNull(contactPhones.deletedAt), eq(contactPhones.isPrimary, true)));
     const tags = await this.systemTags.forContacts(tx, unique);
+    const followUps = await this.followUpsOf(tx, unique);
     const phoneOf = new Map(phones.map((p) => [p.contactId, p.e164]));
-    for (const r of rows) out.set(r.id, { id: r.id, name: r.name, email: r.email, phone: phoneOf.get(r.id) ?? null, source: r.source, tags: tags.get(r.id) ?? [] });
+    for (const r of rows) out.set(r.id, { id: r.id, name: r.name, email: r.email, phone: phoneOf.get(r.id) ?? null, source: r.source, tags: tags.get(r.id) ?? [], follow_up: followUps.get(r.id) ?? null });
+    return out;
+  }
+
+  /** La cadena de seguimiento que dice el chip de cada contacto (ver `OpportunityContact.follow_up`); lo que no se encuentra no sale. */
+  private async followUpsOf(tx: TenantTx, ids: readonly string[]): Promise<Map<string, NonNullable<OpportunityContact['follow_up']>>> {
+    const out = new Map<string, NonNullable<OpportunityContact['follow_up']>>();
+    if (ids.length === 0) return out;
+    const rows = await tx
+      .select({ contactId: agentFollowUpChains.contactId, status: agentFollowUpChains.status, total: agentFollowUpChains.totalSteps, sent: agentFollowUpChains.lastStepSent, repliedStep: agentFollowUpChains.repliedStep, startedAt: agentFollowUpChains.startedAt })
+      .from(agentFollowUpChains)
+      .innerJoin(conversations, and(eq(conversations.organizationId, agentFollowUpChains.organizationId), eq(conversations.id, agentFollowUpChains.conversationId)))
+      .where(and(inArray(agentFollowUpChains.contactId, [...ids]), eq(agentFollowUpChains.isCurrent, true), sql`${conversations.status} <> 'closed'`, isNull(conversations.deletedAt)))
+      .orderBy(desc(agentFollowUpChains.startedAt));
+    const live = (s: string): boolean => s === 'active' || s === 'paused';
+    for (const r of rows) {
+      const had = out.get(r.contactId);
+      if (had && (live(had.status) || !live(r.status))) continue; // ya hay una en curso, o esta no mejora lo que hay
+      const step = live(r.status) ? Math.min(r.total, r.sent + 1) : r.status === 'replied' ? (r.repliedStep ?? r.sent) : r.sent;
+      out.set(r.contactId, { status: r.status, step, total: r.total });
+    }
     return out;
   }
 
@@ -451,7 +481,7 @@ export class OpportunitiesService {
       closed_at: r.closedAt ? r.closedAt.toISOString() : null,
       stage_entered_at: r.stageEnteredAt.toISOString(),
       created_at: r.createdAt.toISOString(),
-      contact: cards.get(r.contactId) ?? { id: r.contactId, name: 'Contacto', email: null, phone: null, source: 'manual', tags: [] },
+      contact: cards.get(r.contactId) ?? { id: r.contactId, name: 'Contacto', email: null, phone: null, source: 'manual', tags: [], follow_up: null },
     };
   }
 

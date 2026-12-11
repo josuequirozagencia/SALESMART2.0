@@ -60,6 +60,8 @@ export const opportunityFiltersShape = {
   source: z.string().regex(/^[a-z][a-z0-9_]{1,31}$/).optional(),
   /** El contacto debe tener TODAS estas etiquetas. */
   tag: arrayOf(z.uuid(), 10),
+  /** Seguimiento de la IA (ADR-87, Fase 5): el contacto tiene una conversación abierta con su cadena vigente en ese estado (`any` = en curso o en pausa). */
+  follow_up: z.enum(['any', 'active', 'paused', 'finished_no_reply', 'replied', 'cancelled']).optional(),
   /** Valor mínimo. */
   min: z.coerce.number().min(0).max(999_999_999_999.99).optional(),
 };

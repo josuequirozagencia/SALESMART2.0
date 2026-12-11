@@ -52,6 +52,7 @@ export function ExportDialog({
           ...(filters.owner ? { owner: filters.owner } : {}),
           ...(filters.consent ? { consent: filters.consent } : {}),
           ...(filters.company ? { company: filters.company } : {}),
+          ...(filters.followUp ? { follow_up: filters.followUp } : {}),
           ...(filters.tags.length > 0 ? { tag: filters.tags } : {}),
           ...(filters.cf.length > 0 ? { cf: filters.cf } : {}),
           ...Object.fromEntries([...dateParams('created', filters.created), ...dateParams('updated', filters.updated)]),

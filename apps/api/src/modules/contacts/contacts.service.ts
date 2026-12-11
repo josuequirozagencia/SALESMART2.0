@@ -671,6 +671,7 @@ export class ContactsService {
       ...(q.source ? { source: q.source } : {}),
       ...(q.consent ? { consent: q.consent } : {}),
       ...(q.company ? { company: q.company } : {}),
+      ...(q.follow_up ? { follow_up: q.follow_up } : {}),
       ...(q.tag && q.tag.length > 0 ? { tag: q.tag } : {}),
       ...(q.cf && q.cf.length > 0 ? { cf: q.cf } : {}),
       ...(q.list ? { list: q.list } : {}),
@@ -736,6 +737,7 @@ export class ContactsService {
       ...(q.source ? { source: q.source } : {}),
       ...(q.consent ? { consent: q.consent } : {}),
       ...(q.company ? { company: q.company } : {}),
+      ...(q.follow_up ? { follow_up: q.follow_up } : {}),
       ...(q.tag && q.tag.length > 0 ? { tag: q.tag } : {}),
       ...(q.cf && q.cf.length > 0 ? { cf: q.cf } : {}),
       ...(q.created_preset ? { created_preset: q.created_preset } : {}),
@@ -753,7 +755,7 @@ export class ContactsService {
       else filters = mergeFilters(savedFilters(l), filters);
     }
     const cf = await this.resolveCf(tx, filters.cf ?? []);
-    return this.repo.page(tx, sc, { sort: q.sort, order: q.order, limit: q.limit, cursor: q.cursor, q: filters.q, owner: filters.owner, source: filters.source, consent: filters.consent, company: filters.company, tag: filters.tag,
+    return this.repo.page(tx, sc, { sort: q.sort, order: q.order, limit: q.limit, cursor: q.cursor, q: filters.q, owner: filters.owner, source: filters.source, consent: filters.consent, company: filters.company, followUp: filters.follow_up, tag: filters.tag,
       created: resolveDateFilter({ preset: filters.created_preset, from: filters.created_from, to: filters.created_to }, dates.zone, dates.now),
       updated: resolveDateFilter({ preset: filters.updated_preset, from: filters.updated_from, to: filters.updated_to }, dates.zone, dates.now),
     }, { cf, memberOf });

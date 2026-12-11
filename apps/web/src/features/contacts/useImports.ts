@@ -44,6 +44,7 @@ export interface ExportInput {
   owner?: string;
   consent?: string;
   company?: string;
+  follow_up?: string;
   tag?: string[];
   cf?: string[];
   created_preset?: string;

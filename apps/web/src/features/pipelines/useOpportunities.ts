@@ -11,17 +11,20 @@ export interface OpportunityFilters {
   tags: string[];
   /** Valor mínimo, como lo escribe la persona. */
   min: string;
+  /** Seguimiento con IA (ADR-87): '' = todos · 'any' = en curso o en pausa · o un estado de la cadena. */
+  followUp: string;
 }
-export const NO_OPP_FILTERS: OpportunityFilters = { q: '', owner: '', source: '', tags: [], min: '' };
+export const NO_OPP_FILTERS: OpportunityFilters = { q: '', owner: '', source: '', tags: [], min: '', followUp: '' };
 
-export const hasOppFilters = (f: OpportunityFilters): boolean => f.q.trim() !== '' || f.owner !== '' || f.source !== '' || f.tags.length > 0 || f.min.trim() !== '';
-export const countOppFilters = (f: OpportunityFilters): number => [f.q.trim() !== '', f.owner !== '', f.source !== '', f.tags.length > 0, f.min.trim() !== ''].filter(Boolean).length;
+export const hasOppFilters = (f: OpportunityFilters): boolean => f.q.trim() !== '' || f.owner !== '' || f.source !== '' || f.tags.length > 0 || f.min.trim() !== '' || f.followUp !== '';
+export const countOppFilters = (f: OpportunityFilters): number => [f.q.trim() !== '', f.owner !== '', f.source !== '', f.tags.length > 0, f.min.trim() !== '', f.followUp !== ''].filter(Boolean).length;
 
 /** Parámetros de consulta de los filtros (los vacíos no se envían). */
 export function filterParams(f: OpportunityFilters, p = new URLSearchParams()): URLSearchParams {
   if (f.q.trim()) p.set('q', f.q.trim());
   if (f.owner) p.set('owner', f.owner);
   if (f.source) p.set('source', f.source);
+  if (f.followUp) p.set('follow_up', f.followUp);
   for (const t of f.tags) p.append('tag', t);
   const min = Number(f.min.replace(',', '.'));
   if (f.min.trim() !== '' && Number.isFinite(min) && min > 0) p.set('min', String(min));

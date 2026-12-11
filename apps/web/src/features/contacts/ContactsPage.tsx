@@ -39,6 +39,7 @@ function toSaved(f: ContactFilters): SavedFilters {
     ...(f.owner ? { owner: f.owner } : {}),
     ...(f.consent ? { consent: f.consent } : {}),
     ...(f.company ? { company: f.company } : {}),
+    ...(f.followUp ? { follow_up: f.followUp } : {}),
     ...(f.tags.length > 0 ? { tag: f.tags } : {}),
     ...(f.cf.length > 0 ? { cf: f.cf } : {}),
     ...Object.fromEntries([...dateParams('created', f.created), ...dateParams('updated', f.updated)]),
@@ -47,7 +48,7 @@ function toSaved(f: ContactFilters): SavedFilters {
 /** Filtros guardados de una lista dinámica → los de la pantalla. */
 function fromSaved(s: SavedFilters, sort: SavedList['sort']): ContactFilters {
   const get = (k: string): string | undefined => (s as Record<string, string | undefined>)[k];
-  return { q: s.q ?? '', owner: s.owner ?? '', consent: s.consent ?? '', company: s.company ?? '', companyName: '', tags: s.tag ?? [], cf: s.cf ?? [], created: dateFromParams(get, 'created'), updated: dateFromParams(get, 'updated'), sort: sortKeyOf(sort) };
+  return { q: s.q ?? '', owner: s.owner ?? '', consent: s.consent ?? '', company: s.company ?? '', companyName: '', followUp: s.follow_up ?? '', tags: s.tag ?? [], cf: s.cf ?? [], created: dateFromParams(get, 'created'), updated: dateFromParams(get, 'updated'), sort: sortKeyOf(sort) };
 }
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 

@@ -4,6 +4,8 @@ import type { Consent, Contact, ContactAccess, ContactList, CustomValue, OwnerOp
 import { NO_DATE, dateParams, isActiveDate, type DateFilter } from './contactDates';
 
 export type SortKey = 'recent' | 'oldest' | 'updated' | 'updated_oldest' | 'az' | 'za';
+export type FollowUpFilter = '' | 'any' | 'active' | 'paused' | 'finished_no_reply' | 'replied' | 'cancelled';
+export const FOLLOW_UP_FILTER_LABEL: Record<Exclude<FollowUpFilter, ''>, string> = { any: 'Con seguimiento (en curso o en pausa)', active: 'En curso', paused: 'En pausa', finished_no_reply: 'Terminó sin respuesta', replied: 'Respondió', cancelled: 'Cancelado' };
 export interface ContactFilters {
   q: string;
   /** '' = todos · 'me' = míos · 'none' = sin asignar · otro = id de la persona (solo quien ve todos los contactos). */
@@ -12,6 +14,8 @@ export interface ContactFilters {
   /** Id de la empresa por la que se filtra ('' = todas) y su nombre (solo para mostrar la etiqueta; no se envía). */
   company: string;
   companyName: string;
+  /** Seguimiento con IA (ADR-87): '' = todos · 'any' = en curso o en pausa · o un estado de la cadena vigente de una conversación abierta. */
+  followUp: FollowUpFilter;
   /** Ids de etiquetas: el contacto debe tener TODAS. */
   tags: string[];
   /** Filtros de campos personalizados, `variable:operador[:valor]`. */
@@ -21,7 +25,7 @@ export interface ContactFilters {
   updated: DateFilter;
   sort: SortKey;
 }
-export const NO_CONTACT_FILTERS: ContactFilters = { q: '', owner: '', consent: '', company: '', companyName: '', tags: [], cf: [], created: NO_DATE, updated: NO_DATE, sort: 'recent' };
+export const NO_CONTACT_FILTERS: ContactFilters = { q: '', owner: '', consent: '', company: '', companyName: '', followUp: '', tags: [], cf: [], created: NO_DATE, updated: NO_DATE, sort: 'recent' };
 export const SORT_LABEL: Record<SortKey, string> = { recent: 'Más recientes', oldest: 'Más antiguos', updated: 'Actualizados hace poco', updated_oldest: 'Actualizados hace más tiempo', az: 'Nombre (A–Z)', za: 'Nombre (Z–A)' };
 export const SORT_PARAMS: Record<SortKey, { sort: 'created_at' | 'updated_at' | 'name'; order: 'asc' | 'desc' }> = {
   recent: { sort: 'created_at', order: 'desc' },
@@ -34,7 +38,7 @@ export const SORT_PARAMS: Record<SortKey, { sort: 'created_at' | 'updated_at' | 
 const PAGE = 25;
 
 /** ¿Hay algún filtro puesto? (el orden no cuenta). */
-export const hasFilters = (f: ContactFilters): boolean => f.q.trim() !== '' || f.owner !== '' || f.consent !== '' || f.company !== '' || f.tags.length > 0 || f.cf.length > 0 || isActiveDate(f.created) || isActiveDate(f.updated);
+export const hasFilters = (f: ContactFilters): boolean => f.q.trim() !== '' || f.owner !== '' || f.consent !== '' || f.company !== '' || f.followUp !== '' || f.tags.length > 0 || f.cf.length > 0 || isActiveDate(f.created) || isActiveDate(f.updated);
 
 export function contactsQuery(f: ContactFilters, cursor?: string, list?: string): string {
   const p = new URLSearchParams();
@@ -42,6 +46,7 @@ export function contactsQuery(f: ContactFilters, cursor?: string, list?: string)
   if (f.owner) p.set('owner', f.owner);
   if (f.consent) p.set('consent', f.consent);
   if (f.company) p.set('company', f.company);
+  if (f.followUp) p.set('follow_up', f.followUp);
   for (const t of f.tags) p.append('tag', t);
   for (const c of f.cf) p.append('cf', c);
   for (const [k, v] of [...dateParams('created', f.created), ...dateParams('updated', f.updated)]) p.set(k, v);
