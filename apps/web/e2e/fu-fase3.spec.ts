@@ -8,6 +8,8 @@ import { state } from './support';
 test.use({ viewport: { width: 1440, height: 900 } });
 
 async function noOverflow(page: Page, label: string): Promise<void> {
+  // la pantalla del chat entra deslizándose (180 ms): se mide cuando las animaciones terminaron, o en la CI se ve un desborde que no existe
+  await page.evaluate(() => Promise.all(document.getAnimations().map((x) => x.finished.catch(() => undefined))));
   const outside = await page.evaluate(() => {
     const w = document.documentElement.clientWidth;
     return [...document.querySelectorAll('main *, [role="region"] *, [role="complementary"] *')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && getComputedStyle(e).position !== 'fixed' && b.right > w + 0.5; }).length;
