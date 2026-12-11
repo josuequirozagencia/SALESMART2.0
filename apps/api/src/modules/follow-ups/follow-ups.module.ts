@@ -9,6 +9,8 @@ import { PlatformModule } from '../platform';
 import { PushModule } from '../push';
 import { RealtimeModule } from '../realtime';
 import { SlaModule } from '../sla';
+import { FollowUpAnalyticsController } from './follow-up-analytics.controller';
+import { FollowUpAnalyticsService } from './follow-up-analytics.service';
 import { FollowUpRunnerService } from './follow-up-runner.service';
 import { FollowUpStateController } from './follow-up-state.controller';
 import { FollowUpStateService } from './follow-up-state.service';
@@ -22,8 +24,8 @@ import { FollowUpsService } from './follow-ups.service';
  */
 @Module({
   imports: [AiModule, AttachmentsModule, AutomationsModule, EventsModule, NotificationsModule, OrganizationsModule, PlatformModule, PushModule, RealtimeModule, SlaModule],
-  controllers: [FollowUpsController, FollowUpStateController],
-  providers: [FollowUpsService, FollowUpRunnerService, FollowUpStateService, FollowUpsJob],
+  controllers: [FollowUpsController, FollowUpStateController, FollowUpAnalyticsController],
+  providers: [FollowUpsService, FollowUpAnalyticsService, FollowUpRunnerService, FollowUpStateService, FollowUpsJob],
   exports: [FollowUpsJob, FollowUpStateService],
 })
 export class FollowUpsModule {}
