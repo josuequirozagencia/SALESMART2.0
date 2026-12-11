@@ -15,6 +15,10 @@ export const TRIGGER_LABEL: Record<TriggerType, string> = {
   appointment_rescheduled: 'Se reprograma una cita',
   appointment_cancelled: 'Se cancela una cita',
   appointment_completed: 'Se completa una cita',
+  follow_up_activated: 'Empieza un seguimiento de la IA',
+  follow_up_step_sent: 'El seguimiento de la IA envía un paso',
+  follow_up_finished_no_reply: 'El seguimiento de la IA termina sin respuesta',
+  follow_up_replied: 'El cliente responde a un seguimiento de la IA',
 };
 export const TRIGGERS = Object.keys(TRIGGER_LABEL) as TriggerType[];
 
@@ -78,6 +82,8 @@ export const OP_LABEL: Record<string, string> = {
   contains: 'contiene',
   gt: 'es mayor que',
   lt: 'es menor que',
+  gte: 'es al menos',
+  lte: 'es como máximo',
   is_empty: 'está vacío',
   not_empty: 'no está vacío',
   has: 'tiene',
@@ -99,8 +105,24 @@ export const isAppointmentField = (f: string): f is keyof typeof APPOINTMENT_FIE
 export const CREATED_VIA_LABEL: Record<string, string> = { manual: 'Una persona', ai: 'La IA', automation: 'Una automatización', form: 'Un formulario' };
 export const APPOINTMENT_STATUS_LABEL: Record<string, string> = { scheduled: 'Agendada', completed: 'Completada', cancelled: 'Cancelada' };
 
+/** Condiciones sobre el seguimiento de la IA (ADR-87): valen con cualquier disparador. */
+export const FOLLOW_UP_FIELD_LABEL = {
+  follow_up_status: 'Estado del seguimiento',
+  follow_up_step: 'Pasos enviados del seguimiento',
+  follow_up_silence: 'Silencio del cliente',
+  follow_up_idle_days: 'Días sin respuesta del cliente',
+  client_never_replied: 'El cliente nunca ha respondido',
+} as const;
+export const isFollowUpField = (f: string): f is keyof typeof FOLLOW_UP_FIELD_LABEL => f in FOLLOW_UP_FIELD_LABEL;
+export const FOLLOW_UP_STATUS_LABEL: Record<string, string> = { none: 'Sin seguimiento', active: 'En curso', paused: 'En pausa', finished_no_reply: 'Terminó sin respuesta', replied: 'El cliente respondió', cancelled: 'Cancelado' };
+export const FOLLOW_UP_SILENCE_LABEL: Record<string, string> = { never_replied: 'Nunca había respondido', stopped_replying: 'Dejó de responder' };
+export const YES_NO_LABEL: Record<string, string> = { yes: 'Sí', no: 'No' };
+
 /** Cómo se dice cada comparación según el campo («tiene responsable» no sirve para una agenda). */
 export function opLabel(field: string, op: string): string {
+  if (field === 'follow_up_idle_days') return ({ eq: 'es', gt: 'es más de', lt: 'es menos de', gte: 'es al menos', lte: 'es como máximo' } as Record<string, string>)[op] ?? op;
+  if (field === 'follow_up_step') return ({ eq: 'es', gte: 'es al menos', lte: 'es como máximo' } as Record<string, string>)[op] ?? op;
+  if (isFollowUpField(field)) return op === 'neq' ? 'no es' : 'es';
   if (isAppointmentField(field)) {
     if (op === 'eq') return 'es';
     if (op === 'neq') return 'no es';
@@ -119,6 +141,9 @@ export function opsFor(field: string): string[] {
   if (field === 'appointment_owner') return ['is_unset', 'is_set', 'eq', 'neq'];
   if (field === 'appointment_agenda') return ['eq', 'neq', 'is_set', 'is_unset'];
   if (isAppointmentField(field)) return ['eq', 'neq'];
+  if (field === 'follow_up_status' || field === 'follow_up_silence') return ['eq', 'neq'];
+  if (field === 'follow_up_step') return ['gte', 'eq', 'lte'];
+  if (field === 'follow_up_idle_days') return ['gte', 'gt', 'eq', 'lt', 'lte'];
   return ['eq']; // consentimiento
 }
 

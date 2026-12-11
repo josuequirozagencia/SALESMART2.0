@@ -9,7 +9,7 @@ import { useFollowUpTemplates } from '../forms/useForms';
 import { usePipelines } from '../pipelines/usePipelines';
 import { useQueues } from '../queues/useQueues';
 import { useTags } from '../tags/useTags';
-import { ACTION_HINT, ACTION_LABEL, ACTIONS, APPOINTMENT_FIELD_LABEL, APPOINTMENT_STATUS_LABEL, CONSENT_LABEL, CREATED_VIA_LABEL, HTTP_VARIABLE_HELP, hostCovered, NO_VALUE_OPS, opLabel, opsFor, SOURCE_SUGGESTIONS, TRIGGER_LABEL, TRIGGERS, UNIT_LABEL } from './labels';
+import { ACTION_HINT, ACTION_LABEL, ACTIONS, APPOINTMENT_FIELD_LABEL, APPOINTMENT_STATUS_LABEL, CONSENT_LABEL, CREATED_VIA_LABEL, FOLLOW_UP_FIELD_LABEL, FOLLOW_UP_SILENCE_LABEL, FOLLOW_UP_STATUS_LABEL, HTTP_VARIABLE_HELP, hostCovered, NO_VALUE_OPS, opLabel, opsFor, SOURCE_SUGGESTIONS, TRIGGER_LABEL, TRIGGERS, UNIT_LABEL, YES_NO_LABEL } from './labels';
 import { useAutomations, useAutomationSettings, type Action, type ActionType, type Condition, type Trigger, type TriggerType, type WaitUnit } from './useAutomations';
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
@@ -112,6 +112,16 @@ export function TriggerEditor({ trigger, onChange, o }: { trigger: Trigger; onCh
           </Field>
         </div>
       ) : null}
+      {trigger.type === 'follow_up_step_sent' ? (
+        <Field label="Paso (opcional)" hint="Déjalo en «Cualquier paso» para que la regla actúe cada vez que sale uno.">
+          {(f) => (
+            <Select {...f} value={String(trigger.filter['step'] ?? '')} onChange={(v) => set('step', v)}>
+              <option value="">Cualquier paso</option>
+              {[1, 2, 3, 4, 5].map((n) => <option key={n} value={String(n)}>Solo el paso {n}</option>)}
+            </Select>
+          )}
+        </Field>
+      ) : null}
       {trigger.type === 'field_changed' ? (
         <div className="grid gap-3 min-[560px]:grid-cols-2">
           <Field label="Campo" required>
@@ -132,7 +142,7 @@ export function TriggerEditor({ trigger, onChange, o }: { trigger: Trigger; onCh
 // ------------------------------------------------------------------------------------------------ condiciones
 
 /** Con qué valor nace cada condición. */
-const firstValue = (field: string): string => (field === 'consent' ? 'unknown' : field === 'appointment_created_by' ? 'manual' : field === 'appointment_status' ? 'scheduled' : '');
+const firstValue = (field: string): string => (field === 'consent' ? 'unknown' : field === 'follow_up_status' ? 'active' : field === 'follow_up_silence' ? 'never_replied' : field === 'client_never_replied' ? 'yes' : field === 'follow_up_step' ? '1' : field === 'follow_up_idle_days' ? '3' : field === 'appointment_created_by' ? 'manual' : field === 'appointment_status' ? 'scheduled' : '');
 
 export function ConditionRow({ c, index, onChange, onRemove, o, appointment }: { c: Condition; index: number; onChange: (c: Condition) => void; onRemove: () => void; o: Options; appointment: boolean }) {
   const n = index + 1;
@@ -176,6 +186,15 @@ export function ConditionRow({ c, index, onChange, onRemove, o, appointment }: {
           {Object.entries(names).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         </Select>
       );
+    } else if (c.field === 'follow_up_status' || c.field === 'follow_up_silence' || c.field === 'client_never_replied') {
+      const names = c.field === 'follow_up_status' ? FOLLOW_UP_STATUS_LABEL : c.field === 'follow_up_silence' ? FOLLOW_UP_SILENCE_LABEL : YES_NO_LABEL;
+      value = (
+        <Select aria-label={label('valor')} value={c.value ?? ''} onChange={set}>
+          {Object.entries(names).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+        </Select>
+      );
+    } else if (c.field === 'follow_up_step' || c.field === 'follow_up_idle_days') {
+      value = <Input aria-label={label(c.field === 'follow_up_step' ? 'número de pasos' : 'número de días')} type="number" inputMode="numeric" min={0} max={c.field === 'follow_up_step' ? 5 : 365} value={c.value ?? ''} onChange={(e) => set(e.target.value)} />;
     } else if (c.field === 'consent') {
       value = (
         <Select aria-label={label('consentimiento')} value={c.value ?? 'unknown'} onChange={set}>
@@ -209,6 +228,7 @@ export function ConditionRow({ c, index, onChange, onRemove, o, appointment }: {
         <option value="source">Origen</option>
         <option value="owner">Responsable</option>
         <option value="consent">Consentimiento</option>
+        {Object.entries(FOLLOW_UP_FIELD_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
         {appointment ? Object.entries(APPOINTMENT_FIELD_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>) : null}
       </Select>
       <Select aria-label={label('comparación')} value={c.op} onChange={setOp}>
@@ -298,6 +318,10 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
           <Select aria-label={aria('unidad de la espera')} value={a.unit ?? 'hours'} onChange={(v) => set({ unit: v as WaitUnit })}>
             {(Object.keys(UNIT_LABEL) as WaitUnit[]).map((u) => <option key={u} value={u}>{UNIT_LABEL[u]}</option>)}
           </Select>
+          <label className="flex items-start gap-2 text-[13px] min-[560px]:col-span-2">
+            <input type="checkbox" className="mt-0.5 h-4 w-4" aria-label={aria('detenerse si el cliente responde')} checked={a.cancel_if_client_replies ?? false} onChange={(e) => set({ cancel_if_client_replies: e.target.checked })} />
+            <span>Detenerse si el cliente escribe mientras espera. Lo que viene después no se hace.</span>
+          </label>
         </div>
       ) : null}
       {a.type === 'http_request' ? <HttpFields a={a} aria={aria} set={set} o={o} /> : null}

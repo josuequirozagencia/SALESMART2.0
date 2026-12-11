@@ -31,6 +31,11 @@ const FILTERS = {
   appointment_rescheduled: z.strictObject({}),
   appointment_cancelled: z.strictObject({}),
   appointment_completed: z.strictObject({}),
+  // Seguimiento de la IA (ADR-87, Fase 4): solo «se envió un paso» se puede acotar al paso N; lo demás se acota con condiciones
+  follow_up_activated: z.strictObject({}),
+  follow_up_step_sent: z.strictObject({ step: z.number().int().min(1).max(5).optional() }),
+  follow_up_finished_no_reply: z.strictObject({}),
+  follow_up_replied: z.strictObject({}),
 } as const satisfies Record<DomainEventType, z.ZodType>;
 
 export const TRIGGER_LABEL: Record<DomainEventType, string> = {
@@ -44,6 +49,10 @@ export const TRIGGER_LABEL: Record<DomainEventType, string> = {
   appointment_rescheduled: 'Se reprograma una cita',
   appointment_cancelled: 'Se cancela una cita',
   appointment_completed: 'Se completa una cita',
+  follow_up_activated: 'Empieza un seguimiento de la IA',
+  follow_up_step_sent: 'El seguimiento de la IA envía un paso',
+  follow_up_finished_no_reply: 'El seguimiento de la IA termina sin respuesta',
+  follow_up_replied: 'El cliente responde a un seguimiento de la IA',
 };
 
 export const triggerSchema = z
@@ -68,11 +77,16 @@ export function matchesTrigger(type: DomainEventType, filter: Readonly<Record<st
       return (filter['pipeline_id'] === undefined || filter['pipeline_id'] === e.pipelineId) && (filter['to_stage_id'] === undefined || filter['to_stage_id'] === e.toStageId) && (filter['to_status'] === undefined || filter['to_status'] === e.status);
     case 'field_changed':
       return filter['field'] === e.field && (filter['value'] === undefined || String(filter['value']).trim().toLowerCase() === (e.newValue ?? '').trim().toLowerCase());
+    case 'follow_up_step_sent':
+      return filter['step'] === undefined || filter['step'] === e.step;
     case 'sale_created':
     case 'appointment_scheduled':
     case 'appointment_rescheduled':
     case 'appointment_cancelled':
     case 'appointment_completed':
+    case 'follow_up_activated':
+    case 'follow_up_finished_no_reply':
+    case 'follow_up_replied':
       return true;
   }
 }
@@ -97,12 +111,27 @@ export function contextOf(e: DomainEvent): Record<string, unknown> {
     case 'appointment_cancelled':
     case 'appointment_completed':
       return { appointment_id: e.appointmentId };
+    case 'follow_up_activated':
+    case 'follow_up_step_sent':
+    case 'follow_up_finished_no_reply':
+    case 'follow_up_replied':
+      return { chain_id: e.chainId, conversation_id: e.conversationId, step: e.step, total_steps: e.totalSteps, origin: e.origin };
   }
 }
 
 // ---------------------------------------------------------------------------------------------- condiciones
 
 const CUSTOM_OPS = ['eq', 'neq', 'contains', 'gt', 'lt', 'is_empty', 'not_empty'] as const;
+/** Condiciones sobre el seguimiento de la IA (ADR-87, Fase 4): valen con cualquier disparador (se leen de la cadena del hecho o, si no hay, del seguimiento más reciente del contacto). */
+export const FOLLOW_UP_FIELDS = ['follow_up_status', 'follow_up_step', 'follow_up_silence', 'follow_up_idle_days', 'client_never_replied'] as const;
+export type FollowUpField = (typeof FOLLOW_UP_FIELDS)[number];
+export const isFollowUpField = (f: string): f is FollowUpField => (FOLLOW_UP_FIELDS as readonly string[]).includes(f);
+/** `none` = el contacto no tiene seguimiento. */
+export const FOLLOW_UP_STATUS_VALUES = ['none', 'active', 'paused', 'finished_no_reply', 'replied', 'cancelled'] as const;
+/** Estados de una cadena y tipos de silencio (los mismos del módulo de seguimientos; se repiten aquí para no importar sus archivos internos). */
+export type FollowUpChainStatus = Exclude<(typeof FOLLOW_UP_STATUS_VALUES)[number], 'none'>;
+export type FollowUpSilence = 'never_replied' | 'stopped_replying';
+const FOLLOW_UP_SILENCE_VALUES = ['never_replied', 'stopped_replying'];
 /** Condiciones sobre la cita del hecho (V28 3.8): solo con un disparador de citas. */
 export const APPOINTMENT_FIELDS = ['appointment_type', 'appointment_agenda', 'appointment_owner', 'appointment_created_by', 'appointment_status'] as const;
 export type AppointmentField = (typeof APPOINTMENT_FIELDS)[number];
@@ -112,8 +141,8 @@ const APPOINTMENT_STATUS = ['scheduled', 'completed', 'cancelled'];
 export const conditionSchema = z
   .strictObject({
     /** `custom:<variable>`, `tag`, `source`, `owner`, `consent` o una de las de la cita ({@link APPOINTMENT_FIELDS}). */
-    field: z.string().regex(/^(?:custom:[a-z][a-z0-9_]{0,39}|tag|source|owner|consent|appointment_(?:type|agenda|owner|created_by|status))$/),
-    op: z.enum(['eq', 'neq', 'contains', 'gt', 'lt', 'is_empty', 'not_empty', 'has', 'not_has', 'is_set', 'is_unset']),
+    field: z.string().regex(/^(?:custom:[a-z][a-z0-9_]{0,39}|tag|source|owner|consent|appointment_(?:type|agenda|owner|created_by|status)|follow_up_(?:status|step|silence|idle_days)|client_never_replied)$/),
+    op: z.enum(['eq', 'neq', 'contains', 'gt', 'lt', 'gte', 'lte', 'is_empty', 'not_empty', 'has', 'not_has', 'is_set', 'is_unset']),
     value: z.string().trim().max(200).optional(),
   })
   .superRefine((c, ctx) => {
@@ -147,6 +176,20 @@ export const conditionSchema = z
       if (!compares) bad('El estado de la cita solo se compara con «es» o «no es»');
       else if (!APPOINTMENT_STATUS.includes(c.value ?? '')) badValue('Elige agendada, completada o cancelada');
     }
+    if (c.field === 'follow_up_status') {
+      if (!compares) bad('El estado del seguimiento solo se compara con «es» o «no es»');
+      else if (!(FOLLOW_UP_STATUS_VALUES as readonly string[]).includes(c.value ?? '')) badValue('Elige un estado del seguimiento');
+    }
+    if (c.field === 'follow_up_silence') {
+      if (!compares) bad('El silencio del cliente solo se compara con «es» o «no es»');
+      else if (!FOLLOW_UP_SILENCE_VALUES.includes(c.value ?? '')) badValue('Elige «nunca había respondido» o «dejó de responder»');
+    }
+    if (c.field === 'follow_up_step' || c.field === 'follow_up_idle_days') {
+      if (!['eq', 'gte', 'lte'].includes(c.op) && !(c.field === 'follow_up_idle_days' && (c.op === 'gt' || c.op === 'lt'))) bad(c.field === 'follow_up_step' ? 'Los pasos enviados se comparan con «es», «al menos» o «como máximo»' : 'Los días sin respuesta se comparan con «es», «más de», «menos de», «al menos» o «como máximo»');
+      else if (c.value !== undefined && !/^\d{1,3}$/.test(c.value)) badValue('Escribe un número entero, sin signo');
+      else if (c.field === 'follow_up_step' && c.value !== undefined && Number(c.value) > 5) badValue('El seguimiento tiene hasta 5 pasos');
+    }
+    if (c.field === 'client_never_replied' && (c.op !== 'eq' || !['yes', 'no'].includes(c.value ?? ''))) bad('«El cliente nunca ha respondido» se compara con «es» y «sí» o «no»');
   });
 export type ConditionDef = z.infer<typeof conditionSchema>;
 
@@ -159,6 +202,20 @@ export interface ContactFacts {
   readonly consent: string;
   /** La cita del hecho (o la que la ejecución arrastra): nulo si no hay ninguna. */
   readonly appointment?: AppointmentFacts | null;
+  /** El seguimiento de la IA del hecho (o el más reciente del contacto): nulo si no tiene. Solo se carga si alguna condición lo pide. */
+  readonly followUp?: FollowUpFacts | null;
+  /** Que el contacto nunca haya escrito en ninguna conversación. Solo se carga si alguna condición lo pide. */
+  readonly neverReplied?: boolean;
+}
+
+/** Lo que una condición necesita saber del seguimiento de un contacto (ADR-87). */
+export interface FollowUpFacts {
+  readonly status: FollowUpChainStatus;
+  /** Pasos ya enviados (0 = ninguno todavía). */
+  readonly step: number;
+  readonly silence: FollowUpSilence;
+  /** Días completos desde que el cliente escribió por última vez (o, si nunca lo hizo, desde que empezó el seguimiento). */
+  readonly idleDays: number;
 }
 
 const norm = (v: unknown): string => String(v).trim().toLowerCase();
@@ -175,6 +232,7 @@ function meets(c: ConditionDef, f: ContactFacts): boolean {
   if (c.field === 'source') return c.op === 'eq' ? norm(f.source) === norm(v) : norm(f.source) !== norm(v);
   if (c.field === 'consent') return f.consent === v;
   if (isAppointmentField(c.field)) return meetsAppointment(c.field, c.op, v, f.appointment ?? null);
+  if (isFollowUpField(c.field)) return meetsFollowUp(c.field, c.op, v, f);
   if (c.field === 'owner') return c.op === 'is_set' ? f.ownerId !== null : c.op === 'is_unset' ? f.ownerId === null : c.op === 'eq' ? f.ownerId === v : f.ownerId !== v;
   const cur = f.customs[c.field.slice('custom:'.length)];
   switch (c.op) {
@@ -198,6 +256,35 @@ function meets(c: ConditionDef, f: ContactFacts): boolean {
     default:
       return false;
   }
+}
+
+function compareNumber(op: ConditionDef['op'], a: number, b: number): boolean {
+  switch (op) {
+    case 'eq':
+      return a === b;
+    case 'gt':
+      return a > b;
+    case 'lt':
+      return a < b;
+    case 'gte':
+      return a >= b;
+    case 'lte':
+      return a <= b;
+    default:
+      return false;
+  }
+}
+
+function meetsFollowUp(field: FollowUpField, op: ConditionDef['op'], v: string, f: ContactFacts): boolean {
+  const fu = f.followUp ?? null;
+  if (field === 'client_never_replied') return f.neverReplied === undefined ? false : f.neverReplied === (v === 'yes');
+  if (field === 'follow_up_status') {
+    const cur = fu?.status ?? 'none';
+    return op === 'eq' ? cur === v : cur !== v;
+  }
+  if (!fu) return false; // sin seguimiento no hay paso, silencio ni días que comparar
+  if (field === 'follow_up_silence') return op === 'eq' ? fu.silence === v : fu.silence !== v;
+  return compareNumber(op, field === 'follow_up_step' ? fu.step : fu.idleDays, Number(v));
 }
 
 function meetsAppointment(field: AppointmentField, op: ConditionDef['op'], v: string, a: AppointmentFacts | null): boolean {
@@ -299,7 +386,7 @@ export const actionSchema = z.discriminatedUnion('type', [
     .strictObject({ type: z.literal('send_text'), text: z.string().trim().max(1000).optional(), attachment: z.strictObject({ asset_id: uuid }).optional() })
     .refine((a) => (a.text ?? '') !== '' || a.attachment !== undefined, { message: 'Escribe el mensaje o adjunta un archivo de la biblioteca', path: ['text'] }),
   z
-    .strictObject({ type: z.literal('wait'), amount: z.number().int().min(1).max(43_200), unit: z.enum(['minutes', 'hours', 'days']) })
+    .strictObject({ type: z.literal('wait'), amount: z.number().int().min(1).max(43_200), unit: z.enum(['minutes', 'hours', 'days']), /** ADR-87: al despertar, si el cliente escribió mientras esperaba, la ejecución se detiene en lugar de seguir. */ cancel_if_client_replies: z.boolean().optional() })
     .refine((a) => waitMs(a) >= MIN_WAIT_MS && waitMs(a) <= MAX_WAIT_MS, { message: 'La espera va de 1 minuto a 30 días', path: ['amount'] }),
   z.strictObject({ type: z.literal('run_rule'), automation_id: uuid }),
   z.strictObject({ type: z.literal('start_agent') }),

@@ -1,9 +1,13 @@
 import { Inject, Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { appointments, automationRuns, automations, contacts, contactTags, tags, type TenantTx } from '../../db';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { agentFollowUpChains, appointments, automationRuns, automations, contacts, contactTags, conversations, messages, tags, type TenantTx } from '../../db';
 import { CustomValuesService } from '../custom-fields';
-import { DomainEventBus, isAppointmentEventType, type AppointmentEvent, type AppointmentFacts, type AutomationOrigin, type DomainEvent } from '../events';
-import { contextOf, matchesTrigger, meetsConditions, MAX_DEPTH, MAX_RUNS_PER_CONTACT_HOUR, type ConditionDef, type ContactFacts } from './automation-model';
+import { DomainEventBus, isAppointmentEventType, isFollowUpEventType, type AppointmentEvent, type AppointmentFacts, type AutomationOrigin, type DomainEvent } from '../events';
+import { contextOf, isFollowUpField, matchesTrigger, meetsConditions, MAX_DEPTH, MAX_RUNS_PER_CONTACT_HOUR, type ConditionDef, type ContactFacts, type FollowUpChainStatus, type FollowUpFacts, type FollowUpSilence } from './automation-model';
+
+const DAY_MS = 86_400_000;
+/** ¿Alguna condición necesita saber del seguimiento de la IA o de si el cliente alguna vez escribió? (solo entonces se consulta: no se encarece cada mensaje). */
+export const needsFollowUpFacts = (conditions: readonly ConditionDef[]): boolean => conditions.some((c) => isFollowUpField(c.field));
 
 /**
  * Convierte los hechos del negocio en ejecuciones en cola (M9.3, ADR-54; F20). Se registra una vez en el bus de hechos y corre DENTRO de la transacción de quien causó el hecho: la ejecución
@@ -44,10 +48,13 @@ export class AutomationEnqueueService implements OnModuleInit, OnModuleDestroy {
     let facts: ContactFacts | null | undefined;
     // En un hecho de una cita, las condiciones ven la cita tal como quedó en ese instante
     const appointment: AppointmentFacts | null = isAppointmentEventType(event.type) ? (event as AppointmentEvent) : null;
+    // Lo del seguimiento de la IA solo se lee si alguna regla que reacciona a este hecho lo pide; en un hecho del seguimiento, la cadena es la del propio hecho
+    const wantsFollowUp = matching.some((r) => needsFollowUpFacts(r.conditions as ConditionDef[]));
+    const chainId = isFollowUpEventType(event.type) ? (event as Extract<DomainEvent, { chainId: string }>).chainId : null;
     const factsOnce = async (): Promise<ContactFacts | null> => {
       if (facts === undefined) {
         const contact = await this.factsOf(tx, event.contactId);
-        facts = contact ? { ...contact, appointment } : null;
+        facts = contact ? { ...contact, appointment, ...(wantsFollowUp ? await this.followUpFactsOf(tx, event.contactId, chainId) : {}) } : null;
       }
       return facts;
     };
@@ -62,7 +69,9 @@ export class AutomationEnqueueService implements OnModuleInit, OnModuleDestroy {
     const context = { caller_run_id: origin?.runId ?? null, ...(appointmentId ? { appointment_id: appointmentId } : {}) };
     return this.consider(tx, rule, { contactId, eventType: 'rule_call', eventKey: key, context }, origin, async () => {
       const facts = await this.factsOf(tx, contactId);
-      return facts ? { ...facts, appointment: appointmentId ? await this.appointmentFacts(tx, appointmentId) : null } : null;
+      if (!facts) return null;
+      const followUp = needsFollowUpFacts(rule.conditions as ConditionDef[]) ? await this.followUpFactsOf(tx, contactId, null) : {};
+      return { ...facts, ...followUp, appointment: appointmentId ? await this.appointmentFacts(tx, appointmentId) : null };
     });
   }
 
@@ -103,6 +112,32 @@ export class AutomationEnqueueService implements OnModuleInit, OnModuleDestroy {
       .onConflictDoNothing()
       .returning({ id: automationRuns.id });
     return rows.length === 0 ? 'duplicate' : v.status;
+  }
+
+  /**
+   * Lo que las condiciones del seguimiento necesitan (ADR-87): la cadena indicada o, sin ella, la más reciente del contacto (la viva primero), y si el contacto alguna vez escribió. Solo se llama cuando una
+   * condición lo pide.
+   */
+  async followUpFactsOf(tx: TenantTx, contactId: string, chainId: string | null): Promise<{ followUp: FollowUpFacts | null; neverReplied: boolean }> {
+    const where = chainId ? eq(agentFollowUpChains.id, chainId) : and(eq(agentFollowUpChains.contactId, contactId), eq(agentFollowUpChains.isCurrent, true));
+    const [chain] = await tx
+      .select({ status: agentFollowUpChains.status, lastStepSent: agentFollowUpChains.lastStepSent, silenceKind: agentFollowUpChains.silenceKind, startedAt: agentFollowUpChains.startedAt, lastInboundAt: conversations.lastInboundAt })
+      .from(agentFollowUpChains)
+      .innerJoin(conversations, and(eq(conversations.organizationId, agentFollowUpChains.organizationId), eq(conversations.id, agentFollowUpChains.conversationId)))
+      .where(where)
+      .orderBy(sql`(${agentFollowUpChains.status} IN ('active', 'paused')) DESC`, desc(agentFollowUpChains.startedAt))
+      .limit(1);
+    const [anyInbound] = await tx
+      .select({ id: messages.id })
+      .from(messages)
+      .innerJoin(conversations, and(eq(conversations.organizationId, messages.organizationId), eq(conversations.id, messages.conversationId)))
+      .where(and(eq(conversations.contactId, contactId), eq(messages.direction, 'in'), sql`${messages.status} <> 'internal' AND ${messages.kind} <> 'note'`))
+      .limit(1);
+    const since = chain ? (chain.lastInboundAt ?? chain.startedAt) : null;
+    return {
+      neverReplied: !anyInbound,
+      followUp: chain && since ? { status: chain.status as FollowUpChainStatus, step: chain.lastStepSent, silence: chain.silenceKind as FollowUpSilence, idleDays: Math.max(0, Math.floor((Date.now() - since.getTime()) / DAY_MS)) } : null,
+    };
   }
 
   /** Lo que se sabe del contacto para evaluar condiciones; null si ya no existe. */

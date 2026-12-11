@@ -18,7 +18,13 @@ const EMPTY: AutomationInput = { name: '', description: null, trigger: { type: '
 
 /** Lo que se manda al servidor: filtros sin vacíos, condiciones sin valor sobrante y acciones solo con los datos de su tipo. */
 function normalize(i: AutomationInput): AutomationInput {
-  const filter = Object.fromEntries(Object.entries(i.trigger.filter).filter(([, v]) => v.trim() !== '').map(([k, v]) => [k, v.trim()]));
+  // `step` viaja como número (el servidor lo exige así); lo demás, como texto
+  const filter = Object.fromEntries(
+    Object.entries(i.trigger.filter)
+      .map(([k, v]) => [k, String(v).trim()] as const)
+      .filter(([, v]) => v !== '')
+      .map(([k, v]) => [k, k === 'step' ? Number(v) : v]),
+  ) as Record<string, string>;
   const conditions: Condition[] = i.conditions.map((c) => (NO_VALUE_OPS.includes(c.op) ? { field: c.field, op: c.op } : { field: c.field, op: c.op, value: (c.value ?? '').trim() }));
   return { name: i.name.trim(), description: i.description?.trim() ? i.description.trim() : null, trigger: { type: i.trigger.type, filter }, conditions, actions: i.actions.map(cleanAction) };
 }
