@@ -133,8 +133,8 @@ export function FilterBar({
             {(Object.keys(CONSENT_LABEL) as Consent[]).map((c) => <option key={c} value={c}>{CONSENT_LABEL[c]}</option>)}
           </select>
         </label>
-        <label className="grid gap-1 text-[12px] font-semibold">Seguimiento con IA
-          <select aria-label="Seguimiento con IA" value={filters.followUp} onChange={(e) => onChange({ ...filters, followUp: e.target.value as ContactFilters['followUp'] })} className={selectCls}>
+        <label className="grid min-w-0 max-w-full gap-1 text-[12px] font-semibold">Seguimiento con IA
+          <select aria-label="Seguimiento con IA" value={filters.followUp} onChange={(e) => onChange({ ...filters, followUp: e.target.value as ContactFilters['followUp'] })} className={`${selectCls} max-w-full`}>
             <option value="">Todos</option>
             {(Object.keys(FOLLOW_UP_FILTER_LABEL) as Array<keyof typeof FOLLOW_UP_FILTER_LABEL>).map((k) => <option key={k} value={k}>{FOLLOW_UP_FILTER_LABEL[k]}</option>)}
           </select>
