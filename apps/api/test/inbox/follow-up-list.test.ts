@@ -304,6 +304,8 @@ describe('volumen', () => {
        FROM (SELECT c.*, row_number() OVER () AS n FROM conversations c WHERE c.organization_id = $1) c WHERE n <= 12500`,
       [ORG_A, a],
     );
+    // Sin estadísticas recientes de TODAS las tablas del listado, el planificador de la CI elige mal el orden de las uniones y la consulta real pasa de 30 s (autovacuum aún no corrió)
+    await admin.query('ANALYZE contacts');
     await admin.query('ANALYZE conversations');
     await admin.query('ANALYZE agent_follow_up_chains');
     const plan = (
