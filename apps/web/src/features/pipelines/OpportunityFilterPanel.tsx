@@ -34,10 +34,10 @@ export function OpportunityFilterPanel({ filters, onChange, text, onText, viewAl
           {tags.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
         </select>
       </label>
-      <label className="grid gap-1 text-[12px] font-semibold">Seguimiento con IA
-        <select aria-label="Filtrar por seguimiento con IA" value={filters.followUp} onChange={(e) => onChange({ ...filters, followUp: e.target.value })} className={selectCls}>
+      <label className="grid min-w-0 gap-1 text-[12px] font-semibold">Seguimiento con IA
+        <select aria-label="Filtrar por seguimiento con IA" value={filters.followUp} onChange={(e) => onChange({ ...filters, followUp: e.target.value })} className={`${selectCls} min-w-0 max-w-full`}>
           <option value="">Todos</option>
-          <option value="any">Con seguimiento (en curso o en pausa)</option>
+          <option value="any">En curso o en pausa</option>
           <option value="active">En curso</option>
           <option value="paused">En pausa</option>
           <option value="finished_no_reply">Terminó sin respuesta</option>

@@ -33,7 +33,7 @@ describe('Contactos: filtro de seguimiento', () => {
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ followUp: 'any' }));
     rerender(ui({ ...NO_CONTACT_FILTERS, followUp: 'any' }));
     const chips = screen.getByRole('list', { name: 'Filtros activos' });
-    expect(chips.textContent).toContain('Seguimiento con IA: Con seguimiento');
+    expect(chips.textContent).toContain('Seguimiento con IA: En curso o en pausa');
     await userEvent.click(screen.getByRole('button', { name: /Quitar/ }));
     expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ followUp: '' }));
   });

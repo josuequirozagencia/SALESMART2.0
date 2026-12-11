@@ -5,7 +5,7 @@ import { NO_DATE, dateParams, isActiveDate, type DateFilter } from './contactDat
 
 export type SortKey = 'recent' | 'oldest' | 'updated' | 'updated_oldest' | 'az' | 'za';
 export type FollowUpFilter = '' | 'any' | 'active' | 'paused' | 'finished_no_reply' | 'replied' | 'cancelled';
-export const FOLLOW_UP_FILTER_LABEL: Record<Exclude<FollowUpFilter, ''>, string> = { any: 'Con seguimiento (en curso o en pausa)', active: 'En curso', paused: 'En pausa', finished_no_reply: 'Terminó sin respuesta', replied: 'Respondió', cancelled: 'Cancelado' };
+export const FOLLOW_UP_FILTER_LABEL: Record<Exclude<FollowUpFilter, ''>, string> = { any: 'En curso o en pausa', active: 'En curso', paused: 'En pausa', finished_no_reply: 'Terminó sin respuesta', replied: 'Respondió', cancelled: 'Cancelado' };
 export interface ContactFilters {
   q: string;
   /** '' = todos · 'me' = míos · 'none' = sin asignar · otro = id de la persona (solo quien ve todos los contactos). */
