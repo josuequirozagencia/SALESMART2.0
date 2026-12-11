@@ -47,7 +47,7 @@ let channelB = '';
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE agent_follow_up_runs, agent_follow_up_steps, agent_follow_ups, automations, ai_conversation_state, agent_test_runs, agent_channels, agent_documents, agents, document_chunks, knowledge_documents, messages, conversations, contact_phones, contacts, channel_accounts, ai_holds, ai_ledger, ai_wallets, ai_org_pricing, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE agent_follow_up_chains, agent_follow_up_runs, agent_follow_up_steps, agent_follow_ups, automations, ai_conversation_state, agent_test_runs, agent_channels, agent_documents, agents, document_chunks, knowledge_documents, messages, conversations, contact_phones, contacts, channel_accounts, ai_holds, ai_ledger, ai_wallets, ai_org_pricing, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
   await admin.query(`UPDATE ai_pricing SET usd_per_credit = 0.01, global_margin_pct = 100`);
   await admin.query(`UPDATE ai_model_prices SET usd_per_1m_input = 0.02, usd_per_1m_output = 0 WHERE model = 'text-embedding-3-small'`);
   await admin.query(`UPDATE ai_model_prices SET usd_per_1m_input = 0.15, usd_per_1m_output = 0.60 WHERE model = 'gpt-4o-mini'`);
@@ -165,6 +165,15 @@ beforeEach(async () => {
 
 
 const MINUTE = 60_000;
+/** Una cadena ya terminada a la que atar pasos insertados a mano (los pasos siempre pertenecen a una cadena). */
+async function oldChain(conv: string, agent: string): Promise<string> {
+  const r = await admin.query(
+    `INSERT INTO agent_follow_up_chains(id, organization_id, conversation_id, contact_id, agent_id, origin, status, total_steps, silence_kind, chain_inbound_at, ended_reason, ended_at, is_current)
+     SELECT gen_random_uuid(), organization_id, id, contact_id, $2, 'auto', 'cancelled', 2, 'stopped_replying', now() - interval '60 days', 'superseded', now(), false FROM conversations WHERE id = $1 RETURNING id`,
+    [conv, agent],
+  );
+  return r.rows[0].id as string;
+}
 const runner = () => app.get(FollowUpRunnerService);
 /** Una pasada del motor de seguimientos «en» ese instante. */
 const followTick = (at: Date, org = ORG_A) => TenantContext.run({ organizationId: org }, () => runner().runDue(at));
@@ -349,7 +358,7 @@ describe('la cadena de seguimientos', () => {
 
   it('el tope de 200 envíos de seguimiento al día por empresa: llegado, el paso se omite («daily_limit»)', async () => {
     const { agent, conv } = await armed();
-    await admin.query(`INSERT INTO agent_follow_up_runs(id, organization_id, agent_id, conversation_id, chain_inbound_at, anchor_at, step_position, due_at, status, processed_at) SELECT gen_random_uuid(), $1, $2, $3, now() - (g || ' days')::interval - interval '30 days', now(), 1, now(), 'sent', now() FROM generate_series(1, 200) g`, [ORG_A, agent, conv]);
+    await admin.query(`INSERT INTO agent_follow_up_runs(id, organization_id, agent_id, conversation_id, chain_id, chain_inbound_at, anchor_at, step_position, due_at, status, processed_at) SELECT gen_random_uuid(), $1, $2, $3, $4, now() - (g || ' days')::interval - interval '30 days', now(), 1, now(), 'sent', now() FROM generate_series(1, 200) g`, [ORG_A, agent, conv, await oldChain(conv, agent)]);
     expect(await followTick(new Date(Date.now() + 10 * MINUTE))).toBe(1);
     const mine = (await runs()).find((x) => x['status'] === 'skipped');
     expect(mine).toMatchObject({ reason: 'daily_limit' });
@@ -357,7 +366,7 @@ describe('la cadena de seguimientos', () => {
 
   it('el Súper Admin puede cambiar el tope de seguimientos: con 5 envíos ya hechos y un tope de 5, el paso se omite («daily_limit»)', async () => {
     const { agent, conv } = await armed();
-    await admin.query(`INSERT INTO agent_follow_up_runs(id, organization_id, agent_id, conversation_id, chain_inbound_at, anchor_at, step_position, due_at, status, processed_at) SELECT gen_random_uuid(), $1, $2, $3, now() - (g || ' days')::interval - interval '30 days', now(), 1, now(), 'sent', now() FROM generate_series(1, 5) g`, [ORG_A, agent, conv]);
+    await admin.query(`INSERT INTO agent_follow_up_runs(id, organization_id, agent_id, conversation_id, chain_id, chain_inbound_at, anchor_at, step_position, due_at, status, processed_at) SELECT gen_random_uuid(), $1, $2, $3, $4, now() - (g || ' days')::interval - interval '30 days', now(), 1, now(), 'sent', now() FROM generate_series(1, 5) g`, [ORG_A, agent, conv, await oldChain(conv, agent)]);
     await admin.query('UPDATE ai_limits SET follow_ups_per_day = 5');
     app.get(AiLimitsService).invalidate();
     expect(await followTick(new Date(Date.now() + 10 * MINUTE))).toBe(1);
@@ -381,7 +390,7 @@ describe('la cadena de seguimientos', () => {
     expect(all).toHaveLength(2);
     expect(all.map((x) => x['status'])).toEqual(['sent', 'pending']);
     // y solo hay UN paso pendiente por conversación (índice único parcial)
-    await expect(admin.query(`INSERT INTO agent_follow_up_runs(id, organization_id, agent_id, conversation_id, chain_inbound_at, anchor_at, step_position, due_at, status) SELECT gen_random_uuid(), organization_id, agent_id, conversation_id, now(), now(), 1, now(), 'pending' FROM agent_follow_up_runs WHERE status = 'pending' LIMIT 1`)).rejects.toThrow(/agent_follow_up_runs_one_pending_uq/);
+    await expect(admin.query(`INSERT INTO agent_follow_up_runs(id, organization_id, agent_id, conversation_id, chain_id, chain_inbound_at, anchor_at, step_position, due_at, status) SELECT gen_random_uuid(), organization_id, agent_id, conversation_id, chain_id, now(), now(), 1, now(), 'pending' FROM agent_follow_up_runs WHERE status = 'pending' LIMIT 1`)).rejects.toThrow(/agent_follow_up_runs_one_pending_uq/);
   });
 
   it('un paso puede iniciar una automatización activa de la empresa (sin mensaje); si no está activa, queda dicho en la nota y el seguimiento igual se resuelve', async () => {

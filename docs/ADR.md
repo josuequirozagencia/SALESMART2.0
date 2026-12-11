@@ -3928,3 +3928,33 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 **Impacto en multi-tenancy y seguridad.** Tabla de negocio con `organization_id` y RLS forzada; el adjunto se busca acotado por la conversación (404 uniforme). Prueba A↔B incluida (`test/templates/template-media.test.ts`).
 
 **Sin validar.** Meta real (forma del componente `header` con identificador subido, límites de tamaño por formato, aceptación del PDF) y navegador real. La pantalla para elegir el archivo es la fase 2.
+
+## ADR-87 — Seguimiento de la IA como dato: cadenas consultables, activación desde el chat y aviso de respuesta (enmienda a ADR-68 y ADR-54) — APROBADO (2026-12-10, «Si apruebo» con las recomendaciones del informe; precisiones de la fase 1 PROPUESTAS)
+
+**Contexto.** El seguimiento automático del agente (ADR-68) solo existe como filas de pasos (`agent_follow_up_runs`, una por paso) que el motor cancela de forma perezosa —solo cuando un paso vence—. No hay un estado que la bandeja, los filtros, las automatizaciones o los reportes puedan consultar («¿tiene seguimiento activo?, ¿en qué paso?, ¿respondió?»), una persona no puede activarlo en una conversación concreta, y un cliente que responde a un seguimiento no genera ningún aviso. Informe y decisiones D1–D13: `docs/FASE_A_SEGUIMIENTO_IA.md`.
+
+**Decisión (aprobada por el responsable el 2026-12-10 con las recomendaciones del informe).**
+1. **Una cadena es un dato.** Tabla `agent_follow_up_chains` (una fila por cadena, con `is_current` y un índice único parcial: una vigente por conversación). Estado `active · paused · finished_no_reply · replied · cancelled`, paso actual, total de pasos congelado al armarla, próxima hora de envío, origen (`auto` | `manual`), quién la activó, motivo de término, cuándo y tras qué paso respondió el cliente, y `silence_kind` (`never_replied` | `stopped_replying`, congelado). Los pasos siguen siendo filas de `agent_follow_up_runs` y ahora pertenecen a una cadena (`chain_id`).
+2. **Activar a mano.** `POST /v1/conversations/:id/follow-up` arma la secuencia del agente de la conexión en la conversación elegida. El primer paso se cuenta DESDE LA ACTIVACIÓN (D2: pulsar el botón no dispara un envío inmediato por un mensaje viejo). Una cadena manual NO exige que el agente esté atendiendo en vivo (suele estar pausado porque la persona aceptó el chat) pero sí que exista, esté encendido y vinculado a la conexión.
+3. **Transiciones eager y en la misma transacción que su causa**: el cliente escribe (`message_received` por el bus de eventos), una persona pausa, reanuda o cancela, el motor resuelve un paso. Una sola pieza (`FollowUpStateService`) las hace y deja nota interna y auditoría.
+4. **Aviso al responder (D12).** «El cliente respondió a tu seguimiento»: un aviso por persona y mensaje (campana + en vivo + push) al responsable de la conversación y a quien activó la cadena; REEMPLAZA al aviso normal de «mensaje nuevo» de esa misma respuesta (un solo aviso por suceso).
+5. **Secuencia solo manual (D3).** `agent_follow_ups.auto_start` (por omisión sí): apagado, el agente no arma cadenas solo y la secuencia solo se usa cuando una persona la activa.
+6. **Quién puede.** Reutiliza `inbox.reply` para activar, pausar, reanudar y cancelar (D8); ver, `inbox.read`. Sin permiso nuevo.
+7. **Lo que no se hace aquí:** mover tarjetas del Kanban, disparadores y condiciones de automatización, filtros de la lista y analítica (fases 2 a 6 del mismo informe).
+
+**Alternativas.** (a) Derivar el estado de las filas de pasos en cada consulta (lento y ambiguo: sin un cierre explícito no se distingue «terminó sin respuesta» de «cancelado»). (b) Una columna en `conversations` (no guarda historia ni distingue una cadena de otra). (c) Un permiso nuevo (la misma confianza que para escribirle al cliente: no justifica una matriz más).
+
+**Ventajas.** Consultable con un índice; historia por conversación; el motor y las personas usan las mismas transiciones.
+
+**Desventajas.** Una tabla más y una migración con reconstrucción de las cadenas históricas a partir de sus pasos (el estado histórico es una aproximación: un paso pendiente = activa; no se puede saber si una vieja cancelación por «el cliente respondió» fue por un mensaje real).
+
+**Precisiones de la fase 1 (PROPUESTAS).**
+- a) Migración `0182`: `agent_follow_up_chains` (RLS forzada; `app_rw` con SELECT, INSERT y UPDATE; sin DELETE), `chain_id` en los pasos (llenado de las filas existentes; clave foránea compuesta), `auto_start`, el tipo de aviso `follow_up_replied` con su forma y un índice único por (persona, mensaje).
+- b) Activar bloquea la fila de la conversación y la de la cadena, en ese orden (el mismo que usan la ingesta y el motor): dos pestañas a la vez, o una respuesta del cliente en ese instante, no duplican nada. Sin `Idempotency-Key`: repetir devuelve 409 `FOLLOW_UP_ALREADY_ACTIVE`.
+- c) Se puede activar solo si el último mensaje no interno de la conversación es SALIENTE (hay algo a lo que el cliente deba responder), la conversación está abierta, el contacto no revocó el consentimiento, la conexión está activa y no es de GoHighLevel, hay créditos y —en WhatsApp oficial— la ventana de 24 h está abierta (un cliente que nunca escribió no la tiene: queda desactivado con su motivo, D6).
+- d) Un mensaje del cliente solo cuenta como respuesta a la cadena si es posterior a su inicio; los «recuperados» de días atrás (ponerse al día) cuentan igual (D4) pero no avisan. Una cadena que terminó sin respuesta pasa a «respondió (recuperado)» si el cliente escribe dentro de 7 días.
+- e) Pausar detiene el reloj (el motor no toma los pasos de una cadena pausada); reanudar deja `max(vencimiento, ahora)` (D11); cancelar es definitivo.
+
+**Impacto en multi-tenancy y seguridad.** Tabla de negocio con `organization_id`, RLS forzada y claves foráneas compuestas. Toda ruta pasa por `loadConversation` (404 uniforme si la persona no la ve). Prueba A↔B incluida (`test/follow-ups/follow-up-state.test.ts`). El aviso no lleva texto del cliente.
+
+**Sin validar.** OpenAI, Meta, Evolution y Zernio reales; navegador real y lector de pantalla; volumen real; la reconstrucción histórica con datos reales de staging (revisar al aplicar la 0182).

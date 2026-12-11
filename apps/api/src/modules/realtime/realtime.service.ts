@@ -92,6 +92,8 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
   private readonly presenceLimiter = new WindowLimiter(PRESENCE_PER_WINDOW, PRESENCE_WINDOW_MS);
   private readonly pending = new Map<string, Pending>();
   private readonly known = new Map<string, { at: number; users: Set<string> }>();
+  /** Mensajes entrantes cuyo aviso de «mensaje nuevo» NO debe salir para ciertas personas porque ya reciben otro, más específico (ADR-87: «el cliente respondió a tu seguimiento»). Vence solo. */
+  private readonly quietInbound = new Map<string, { until: number; users: Set<string> }>();
   private readonly perms = new Map<string, { at: number; ids: string[] }>();
   private flushTimer: NodeJS.Timeout | null = null;
   private revalidateTimer: NodeJS.Timeout | null = null;
@@ -240,6 +242,14 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     for (const u of opts.alsoUsers ?? []) p.also.add(u);
   }
 
+  /** Que el aviso de «mensaje nuevo» de este mensaje entrante no llegue a estas personas (reciben uno más específico). Se llama dentro de la transacción que lo causa, antes de que el aviso salga. */
+  suppressInboundPush(messageId: string, userIds: readonly string[]): void {
+    const now = Date.now();
+    for (const [k, v] of this.quietInbound) if (v.until < now) this.quietInbound.delete(k);
+    const cur = this.quietInbound.get(messageId);
+    this.quietInbound.set(messageId, { until: now + 120_000, users: new Set([...(cur?.users ?? []), ...userIds]) });
+  }
+
   /**
    * Lo mismo que `touch`, para código que corre dentro de una petición o tarea con contexto de empresa: la empresa sale de ahí, nunca de un parámetro. **Si hay una transacción abierta, el aviso sale
    * DESPUÉS de confirmarla** (v19 B2): antes salía 250 ms después de pedirlo, y una transacción más larga que eso (un lote de avisos del webhook) dejaba que el navegador pidiera el mensaje antes de que existiera.
@@ -290,7 +300,11 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     // Notificación push de los mensajes entrantes nuevos (ADR-64): sin esperar y sin lanzar; el responsable o, sin responsable, quienes la pueden ver
     // v13 S4.1: a quien ya la está mirando no se le avisa (la decisión es del servidor para que no haya carreras entre el cliente y el aviso)
     const watching = new Set([...recipients].filter((u) => this.isWatching(p.organizationId, u, p.conversationId)));
-    for (const id of p.inbound) void this.push?.notifyInbound(p.organizationId, p.conversationId, id, new Set(recipients), watching);
+    for (const id of p.inbound) {
+      const quiet = this.quietInbound.get(id);
+      const skip = quiet && quiet.until >= Date.now() ? new Set([...watching, ...quiet.users]) : watching;
+      void this.push?.notifyInbound(p.organizationId, p.conversationId, id, new Set(recipients), skip);
+    }
     // Quien lo veía antes (dueño anterior, colaborador retirado) también debe enterarse de que cambió
     const before = this.known.get(`${p.organizationId}:${p.conversationId}`);
     this.remember(p.organizationId, p.conversationId, recipients);

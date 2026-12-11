@@ -55,8 +55,8 @@ export class FollowUpsService {
       const before = await this.view(tx, agentId, storageOk);
       const [row] = await tx
         .insert(agentFollowUps)
-        .values({ agentId, scenario: SCENARIO, enabled: input.enabled, updatedBy: userId })
-        .onConflictDoUpdate({ target: [agentFollowUps.organizationId, agentFollowUps.agentId, agentFollowUps.scenario], set: { enabled: input.enabled, updatedBy: userId, updatedAt: new Date() } })
+        .values({ agentId, scenario: SCENARIO, enabled: input.enabled, ...(input.auto_start === undefined ? {} : { autoStart: input.auto_start }), updatedBy: userId })
+        .onConflictDoUpdate({ target: [agentFollowUps.organizationId, agentFollowUps.agentId, agentFollowUps.scenario], set: { enabled: input.enabled, ...(input.auto_start === undefined ? {} : { autoStart: input.auto_start }), updatedBy: userId, updatedAt: new Date() } })
         .returning({ id: agentFollowUps.id });
       const followUpId = row!.id;
       const assignments = await this.validateFiles(tx, agentId, followUpId, input);
@@ -68,7 +68,7 @@ export class FollowUpsService {
       }
       await this.applyAssignments(tx, followUpId, assignments);
       const after = await this.view(tx, agentId, storageOk);
-      const shape = (v: FollowUpsView) => ({ enabled: v.enabled, steps: v.steps.map((s) => ({ delay_minutes: s.delay_minutes, mode: s.mode, has_text: s.fixed_text !== null, automation: s.start_automation_id, files: s.files.map((f) => `${f.kind}:${f.size_bytes}`) })) });
+      const shape = (v: FollowUpsView) => ({ enabled: v.enabled, auto_start: v.auto_start, steps: v.steps.map((s) => ({ delay_minutes: s.delay_minutes, mode: s.mode, has_text: s.fixed_text !== null, automation: s.start_automation_id, files: s.files.map((f) => `${f.kind}:${f.size_bytes}`) })) });
       if (JSON.stringify(shape(before)) !== JSON.stringify(shape(after))) await writeAudit(tx, { entityType: 'agent', entityId: agentId, field: 'follow_ups', oldValue: shape(before), newValue: shape(after), source: 'manual' }); // el texto y el contenido no van a la auditoría
       return after;
     });
@@ -237,6 +237,7 @@ export class FollowUpsService {
     return {
       scenario: SCENARIO,
       enabled: fu?.enabled ?? false,
+      auto_start: fu?.autoStart ?? true,
       steps: steps.map((s) => ({
         position: s.position,
         delay_minutes: s.delayMinutes,

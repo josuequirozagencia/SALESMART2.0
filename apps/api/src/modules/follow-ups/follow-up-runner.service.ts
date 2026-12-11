@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizz
 import { uuidv7 } from '@sales-smart/shared';
 import {
   agentFollowUpFiles,
+  agentFollowUpChains,
   agentFollowUpRuns,
   agentFollowUps,
   agentFollowUpSteps,
@@ -45,6 +46,7 @@ import {
   type SkipReason,
   type Snapshot,
 } from './follow-up-rules';
+import { FollowUpStateService } from './follow-up-state.service';
 
 /** Lo que hace falta de la conversación para decidir y para escribir el mensaje (se lee UNA vez bajo bloqueo). */
 interface Loaded {
@@ -56,7 +58,12 @@ interface Loaded {
   agentName: string;
   step: typeof agentFollowUpSteps.$inferSelect | null;
   snapshot: Snapshot;
+  /** ADR-87: de dónde viene la cadena de este paso. */
+  origin: 'auto' | 'manual';
 }
+
+/** Cuántas cadenas activas se ponen al día por pasada y por empresa. */
+const RECONCILE_BATCH = 200;
 
 type Outcome = 'sent' | 'cancelled' | 'skipped' | 'postponed' | 'retry';
 
@@ -85,6 +92,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     @Inject(APP_LOGGER) private readonly log: AppLogger,
     @Inject(AiLimitsService) private readonly limits: AiLimitsService,
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
+    @Inject(FollowUpStateService) private readonly state: FollowUpStateService,
   ) {}
 
   onModuleInit(): void {
@@ -99,20 +107,25 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
 
   /** El agente respondió y sigue atendiendo: si el escenario está activo y este mensaje del cliente aún no tuvo su cadena, se programa el paso 1. Corre DENTRO de la transacción del agente. */
   async arm(tx: TenantTx, e: AgentReplyEvent): Promise<void> {
-    const [fu] = await tx.select({ id: agentFollowUps.id }).from(agentFollowUps).where(and(eq(agentFollowUps.agentId, e.agentId), eq(agentFollowUps.scenario, SCENARIO), eq(agentFollowUps.enabled, true))).limit(1);
-    if (!fu) return;
+    const [fu] = await tx.select({ id: agentFollowUps.id, autoStart: agentFollowUps.autoStart }).from(agentFollowUps).where(and(eq(agentFollowUps.agentId, e.agentId), eq(agentFollowUps.scenario, SCENARIO), eq(agentFollowUps.enabled, true))).limit(1);
+    // ADR-87: con «arrancar sola» apagado la secuencia solo se usa cuando una persona la activa en una conversación
+    if (!fu || !fu.autoStart) return;
     const [first] = await tx.select({ delay: agentFollowUpSteps.delayMinutes }).from(agentFollowUpSteps).where(and(eq(agentFollowUpSteps.followUpId, fu.id), eq(agentFollowUpSteps.position, 1))).limit(1);
     if (!first) return;
-    const [conv] = await tx.select({ lastInboundAt: conversations.lastInboundAt, ownerId: conversations.ownerId, status: conversations.status }).from(conversations).where(eq(conversations.id, e.conversationId)).limit(1);
+    const [total] = await tx.select({ n: sql<number>`count(*)::int` }).from(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, fu.id));
+    const [conv] = await tx.select({ lastInboundAt: conversations.lastInboundAt, ownerId: conversations.ownerId, status: conversations.status, contactId: conversations.contactId }).from(conversations).where(eq(conversations.id, e.conversationId)).limit(1);
     if (!conv || conv.status === 'closed') return;
     const chains = await tx.select({ at: agentFollowUpRuns.chainInboundAt }).from(agentFollowUpRuns).where(and(eq(agentFollowUpRuns.conversationId, e.conversationId), eq(agentFollowUpRuns.scenario, SCENARIO)));
     if (!shouldStartChain({ lastInboundAt: conv.lastInboundAt, existingChainInboundAts: chains.map((c) => c.at) })) return;
     const now = new Date();
     // Una cadena anterior que siguiera pendiente ya no aplica (el cliente volvió a escribir)
     await tx.update(agentFollowUpRuns).set({ status: 'cancelled', reason: 'superseded', processedAt: now, processingStartedAt: null, updatedAt: now }).where(and(eq(agentFollowUpRuns.conversationId, e.conversationId), eq(agentFollowUpRuns.scenario, SCENARIO), eq(agentFollowUpRuns.status, 'pending')));
+    // ADR-87: la cadena como dato (la lista, los filtros y las reglas la consultan); sus pasos son las filas de `agent_follow_up_runs`
+    const due = dueAt(e.sentAt, first.delay);
+    const chainId = await this.state.startChain(tx, { conversationId: e.conversationId, contactId: conv.contactId, agentId: e.agentId, origin: 'auto', activatedBy: null, totalSteps: total?.n ?? 1, silenceKind: 'stopped_replying', chainInboundAt: conv.lastInboundAt!, nextSendAt: due, startedAt: now });
     await tx
       .insert(agentFollowUpRuns)
-      .values({ agentId: e.agentId, conversationId: e.conversationId, scenario: SCENARIO, chainInboundAt: conv.lastInboundAt!, anchorAt: e.sentAt, ownerId: conv.ownerId, stepPosition: 1, dueAt: dueAt(e.sentAt, first.delay) })
+      .values({ agentId: e.agentId, conversationId: e.conversationId, scenario: SCENARIO, chainId, chainInboundAt: conv.lastInboundAt!, anchorAt: e.sentAt, ownerId: conv.ownerId, stepPosition: 1, dueAt: due })
       .onConflictDoNothing();
   }
 
@@ -145,13 +158,14 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
 
   /** Una pasada de la tarea para la empresa del contexto: toma los pasos que ya les toca (con arrendamiento) y resuelve cada uno. Devuelve cuántos tocó. */
   async runDue(now: Date): Promise<number> {
+    const reconciled = await this.reconcile(now);
     const dir = await this.directory.current(); // identidad: ANTES de la transacción de negocio
     const cutoff = new Date(now.getTime() - LEASE_MS);
     const ids = await this.db.withTenant(async (tx) => {
       const rows = await tx
         .select({ id: agentFollowUpRuns.id })
         .from(agentFollowUpRuns)
-        .where(and(eq(agentFollowUpRuns.status, 'pending'), lte(agentFollowUpRuns.dueAt, now), or(isNull(agentFollowUpRuns.processingStartedAt), lt(agentFollowUpRuns.processingStartedAt, cutoff)), noHeldPending(sql`${agentFollowUpRuns.organizationId}`, sql`${agentFollowUpRuns.conversationId}`)))
+        .where(and(eq(agentFollowUpRuns.status, 'pending'), lte(agentFollowUpRuns.dueAt, now), sql`NOT EXISTS (SELECT 1 FROM agent_follow_up_chains ch WHERE ch.organization_id = ${agentFollowUpRuns.organizationId} AND ch.id = ${agentFollowUpRuns.chainId} AND ch.status = 'paused')`, or(isNull(agentFollowUpRuns.processingStartedAt), lt(agentFollowUpRuns.processingStartedAt, cutoff)), noHeldPending(sql`${agentFollowUpRuns.organizationId}`, sql`${agentFollowUpRuns.conversationId}`)))
         .orderBy(asc(agentFollowUpRuns.dueAt))
         .limit(RUN_BATCH)
         .for('update', { skipLocked: true });
@@ -167,7 +181,40 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         await this.db.withTenant((tx) => tx.update(agentFollowUpRuns).set({ processingStartedAt: null, dueAt: new Date(now.getTime() + RETRY_MS), updatedAt: now }).where(and(eq(agentFollowUpRuns.id, id), eq(agentFollowUpRuns.status, 'pending')))).catch(() => undefined);
       }
     }
-    return touched;
+    return touched + reconciled;
+  }
+
+  /**
+   * Pone al día las cadenas ACTIVAS cuyo paso todavía no vence (ADR-87): lo que ya no hace falta (una persona escribió, se revocó el consentimiento, la conversación se finalizó, el agente se desvinculó…) se cancela
+   * ahora y no cuando el paso venza, así la lista y los filtros nunca muestran un seguimiento que ya no va a salir. Las cadenas pausadas no se tocan. Devuelve cuántas cerró.
+   */
+  async reconcile(now: Date): Promise<number> {
+    const ids = await this.db.withTenant((tx) =>
+      tx
+        .select({ id: agentFollowUpRuns.id })
+        .from(agentFollowUpRuns)
+        .where(and(eq(agentFollowUpRuns.status, 'pending'), gt(agentFollowUpRuns.dueAt, now), sql`EXISTS (SELECT 1 FROM agent_follow_up_chains ch WHERE ch.organization_id = ${agentFollowUpRuns.organizationId} AND ch.id = ${agentFollowUpRuns.chainId} AND ch.status = 'active')`))
+        .orderBy(asc(agentFollowUpRuns.dueAt))
+        .limit(RECONCILE_BATCH),
+    );
+    let closed = 0;
+    for (const { id } of ids) {
+      try {
+        const done = await this.db.withTenant(async (tx) => {
+          const l = await this.load(tx, id, true);
+          if (!l || l.run.status !== 'pending') return false;
+          const reason = cancelReason({ chainInboundAt: l.run.chainInboundAt, ownerId: l.run.ownerId, origin: l.origin }, l.snapshot);
+          if (!reason) return false;
+          await this.resolve(tx, l, 'cancelled', reason, now, true);
+          if (l.conv) this.realtime.touchHere(l.conv.id, {});
+          return true;
+        });
+        if (done) closed += 1;
+      } catch (e) {
+        this.log.error({ err: e instanceof Error ? e.message : 'desconocido', run_id: id }, 'no se pudo poner al día un seguimiento');
+      }
+    }
+    return closed;
   }
 
   /** Resuelve UN paso en tres tiempos: (A) decidir bajo bloqueo, (B) escribir el texto fuera de la transacción (la IA tarda y cobra), (C) volver a comprobar y enviar bajo bloqueo. */
@@ -177,7 +224,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     const a = await this.db.withTenant(async (tx) => {
       const l = await this.load(tx, id);
       if (!l || l.run.status !== 'pending') return { kind: 'gone' as const };
-      const reason = cancelReason({ chainInboundAt: l.run.chainInboundAt, ownerId: l.run.ownerId }, l.snapshot);
+      const reason = cancelReason({ chainInboundAt: l.run.chainInboundAt, ownerId: l.run.ownerId, origin: l.origin }, l.snapshot);
       if (reason) return { kind: 'cancel' as const, reason };
       // Horario de la cola: fuera de él se pospone al siguiente tramo abierto (también con el agente «a toda hora»)
       const cal = (await this.sla.calendars(tx, dir.timeZone)).forQueue(l.conv.queueId);
@@ -276,7 +323,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         await dropCopies();
         return 'skipped' as const;
       }
-      const reason = cancelReason({ chainInboundAt: l.run.chainInboundAt, ownerId: l.run.ownerId }, l.snapshot);
+      const reason = cancelReason({ chainInboundAt: l.run.chainInboundAt, ownerId: l.run.ownerId, origin: l.origin }, l.snapshot);
       if (reason) {
         await dropCopies();
         await this.resolve(tx, l, 'cancelled', reason, now, true); // cancelar termina la cadena
@@ -349,15 +396,18 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
   /** Deja el desenlace del paso y, si no terminó la cadena, programa el siguiente contado desde AHORA (el momento del envío o de la omisión). */
   private async resolve(tx: TenantTx, l: Loaded, status: 'sent' | 'skipped' | 'cancelled', reason: string | null, now: Date, endsChain: boolean): Promise<void> {
     await tx.update(agentFollowUpRuns).set({ status, reason, processedAt: now, processingStartedAt: null, updatedAt: now }).where(eq(agentFollowUpRuns.id, l.run.id));
-    if (endsChain) return;
+    const done = (nextDue: Date | null, sequenceDone: boolean): Promise<void> => this.state.stepResolved(tx, l.run.chainId, { position: l.run.stepPosition, stepStatus: status, reason, endsChain, nextDue, sequenceDone }, now);
+    if (endsChain) return done(null, false);
     const [cfg] = await tx.select({ id: agentFollowUps.id }).from(agentFollowUps).where(and(eq(agentFollowUps.agentId, l.run.agentId), eq(agentFollowUps.scenario, SCENARIO), eq(agentFollowUps.enabled, true))).limit(1);
-    if (!cfg) return;
+    if (!cfg) return done(null, true);
     const [next] = await tx.select({ delay: agentFollowUpSteps.delayMinutes }).from(agentFollowUpSteps).where(and(eq(agentFollowUpSteps.followUpId, cfg.id), eq(agentFollowUpSteps.position, l.run.stepPosition + 1))).limit(1);
-    if (!next) return;
+    if (!next) return done(null, true);
+    const nextDue = dueAt(now, next.delay);
     await tx
       .insert(agentFollowUpRuns)
-      .values({ agentId: l.run.agentId, conversationId: l.run.conversationId, scenario: SCENARIO, chainInboundAt: l.run.chainInboundAt, anchorAt: now, ownerId: l.run.ownerId, stepPosition: l.run.stepPosition + 1, dueAt: dueAt(now, next.delay) })
+      .values({ agentId: l.run.agentId, conversationId: l.run.conversationId, scenario: SCENARIO, chainId: l.run.chainId, chainInboundAt: l.run.chainInboundAt, anchorAt: now, ownerId: l.run.ownerId, stepPosition: l.run.stepPosition + 1, dueAt: nextDue })
       .onConflictDoNothing();
+    return done(nextDue, false);
   }
 
   /** Inicia la automatización elegida para el contacto (con las defensas de siempre). Un fallo NO impide el seguimiento: queda dicho en la nota. */
@@ -377,13 +427,15 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
   private async load(tx: TenantTx, runId: string, lock = false): Promise<Loaded | null> {
     const [run] = await tx.select().from(agentFollowUpRuns).where(eq(agentFollowUpRuns.id, runId)).limit(1);
     if (!run) return null;
+    const [chainRow] = await tx.select({ origin: agentFollowUpChains.origin }).from(agentFollowUpChains).where(eq(agentFollowUpChains.id, run.chainId)).limit(1);
+    const origin = (chainRow?.origin === 'manual' ? 'manual' : 'auto');
     const q = tx
       .select({ id: conversations.id, status: conversations.status, deletedAt: conversations.deletedAt, ownerId: conversations.ownerId, queueId: conversations.queueId, lastInboundAt: conversations.lastInboundAt, channelAccountId: conversations.channelAccountId, contactId: conversations.contactId })
       .from(conversations)
       .where(eq(conversations.id, run.conversationId))
       .limit(1);
     const [conv] = lock ? await q.for('update') : await q;
-    if (!conv) return { run, conv: null as never, channel: { provider: '', status: '' }, contactName: '', consent: 'unknown', agentName: '', step: null, snapshot: { conversation: null, consent: null, agentActive: false, agentLinked: false, agentState: null, humanWroteAfterAnchor: false, enabled: false, stepExists: false } };
+    if (!conv) return { origin, run, conv: null as never, channel: { provider: '', status: '' }, contactName: '', consent: 'unknown', agentName: '', step: null, snapshot: { conversation: null, consent: null, agentActive: false, agentLinked: false, agentState: null, humanWroteAfterAnchor: false, enabled: false, stepExists: false } };
     const [channel] = await tx.select({ provider: channelAccounts.provider, status: channelAccounts.status }).from(channelAccounts).where(eq(channelAccounts.id, conv.channelAccountId)).limit(1);
     const [contact] = await tx.select({ name: contacts.name, consent: contacts.consent }).from(contacts).where(eq(contacts.id, conv.contactId)).limit(1);
     const [agent] = await tx.select({ name: agents.name, active: agents.active, deletedAt: agents.deletedAt }).from(agents).where(eq(agents.id, run.agentId)).limit(1);
@@ -397,6 +449,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       .where(and(eq(messages.conversationId, conv.id), eq(messages.direction, 'out'), eq(messages.senderType, 'human'), sql`${messages.status} <> 'internal'`, gt(messages.sentAt, run.anchorAt)))
       .limit(1);
     return {
+      origin,
       run,
       conv,
       channel: channel ?? { provider: '', status: 'disabled' },
