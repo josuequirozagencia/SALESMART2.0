@@ -12,6 +12,7 @@ import type { Contact, Conversation } from '../../lib/types';
 import { Alert, Button, Spinner } from '../../ui/controls';
 import { ConversationTags } from './ConversationTags';
 import { AgentPanelBlock } from './AgentBanner';
+import { FollowUpPanelBlock } from './FollowUpBar';
 import { AssignmentSection } from './AssignmentSection';
 import { NoQueueNotice } from './ConversationQueue';
 import { ActionTiles, DangerRows, PrimaryActions } from './ConversationActions';
@@ -195,6 +196,7 @@ export function ContactSidebar({ c, onClose, actions }: { c: Conversation; onClo
 
       {/* v13 S2.1: el estado del agente (y por qué se pausó) vive aquí en todos los tamaños; ya no hay barra amarilla sobre el chat */}
       <AgentPanelBlock c={c} />
+      <FollowUpPanelBlock c={c} />
 
       <NoQueueNotice c={c} />
 

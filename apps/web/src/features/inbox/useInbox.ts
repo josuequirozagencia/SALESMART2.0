@@ -2,7 +2,7 @@ import { prepareImage } from '../../lib/imagePrep';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, api, tokens, type ErrorDetail } from '../../lib/api';
 import { useRealtimeStatus } from '../../lib/realtime';
-import type { AgentStatus, ChatMessage, MentionOption, ChatMessagePage, Conversation, ConversationList, HeldMessage, InboxFilters, InboxOptions, ResolvedQuickReply, RevokeResult, ScheduledMessage, ScheduledPageData, TemplateList, TransferOptions, TransferResult } from '../../lib/types';
+import type { AgentStatus, FollowUpPanel, ChatMessage, MentionOption, ChatMessagePage, Conversation, ConversationList, HeldMessage, InboxFilters, InboxOptions, ResolvedQuickReply, RevokeResult, ScheduledMessage, ScheduledPageData, TemplateList, TransferOptions, TransferResult } from '../../lib/types';
 
 /**
  * Cada cuánto se vuelve a mirar el listado y el hilo abierto cuando NO hay conexión en vivo (respaldo). Con la conexión en vivo los cambios llegan solos y
@@ -394,6 +394,28 @@ export function useAgentControl(id: string) {
     mutationFn: (action: 'pause' | 'resume') => api<AgentStatus>(`/conversations/${id}/ai/${action}`, { method: 'POST' }),
     onSuccess: (s) => qc.setQueryData(['conversation-ai', id], s),
     onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['conversation-ai', id] }), qc.invalidateQueries({ queryKey: ['messages', id] })]),
+  });
+}
+
+/** El seguimiento con IA de la conversación (ADR-87): su cadena, qué se puede hacer y, si no, por qué. */
+export function useFollowUp(id: string) {
+  const poll = usePolling();
+  return useQuery({ queryKey: ['conversation-follow-up', id], retry: false, staleTime: 5_000, refetchInterval: poll.thread, queryFn: () => api<FollowUpPanel>(`/conversations/${id}/follow-up`) });
+}
+
+export type FollowUpAction = 'activate' | 'pause' | 'resume' | 'cancel';
+
+/** Activar, pausar, reanudar o cancelar el seguimiento; devuelve el panel nuevo. */
+export function useFollowUpAction(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (action: FollowUpAction) => api<FollowUpPanel>(action === 'activate' ? `/conversations/${id}/follow-up` : `/conversations/${id}/follow-up/${action}`, { method: 'POST' }),
+    onSuccess: (p) => qc.setQueryData(['conversation-follow-up', id], p),
+    // sin devolver las recargas: la acción termina cuando el servidor responde, no cuando se vuelven a pedir los datos (los botones no se quedan «ocupados»)
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['conversation-follow-up', id] });
+      void qc.invalidateQueries({ queryKey: ['messages', id] });
+    },
   });
 }
 
