@@ -7,6 +7,7 @@ import { exportReport, PERIODS, useAdvisorExport, useExportsLog, usePeriod, useR
 import { PAGE_TITLE } from '../../ui/PageHeader';
 import { CampaignsSummaryCard } from '../campaigns/CampaignsSummaryCard';
 import { useAdCreatives } from '../contacts/useAdCreatives';
+import { FollowUpsSummaryCard } from './FollowUpsSummaryCard';
 
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-[9px] text-[13.5px] font-normal text-fg';
 type TabName = ReportName | 'downloads';
@@ -194,6 +195,7 @@ export function AnalyticsPage() {
       {tab === 'downloads' ? <Downloads /> : (
         <>
           <CampaignsSummaryCard period={period} />
+          <FollowUpsSummaryCard period={period} />
           {q.isPending ? <div className="grid place-items-center py-10 text-muted"><Spinner label="Cargando el reporte" /></div> : null}
           {q.isError ? <Alert>{friendlyError(q.error, 'No se pudo cargar el reporte')}</Alert> : null}
           {error ? <Alert>{error}</Alert> : null}
