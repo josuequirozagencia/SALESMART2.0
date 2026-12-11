@@ -49,7 +49,7 @@ let mail: MemoryMailProvider;
 const saved = { ...process.env };
 
 async function seed() {
-  await admin.query('TRUNCATE organization_deletions, meta_events, automation_runs, automations, contacts, ghl_routes, qr_routes, channel_routes, form_routes, attribution_endpoints, sessions, auth_throttle, trials, invitations, organization_members, organizations, users, plans, platform_audit CASCADE');
+  await admin.query('TRUNCATE organization_deletions, meta_events, ai_holds, ai_ledger, ai_wallets, automation_runs, automations, contacts, ghl_routes, qr_routes, channel_routes, form_routes, attribution_endpoints, sessions, auth_throttle, trials, invitations, organization_members, organizations, users, plans, platform_audit CASCADE');
   const orgs: Array<[string, string, string]> = [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna'], [ORG_C, 'client', 'Café Origen'], [IDS.agencyOrg, 'agency', 'Agencia Demo']];
   for (const [id, kind, name] of orgs) await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'America/Guayaquil')`, [id, kind, name]);
   const users: Array<[string, string, string | null]> = [[IDS.alice, 'alice@a.test', 'Alicia Torres'], [IDS.bob, 'bob@b.test', 'Beto Ruiz'], [IDS.carol, 'carol@a.test', null], [IDS.dave, 'dave@agencia.test', 'Dana Vega'], [IDS.root, 'root@plat.test', null]];
