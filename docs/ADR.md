@@ -3976,6 +3976,8 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 **Casilla «Solo a mano» (2026-12-14).** `auto_start` (fase 1) no tenía pantalla. En Agentes IA › Seguimiento, «Solo a mano» (visible con los seguimientos activados) deja la secuencia solo para activación por una persona; los seguimientos ya en curso continúan. Sin migración.
 
+**Respuesta antes del primer paso — corrección (2026-12-14).** Si el cliente responde cuando la cadena está activa pero `last_step_sent = 0` (todavía no salió ningún mensaje de seguimiento), ya no se trata como respuesta al seguimiento: en vez de `replied` con `replied_step: 0` (chip «Respondió al paso 0» 48 h, aviso «respondió a tu seguimiento con IA», conteo en Analítica y disparo de reglas `follow_up_replied`), ahora la cadena cierra en silencio con `status = cancelled` y `ended_reason = client_replied_early`; sin marca, sin nota, sin aviso, sin disparar reglas y sin inflar la tasa; el paso pendiente se cancela con el mismo motivo. Sin migración.
+
 **Impacto en multi-tenancy y seguridad.** Tabla de negocio con `organization_id`, RLS forzada y claves foráneas compuestas. Toda ruta pasa por `loadConversation` (404 uniforme si la persona no la ve). Prueba A↔B incluida (`test/follow-ups/follow-up-state.test.ts`). El aviso no lleva texto del cliente.
 
 **Sin validar.** OpenAI, Meta, Evolution y Zernio reales; navegador real y lector de pantalla; volumen real; la reconstrucción histórica con datos reales de staging (revisar al aplicar la 0182).
