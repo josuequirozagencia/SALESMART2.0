@@ -18,6 +18,7 @@ export const FIXED_COLUMNS: readonly ColumnDef[] = [
   { key: 'consent', label: 'Consentimiento' },
   { key: 'tags', label: 'Etiquetas' },
   { key: 'campaign', label: 'Último anuncio' },
+  { key: 'follow_up', label: 'Seguimiento' },
   { key: 'created_at', label: 'Creado' },
   { key: 'updated_at', label: 'Actualizado' },
 ];

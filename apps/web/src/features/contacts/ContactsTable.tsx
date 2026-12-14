@@ -10,6 +10,7 @@ import { customText, type ColumnDef } from './columns';
 import type { SellAccess } from './contactActions';
 import { ContactQuickActions, type ContactTab } from './ContactQuickActions';
 import type { SortKey } from './useContacts';
+import { followUpChip } from '../../lib/followUpChip';
 
 const CONSENT: Record<Consent, [PillKind, string]> = { granted: ['ok', 'Con consentimiento'], revoked: ['crit', 'Sin consentimiento'], unknown: ['muted', 'Sin definir'] };
 
@@ -45,6 +46,12 @@ function Cell({ c, col, field, timezone, onOpen }: { c: Contact; col: string; fi
       return c.tags.length > 0 ? <TagBadges tags={c.tags} /> : <span className="text-muted">—</span>;
     case 'campaign':
       return c.attribution?.last_touch?.campaign ? <span className="block max-w-[200px] truncate">{c.attribution.last_touch.campaign}</span> : <span className="text-muted">—</span>;
+    case 'follow_up': {
+      const f = c.follow_up;
+      const chip = followUpChip(f);
+      if (chip) return <span aria-label={chip.label} className="whitespace-nowrap"><Pill kind={chip.kind}>{chip.text}</Pill></span>;
+      return f?.status === 'replied' ? <span className="whitespace-nowrap">Respondió al paso {f.step}</span> : <span className="text-muted">—</span>;
+    }
     case 'created_at':
       return <span className="whitespace-nowrap">{when(c.created_at, timezone)}</span>;
     case 'updated_at':

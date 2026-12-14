@@ -316,6 +316,8 @@ export interface Contact {
   attribution: ContactAttribution | null;
   /** Canal de entrada (M3.3 §11); lo manda siempre el servidor. */
   channel?: ContactChannel;
+  /** Seguimiento de la IA de sus conversaciones abiertas (ADR-87); null si no tiene. */
+  follow_up?: { status: string; step: number; total: number } | null;
   created_at: string;
   updated_at: string;
 }

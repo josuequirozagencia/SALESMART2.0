@@ -224,6 +224,21 @@ describe('Contactos: filtro «Seguimiento con IA»', () => {
     expect(exp.status, await exp.clone().text()).toBe(200);
     expect(await exp.text()).toContain('Cliente');
   });
+
+  it('cada contacto trae su seguimiento para la columna, y una lista puede guardar las columnas «Seguimiento» y «Canal»', async () => {
+    const rep = await mkConv();
+    const none = await mkConv();
+    const closed = await mkConv({ status: 'closed' });
+    await chain(rep.id, { status: 'replied', repliedStep: 2, last: 2 });
+    await chain(closed.id, { status: 'active' });
+    const r = await call('GET', '/contacts?limit=100', T.alice);
+    const byId = new Map((await json<{ items: Array<{ id: string; follow_up: unknown }> }>(r)).items.map((x) => [x.id, x.follow_up]));
+    expect(byId.get(await contactOf(rep.id))).toEqual({ status: 'replied', step: 2, total: 3 });
+    expect(byId.get(await contactOf(none.id))).toBeNull();
+    expect(byId.get(await contactOf(closed.id))).toBeNull(); // una conversación cerrada no cuenta
+    const list = await call('POST', '/contact-lists', T.alice, { name: 'Con columnas', kind: 'dynamic', shared: true, filters: {}, columns: ['name', 'follow_up', 'channel'] });
+    expect(list.status, await list.clone().text()).toBe(201);
+  });
 });
 
 interface Card { id: string; contact: { id: string; follow_up: { status: string; step: number; total: number } | null } }
