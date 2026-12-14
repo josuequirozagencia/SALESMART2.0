@@ -3974,6 +3974,8 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 **Descarga CSV de los seguimientos (PROPUESTA).** La descarga que pedía el informe es un reporte más de la analítica (`follow_ups` en `POST /v1/analytics/export`): una fila por cadena que empezó en el periodo (cliente, responsable de la conversación, agente, origen, estado, pasos, paso respondido, recuperado y término), sin el texto de los mensajes ni teléfonos. Reutiliza el permiso, el interruptor del asesor, el alcance, el registro «Descargas» y la auditoría. Alternativa descartada: una ruta propia en el módulo de seguimientos (habría duplicado el registro y el interruptor). Cuesta la migración `0184` (el registro de descargas admite el reporte nuevo).
 
+**Casilla «Solo a mano» (2026-12-14).** `auto_start` (fase 1) no tenía pantalla. En Agentes IA › Seguimiento, «Solo a mano» (visible con los seguimientos activados) deja la secuencia solo para activación por una persona; los seguimientos ya en curso continúan. Sin migración.
+
 **Impacto en multi-tenancy y seguridad.** Tabla de negocio con `organization_id`, RLS forzada y claves foráneas compuestas. Toda ruta pasa por `loadConversation` (404 uniforme si la persona no la ve). Prueba A↔B incluida (`test/follow-ups/follow-up-state.test.ts`). El aviso no lleva texto del cliente.
 
 **Sin validar.** OpenAI, Meta, Evolution y Zernio reales; navegador real y lector de pantalla; volumen real; la reconstrucción histórica con datos reales de staging (revisar al aplicar la 0182).

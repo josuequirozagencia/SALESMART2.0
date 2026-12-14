@@ -167,6 +167,7 @@ function StepFiles({ agentId, data, step, minutesUntil, number, onChange }: { ag
 function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
   const save = useSaveFollowUps(agentId);
   const [enabled, setEnabled] = useState(data.enabled);
+  const [manualOnly, setManualOnly] = useState(data.auto_start === false);
   const [steps, setSteps] = useState<Draft[]>(fromServer(data));
   const [error, setError] = useState<string>();
   const [ok, setOk] = useState(false);
@@ -181,6 +182,7 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
     try {
       await save.mutateAsync({
         enabled,
+        auto_start: !manualOnly,
         steps: steps.map((s) => ({ delay_minutes: minutesOf(s), mode: s.mode, fixed_text: s.mode === 'fixed_text' ? s.text.trim() : null, start_automation_id: s.automation || null, ...(s.mode === 'fixed_text' && s.files.length > 0 ? { file_ids: s.files.map((f) => f.id) } : {}) })),
       });
       setOk(true);
@@ -197,6 +199,12 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
         <input type="checkbox" role="switch" checked={enabled} onChange={(e) => { setOk(false); setEnabled(e.target.checked); }} className="mt-1" />
         <span>Activar los seguimientos de este agente<span className="block text-[12.5px] font-normal text-muted">Escenario: «El contacto dejó de responder». Los mensajes escritos por la IA gastan créditos.</span></span>
       </label>
+      {enabled ? (
+        <label className="ml-6 flex items-start gap-2 text-[13.5px] font-semibold">
+          <input type="checkbox" checked={manualOnly} onChange={(e) => { setOk(false); setManualOnly(e.target.checked); }} className="mt-1" />
+          <span>Solo a mano<span className="block text-[12.5px] font-normal text-muted">El agente no empieza seguimientos solo: los activa una persona desde el chat. Los que ya están en curso continúan.</span></span>
+        </label>
+      ) : null}
       <ol aria-label="Pasos del seguimiento" className="grid gap-3">
         {steps.map((s, i) => (
           <li key={i} className="grid gap-2 rounded-xl border border-line p-3">
