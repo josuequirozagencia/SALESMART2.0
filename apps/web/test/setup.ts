@@ -4,6 +4,7 @@ import { afterEach, vi } from 'vitest';
 import { clearDrafts } from '../src/features/inbox/draftStore';
 
 // Con toda la suite en paralelo (y en los runners de CI) 1 s se queda corto para findBy*/waitFor: no es un fallo de la app
+// La fila de medición del `TagRow` (ADR-88 fase 2) vive fuera de flujo con `data-tag-measurer="true"`: se excluye de las consultas para que `getByText` no encuentre duplicados.
 configure({ asyncUtilTimeout: 4000 });
 afterEach(() => {
   cleanup();

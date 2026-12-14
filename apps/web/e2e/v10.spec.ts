@@ -72,21 +72,23 @@ for (const size of SIZES) {
   test.describe(`${size.width} × ${size.height}`, () => {
     test.use({ viewport: size });
 
-    test('lista: «QR» en una sola línea con Lead y Venta, «No leídas» fuera de la barra y dentro del panel de filtros', async ({ page, request }) => {
+    test('lista: canal QR en el anillo del avatar, etiquetas Lead y Venta en una línea, «No leídas» fuera de la barra y dentro del panel de filtros', async ({ page, request }) => {
       const { email } = await fixture(request);
       await uiLogin(page, email);
       await page.goto('/inbox');
+      // ADR-88: el canal ya no es un chip textual dentro de la fila; vive en el anillo y el badge del avatar
       const row = page.getByRole('link', { name: /Cliente V10/ });
       await expect(row).toBeVisible();
 
-      // Las etiquetas (QR, Lead, Venta) caben en UNA línea: la fila mide menos de 24 px y todas empiezan a la misma altura
-      const marks = ['QR', 'Lead', 'Venta'].map((t) => row.getByText(t, { exact: true }));
+      // Las etiquetas (Lead, Venta) caben en UNA línea y empiezan a la misma altura
+      const marks = ['Lead', 'Venta'].map((t) => row.getByText(t, { exact: true }));
       for (const m of marks) await expect(m).toBeVisible();
       const line = marks[0]!.locator('xpath=..');
       expect((await line.boundingBox())!.height).toBeLessThan(24);
       const tops = await Promise.all(marks.map(async (m) => Math.round((await m.boundingBox())!.y)));
       expect(new Set(tops).size).toBe(1);
       await expect(page.getByText(/no oficial/i)).toHaveCount(0);
+      await expect(row.getByTitle('WhatsApp por QR')).toBeVisible();
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
       // La barra de pestañas queda con tres pestañas; «No leídas» vive en el panel de filtros, como acceso rápido
