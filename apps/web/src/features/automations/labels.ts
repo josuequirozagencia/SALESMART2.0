@@ -45,7 +45,7 @@ export const ACTION_HINT: Record<ActionType, string> = {
   assign_user: 'Cambia el responsable del contacto y de sus oportunidades abiertas. No toca las conversaciones.',
   assign_queue: 'Reparte la conversación «sin asignar» del contacto con las reglas de ese departamento.',
   assign_appointment_owner: 'Actúa sobre la cita que disparó la regla; con otro disparador, sobre la próxima cita agendada del contacto. La persona tiene que atender a esa hora y no tener otra cita: si no, se anota y no se asigna.',
-  move_stage: 'Mueve la oportunidad abierta del contacto en el pipeline de esa etapa. Ganar y perder no se hacen aquí.',
+  move_stage: 'Mueve la oportunidad abierta del contacto en el pipeline de esa etapa. Moverla a «perdida» la cierra con su motivo; ganar no se hace aquí (es la venta).',
   set_field: 'Escribe un valor en un campo personalizado del contacto.',
   add_tag: 'Solo etiquetas personalizadas: las del sistema las pone el sistema.',
   remove_tag: 'Solo etiquetas personalizadas.',

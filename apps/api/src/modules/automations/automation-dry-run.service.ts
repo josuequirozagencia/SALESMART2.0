@@ -12,6 +12,7 @@ import { OutreachService } from '../outreach';
 import { APPOINTMENT_REFUSAL, NO_TARGET } from './automation-actions.service';
 import { AutomationEnqueueService, needsFollowUpFacts } from './automation-enqueue.service';
 import { ACTION_LABEL, actionSchema, meetsConditions, renderParam, renderText, waitText, type ActionDef, type ConditionDef, type ContactFacts } from './automation-model';
+import { DEFAULT_LOST_REASON } from '../opportunities';
 
 /** Qué haría una acción con este contacto, ahora: `do` la haría, `skip` la omitiría (ya estaba hecho, no hay a quién…), `fail` no podría (algo que nombra ya no existe). */
 export interface DryStep {
@@ -149,7 +150,7 @@ export class AutomationDryRunService {
       }
       case 'move_stage': {
         const [target] = await tx.select().from(pipelineStages).where(and(eq(pipelineStages.id, a.stage_id), isNull(pipelineStages.deletedAt))).limit(1);
-        if (!target || target.isHidden || target.kind !== 'open') return fail('La etapa ya no existe, está oculta o no es una etapa abierta');
+        if (!target || target.isHidden || target.kind === 'won') return fail('La etapa ya no existe, está oculta o es la etapa ganada');
         const [opp] = await tx
           .select({ stageId: opportunities.stageId })
           .from(opportunities)
@@ -157,7 +158,8 @@ export class AutomationDryRunService {
           .orderBy(desc(opportunities.createdAt))
           .limit(1);
         if (!opp) return skip('El contacto no tiene una oportunidad abierta en ese pipeline');
-        return opp.stageId === target.id ? skip('La oportunidad ya está en esa etapa') : doIt(`Movería la oportunidad a «${target.name}»`);
+        if (opp.stageId === target.id) return skip('La oportunidad ya está en esa etapa');
+        return doIt(target.kind === 'lost' ? `Cerraría la oportunidad como perdida («${a.lost_reason ?? DEFAULT_LOST_REASON}») en «${target.name}»` : `Movería la oportunidad a «${target.name}»`);
       }
       case 'set_field': {
         const cur = k.customs[a.field];

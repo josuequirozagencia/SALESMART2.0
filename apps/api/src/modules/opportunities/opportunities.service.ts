@@ -76,6 +76,9 @@ const bad = (path: string, code: string, message: string): ValidationError => ne
  * las demás). Las reglas de la base las respaldan: una abierta por contacto y pipeline, motivo de pérdida coherente con el estado, historial solo de inserción.
  * Los permisos (`opportunities.read|write`) los exige el controlador.
  */
+/** Motivo de pérdida cuando una regla cierra una oportunidad sin indicar otro (ADR-87). */
+export const DEFAULT_LOST_REASON = 'Sin respuesta';
+
 @Injectable()
 export class OpportunitiesService {
   constructor(
@@ -157,12 +160,12 @@ export class OpportunitiesService {
   }
 
   /**
-   * Una automatización mueve la oportunidad ABIERTA más reciente del contacto en el pipeline de la etapa a esa etapa (M9.3, ADR-54). Solo etapas abiertas y visibles: ganar tiene su propio proceso (la venta)
-   * y perder exige un motivo. Historial con origen `automation` y auditoría; anuncia el cambio de etapa (con el origen de la cadena, para cortar ciclos). Devuelve qué pasó.
+   * Una automatización mueve la oportunidad ABIERTA más reciente del contacto en el pipeline de la etapa a esa etapa (M9.3, ADR-54). Solo etapas visibles: ganar tiene su propio proceso (la venta) y no se hace aquí.
+   * Mover a «perdida» (ADR-87) CIERRA la oportunidad con su motivo (sin uno, «Sin respuesta»). Historial con origen `automation` y auditoría; anuncia el cambio de etapa (con el origen de la cadena, para cortar ciclos). Devuelve qué pasó.
    */
-  async moveByRule(tx: TenantTx, contactId: string, stageId: string): Promise<'moved' | 'same' | 'no_opportunity' | 'invalid_stage'> {
+  async moveByRule(tx: TenantTx, contactId: string, stageId: string, lostReason?: string): Promise<'moved' | 'lost' | 'same' | 'no_opportunity' | 'invalid_stage'> {
     const [target] = await tx.select().from(pipelineStages).where(and(eq(pipelineStages.id, stageId), isNull(pipelineStages.deletedAt))).limit(1);
-    if (!target || target.isHidden || target.kind !== 'open') return 'invalid_stage';
+    if (!target || target.isHidden || target.kind === 'won') return 'invalid_stage';
     const [opp] = await tx
       .select()
       .from(opportunities)
@@ -173,11 +176,13 @@ export class OpportunitiesService {
     if (!opp) return 'no_opportunity';
     if (opp.stageId === target.id) return 'same';
     const now = new Date();
-    await tx.update(opportunities).set({ stageId: target.id, stageEnteredAt: now, updatedAt: now }).where(eq(opportunities.id, opp.id));
+    const status = target.kind === 'lost' ? 'lost' : 'open';
+    const closing = status === 'lost' ? { status, lostReason: lostReason ?? DEFAULT_LOST_REASON, closedAt: now } : {};
+    await tx.update(opportunities).set({ stageId: target.id, stageEnteredAt: now, updatedAt: now, ...closing }).where(eq(opportunities.id, opp.id));
     await tx.insert(stageHistory).values({ opportunityId: opp.id, fromStageId: opp.stageId, toStageId: target.id, userId: null, origin: 'automation' });
-    await writeAudit(tx, { entityType: AUDIT, entityId: opp.id, field: 'stage_id', oldValue: opp.stageId, newValue: { stage_id: target.id, status: 'open' }, source: 'automation' });
-    await this.events?.emit(tx, { type: 'stage_changed', contactId, key: `stage_changed:${opp.id}:${target.id}:${now.getTime()}`, opportunityId: opp.id, pipelineId: opp.pipelineId, fromStageId: opp.stageId, toStageId: target.id, status: 'open' });
-    return 'moved';
+    await writeAudit(tx, { entityType: AUDIT, entityId: opp.id, field: 'stage_id', oldValue: opp.stageId, newValue: { stage_id: target.id, status }, source: 'automation' });
+    await this.events?.emit(tx, { type: 'stage_changed', contactId, key: `stage_changed:${opp.id}:${target.id}:${now.getTime()}`, opportunityId: opp.id, pipelineId: opp.pipelineId, fromStageId: opp.stageId, toStageId: target.id, status });
+    return status === 'lost' ? 'lost' : 'moved';
   }
 
   /**

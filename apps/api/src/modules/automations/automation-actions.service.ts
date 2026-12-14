@@ -11,7 +11,7 @@ import { ContactsService } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
 import { currentAutomationOrigin } from '../events';
 import { LibraryService } from '../library';
-import { OpportunitiesService } from '../opportunities';
+import { DEFAULT_LOST_REASON, OpportunitiesService } from '../opportunities';
 import type { OrgDirectory } from '../organizations';
 import { OutreachService } from '../outreach';
 import { AssignmentService } from '../queues';
@@ -105,7 +105,7 @@ export class AutomationActionsService {
         case 'assign_queue':
           return await this.assignQueue(tx, a.queue_id, ctx);
         case 'move_stage':
-          return await this.moveStage(tx, a.stage_id, ctx);
+          return await this.moveStage(tx, a.stage_id, a.lost_reason, ctx);
         case 'set_field':
           return await this.setField(tx, a.field, a.value, ctx);
         case 'add_tag':
@@ -171,12 +171,12 @@ export class AutomationActionsService {
     return done(r.assigned ? 'Conversación asignada con el reparto del departamento' : 'Quedó en el departamento, sin asesor disponible por ahora');
   }
 
-  private async moveStage(tx: TenantTx, stageId: string, ctx: ActionContext): Promise<StepOutcome> {
-    const r = await this.opportunities.moveByRule(tx, ctx.contactId, stageId);
-    if (r === 'invalid_stage') throw new ActionFailed('La etapa ya no existe, está oculta o no es una etapa abierta');
+  private async moveStage(tx: TenantTx, stageId: string, lostReason: string | undefined, ctx: ActionContext): Promise<StepOutcome> {
+    const r = await this.opportunities.moveByRule(tx, ctx.contactId, stageId, lostReason);
+    if (r === 'invalid_stage') throw new ActionFailed('La etapa ya no existe, está oculta o es la etapa ganada');
     if (r === 'no_opportunity') throw new ActionSkipped('El contacto no tiene una oportunidad abierta en ese pipeline');
     if (r === 'same') throw new ActionSkipped('La oportunidad ya estaba en esa etapa');
-    return done('Oportunidad movida de etapa');
+    return done(r === 'lost' ? `Oportunidad cerrada como perdida («${lostReason ?? DEFAULT_LOST_REASON}»)` : 'Oportunidad movida de etapa');
   }
 
   private async setField(tx: TenantTx, field: string, value: string, ctx: ActionContext): Promise<StepOutcome> {
