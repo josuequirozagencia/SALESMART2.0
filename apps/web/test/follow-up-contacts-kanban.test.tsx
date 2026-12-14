@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { FilterBar } from '../src/features/contacts/FilterBar';
 import { filtersFromParams, filtersToParams } from '../src/features/contacts/contactUrl';
 import { NO_CONTACT_FILTERS, contactsQuery, hasFilters, type ContactFilters } from '../src/features/contacts/useContacts';
-import { followUpChip } from '../src/features/pipelines/OpportunityCard';
+import { followUpChip } from '../src/lib/followUpChip';
 import { OpportunityFilterPanel } from '../src/features/pipelines/OpportunityFilterPanel';
 import { NO_OPP_FILTERS, countOppFilters, filterParams } from '../src/features/pipelines/useOpportunities';
 

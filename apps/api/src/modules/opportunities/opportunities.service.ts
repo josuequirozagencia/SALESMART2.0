@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
-import { agentFollowUpChains, contactPhones, contacts, conversations, Database, opportunities, pipelines, pipelineStages, stageHistory, type TenantTx } from '../../db';
+import { contactPhones, contacts, Database, opportunities, pipelines, pipelineStages, stageHistory, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { DomainEventBus } from '../events';
@@ -10,6 +10,7 @@ import { OrgMembersService } from '../organizations';
 import { PipelinesService } from '../pipelines';
 import { SystemTagsService, type TagView } from '../tags';
 import type { CreateOpportunityDto, ListOpportunitiesQuery, MoveOpportunityDto, SummaryQuery, UpdateOpportunityDto } from './opportunities.dto';
+import { followUpSummaries } from '../../db/follow-up-summary';
 
 type OppRow = typeof opportunities.$inferSelect;
 type StageRow = typeof pipelineStages.$inferSelect;
@@ -435,29 +436,9 @@ export class OpportunitiesService {
       .from(contactPhones)
       .where(and(inArray(contactPhones.contactId, unique), isNull(contactPhones.deletedAt), eq(contactPhones.isPrimary, true)));
     const tags = await this.systemTags.forContacts(tx, unique);
-    const followUps = await this.followUpsOf(tx, unique);
+    const followUps = await followUpSummaries(tx, unique);
     const phoneOf = new Map(phones.map((p) => [p.contactId, p.e164]));
     for (const r of rows) out.set(r.id, { id: r.id, name: r.name, email: r.email, phone: phoneOf.get(r.id) ?? null, source: r.source, tags: tags.get(r.id) ?? [], follow_up: followUps.get(r.id) ?? null });
-    return out;
-  }
-
-  /** La cadena de seguimiento que dice el chip de cada contacto (ver `OpportunityContact.follow_up`); lo que no se encuentra no sale. */
-  private async followUpsOf(tx: TenantTx, ids: readonly string[]): Promise<Map<string, NonNullable<OpportunityContact['follow_up']>>> {
-    const out = new Map<string, NonNullable<OpportunityContact['follow_up']>>();
-    if (ids.length === 0) return out;
-    const rows = await tx
-      .select({ contactId: agentFollowUpChains.contactId, status: agentFollowUpChains.status, total: agentFollowUpChains.totalSteps, sent: agentFollowUpChains.lastStepSent, repliedStep: agentFollowUpChains.repliedStep, startedAt: agentFollowUpChains.startedAt })
-      .from(agentFollowUpChains)
-      .innerJoin(conversations, and(eq(conversations.organizationId, agentFollowUpChains.organizationId), eq(conversations.id, agentFollowUpChains.conversationId)))
-      .where(and(inArray(agentFollowUpChains.contactId, [...ids]), eq(agentFollowUpChains.isCurrent, true), sql`${conversations.status} <> 'closed'`, isNull(conversations.deletedAt)))
-      .orderBy(desc(agentFollowUpChains.startedAt));
-    const live = (s: string): boolean => s === 'active' || s === 'paused';
-    for (const r of rows) {
-      const had = out.get(r.contactId);
-      if (had && (live(had.status) || !live(r.status))) continue; // ya hay una en curso, o esta no mejora lo que hay
-      const step = live(r.status) ? Math.min(r.total, r.sent + 1) : r.status === 'replied' ? (r.repliedStep ?? r.sent) : r.sent;
-      out.set(r.contactId, { status: r.status, step, total: r.total });
-    }
     return out;
   }
 

@@ -19,6 +19,7 @@ import { CompaniesService } from './companies.service';
 import { channelOf, CONTACT_CHANNELS, type ContactChannel } from './contact-channel';
 import { canAiReplaceName } from './contact-name';
 import { ContactsRepository, type ContactRow, type IdentityKind, type PhoneRow, type Scope } from './contacts.repository';
+import { followUpSummaries, type FollowUpSummary } from '../../db/follow-up-summary';
 
 export interface ContactView {
   id: string;
@@ -40,6 +41,8 @@ export interface ContactView {
   attribution: ContactAttribution | null;
   /** Canal de entrada (M3.3 §11): facebook, instagram, whatsapp, manual u otro. Se fija al crear el contacto. */
   channel: ContactChannel;
+  /** Seguimiento de la IA de sus conversaciones abiertas (ADR-87); null si no tiene. */
+  follow_up: FollowUpSummary | null;
   created_at: string;
   updated_at: string;
 }
@@ -78,6 +81,7 @@ interface Extras {
   capi: Map<string, { status: string; sentAt: Date | null }>;
   /** Empresas vigentes del contacto (M3.6). */
   companies: Map<string, Array<{ id: string; name: string }>>;
+  followUps: Map<string, FollowUpSummary>;
 }
 /** Lo leído para una exportación, aún sin los nombres de los responsables (esos viven en identidad y se resuelven FUERA de la transacción del tenant). */
 export interface ExportBundle {
@@ -648,7 +652,7 @@ export class ContactsService {
    */
   async exportRowsIn(tx: TenantTx, scope: ContactScope, q: ExportDto, dates: DateContext): Promise<ExportBundle> {
     const sc = this.scope(scope);
-    const out: ExportBundle = { rows: [], phones: new Map(), extras: { custom: new Map(), tags: new Map(), capi: new Map(), companies: new Map() } };
+    const out: ExportBundle = { rows: [], phones: new Map(), extras: { custom: new Map(), tags: new Map(), capi: new Map(), companies: new Map(), followUps: new Map() } };
     const push = async (rows: ContactRow[]) => {
       const ids = rows.map((r) => r.id);
       const phones = await this.repo.phonesOf(tx, ids);
@@ -777,7 +781,7 @@ export class ContactsService {
   }
 
   private async extras(tx: TenantTx, ids: readonly string[]): Promise<Extras> {
-    return { custom: await this.custom.valuesFor(tx, 'contact', ids), tags: await this.systemTags.forContacts(tx, ids), capi: await this.repo.lastPurchaseEvents(tx, ids), companies: await this.companies.forContacts(tx, ids) };
+    return { custom: await this.custom.valuesFor(tx, 'contact', ids), tags: await this.systemTags.forContacts(tx, ids), capi: await this.repo.lastPurchaseEvents(tx, ids), companies: await this.companies.forContacts(tx, ids), followUps: await followUpSummaries(tx, ids) };
   }
 
   // ── helpers ──────────────────────────────────────────────────────────────
@@ -851,6 +855,7 @@ export class ContactsService {
       companies: x.companies.get(r.id) ?? [],
       attribution: attributionOf(r, x.capi.get(r.id)),
       channel: asChannel(r.channel),
+      follow_up: x.followUps.get(r.id) ?? null,
       created_at: iso(r.createdAt),
       updated_at: iso(r.updatedAt),
     }));
