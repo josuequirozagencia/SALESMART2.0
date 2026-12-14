@@ -8,6 +8,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
+import { AnalyticsModule } from '../../src/modules/analytics';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { ChannelsModule, FAKE_WHATSAPP_TOKEN } from '../../src/modules/channels';
 import { ContactsModule } from '../../src/modules/contacts';
@@ -19,7 +20,7 @@ import { Argon2idHasher } from '../../src/security';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 
-@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, ChannelsModule, QueuesModule, InboxModule, FollowUpsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
+@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, ChannelsModule, QueuesModule, InboxModule, FollowUpsModule, AnalyticsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
 
 const info = requireDb();
@@ -227,6 +228,33 @@ describe('Analítica: seguimientos del periodo', () => {
     expect(old.chains.started).toBe(0);
     expect(old.reply_rate).toBe(0);
     expect(old.steps).toEqual([]);
+  });
+
+  it('el CSV «Seguimientos» trae una fila por cadena con su estado, respeta el alcance, queda registrado y otra empresa no entra', async () => {
+    const mine = await mkConv({ owner: IDS.carol });
+    const notMine = await mkConv({ owner: IDS.eve });
+    const other = await mkConv({ org: ORG_B, owner: null });
+    await chain(mine.id, { status: 'replied', repliedStep: 2, total: 3, last: 2 });
+    await chain(notMine.id, { status: 'finished_no_reply', total: 2, last: 2 });
+    await chain(other.id, { status: 'active', org: ORG_B });
+    const lines = async (token: string): Promise<string[]> => {
+      const r = await call('POST', '/analytics/export', token, { report: 'follow_ups' });
+      expect(r.status, await r.clone().text()).toBe(200);
+      return (await r.text()).replace(/^\uFEFF/, '').trim().split(/\r?\n/);
+    };
+    const all = await lines(T.alice);
+    expect(all[0]).toContain('Empezó');
+    expect(all[0]).toContain('Responsable');
+    expect(all).toHaveLength(3); // encabezado + las dos de la empresa A
+    expect(all.join('\n')).toContain('Terminó sin respuesta');
+    expect(all.join('\n')).toContain('Respondió');
+    expect(all.join('\n')).toContain('Carolina Vera');
+    const own = await lines(T.carol);
+    expect(own).toHaveLength(2);
+    expect(own[1]).toContain('Respondió');
+    expect(await lines(T.bob)).toHaveLength(2);
+    expect((await admin.query(`SELECT scope, row_count FROM analytics_exports WHERE organization_id = $1 AND report = 'follow_ups' ORDER BY created_at`, [ORG_A])).rows).toEqual([{ scope: 'all', row_count: 2 }, { scope: 'own', row_count: 1 }]);
+    expect((await call('POST', '/analytics/export', undefined, { report: 'follow_ups' })).status).toBe(401);
   });
 
   it('un periodo mal formado o demasiado largo es 400', async () => {

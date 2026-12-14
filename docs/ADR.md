@@ -3972,6 +3972,8 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 **Columna «Seguimiento» en Contactos (PROPUESTA).** `GET /v1/contacts` trae `follow_up` (mismas reglas que la tarjeta del tablero: la cadena vigente de una conversación abierta; en curso o en pausa antes que la más reciente) y la tabla gana la columna opcional «Seguimiento» (apagada por omisión). Como el tablero, muestra solo estado y paso aunque la conversación la atienda otra persona. Se corrigió que una lista no podía guardar la columna «Canal». Sin migración ni rutas nuevas.
 
+**Descarga CSV de los seguimientos (PROPUESTA).** La descarga que pedía el informe es un reporte más de la analítica (`follow_ups` en `POST /v1/analytics/export`): una fila por cadena que empezó en el periodo (cliente, responsable de la conversación, agente, origen, estado, pasos, paso respondido, recuperado y término), sin el texto de los mensajes ni teléfonos. Reutiliza el permiso, el interruptor del asesor, el alcance, el registro «Descargas» y la auditoría. Alternativa descartada: una ruta propia en el módulo de seguimientos (habría duplicado el registro y el interruptor). Cuesta la migración `0184` (el registro de descargas admite el reporte nuevo).
+
 **Impacto en multi-tenancy y seguridad.** Tabla de negocio con `organization_id`, RLS forzada y claves foráneas compuestas. Toda ruta pasa por `loadConversation` (404 uniforme si la persona no la ve). Prueba A↔B incluida (`test/follow-ups/follow-up-state.test.ts`). El aviso no lleva texto del cliente.
 
 **Sin validar.** OpenAI, Meta, Evolution y Zernio reales; navegador real y lector de pantalla; volumen real; la reconstrucción histórica con datos reales de staging (revisar al aplicar la 0182).

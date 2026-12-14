@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
+import { Button } from '../../ui/controls';
 
 export interface FollowUpsSummary {
   period: { from: string; to: string };
@@ -32,16 +33,19 @@ function Cell({ label, value, detail }: { label: string; value: string; detail?:
  * «Seguimientos del periodo» (ADR-87, Fase 6): cuántos seguimientos con IA empezaron en el periodo, cuántos clientes respondieron y en qué paso, y cuántos terminaron sin respuesta.
  * No aparece si no hubo ninguno (una empresa que no usa seguimientos no ve ruido) ni mientras carga o si falla. El asesor ve lo de sus conversaciones; el administrador, toda la empresa.
  */
-export function FollowUpsSummaryCard({ period }: { period: { from: string; to: string } }) {
+export function FollowUpsSummaryCard({ period, onDownload, downloading = false }: { period: { from: string; to: string }; onDownload?: (() => void) | undefined; downloading?: boolean }) {
   const q = useFollowUpsSummary(period);
   const s = q.data;
   if (!s || s.chains.started === 0) return null;
   const c = s.chains;
   return (
     <section aria-label="Seguimientos del periodo" className="grid gap-3 rounded-2xl border border-line bg-surface p-4">
-      <div>
-        <h2 className="text-[16px] font-bold">Seguimientos con IA del periodo</h2>
-        <p className="text-[12.5px] text-muted">{s.scope === 'all' ? 'Los de toda la empresa' : 'Solo los de tus conversaciones'} · los que empezaron en el periodo</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-[16px] font-bold">Seguimientos con IA del periodo</h2>
+          <p className="text-[12.5px] text-muted">{s.scope === 'all' ? 'Los de toda la empresa' : 'Solo los de tus conversaciones'} · los que empezaron en el periodo</p>
+        </div>
+        {onDownload ? <Button loading={downloading} onClick={onDownload} aria-label="Descargar CSV de los seguimientos">Descargar CSV</Button> : null}
       </div>
       <div className="grid grid-cols-2 gap-2 min-[560px]:grid-cols-3 lg:grid-cols-6">
         <Cell label="Empezaron" value={n(c.started)} detail={c.manual > 0 ? `${n(c.manual)} activados a mano` : undefined} />

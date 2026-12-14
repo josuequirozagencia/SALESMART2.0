@@ -1289,6 +1289,13 @@
       "when": 1799800000000,
       "tag": "0183_seguimiento_ia_automatizaciones",
       "breakpoints": true
+    },
+    {
+      "idx": 184,
+      "version": "7",
+      "when": 1799900000000,
+      "tag": "0184_seguimientos_csv",
+      "breakpoints": true
     }
   ]
 }
