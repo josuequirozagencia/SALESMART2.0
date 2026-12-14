@@ -297,8 +297,9 @@ export class AutomationsService {
         case 'move_stage': {
           const s = await exists.stage(a.stage_id);
           if (!s) add(`${p}.stage_id`, 'La etapa no existe');
-          else if (s.kind !== 'open') add(`${p}.stage_id`, 'Solo se mueve a etapas abiertas: ganar y perder tienen su propio proceso (venta y motivo de pérdida)', 'not_open');
+          else if (s.kind === 'won') add(`${p}.stage_id`, 'Ganar tiene su propio proceso (la venta): elige una etapa abierta o la de perdida', 'not_open');
           else if (s.isHidden) add(`${p}.stage_id`, 'La etapa está oculta', 'hidden');
+          if (s && s.kind !== 'lost' && a.lost_reason !== undefined) add(`${p}.lost_reason`, 'El motivo solo aplica al mover a la etapa de perdida', 'not_lost');
           break;
         }
         case 'set_field':

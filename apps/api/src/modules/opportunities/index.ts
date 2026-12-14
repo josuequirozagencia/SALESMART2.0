@@ -1,3 +1,3 @@
 export { OpportunitiesModule } from './opportunities.module';
-export { OpportunitiesService } from './opportunities.service';
+export { DEFAULT_LOST_REASON, OpportunitiesService } from './opportunities.service';
 export type { OpportunityView, OpportunityDetail, StageSummary } from './opportunities.service';

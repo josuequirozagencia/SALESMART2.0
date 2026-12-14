@@ -252,7 +252,9 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
     onChange({ ...a, template_id: id, params: t ? Object.fromEntries(t.variables.map((v, i) => [v.id, a.params?.[v.id] ?? (i === 0 ? '{{primer_nombre}}' : '')])) : {} });
   };
   const retype = (type: ActionType): void => onChange(type === 'create_task' ? { type, assignee: 'owner' } : type === 'assign_appointment_owner' ? { type, mode: 'user', also_owner: false } : type === 'send_template' ? { type, params: {} } : type === 'wait' ? { type, amount: 1, unit: 'hours' } : type === 'http_request' ? { type, method: 'POST', url: '', body: '' } : { type });
-  const openStages = o.pipelines.flatMap((p) => p.stages.filter((s) => s.kind === 'open' && !s.is_hidden).map((s) => ({ id: s.id, label: o.pipelines.length > 1 ? `${p.name} · ${s.name}` : s.name })));
+  // Ganar no se hace por regla (es la venta); «perdida» sí, y entonces la regla cierra la oportunidad con su motivo (ADR-87)
+  const moveStages = o.pipelines.flatMap((p) => p.stages.filter((s) => s.kind !== 'won' && !s.is_hidden).map((s) => ({ id: s.id, lost: s.kind === 'lost', label: `${o.pipelines.length > 1 ? `${p.name} · ${s.name}` : s.name}${s.kind === 'lost' ? ' (cierra)' : ''}` })));
+  const toLost = moveStages.some((s) => s.id === a.stage_id && s.lost);
   const aria = (what: string): string => `Acción ${n}: ${what}`;
   return (
     <li className="grid gap-3 rounded-xl border border-line p-3">
@@ -276,10 +278,18 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
       ) : null}
       {a.type === 'assign_appointment_owner' ? <AppointmentOwnerFields a={a} aria={aria} set={set} onChange={onChange} o={o} /> : null}
       {a.type === 'move_stage' ? (
-        <Select aria-label={aria('etapa')} value={a.stage_id ?? ''} onChange={(v) => set({ stage_id: v })}>
-          <option value="">Elige una etapa</option>
-          {openStages.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-        </Select>
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
+          <Select aria-label={aria('etapa')} value={a.stage_id ?? ''} onChange={(v) => set({ stage_id: v, lost_reason: moveStages.some((s) => s.id === v && s.lost) ? (a.lost_reason ?? 'Sin respuesta') : undefined })}>
+            <option value="">Elige una etapa</option>
+            {moveStages.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+          </Select>
+          {toLost ? (
+            <>
+              <Input aria-label={aria('motivo de la pérdida')} value={a.lost_reason ?? ''} maxLength={200} placeholder="Sin respuesta" onChange={(e) => set({ lost_reason: e.target.value })} />
+              <p className="text-[12.5px] text-muted">La oportunidad queda cerrada como perdida. Conviene ponerlo después de una espera con «cancelar si el cliente responde».</p>
+            </>
+          ) : null}
+        </div>
       ) : null}
       {a.type === 'set_field' ? (
         <div className="grid gap-2 min-[560px]:grid-cols-2">

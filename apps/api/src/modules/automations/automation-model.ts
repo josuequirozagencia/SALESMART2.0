@@ -377,7 +377,8 @@ export const actionSchema = z.discriminatedUnion('type', [
       if (a.mode !== 'user' && a.user_id !== undefined) issue('user_id', 'La persona solo se elige con «una persona»');
       if (a.mode !== 'queue' && a.queue_id !== undefined) issue('queue_id', 'El departamento solo se elige con «repartir en un departamento»');
     }),
-  z.strictObject({ type: z.literal('move_stage'), stage_id: uuid }),
+  /** `lost_reason` solo aplica si la etapa es la de «perdida» (ADR-87): ahí la regla cierra la oportunidad. */
+  z.strictObject({ type: z.literal('move_stage'), stage_id: uuid, lost_reason: z.string().trim().min(1).max(200).refine((v) => !/\p{Cc}/u.test(v), 'caracteres no permitidos').optional() }),
   z.strictObject({ type: z.literal('set_field'), field: varKey, value: z.string().trim().max(500) }),
   z.strictObject({ type: z.literal('add_tag'), tag_id: uuid }),
   z.strictObject({ type: z.literal('remove_tag'), tag_id: uuid }),

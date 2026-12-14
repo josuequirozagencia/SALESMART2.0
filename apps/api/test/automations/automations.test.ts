@@ -11,7 +11,7 @@
 //   GET /v1/automations/:id/runs
 //   DELETE /v1/automations/:id
 import 'reflect-metadata';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
@@ -418,6 +418,32 @@ describe('motor: disparadores, condiciones y acciones', () => {
     await drain();
     expect((await runsOf(T.alice, r.id)).find((x) => x.contact.id === again)!.steps[0]).toMatchObject({ outcome: 'failed' });
     expect((await admin.query(`SELECT stage_id FROM opportunities WHERE id = $1`, [opp2])).rows[0].stage_id).toBe(p.open1);
+  });
+
+  it('mover a «perdida» cierra la oportunidad abierta con su motivo («Sin respuesta» si no se indica), la prueba en seco lo dice y una ya cerrada no se toca', async () => {
+    const p = await pipelineWithStages();
+    const lost = (await admin.query(`INSERT INTO pipeline_stages (id, organization_id, pipeline_id, name, kind, color, position) VALUES ($1, $2, $3, 'Perdida', 'lost', 'gray', 4) RETURNING id`, [randomUUID(), ORG_A, p.pipeline])).rows[0].id as string;
+    // el motivo solo tiene sentido en la etapa de perdida; «ganada» sigue sin permitirse
+    for (const [name, action] of [['motivo en abierta', { type: 'move_stage', stage_id: p.open2, lost_reason: 'x' }], ['ganada', { type: 'move_stage', stage_id: p.won }]] as const) {
+      expect((await call('POST', '/automations', T.alice, body(name, { type: 'contact_created', filter: {} }, [action]))).status, name).toBe(400);
+    }
+    const plain = await live(T.alice, body('Perder', { type: 'contact_created', filter: {} }, [{ type: 'move_stage', stage_id: lost }]));
+    const c = await mkContact(T.alice, 'Sin responder');
+    const opp = await mkOpp(c, p.pipeline, p.open1);
+    const dry = await call('POST', `/automations/${plain.id}/test`, T.alice, { contact_id: c });
+    expect((await json<{ actions: unknown[] }>(dry)).actions[0]).toMatchObject({ would: 'do', detail: expect.stringContaining('perdida («Sin respuesta»)') });
+    await drain();
+    expect((await admin.query(`SELECT stage_id, status, lost_reason, closed_at IS NOT NULL AS closed FROM opportunities WHERE id = $1`, [opp])).rows[0]).toEqual({ stage_id: lost, status: 'lost', lost_reason: 'Sin respuesta', closed: true });
+    expect((await admin.query(`SELECT to_stage_id, origin FROM stage_history WHERE opportunity_id = $1`, [opp])).rows).toEqual([{ to_stage_id: lost, origin: 'automation' }]);
+    expect((await runsOf(T.alice, plain.id)).find((x) => x.contact.id === c)!.steps[0]).toMatchObject({ outcome: 'done', detail: expect.stringContaining('cerrada como perdida') });
+    // con la oportunidad ya cerrada no hay nada abierto que mover: se omite y no cambia el motivo
+    await call('PATCH', `/automations/${plain.id}`, T.alice, { actions: [{ type: 'move_stage', stage_id: lost, lost_reason: 'Otro motivo' }] });
+    expect((await json<{ actions: unknown[] }>(await call('POST', `/automations/${plain.id}/test`, T.alice, { contact_id: c }))).actions[0]).toMatchObject({ would: 'skip' });
+    const c2 = await mkContact(T.alice, 'Con motivo');
+    const opp2 = await mkOpp(c2, p.pipeline, p.open1);
+    await drain();
+    expect((await admin.query(`SELECT status, lost_reason FROM opportunities WHERE id = $1`, [opp2])).rows[0]).toEqual({ status: 'lost', lost_reason: 'Otro motivo' });
+    expect((await admin.query(`SELECT lost_reason FROM opportunities WHERE id = $1`, [opp])).rows[0].lost_reason).toBe('Sin respuesta');
   });
 
   it('un cambio de etapa dispara otra regla (la oportunidad movida por una persona o por el sistema)', async () => {
