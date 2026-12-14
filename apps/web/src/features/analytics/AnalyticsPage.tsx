@@ -18,7 +18,7 @@ const TABS: ReadonlyArray<{ name: ReportName; label: string }> = [
   { name: 'advisors', label: 'Asesores' },
   { name: 'winning_ads', label: 'Anuncio ganador' },
 ];
-const REPORT_LABEL: Record<ReportName, string> = { sales: 'Ventas', appointments: 'Citas', funnel: 'Embudo', advisors: 'Asesores', winning_ads: 'Anuncio ganador' };
+const REPORT_LABEL: Record<ReportName, string> = { sales: 'Ventas', appointments: 'Citas', funnel: 'Embudo', advisors: 'Asesores', winning_ads: 'Anuncio ganador', follow_ups: 'Seguimientos con IA' };
 const MODES: ReadonlyArray<{ value: WinningMode; label: string; hint: string }> = [
   { value: 'cohort', label: 'Por llegada', hint: 'Cuenta a quienes llegaron en el periodo y cuántos de ellos ya compraron (aunque la venta sea después).' },
   { value: 'conversion', label: 'Por conversión', hint: 'Cuenta las citas y ventas que ocurrieron en el periodo, sin importar cuándo llegó el contacto.' },
@@ -157,16 +157,16 @@ export function AnalyticsPage() {
   const canExport = q.data?.access.export === true;
   const canManage = q.data?.access.manage === true;
   const refreshLog = useRefreshExports();
-  const [exporting, setExporting] = useState(false);
+  const [exporting, setExporting] = useState<ReportName | null>(null);
   const [error, setError] = useState<string>();
 
-  const download = (): void => {
+  const download = (name: ReportName): void => {
     setError(undefined);
-    setExporting(true);
-    exportReport(report, period, mode)
+    setExporting(name);
+    exportReport(name, period, mode)
       .then((d) => { saveBlob(d); void refreshLog(); })
       .catch((e: unknown) => setError(friendlyError(e, 'No se pudo descargar el reporte')))
-      .finally(() => setExporting(false));
+      .finally(() => setExporting(null));
   };
 
   return (
@@ -180,7 +180,7 @@ export function AnalyticsPage() {
                 {PERIODS.map((p) => <option key={p.days} value={p.days}>{p.label}</option>)}
               </select>
             </label>
-            {canExport ? <Button loading={exporting} onClick={download}>Descargar CSV</Button> : null}
+            {canExport ? <Button loading={exporting === report} disabled={exporting !== null} onClick={() => download(report)}>Descargar CSV</Button> : null}
           </div>
         ) : null}
       </div>
@@ -195,7 +195,7 @@ export function AnalyticsPage() {
       {tab === 'downloads' ? <Downloads /> : (
         <>
           <CampaignsSummaryCard period={period} />
-          <FollowUpsSummaryCard period={period} />
+          <FollowUpsSummaryCard period={period} onDownload={canExport ? () => download('follow_ups') : undefined} downloading={exporting === 'follow_ups'} />
           {q.isPending ? <div className="grid place-items-center py-10 text-muted"><Spinner label="Cargando el reporte" /></div> : null}
           {q.isError ? <Alert>{friendlyError(q.error, 'No se pudo cargar el reporte')}</Alert> : null}
           {error ? <Alert>{error}</Alert> : null}

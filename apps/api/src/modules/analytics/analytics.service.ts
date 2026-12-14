@@ -78,6 +78,7 @@ export interface ReportView {
 const DAY = 24 * 60 * 60_000;
 /** Origen del contacto en el reporte de ventas (`contacts.channel`): lo creado a mano se distingue de los canales digitales (ADR-85). */
 const CHANNEL_LABEL: Readonly<Record<string, string>> = { facebook: 'Facebook', instagram: 'Instagram', whatsapp: 'WhatsApp', manual: 'Manual', other: 'Otro' };
+const FOLLOW_UP_STATUS_LABEL: Readonly<Record<string, string>> = { active: 'En curso', paused: 'En pausa', finished_no_reply: 'Terminó sin respuesta', replied: 'Respondió', cancelled: 'Cancelado' };
 const num = (v: unknown): number => Number(v ?? 0);
 const money = (v: unknown): string => Number(v ?? 0).toFixed(2);
 const own = (scope: AnalyticsScope, column: SQL): SQL => (scope.viewAll ? sql`TRUE` : sql`${column} = ${scope.userId}`);
@@ -325,6 +326,36 @@ export class AnalyticsService {
           ],
           rows,
           totals: { chats: sum((r) => r.chats), appointments: sum((r) => r.appts), sales: sum((r) => r.sales), revenue: money(list.reduce((a, r) => a + num(r.revenue), 0)) },
+          truncated,
+        };
+      }
+      case 'follow_ups': {
+        // Una fila por seguimiento (cadena) que EMPEZÓ en el periodo, con el mismo alcance que la tarjeta de Analítica: las conversaciones que la persona atiende
+        const res = await tx.execute<{ started: string; contact: string; owner_id: string | null; agent: string; origin: string; status: string; sent: number; total: number; replied_step: number | null; recovered: boolean; ended: string | null }>(sql`
+          SELECT to_char(c.started_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI') AS started, ct.name AS contact, cv.owner_id, a.name AS agent, c.origin, c.status, c.last_step_sent AS sent, c.total_steps AS total, c.replied_step, c.recovered,
+                 to_char(c.ended_at AT TIME ZONE ${tz}, 'YYYY-MM-DD HH24:MI') AS ended
+            FROM agent_follow_up_chains c
+            JOIN conversations cv ON cv.organization_id = c.organization_id AND cv.id = c.conversation_id
+            JOIN contacts ct ON ct.organization_id = c.organization_id AND ct.id = c.contact_id
+            JOIN agents a ON a.organization_id = c.organization_id AND a.id = c.agent_id
+           WHERE c.started_at >= ${from}::timestamptz AND c.started_at < ${to}::timestamptz AND cv.deleted_at IS NULL AND ct.deleted_at IS NULL AND ${own(scope, sql`cv.owner_id`)}
+           ORDER BY c.started_at DESC, c.id DESC LIMIT ${cap}`);
+        const truncated = res.rows.length > MAX_REPORT_ROWS;
+        const list = res.rows.slice(0, MAX_REPORT_ROWS);
+        const rows = list.map((r) => ({
+          started: r.started, contact: r.contact, owner: pendingPerson(r.owner_id), agent: r.agent, origin: r.origin === 'manual' ? 'A mano' : 'Automático', status: FOLLOW_UP_STATUS_LABEL[r.status] ?? r.status,
+          sent: r.sent, total: r.total, replied_step: r.replied_step ?? '', recovered: r.recovered ? 'Sí' : 'No', ended: r.ended ?? '',
+        }));
+        return {
+          ...base,
+          title: 'Seguimientos con IA',
+          columns: [
+            { key: 'started', label: 'Empezó', type: 'date' }, { key: 'contact', label: 'Cliente', type: 'text' }, { key: 'owner', label: 'Responsable', type: 'person' }, { key: 'agent', label: 'Agente', type: 'text' }, { key: 'origin', label: 'Origen', type: 'text' },
+            { key: 'status', label: 'Estado', type: 'status' }, { key: 'sent', label: 'Pasos enviados', type: 'number' }, { key: 'total', label: 'Pasos en total', type: 'number' }, { key: 'replied_step', label: 'Respondió al paso', type: 'number' },
+            { key: 'recovered', label: 'Recuperado', type: 'text' }, { key: 'ended', label: 'Terminó', type: 'date' },
+          ],
+          rows,
+          totals: { sent: list.reduce((n, r) => n + r.sent, 0) },
           truncated,
         };
       }

@@ -1,0 +1,3 @@
+-- ADR-87: el CSV de Analítica admite el reporte «Seguimientos con IA» (el registro de descargas lo apunta). Sin tablas ni columnas nuevas.
+ALTER TABLE "analytics_exports" DROP CONSTRAINT "analytics_exports_report_valid";--> statement-breakpoint
+ALTER TABLE "analytics_exports" ADD CONSTRAINT "analytics_exports_report_valid" CHECK ("analytics_exports"."report" IN ('sales', 'appointments', 'funnel', 'advisors', 'winning_ads', 'follow_ups'));

@@ -4,7 +4,7 @@ import { z } from 'zod';
 export const MAX_RANGE_DAYS = 366;
 /** Filas máximas de un reporte en pantalla o en CSV: más allá se avisa que el resultado está recortado. */
 export const MAX_REPORT_ROWS = 5000;
-export const REPORTS = ['sales', 'appointments', 'funnel', 'advisors', 'winning_ads'] as const;
+export const REPORTS = ['sales', 'appointments', 'funnel', 'advisors', 'winning_ads', 'follow_ups'] as const;
 export type ReportName = (typeof REPORTS)[number];
 
 const instant = z.iso.datetime({ offset: true });

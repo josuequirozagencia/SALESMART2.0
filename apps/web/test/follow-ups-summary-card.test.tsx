@@ -14,9 +14,9 @@ const BASE: FollowUpsSummary = {
   by_agent: [{ agent_id: 'a1', agent: 'Sofía', started: 6, replied: 3, finished_no_reply: 1, steps_sent: 8 }, { agent_id: 'a2', agent: 'Luis', started: 4, replied: 1, finished_no_reply: 1, steps_sent: 6 }],
 };
 
-function show(data: FollowUpsSummary | 'error') {
+function show(data: FollowUpsSummary | 'error', onDownload?: () => void) {
   vi.stubGlobal('fetch', vi.fn(async () => (data === 'error' ? new Response('{}', { status: 500 }) : new Response(JSON.stringify(data), { status: 200, headers: { 'content-type': 'application/json' } }))));
-  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><FollowUpsSummaryCard period={P} /></QueryClientProvider>);
+  return render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><FollowUpsSummaryCard period={P} onDownload={onDownload} /></QueryClientProvider>);
 }
 afterEach(() => vi.unstubAllGlobals());
 
@@ -49,5 +49,16 @@ describe('Seguimientos del periodo', () => {
     show('error');
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.queryByRole('region', { name: 'Seguimientos del periodo' })).toBeNull();
+  });
+
+  it('ofrece descargar el CSV solo a quien puede descargar', async () => {
+    const onDownload = vi.fn();
+    const first = show(BASE, onDownload);
+    (await screen.findByRole('button', { name: 'Descargar CSV de los seguimientos' })).click();
+    expect(onDownload).toHaveBeenCalledTimes(1);
+    first.unmount();
+    show(BASE);
+    await screen.findByRole('region', { name: 'Seguimientos del periodo' });
+    expect(screen.queryByRole('button', { name: 'Descargar CSV de los seguimientos' })).toBeNull();
   });
 });
