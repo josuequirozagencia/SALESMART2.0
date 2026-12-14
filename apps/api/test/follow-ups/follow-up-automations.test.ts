@@ -289,10 +289,12 @@ describe('los hechos del seguimiento disparan reglas', () => {
     expect(await runsOf(any)).toHaveLength(2);
   });
 
-  it('«el cliente responde»: cuando escribe, no cuando el mensaje es un dato recuperado de días atrás', async () => {
+  it('«el cliente responde»: cuando escribe tras un paso enviado, no cuando el mensaje es un dato recuperado de días atrás ni antes del primer paso', async () => {
     const { conv, contact } = await ready();
     const id = await rule('respondió', { type: 'follow_up_replied' }, [], [task('Respondió')]);
     await activate(conv);
+    // Fingimos que ya salió el paso 1 antes de que responda el cliente: solo así la respuesta cuenta para el seguimiento.
+    await admin.query(`UPDATE agent_follow_up_chains SET last_step_sent = 1 WHERE conversation_id = $1`, [conv]);
     await clientWrites(conv, contact);
     await drain();
     expect(await taskTitles()).toEqual(['Respondió']);
@@ -300,10 +302,17 @@ describe('los hechos del seguimiento disparan reglas', () => {
     // un mensaje recuperado (histórico) no es una respuesta nueva: no dispara
     const other = await ready();
     await activate(other.conv, T.alice);
+    await admin.query(`UPDATE agent_follow_up_chains SET last_step_sent = 1 WHERE conversation_id = $1`, [other.conv]);
     await new Promise((r) => setTimeout(r, 5));
     await inbound(other.conv, 'mensaje viejo');
     const mid = ((await admin.query(`SELECT id FROM messages WHERE conversation_id = $1 AND direction = 'in'`, [other.conv])).rows[0] as { id: string }).id;
     await inOrg(ORG_A, () => app.get(Database).withTenant((tx) => chainSvc().onEvent(tx, { type: 'message_received', contactId: other.contact, key: `message_received:${mid}`, channelId: channelA, conversationId: other.conv, kind: 'text', messageId: mid, historical: true })));
+    await drain();
+    expect(await runsOf(id)).toHaveLength(1);
+    // un mensaje del cliente ANTES del primer paso cierra la cadena en silencio: tampoco dispara
+    const silent = await ready();
+    await activate(silent.conv, T.alice);
+    await clientWrites(silent.conv, silent.contact);
     await drain();
     expect(await runsOf(id)).toHaveLength(1);
   });
