@@ -104,6 +104,7 @@ export function useSaveFollowUps(agentId: string) {
 /** Cómo se cuenta cada motivo en el resumen de los últimos 7 días. */
 export const REASON_LABEL: Record<string, string> = {
   client_replied: 'el cliente respondió',
+  client_replied_early: 'el cliente respondió antes del primer paso',
   human_intervened: 'una persona intervino',
   agent_stopped: 'el agente estaba detenido',
   conversation_closed: 'la conversación terminó',

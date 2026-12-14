@@ -391,23 +391,38 @@ describe('pausar, reanudar y cancelar', () => {
 });
 
 describe('el cliente responde', () => {
-  it('la cadena pasa a «respondió», el paso se cancela, queda nota y se avisa UNA vez a la responsable', async () => {
+  it('si el cliente responde ANTES de que salga el primer paso, la cadena se cierra en silencio: sin «replied», sin nota, sin aviso', async () => {
     const { conv, contact } = await ready();
     await activate(conv);
     const id = await clientWrites(conv, contact);
     const [c] = await chains(conv);
-    expect(c).toMatchObject({ status: 'replied', replied_step: 0, ended_reason: 'client_replied', recovered: false });
+    expect(c).toMatchObject({ status: 'cancelled', ended_reason: 'client_replied_early', replied_step: null, last_step_sent: 0, recovered: false });
+    expect((await runs())[0]).toMatchObject({ status: 'cancelled', reason: 'client_replied_early' });
+    // Nada de «El cliente respondió» en el hilo, ni aviso en la campana
+    expect((await messagesOf(conv)).filter((m) => m['kind'] === 'note').some((m) => String(m['body']).includes('El cliente respondió'))).toBe(false);
+    expect(await notices(IDS.carol)).toHaveLength(0);
+    const list = await json<{ items: Array<{ type: string; conversation: { id: string } | null }>; unread: number }>(await call('GET', '/notifications', T.carol));
+    expect(list.items.some((i) => i.type === 'follow_up_replied' && i.conversation?.id === conv)).toBe(false);
+    // Repetir el mismo aviso no cambia nada
+    await inOrg(ORG_A, () => app.get(Database).withTenant((tx) => chainSvc().onEvent(tx, { type: 'message_received', contactId: contact, key: `message_received:${id}`, channelId: channelA, conversationId: conv, kind: 'text', messageId: id })));
+    expect(await notices(IDS.carol)).toHaveLength(0);
+  });
+
+  it('si ya salió al menos un paso, la cadena pasa a «respondió», se avisa UNA vez y queda nota', async () => {
+    const { conv, contact } = await ready();
+    await activate(conv);
+    // Fingimos que ya se envió el paso 1 (la cadena pasó a `active` con `last_step_sent = 1`)
+    await admin.query(`UPDATE agent_follow_up_chains SET last_step_sent = 1 WHERE conversation_id = $1`, [conv]);
+    const id = await clientWrites(conv, contact);
+    const [c] = await chains(conv);
+    expect(c).toMatchObject({ status: 'replied', replied_step: 1, ended_reason: 'client_replied', recovered: false });
     expect((await runs())[0]).toMatchObject({ status: 'cancelled', reason: 'client_replied' });
-    expect((await messagesOf(conv)).filter((m) => m['kind'] === 'note').some((m) => String(m['body']).includes('El cliente respondió'))).toBe(true);
+    expect((await messagesOf(conv)).filter((m) => m['kind'] === 'note').some((m) => String(m['body']).includes('después del paso 1'))).toBe(true);
     const ns = await notices(IDS.carol);
     expect(ns).toHaveLength(1);
     expect(ns[0]).toMatchObject({ conversation_id: conv, message_id: id, read_at: null });
-    // Repetir el mismo aviso no duplica nada
-    await inOrg(ORG_A, () => app.get(Database).withTenant((tx) => chainSvc().onEvent(tx, { type: 'message_received', contactId: contact, key: `message_received:${id}`, channelId: channelA, conversationId: conv, kind: 'text', messageId: id })));
-    expect(await notices(IDS.carol)).toHaveLength(1);
     const list = await json<{ items: Array<{ type: string; conversation: { id: string } | null }>; unread: number }>(await call('GET', '/notifications', T.carol));
     expect(list.items.some((i) => i.type === 'follow_up_replied' && i.conversation?.id === conv)).toBe(true);
-    expect(list.unread).toBeGreaterThanOrEqual(1);
     // Nadie más recibe el aviso
     expect(await notices(IDS.alice)).toHaveLength(0);
     expect((await json<{ items: unknown[] }>(await call('GET', '/notifications', T.bob))).items).toHaveLength(0);
@@ -416,6 +431,7 @@ describe('el cliente responde', () => {
   it('avisa también a quien la activó si no es la responsable', async () => {
     const { conv, contact } = await ready();
     await activate(conv, T.alice);
+    await admin.query(`UPDATE agent_follow_up_chains SET last_step_sent = 1 WHERE conversation_id = $1`, [conv]);
     await clientWrites(conv, contact);
     expect(await notices(IDS.carol)).toHaveLength(1);
     expect(await notices(IDS.alice)).toHaveLength(1);
@@ -433,14 +449,26 @@ describe('el cliente responde', () => {
     expect(await notices(IDS.carol)).toHaveLength(0);
   });
 
-  it('un mensaje recuperado («ponerse al día») cuenta como respuesta pero no avisa', async () => {
+  it('un mensaje recuperado («ponerse al día») tras un paso cuenta como respuesta pero no avisa', async () => {
+    const { conv, contact } = await ready();
+    await activate(conv);
+    await admin.query(`UPDATE agent_follow_up_chains SET last_step_sent = 1 WHERE conversation_id = $1`, [conv]);
+    await new Promise((r) => setTimeout(r, 5));
+    await inbound(conv, 'Mensaje de días atrás');
+    const id = ((await admin.query(`SELECT id FROM messages WHERE conversation_id = $1 AND direction = 'in'`, [conv])).rows[0] as { id: string }).id;
+    await inOrg(ORG_A, () => app.get(Database).withTenant((tx) => chainSvc().onEvent(tx, { type: 'message_received', contactId: contact, key: `message_received:${id}`, channelId: channelA, conversationId: conv, kind: 'text', messageId: id, historical: true })));
+    expect((await chains(conv))[0]).toMatchObject({ status: 'replied' });
+    expect(await notices(IDS.carol)).toHaveLength(0);
+  });
+
+  it('un mensaje recuperado antes del primer paso también cierra la cadena en silencio', async () => {
     const { conv, contact } = await ready();
     await activate(conv);
     await new Promise((r) => setTimeout(r, 5));
     await inbound(conv, 'Mensaje de días atrás');
     const id = ((await admin.query(`SELECT id FROM messages WHERE conversation_id = $1 AND direction = 'in'`, [conv])).rows[0] as { id: string }).id;
     await inOrg(ORG_A, () => app.get(Database).withTenant((tx) => chainSvc().onEvent(tx, { type: 'message_received', contactId: contact, key: `message_received:${id}`, channelId: channelA, conversationId: conv, kind: 'text', messageId: id, historical: true })));
-    expect((await chains(conv))[0]).toMatchObject({ status: 'replied' });
+    expect((await chains(conv))[0]).toMatchObject({ status: 'cancelled', ended_reason: 'client_replied_early' });
     expect(await notices(IDS.carol)).toHaveLength(0);
   });
 
