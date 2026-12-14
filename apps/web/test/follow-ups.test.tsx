@@ -54,7 +54,7 @@ describe('Agente · pestaña «Seguimiento»', () => {
     await userEvent.click(d.getByRole('button', { name: 'Agregar paso' }));
     await userEvent.selectOptions(d.getAllByLabelText('Unidad')[1]!, 'days');
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
-    await waitFor(() => expect(w.puts[0]!.body).toEqual({ enabled: true, steps: [{ delay_minutes: 30, mode: 'ai', fixed_text: null, start_automation_id: null }, { delay_minutes: 1440, mode: 'ai', fixed_text: null, start_automation_id: null }] }));
+    await waitFor(() => expect(w.puts[0]!.body).toEqual({ enabled: true, auto_start: true, steps: [{ delay_minutes: 30, mode: 'ai', fixed_text: null, start_automation_id: null }, { delay_minutes: 1440, mode: 'ai', fixed_text: null, start_automation_id: null }] }));
     expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
   });
 
@@ -93,7 +93,7 @@ describe('Agente · pestaña «Seguimiento»', () => {
     await userEvent.clear(amount);
     await userEvent.type(amount, '10');
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
-    await waitFor(() => expect(w.puts[0]!.body).toEqual({ enabled: true, steps: [{ delay_minutes: 10, mode: 'none', fixed_text: null, start_automation_id: 'au1' }] }));
+    await waitFor(() => expect(w.puts[0]!.body).toEqual({ enabled: true, auto_start: true, steps: [{ delay_minutes: 10, mode: 'none', fixed_text: null, start_automation_id: 'au1' }] }));
   });
 
   it('muestra lo guardado con la unidad más grande y el resumen de 7 días con los motivos; quita un paso; el tope es de 5', async () => {
@@ -265,6 +265,20 @@ describe('Agente · archivos de un paso de texto fijo (v15)', () => {
     await userEvent.selectOptions(await d.findByLabelText('Qué hace'), 'ai');
     expect(d.queryByLabelText('Adjuntar archivo al paso 1')).not.toBeInTheDocument();
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
-    await waitFor(() => expect(w.puts[0]!.body).toEqual({ enabled: true, steps: [{ delay_minutes: 30, mode: 'ai', fixed_text: null, start_automation_id: null }] }));
+    await waitFor(() => expect(w.puts[0]!.body).toEqual({ enabled: true, auto_start: true, steps: [{ delay_minutes: 30, mode: 'ai', fixed_text: null, start_automation_id: null }] }));
+  });
+
+  it('«Solo a mano» aparece con los seguimientos activados, se guarda y se recuerda al volver', async () => {
+    const w: World = { fu: FU({ enabled: true, auto_start: false }), puts: [] };
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await openTab();
+    const box = await d.findByRole('checkbox', { name: /Solo a mano/ });
+    expect(box).toBeChecked();
+    await userEvent.click(box);
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.puts[0]!.body).toMatchObject({ enabled: true, auto_start: true }));
+    await userEvent.click(d.getByRole('switch', { name: /Activar los seguimientos/ }));
+    expect(d.queryByRole('checkbox', { name: /Solo a mano/ })).not.toBeInTheDocument();
   });
 });

@@ -28,6 +28,8 @@ export interface FollowUpStep {
 export interface FollowUps {
   scenario: 'stopped_replying';
   enabled: boolean;
+  /** `false`: «solo a mano», el agente no empieza seguimientos solo (ADR-87). */
+  auto_start?: boolean;
   steps: FollowUpStep[];
   /** Archivos subidos que aún no están en ningún paso. */
   loose_files: FollowUpFile[];
@@ -46,6 +48,7 @@ export interface FollowUps {
 
 export interface FollowUpsInput {
   enabled: boolean;
+  auto_start: boolean;
   steps: Array<{ delay_minutes: number; mode: FollowUpMode; fixed_text?: string | null; start_automation_id?: string | null; file_ids?: string[] }>;
 }
 
