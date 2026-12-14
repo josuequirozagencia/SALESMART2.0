@@ -2,8 +2,11 @@ import { act, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TagRow } from '../src/features/inbox/TagRow';
 
-/** Un `ResizeObserver` falso: guarda las callbacks para dispararlas a mano cuando cambia el ancho simulado. */
-describe('TagRow · responsivo con ResizeObserver (ADR-88, fase 2)', () => {
+/**
+ * `ResizeObserver` falso que guarda las callbacks para dispararlas a mano y un `CanvasRenderingContext2D` falso con `measureText` controlable: así podemos simular
+ * un ancho de contenedor variable y anchos de etiqueta fijos sin depender del layout real (jsdom no tiene).
+ */
+describe('TagRow · responsivo con medición y ResizeObserver (ADR-88, fase 2)', () => {
   let observers: Array<() => void> = [];
   class FakeResizeObserver {
     private readonly cb: () => void;
@@ -11,22 +14,24 @@ describe('TagRow · responsivo con ResizeObserver (ADR-88, fase 2)', () => {
     observe(): void {}
     disconnect(): void { observers = observers.filter((c) => c !== this.cb); }
   }
-
-  const stubWidths = (visibleWidth: number, badgeWidth: number): void => {
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.getAttribute('data-tag-measurer') ? 0 : visibleWidth; } });
-    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return badgeWidth; } });
-  };
+  // `measureText` devuelve un ancho determinista por longitud de carácter para que los tests sean estables.
+  const widthOf = (text: string): number => text.length * 8;
+  const fakeCtx = { measureText: (t: string) => ({ width: widthOf(t) }), font: '' } as unknown as CanvasRenderingContext2D;
 
   beforeEach(() => {
     observers = [];
     vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => fakeCtx);
   });
 
   const trigger = (): void => { act(() => { for (const cb of observers) cb(); }); };
+  const stubOuterWidth = (w: number): void => {
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get() { return w; } });
+  };
   const tag = (id: string, name: string) => ({ id, name, color: '#6a44f2', system_key: null, is_system: false });
 
   it('con mucho ancho muestra todas las etiquetas sin «+N» (fase 2 aprovecha el espacio)', () => {
-    stubWidths(1000, 60);
+    stubOuterWidth(1000);
     render(<TagRow tags={[tag('a', 'Lead'), tag('b', 'VIP'), tag('c', 'Moroso'), tag('d', 'Caliente')]} max={2} />);
     trigger();
     expect(screen.getByText('Lead')).toBeInTheDocument();
@@ -37,8 +42,8 @@ describe('TagRow · responsivo con ResizeObserver (ADR-88, fase 2)', () => {
   });
 
   it('con poco ancho recorta y muestra «+N» con el resto en el nombre accesible', () => {
-    // 60 px por etiqueta + 4 px de gap + 36 px de reserva para «+N» ⇒ caben ~2 etiquetas en 180 px
-    stubWidths(180, 60);
+    // 'Lead' = 32+12 = 44, 'VIP' = 24+12 = 36 → 44 + 4 + 36 + 36 (reserva «+N») = 120 ≤ 120 px; añadir 'Moroso' (48+12+4 = 64) ⇒ 184 > 120, corta.
+    stubOuterWidth(120);
     render(<TagRow tags={[tag('a', 'Lead'), tag('b', 'VIP'), tag('c', 'Moroso'), tag('d', 'Caliente')]} max={2} />);
     trigger();
     expect(screen.getByText('Lead')).toBeInTheDocument();
@@ -49,9 +54,8 @@ describe('TagRow · responsivo con ResizeObserver (ADR-88, fase 2)', () => {
   });
 
   it('un segundo disparo del observador reajusta: al ensanchar aparecen más; al estrechar vuelven al resumen', () => {
-    const outerWidth = { v: 180 };
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get(this: HTMLElement) { return this.getAttribute('data-tag-measurer') ? 0 : outerWidth.v; } });
-    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get() { return 60; } });
+    const outerWidth = { v: 120 };
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get() { return outerWidth.v; } });
     render(<TagRow tags={[tag('a', 'Lead'), tag('b', 'VIP'), tag('c', 'Moroso'), tag('d', 'Caliente')]} max={2} />);
     trigger();
     expect(screen.getByText('+2')).toBeInTheDocument();
@@ -59,7 +63,7 @@ describe('TagRow · responsivo con ResizeObserver (ADR-88, fase 2)', () => {
     trigger();
     expect(screen.queryByText(/^\+/)).toBeNull();
     expect(screen.getByText('Moroso')).toBeInTheDocument();
-    outerWidth.v = 120;
+    outerWidth.v = 80;
     trigger();
     expect(screen.getByText(/^\+/)).toBeInTheDocument();
   });
