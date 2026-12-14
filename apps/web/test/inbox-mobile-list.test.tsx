@@ -188,7 +188,7 @@ describe('Inbox · lista móvil (< 768 px)', () => {
     expect(screen.getByRole('link', { name: 'Ana Torres' })).toBeInTheDocument();
   });
 
-  it('filas: no leída con su conteo, estado de entrega con texto, máximo 2 etiquetas más «+n», y marcas de QR y de GoHighLevel', async () => {
+  it('filas: no leída con su conteo, estado de entrega con texto, máximo 2 etiquetas más «+n», y el canal en el anillo del avatar', async () => {
     stubWidth(390);
     const items = [
       conv({ id: 'c1', unread_count: 3, tags: [tag('a', 'Lead', '#6a44f2'), tag('b', 'VIP', '#fde68a'), tag('c', 'Moroso', '#ef4444')], channel: { id: 'ch2', name: 'Línea QR', state: 'active', kind: 'qr' } }),
@@ -198,7 +198,10 @@ describe('Inbox · lista móvil (< 768 px)', () => {
     mockApi(routes(items).routes);
     renderApp('/inbox');
     const ana = await screen.findByRole('link', { name: 'Ana Torres, 3 sin leer' });
-    expect(within(ana).getByText('QR')).toBeInTheDocument();
+    // ADR-88: el canal ya no es un chip textual dentro de la fila; vive en el anillo y el badge del avatar (letra «Q» y color #7F77DD), y accesible como `aria-describedby`
+    expect(within(ana).getByTitle('WhatsApp por QR')).toBeInTheDocument();
+    expect(within(ana).queryByText('QR')).not.toBeInTheDocument();
+    expect(within(ana).getByText('WhatsApp por QR')).toBeInTheDocument(); // el `sr-only` para lectores
     expect(screen.queryByText(/no oficial/)).not.toBeInTheDocument();
     expect(within(ana).getByText('Lead')).toBeInTheDocument();
     expect(within(ana).getByText('VIP')).toBeInTheDocument();
@@ -208,7 +211,7 @@ describe('Inbox · lista móvil (< 768 px)', () => {
     expect(within(ana).getByText('Lead')).toHaveStyle({ color: '#ffffff' });
     const beto = screen.getByRole('link', { name: 'Beto Luna' });
     expect(within(beto).getByLabelText('Tú: leído.')).toBeInTheDocument();
-    expect(within(beto).getByText('GoHighLevel')).toBeInTheDocument();
+    expect(within(beto).getByTitle('GoHighLevel')).toBeInTheDocument();
     expect(within(screen.getByRole('link', { name: 'Caro Díaz' })).getByLabelText('Tú: no se pudo enviar.')).toBeInTheDocument();
     // no hay marcas de departamento, asesor ni estado en la fila móvil (menos ruido)
     expect(within(ana).queryByText('Ventas')).not.toBeInTheDocument();

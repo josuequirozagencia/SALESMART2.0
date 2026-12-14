@@ -6,18 +6,19 @@ import type { Conversation, InboxFilters, InboxOptions, InboxTab } from '../../l
 import { useNow } from '../../lib/useNow';
 import { useBreakpoint } from '../../ui/breakpoints';
 import { Alert, Button, Spinner } from '../../ui/controls';
-import { Avatar } from '../../ui/Avatar';
+import { ChannelAvatar } from './ChannelAvatar';
+import { channelLook } from './inboxChannel';
 import { Drawer } from '../../ui/Drawer';
 import { Icon } from '../../ui/Icon';
 import { Pill } from '../../ui/Pill';
 import { SkeletonRows } from '../../ui/Skeleton';
-import { TagBadge } from '../../ui/TagBadge';
+import { TagRow } from './TagRow';
 import { ThemeToggle } from '../../ui/ThemeToggle';
 import { AppNavContext } from '../app/AppNav';
 import { ViewAsMenu } from '../context/ViewAs';
 import { NotificationsBell } from '../notifications/NotificationsBell';
 import { rowChip } from './followUpFormat';
-import { channelTag, chatTime, firstName, listPreview, STATUS_PILL } from './inboxFormat';
+import { chatTime, firstName, listPreview, STATUS_PILL } from './inboxFormat';
 import { SlaPill } from './SlaPill';
 import { usePhotos } from '../photos/usePhotos';
 import { activeFilterCount, DEFAULT_INBOX_FILTERS, useConversationAction, useConversations, useFavorite, useInboxOptions } from './useInbox';
@@ -40,22 +41,11 @@ const DELIVERY: Record<string, { mark: string; text: string }> = {
   failed: { mark: '⚠', text: 'no se pudo enviar' },
 };
 
-/** «QR», «GoHighLevel» o la red de una cuenta conectada con Zernio: de dónde viene la conversación, cuando no es WhatsApp oficial (v10: en la bandeja no se escribe «no oficial»; el aviso de riesgo vive en Configuración › Conexiones). */
-function ChannelMark({ channel }: { channel: Conversation['channel'] }) {
-  const { kind } = channel;
-  if (kind === 'social') return <span className="rounded-full border border-line bg-surface2 px-1.5 py-px text-[11px] font-semibold text-fg">{channelTag(channel)}</span>;
-  if (kind === 'qr') return <span className="rounded-full border border-accent bg-accent-soft px-1.5 py-px text-[11px] font-semibold text-accent" title="WhatsApp por QR">QR</span>;
-  if (kind === 'ghl') return <span className="rounded-full bg-info-soft px-1.5 py-px text-[11px] font-semibold text-info">GoHighLevel</span>;
-  return null;
-}
-
 function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; active: boolean; now: number; mobile: boolean; photo?: string | undefined; onNotice: (n: { kind: 'ok' | 'error'; text: string }) => void }) {
   const status = STATUS_PILL[c.status];
   const last = c.last_message;
   const unread = c.unread_count > 0;
   const delivery = last?.direction === 'out' ? (DELIVERY[last.status] ?? DELIVERY['sent']) : null;
-  const shown = c.tags.slice(0, 2);
-  const more = c.tags.length - shown.length;
   // ADR-87: el seguimiento con IA, con ícono y texto; en el teléfono, más corto
   const chip = rowChip(c.follow_up, now, mobile);
   // v11 S4: la estrella por persona (ADR-66) también se pone desde la fila. En pantallas táctiles: mantener pulsado abre las acciones y deslizar a la izquierda deja ver «Destacar»; con ratón, un botón al pasar el cursor.
@@ -91,9 +81,11 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
         {...g.handlers}
         aria-current={active ? 'true' : undefined}
         aria-label={`${c.contact.name}${unread ? `, ${c.unread_count} sin leer` : ''}${c.favorite ? ', destacada' : ''}${chip ? `, ${chip.label}` : ''}`}
+        aria-describedby={`row-chan-${c.id}`}
         className={`grid gap-2.5 border-b border-line px-3 hover:bg-surface2 ${mobile ? 'min-h-[76px] grid-cols-[48px_minmax(0,1fr)] gap-3 py-[14px] active:bg-accent-soft' : 'grid-cols-[42px_minmax(0,1fr)] py-2.5'} ${active ? 'bg-accent-soft' : mobile ? 'relative bg-surface' : ''}`}
       >
-        <Avatar name={c.contact.name} src={photo} size={mobile ? 48 : 42} className="self-start" />
+        <ChannelAvatar name={c.contact.name} src={photo} channel={c.channel} size={mobile ? 48 : 42} className="self-start" />
+        <span id={`row-chan-${c.id}`} className="sr-only">{channelLook(c.channel).label}</span>
         <span className="grid min-w-0 gap-0.5">
           <span className="flex items-baseline gap-2">
             <b className={`min-w-0 flex-1 truncate text-[14px] ${mobile && !unread ? 'font-semibold' : ''}`}>{c.contact.name}</b>
@@ -111,12 +103,10 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
             {mobile ? null : <Pill kind={status.kind}>{status.label}</Pill>}
             <SlaPill sla={c.sla} now={now} hideDone />
             {chip ? <span title={chip.label} data-follow-up=""><Pill kind={chip.kind}><Icon name="bot" size={11} aria-hidden="true" className="mr-0.5 inline-block align-[-1px]" />{chip.text}</Pill></span> : null}
-            <ChannelMark channel={c.channel} />
             {mobile ? null : c.queue ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{c.queue.name}</span> : null}
             {mobile ? null : c.owner ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{firstName(c.owner.name)}</span> : null}
             {c.my_access === 'collaborator_reply' || c.my_access === 'collaborator_view' ? <span className="rounded bg-info-soft px-1.5 py-0.5 text-[11px] font-semibold text-info" title="Te la compartieron: la ves como colaborador">Compartida</span> : null}
-            {shown.map((t) => <TagBadge key={t.id} name={t.name} color={t.color} />)}
-            {more > 0 ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted" title={c.tags.slice(2).map((t) => t.name).join(', ')}>+{more}</span> : null}
+            <TagRow tags={c.tags} />
           </span>
         </span>
       </Link>
