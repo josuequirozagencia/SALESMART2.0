@@ -46,7 +46,7 @@ describe('ChannelAvatar (ADR-88)', () => {
 });
 
 describe('TagRow (ADR-88)', () => {
-  const t = (id: string, name: string, color = '#6a44f2') => ({ id, name, color });
+  const t = (id: string, name: string, color = '#6a44f2') => ({ id, name, color, system_key: null, is_system: false });
 
   it('sin etiquetas no dibuja nada', () => {
     const { container } = render(<TagRow tags={[]} />);
