@@ -421,6 +421,13 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
     const applies = replyApplies({ status: chain.status as ChainStatus, endedAt: chain.endedAt }, m.sentAt);
     if (!applies) return;
     if (applies === 'replied') {
+      // Si no ha salido ningún paso aún: el cliente respondió al mensaje del equipo, no al seguimiento. La cadena se cierra en silencio (sin marcar «respondió», sin nota, sin aviso, sin disparar reglas y sin inflar la analítica).
+      if (chain.lastStepSent === 0) {
+        await this.finishChain(tx, chain, { status: 'cancelled', reason: 'client_replied_early' }, now);
+        await tx.update(agentFollowUpRuns).set({ status: 'cancelled', reason: 'client_replied_early', processedAt: now, processingStartedAt: null, updatedAt: now }).where(and(eq(agentFollowUpRuns.chainId, chain.id), eq(agentFollowUpRuns.status, 'pending')));
+        await writeAudit(tx, { entityType: 'conversation', entityId: conv.id, field: 'ai_follow_up_chain', oldValue: { status: chain.status }, newValue: { status: 'cancelled', reason: 'client_replied_early' }, source: 'automation' });
+        return;
+      }
       await this.finishChain(tx, chain, { status: 'replied', reason: 'client_replied' }, now, m.sentAt);
       await tx.update(agentFollowUpRuns).set({ status: 'cancelled', reason: 'client_replied', processedAt: now, processingStartedAt: null, updatedAt: now }).where(and(eq(agentFollowUpRuns.chainId, chain.id), eq(agentFollowUpRuns.status, 'pending')));
     } else {
@@ -430,7 +437,7 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
     await writeAudit(tx, { entityType: 'conversation', entityId: conv.id, field: 'ai_follow_up_chain', oldValue: { status: chain.status }, newValue: { status: 'replied', step: chain.lastStepSent, recovered: applies === 'recovered' }, source: 'automation' });
     if (event.historical) return; // lo recuperado de días atrás se anota, pero no avisa a nadie ni dispara reglas
     await this.announce(tx, { type: 'follow_up_replied', contactId: chain.contactId, key: `${chain.id}:replied`, chainId: chain.id, conversationId: conv.id, step: chain.lastStepSent, totalSteps: chain.totalSteps, origin: chain.origin as FollowUpEvent['origin'] });
-    await this.note(tx, { id: conv.id, channelAccountId: conv.channelAccountId }, chain.lastStepSent > 0 ? `El cliente respondió al seguimiento (después del paso ${chain.lastStepSent}).` : 'El cliente respondió antes de que saliera el primer paso del seguimiento.', now);
+    await this.note(tx, { id: conv.id, channelAccountId: conv.channelAccountId }, `El cliente respondió al seguimiento (después del paso ${chain.lastStepSent}).`, now);
     const recipients = [...new Set([conv.ownerId, chain.activatedBy].filter((x): x is string => !!x))];
     if (recipients.length === 0) return;
     const notices = await this.notifications.recordFollowUpReply(tx, { conversationId: conv.id, messageId, recipients });
