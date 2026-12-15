@@ -42,8 +42,8 @@ describe('TagRow · responsivo con medición y ResizeObserver (ADR-88, fase 2)',
   });
 
   it('con poco ancho recorta y muestra «+N» con el resto en el nombre accesible', () => {
-    // 'Lead' = 32+12 = 44, 'VIP' = 24+12 = 36 → 44 + 4 + 36 + 36 (reserva «+N») = 120 ≤ 120 px; añadir 'Moroso' (48+12+4 = 64) ⇒ 184 > 120, corta.
-    stubOuterWidth(120);
+    // 'Lead' = 32+12 = 44, 'VIP' = 36: 44 + 6 + 36 + 38 (reserva «+N») = 124 ≤ 130 px; 'Moroso' (60) ya no cabe.
+    stubOuterWidth(130);
     render(<TagRow tags={[tag('a', 'Lead'), tag('b', 'VIP'), tag('c', 'Moroso'), tag('d', 'Caliente')]} max={2} />);
     trigger();
     expect(screen.getByText('Lead')).toBeInTheDocument();
@@ -54,7 +54,7 @@ describe('TagRow · responsivo con medición y ResizeObserver (ADR-88, fase 2)',
   });
 
   it('un segundo disparo del observador reajusta: al ensanchar aparecen más; al estrechar vuelven al resumen', () => {
-    const outerWidth = { v: 120 };
+    const outerWidth = { v: 130 };
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get() { return outerWidth.v; } });
     render(<TagRow tags={[tag('a', 'Lead'), tag('b', 'VIP'), tag('c', 'Moroso'), tag('d', 'Caliente')]} max={2} />);
     trigger();

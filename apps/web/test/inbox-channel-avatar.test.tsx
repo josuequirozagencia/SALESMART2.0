@@ -8,16 +8,16 @@ import type { Conversation } from '../src/lib/types';
 const ch = (over: Partial<Conversation['channel']> = {}): Conversation['channel'] => ({ id: 'ch1', name: 'Línea', state: 'active', ...over });
 
 describe('ChannelAvatar (ADR-88)', () => {
-  it('WhatsApp oficial muestra la letra «W» y el título «WhatsApp»', () => {
+  it('WhatsApp oficial muestra su ícono y el título «WhatsApp»', () => {
     render(<ChannelAvatar name="Ana Torres" channel={ch()} />);
     expect(screen.getByTitle('WhatsApp')).toBeInTheDocument();
-    expect(screen.getByText('W')).toBeInTheDocument();
+    expect(screen.getByTitle('WhatsApp').parentElement!.querySelector('svg')).not.toBeNull();
   });
 
-  it('WhatsApp por QR usa la letra «Q» y dice «WhatsApp por QR»', () => {
+  it('WhatsApp por QR usa su ícono y dice «WhatsApp por QR»', () => {
     render(<ChannelAvatar name="Ana" channel={ch({ kind: 'qr' })} />);
     expect(screen.getByTitle('WhatsApp por QR')).toBeInTheDocument();
-    expect(screen.getByText('Q')).toBeInTheDocument();
+    expect(screen.getByTitle('WhatsApp por QR').parentElement!.querySelector('svg')).not.toBeNull();
   });
 
   it('GoHighLevel usa la letra «G»', () => {
@@ -29,19 +29,19 @@ describe('ChannelAvatar (ADR-88)', () => {
   it('una cuenta social de Facebook se dibuja como Messenger', () => {
     render(<ChannelAvatar name="Ana" channel={ch({ kind: 'social', network: 'facebook' })} />);
     expect(screen.getByTitle('Messenger')).toBeInTheDocument();
-    expect(screen.getByText('M')).toBeInTheDocument();
+    expect(screen.getByTitle('Messenger').parentElement!.querySelector('svg')).not.toBeNull();
   });
 
-  it('una cuenta social de Instagram usa la letra «I»', () => {
+  it('una cuenta social de Instagram usa su ícono', () => {
     render(<ChannelAvatar name="Ana" channel={ch({ kind: 'social', network: 'instagram' })} />);
     expect(screen.getByTitle('Instagram')).toBeInTheDocument();
-    expect(screen.getByText('I')).toBeInTheDocument();
+    expect(screen.getByTitle('Instagram').parentElement!.querySelector('svg')).not.toBeNull();
   });
 
   it('una cuenta social de WhatsApp vía Zernio sigue siendo «WhatsApp»', () => {
     render(<ChannelAvatar name="Ana" channel={ch({ kind: 'social', network: 'whatsapp' })} />);
     expect(screen.getByTitle('WhatsApp (vía Zernio)')).toBeInTheDocument();
-    expect(screen.getByText('W')).toBeInTheDocument();
+    expect(screen.getByTitle('WhatsApp (vía Zernio)').parentElement!.querySelector('svg')).not.toBeNull();
   });
 });
 

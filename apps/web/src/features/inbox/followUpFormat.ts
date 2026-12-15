@@ -1,5 +1,4 @@
 import { shortDateTime } from '../../lib/format';
-import type { PillKind } from '../../ui/Pill';
 import type { FollowUpChain, FollowUpMark, FollowUpPanel, FollowUpStatus, FollowUpStep } from '../../lib/types';
 import { compactSpan } from './inboxFormat';
 
@@ -58,22 +57,22 @@ export function progressText(c: FollowUpChain): string {
   return `${c.step} de ${c.total} ${c.step === 1 ? 'enviado' : 'enviados'}`;
 }
 
-/** El chip de la fila de la lista (ADR-87): siempre ícono + texto, nunca solo color. `null` = nada que mostrar. */
-export interface RowChip { kind: PillKind; text: string; label: string }
+/** La marca de la fila de la lista (ADR-87, ADR-88): el ícono de la IA y un número, como en el prototipo; lo completo va en `label` (nombre accesible y título). `null` = nada que mostrar. */
+export interface RowChip { tone: 'ok' | 'warn' | 'muted'; paused: boolean; text: string; label: string }
 
 /**
- * Qué dice la fila de la lista del Inbox sobre el seguimiento: en curso y en pausa siempre; «sin respuesta» mientras sea la cadena vigente; «respondió al paso N» solo 48 h. Lo cancelado no se
- * marca. El texto es corto (en el teléfono, aún más) y la etiqueta accesible lo dice completo.
+ * Qué dice la fila de la lista del Inbox sobre el seguimiento: en curso (verde) y en pausa (con el ícono de pausa) «paso/total»; «sin respuesta» (gris) mientras sea la cadena vigente; «respondió»
+ * solo 48 h, con el paso al que respondió. Lo cancelado no se marca.
  */
-export function rowChip(m: FollowUpMark | null | undefined, now: number, mobile: boolean): RowChip | null {
+export function rowChip(m: FollowUpMark | null | undefined, now: number): RowChip | null {
   if (!m) return null;
   const n = `${m.step}/${m.total}`;
-  if (m.status === 'active') return { kind: 'accent', text: mobile ? `IA ${n}` : `Seguimiento ${n}`, label: `Seguimiento con IA en curso: paso ${m.step} de ${m.total}${m.next_send_at ? `, próximo envío ${shortDateTime(m.next_send_at)}` : ''}` };
-  if (m.status === 'paused') return { kind: 'warn', text: mobile ? `IA en pausa ${n}` : `Seguimiento en pausa ${n}`, label: `Seguimiento con IA en pausa: paso ${m.step} de ${m.total}` };
-  if (m.status === 'finished_no_reply') return { kind: 'muted', text: mobile ? 'IA sin respuesta' : 'Seguimiento sin respuesta', label: 'El seguimiento con IA terminó y el cliente no respondió' };
+  if (m.status === 'active') return { tone: 'ok', paused: false, text: n, label: `Seguimiento con IA en curso: paso ${m.step} de ${m.total}${m.next_send_at ? `, próximo envío ${shortDateTime(m.next_send_at)}` : ''}` };
+  if (m.status === 'paused') return { tone: 'warn', paused: true, text: n, label: `Seguimiento con IA en pausa: paso ${m.step} de ${m.total}` };
+  if (m.status === 'finished_no_reply') return { tone: 'muted', paused: false, text: n, label: 'El seguimiento con IA terminó y el cliente no respondió' };
   if (m.status === 'replied' && m.replied_at && now - Date.parse(m.replied_at) < REPLIED_CHIP_MS) {
     const step = m.replied_step ?? m.step;
-    return { kind: 'ok', text: mobile ? `IA respondió ${step}` : `Respondió al paso ${step}`, label: `El cliente respondió al paso ${step} del seguimiento con IA` };
+    return { tone: step > 0 ? 'ok' : 'muted', paused: false, text: String(step), label: `El cliente respondió al paso ${step} del seguimiento con IA` };
   }
   return null;
 }

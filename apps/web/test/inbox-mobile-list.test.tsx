@@ -198,7 +198,7 @@ describe('Inbox · lista móvil (< 768 px)', () => {
     mockApi(routes(items).routes);
     renderApp('/inbox');
     const ana = await screen.findByRole('link', { name: 'Ana Torres, 3 sin leer' });
-    // ADR-88: el canal ya no es un chip textual dentro de la fila; vive en el anillo y el badge del avatar (letra «Q» y color #7F77DD), y accesible como `aria-describedby`
+    // ADR-88: el canal ya no es un chip textual dentro de la fila; vive en el anillo y el badge del avatar (letra ícono QR y color #7F77DD), y accesible como `aria-describedby`
     expect(within(ana).getByTitle('WhatsApp por QR')).toBeInTheDocument();
     expect(within(ana).queryByText('QR')).not.toBeInTheDocument();
     expect(within(ana).getByText('WhatsApp por QR')).toBeInTheDocument(); // el `sr-only` para lectores
@@ -207,8 +207,7 @@ describe('Inbox · lista móvil (< 768 px)', () => {
     expect(within(ana).getByText('VIP')).toBeInTheDocument();
     expect(within(ana).queryByText('Moroso')).not.toBeInTheDocument();
     expect(within(ana).getByText('+1')).toBeInTheDocument();
-    expect(within(ana).getByText('VIP')).toHaveStyle({ color: '#14153a' });
-    expect(within(ana).getByText('Lead')).toHaveStyle({ color: '#ffffff' });
+    // las etiquetas van en pastel (color-mix con el tema): su contraste se mide en el E2E con navegador real (inbox-fila.spec.ts)
     const beto = screen.getByRole('link', { name: 'Beto Luna' });
     expect(within(beto).getByLabelText('Tú: leído.')).toBeInTheDocument();
     expect(within(beto).getByTitle('GoHighLevel')).toBeInTheDocument();
