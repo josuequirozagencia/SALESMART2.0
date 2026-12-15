@@ -46,8 +46,8 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
   const last = c.last_message;
   const unread = c.unread_count > 0;
   const delivery = last?.direction === 'out' ? (DELIVERY[last.status] ?? DELIVERY['sent']) : null;
-  // ADR-87: el seguimiento con IA, con ícono y texto; en el teléfono, más corto
-  const chip = rowChip(c.follow_up, now, mobile);
+  // ADR-87: el seguimiento con IA, con su ícono y el paso
+  const chip = rowChip(c.follow_up, now);
   // v11 S4: la estrella por persona (ADR-66) también se pone desde la fila. En pantallas táctiles: mantener pulsado abre las acciones y deslizar a la izquierda deja ver «Destacar»; con ratón, un botón al pasar el cursor.
   const fav = useFavorite(c.id);
   const [sheet, setSheet] = useState(false);
@@ -99,14 +99,20 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
             </span>
             {unread ? <span aria-hidden="true" className="grid min-w-[19px] place-items-center rounded-full bg-ok px-1.5 text-[11px] font-bold text-white">{c.unread_count}</span> : null}
           </span>
-          <span className={`${mobile ? 'mt-1 flex h-5 min-w-0 flex-nowrap items-center gap-1 overflow-hidden [&>*]:max-w-full [&>*]:truncate [&>*]:whitespace-nowrap [&>*]:leading-[18px]' : 'mt-1 flex flex-wrap items-center gap-1'} ${canAccept ? 'mr-[84px]' : ''}`}>
+          <span className={`${mobile ? 'mt-1 flex h-5 min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden [&>*]:max-w-full [&>*]:truncate [&>*]:whitespace-nowrap [&>*]:leading-[18px]' : 'mt-1 flex flex-wrap items-center gap-1.5'} ${canAccept ? 'mr-[84px]' : ''}`}>
             {mobile ? null : <Pill kind={status.kind}>{status.label}</Pill>}
             <SlaPill sla={c.sla} now={now} hideDone />
-            {chip ? <span title={chip.label} data-follow-up=""><Pill kind={chip.kind}><Icon name="bot" size={11} aria-hidden="true" className="mr-0.5 inline-block align-[-1px]" />{chip.text}</Pill></span> : null}
+            {chip ? (
+              <span title={chip.label} data-follow-up={chip.tone} className={`inline-flex shrink-0 items-center gap-1 text-[11.5px] font-semibold ${chip.tone === 'ok' ? 'text-ok' : chip.tone === 'warn' ? 'text-warn' : 'text-muted'}`}>
+                <Icon name="sparkles" size={14} />
+                {chip.paused ? <Icon name="pause" size={10} /> : null}
+                {chip.text}
+              </span>
+            ) : null}
             {mobile ? null : c.queue ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{c.queue.name}</span> : null}
             {mobile ? null : c.owner ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{firstName(c.owner.name)}</span> : null}
             {c.my_access === 'collaborator_reply' || c.my_access === 'collaborator_view' ? <span className="rounded bg-info-soft px-1.5 py-0.5 text-[11px] font-semibold text-info" title="Te la compartieron: la ves como colaborador">Compartida</span> : null}
-            <TagRow tags={c.tags} />
+            <TagRow tags={c.tags} className={mobile ? 'flex-[1_1_0%]' : 'flex-[1_1_7rem]'} />
           </span>
         </span>
       </Link>

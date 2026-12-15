@@ -18,7 +18,7 @@ async function noOverflow(page: Page, label: string): Promise<void> {
 }
 
 for (const scheme of ['light', 'dark'] as const) {
-  for (const [name, width, height, mobile] of [['escritorio', 1440, 900, false], ['teléfono', 390, 800, true], ['teléfono angosto', 360, 740, true]] as const) {
+  for (const [name, width, height] of [['escritorio', 1440, 900], ['teléfono', 390, 800], ['teléfono angosto', 360, 740]] as const) {
     test(`lista con seguimiento (${scheme}, ${name}): chips y filtros`, async ({ page, request }) => {
       test.setTimeout(150_000);
       const f = await fixture(request, `fu3${scheme}${width}`);
@@ -34,11 +34,13 @@ for (const scheme of ['light', 'dark'] as const) {
 
       const row = (n: string) => page.getByRole('link', { name: new RegExp(n) });
       await expect(row('Cliente Activo')).toBeVisible();
-      await expect(row('Cliente Activo')).toContainText(mobile ? 'IA 2/3' : 'Seguimiento 2/3');
-      await expect(row('Cliente Pausa')).toContainText(mobile ? 'IA en pausa 2/3' : 'Seguimiento en pausa 2/3');
-      await expect(row('Cliente Respondio')).toContainText(mobile ? 'IA respondió 2' : 'Respondió al paso 2');
-      await expect(row('Cliente Termino')).toContainText(mobile ? 'IA sin respuesta' : 'Seguimiento sin respuesta');
-      await expect(row('Cliente Simple')).not.toContainText(/Seguimiento|IA (\d|en|sin|respondió)/);
+      const mark = (n: string) => row(n).locator('[data-follow-up]');
+      await expect(mark('Cliente Activo')).toHaveText('2/3');
+      await expect(mark('Cliente Pausa')).toHaveText('2/3');
+      await expect(mark('Cliente Pausa')).toHaveAttribute('data-follow-up', 'warn');
+      await expect(mark('Cliente Respondio')).toHaveText('2');
+      await expect(mark('Cliente Termino')).toHaveAttribute('data-follow-up', 'muted');
+      await expect(mark('Cliente Simple')).toHaveCount(0);
       // lo que dice el enlace para un lector de pantalla
       await expect(row('Cliente Activo')).toHaveAccessibleName(/Seguimiento con IA en curso: paso 2 de 3/);
       await noOverflow(page, `${name} · lista`);

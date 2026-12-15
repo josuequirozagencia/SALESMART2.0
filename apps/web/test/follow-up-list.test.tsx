@@ -19,19 +19,16 @@ const mark = (over: Partial<FollowUpMark> = {}): FollowUpMark => ({ status: 'act
 describe('rowChip', () => {
   const now = Date.now();
   it('en curso y en pausa dicen el paso; el teléfono usa un texto más corto y la etiqueta accesible lo dice completo', () => {
-    expect(rowChip(mark(), now, false)).toMatchObject({ kind: 'accent', text: 'Seguimiento 2/3' });
-    expect(rowChip(mark(), now, true)).toMatchObject({ kind: 'accent', text: 'IA 2/3' });
-    expect(rowChip(mark(), now, false)!.label).toContain('paso 2 de 3');
-    expect(rowChip(mark({ status: 'paused', next_send_at: null }), now, false)).toMatchObject({ kind: 'warn', text: 'Seguimiento en pausa 2/3' });
-    expect(rowChip(mark({ status: 'paused', next_send_at: null }), now, true)!.text).toBe('IA en pausa 2/3');
-  });
-  it('terminar sin respuesta se marca mientras sea la cadena vigente; «respondió» solo 48 h; lo cancelado y lo que no existe, nada', () => {
-    expect(rowChip(mark({ status: 'finished_no_reply', step: 3 }), now, false)).toMatchObject({ kind: 'muted', text: 'Seguimiento sin respuesta' });
-    expect(rowChip(mark({ status: 'replied', step: 2, replied_step: 2, replied_at: ago(2 * HOUR) }), now, false)).toMatchObject({ kind: 'ok', text: 'Respondió al paso 2' });
-    expect(rowChip(mark({ status: 'replied', step: 2, replied_step: 2, replied_at: ago(72 * HOUR) }), now, false)).toBeNull();
-    expect(rowChip(mark({ status: 'cancelled' }), now, false)).toBeNull();
-    expect(rowChip(null, now, false)).toBeNull();
-    expect(rowChip(undefined, now, true)).toBeNull();
+    expect(rowChip(mark(), now)).toMatchObject({ tone: 'ok', paused: false, text: '2/3' });
+    expect(rowChip(mark(), now)!.label).toContain('paso 2 de 3');
+    expect(rowChip(mark({ status: 'paused', next_send_at: null }), now)).toMatchObject({ tone: 'warn', paused: true, text: '2/3' });
+    expect(rowChip(mark({ status: 'finished_no_reply', step: 3 }), now)).toMatchObject({ tone: 'muted', text: '3/3' });
+    expect(rowChip(mark({ status: 'replied', step: 2, replied_step: 2, replied_at: ago(2 * HOUR) }), now)).toMatchObject({ tone: 'ok', text: '2' });
+    expect(rowChip(mark({ status: 'replied', step: 0, replied_step: 0, replied_at: ago(2 * HOUR) }), now)).toMatchObject({ tone: 'muted', text: '0' });
+    expect(rowChip(mark({ status: 'replied', step: 2, replied_step: 2, replied_at: ago(72 * HOUR) }), now)).toBeNull();
+    expect(rowChip(mark({ status: 'cancelled' }), now)).toBeNull();
+    expect(rowChip(null, now)).toBeNull();
+    expect(rowChip(undefined, now)).toBeNull();
   });
 });
 
@@ -71,9 +68,10 @@ describe('Inbox · la lista muestra el seguimiento y lo filtra', () => {
     renderApp('/inbox');
     const ana = await screen.findByRole('link', { name: /Ana Torres/ });
     expect(ana).toHaveAccessibleName(/Seguimiento con IA en curso: paso 2 de 3/);
-    expect(within(ana).getByText('Seguimiento 2/3')).toBeInTheDocument();
+    expect(ana.querySelector('[data-follow-up]')).toHaveTextContent('2/3');
     expect(screen.getByRole('link', { name: /Carla Vera/ })).toHaveAccessibleName(/respondió al paso 2/);
     expect(within(screen.getByRole('link', { name: /Beto Luna/ })).queryByText(/Seguimiento|Respondió/)).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Beto Luna/ }).querySelector('[data-follow-up]')).toBeNull();
   });
 
   it('«Con seguimiento» y los selectores piden al servidor lo que corresponde y el conteo de filtros activos sube', async () => {
