@@ -1,6 +1,6 @@
 import { Inject, Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { and, asc, count, eq, inArray, lt, or, sql } from 'drizzle-orm';
-import { Database, heldMessages, sendPreferences, type TenantTx } from '../../db';
+import { conversations, Database, heldMessages, sendPreferences, type TenantTx } from '../../db';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
@@ -234,34 +234,34 @@ export class HeldMessagesService implements OnModuleInit, OnModuleDestroy {
 
   /** Una pasada (bajo el TenantContext de la empresa): ediciones abandonadas, lo vencido hace demasiado y lo que ya toca. Devuelve cuántos resolvió. */
   async runDue(now: Date): Promise<number> {
+    const isDue = or(and(eq(heldMessages.status, 'waiting'), sql`${heldMessages.sendAfter} <= ${now.toISOString()}::timestamptz`), and(eq(heldMessages.status, 'editing'), lt(heldMessages.editStartedAt, new Date(now.getTime() - EDIT_ABANDON_MS))));
     const pending = await this.db.withTenant((tx) =>
-      tx
-        .select({ id: heldMessages.id })
-        .from(heldMessages)
-        .where(or(and(eq(heldMessages.status, 'waiting'), sql`${heldMessages.sendAfter} <= ${now.toISOString()}::timestamptz`), and(eq(heldMessages.status, 'editing'), lt(heldMessages.editStartedAt, new Date(now.getTime() - EDIT_ABANDON_MS)))))
-        .limit(1),
+      tx.select({ conversationId: heldMessages.conversationId }).from(heldMessages).where(isDue).orderBy(asc(heldMessages.sendAfter), asc(heldMessages.id)).limit(RELEASE_BATCH),
     );
     if (pending.length === 0) return 0;
     const ctx = await this.releaseContext();
     const sent: string[] = [];
-    const touched = await this.db.withTenant(async (tx) => {
-      const rows = await tx
-        .select()
-        .from(heldMessages)
-        .where(or(and(eq(heldMessages.status, 'waiting'), sql`${heldMessages.sendAfter} <= ${now.toISOString()}::timestamptz`), and(eq(heldMessages.status, 'editing'), lt(heldMessages.editStartedAt, new Date(now.getTime() - EDIT_ABANDON_MS)))))
-        .orderBy(asc(heldMessages.sendAfter), asc(heldMessages.id))
-        .limit(RELEASE_BATCH)
-        .for('update', { skipLocked: true });
-      for (const row of rows) {
-        if (row.status === 'editing') await this.leaveUnsent(tx, row, 'edit_abandoned', now);
-        else if (now.getTime() - row.sendAfter.getTime() > LATE_GIVE_UP_MS) await this.leaveUnsent(tx, row, 'late', now);
-        else {
-          const messageId = await this.releaseRow(tx, row, ctx, now);
-          if (messageId) sent.push(messageId);
+    let touched = 0;
+    // Una transacción por conversación y con el mismo orden de bloqueo que deshacer, editar, finalizar y transferir (primero la conversación, luego sus filas): así no se cruzan
+    for (const conversationId of new Set(pending.map((p) => p.conversationId))) {
+      const out = await this.db.withTenant(async (tx) => {
+        await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, conversationId)).for('update');
+        // Se vuelve a mirar con el bloqueo puesto: mientras se esperaba, pudo deshacerse o salir
+        const rows = await tx.select().from(heldMessages).where(and(eq(heldMessages.conversationId, conversationId), isDue)).orderBy(asc(heldMessages.sendAfter), asc(heldMessages.id)).for('update');
+        const released: string[] = [];
+        for (const row of rows) {
+          if (row.status === 'editing') await this.leaveUnsent(tx, row, 'edit_abandoned', now);
+          else if (now.getTime() - row.sendAfter.getTime() > LATE_GIVE_UP_MS) await this.leaveUnsent(tx, row, 'late', now);
+          else {
+            const messageId = await this.releaseRow(tx, row, ctx, now);
+            if (messageId) released.push(messageId);
+          }
         }
-      }
-      return rows.length;
-    });
+        return { count: rows.length, released };
+      });
+      touched += out.count;
+      sent.push(...out.released);
+    }
     await this.dispatch(sent, now);
     return touched;
   }

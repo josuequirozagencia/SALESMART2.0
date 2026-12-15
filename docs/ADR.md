@@ -3804,6 +3804,9 @@ Migración `0177` (`held_messages`, `send_preferences`). Rutas nuevas: `GET /v1/
 ### Sin validar
 Envío real por Meta, Evolution y Zernio con ventana; iPhone y Android reales (cuenta con la pantalla apagada o la app en segundo plano); lector de pantalla; varias instancias del servidor.
 
+**Corrección del orden de bloqueos (2026-12-15).** La salida automática (`runDue`) bloqueaba las filas de `held_messages` y después la conversación, al revés que deshacer, editar, «enviar ahora», finalizar y transferir: si coincidían, deshacer podía responder 500 o el mensaje quedar «No salió» con motivo `error`. Ahora hace una transacción por conversación y bloquea primero la conversación. Prueba determinista en `test/inbox/held.test.ts`.
+
+
 ---
 
 ## ADR-84 — Editar y «eliminar para todos» lo ya enviado: solo WhatsApp por QR — APROBADO (2026-12-08; precisiones del reintento PROPUESTAS)

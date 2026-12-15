@@ -284,6 +284,27 @@ describe('en espera y salida', () => {
     expect((await row(h.id)).status).toBe('sent');
   });
 
+  it('la salida automática toma los bloqueos en el mismo orden que deshacer: primero la conversación, luego la fila', async () => {
+    await setDelay(T.carol, 10);
+    const conv = await mkConv();
+    const h = await hold(conv);
+    let pass: Promise<number> | undefined;
+    await admin.query('BEGIN');
+    try {
+      // lo primero que hace «deshacer» (y editar, y «enviar ahora»): bloquear la conversación
+      await admin.query('SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE', [conv]);
+      pass = run(later(11_000));
+      await expect.poll(async () => (await admin.query(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`)).rows[0].n as number).toBeGreaterThan(0);
+      // lo segundo: su fila. Si la pasada ya la tuviera mientras espera la conversación, serían bloqueos cruzados (500 al deshacer o un «No salió» sin motivo)
+      await admin.query('SELECT 1 FROM held_messages WHERE id = $1 FOR UPDATE NOWAIT', [h.id]);
+    } finally {
+      await admin.query('ROLLBACK');
+      await pass;
+    }
+    expect(await row(h.id)).toMatchObject({ status: 'sent' });
+    expect(await outbound(conv)).toHaveLength(1);
+  });
+
   it('sale sola por el temporizador del servidor, sin la tarea periódica', async () => {
     await setDelay(T.carol, 10);
     const conv = await mkConv();
