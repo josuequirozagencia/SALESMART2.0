@@ -69,8 +69,12 @@ export interface SocialPlan {
   file: { storageKey: string; kind: AttachmentKind; mimeType: string; filename: string | null; type: SocialAttachmentType; name: string | null; voiceNote?: boolean } | null;
   /** Una plantilla aprobada de WhatsApp (82.4a): va sola y no depende de la ventana de 24 h. */
   template: { name: string; language: string; components: readonly TemplateSendComponent[] } | null;
+  /** El archivo del encabezado de la plantilla (extensión de ADR-86 por Zernio v2, 2026-12): el adjunto saliente del mismo mensaje. */
+  headerMedia?: { storageKey: string; kind: 'image' | 'video' | 'document'; mimeType: string; filename: string | null } | null;
   /** El enlace firmado del archivo; se pone fuera de la transacción. */
   url?: string;
+  /** El enlace firmado del archivo del encabezado; se pone fuera de la transacción. */
+  headerMediaUrl?: string;
   queuedAt: Date;
   /** La conversación aún no existe en el proveedor (ADR-85): se abre con la plantilla, a este teléfono. */
   start?: { participantId: string } | null;
@@ -109,9 +113,16 @@ export async function prepareSocial(
 
   if (m.kind === 'template') {
     if (conv.network !== 'whatsapp') return { ok: false, code: 'social_unsupported' };
-    const t = m.meta['template'] as { name?: unknown; language?: unknown; send?: unknown } | undefined;
+    const t = m.meta['template'] as { name?: unknown; language?: unknown; send?: unknown; header_media?: { format?: unknown } } | undefined;
     if (!t || typeof t.name !== 'string' || typeof t.language !== 'string' || !Array.isArray(t.send)) return { ok: false, code: 'template_data' };
-    return { ok: true, plan: { accountId, conversationId: conv.peerId, text: null, humanAgent: false, replyToId: null, file: null, template: { name: t.name, language: t.language, components: t.send as TemplateSendComponent[] }, queuedAt: m.sentAt, resend: resendOf(m.meta), start: opening !== null ? { participantId: opening } : null } };
+    // Plantilla con archivo en el encabezado (extensión de ADR-86 por Zernio v2, 2026-12): su archivo es el adjunto saliente del mismo mensaje
+    let headerMedia: SocialPlan['headerMedia'] = null;
+    if (t.header_media) {
+      const [att] = await tx.select({ storageKey: messageAttachments.storageKey, mimeType: messageAttachments.mimeType, filename: messageAttachments.filename, kind: messageAttachments.kind, state: messageAttachments.state, scanStatus: messageAttachments.scanStatus }).from(messageAttachments).where(and(eq(messageAttachments.messageId, m.id), eq(messageAttachments.direction, 'out'))).limit(1);
+      if (!att || att.state !== 'ready' || !att.storageKey || att.scanStatus === 'infected' || att.kind !== t.header_media.format) return { ok: false, code: 'attachment_data' };
+      headerMedia = { storageKey: att.storageKey, kind: att.kind as 'image' | 'video' | 'document', mimeType: att.mimeType, filename: att.filename };
+    }
+    return { ok: true, plan: { accountId, conversationId: conv.peerId, text: null, humanAgent: false, replyToId: null, file: null, template: { name: t.name, language: t.language, components: t.send as TemplateSendComponent[] }, headerMedia, queuedAt: m.sentAt, resend: resendOf(m.meta), start: opening !== null ? { participantId: opening } : null } };
   }
 
   const attachmentType = ATTACHMENT_TYPE[m.kind];
@@ -156,7 +167,7 @@ export async function attemptSocial(social: SocialOutboundService, plan: SocialP
     attachment: plan.file ? { url: plan.url!, type: plan.file.type, name: plan.file.name, ...(plan.file.voiceNote ? { voiceNote: true } : {}) } : null,
     replyToId: plan.replyToId,
     humanAgent: plan.humanAgent,
-    template: plan.template,
+    template: plan.template ? { ...plan.template, ...(plan.headerMedia ? { headerMedia: { kind: plan.headerMedia.kind, url: plan.headerMediaUrl!, filename: plan.headerMedia.filename } } : {}) } : null,
     // La misma llave en los reintentos automáticos (no manda dos veces); otra tras un reintento a mano de algo que ya había aceptado y falló, o repetiría su respuesta sin enviar
     idempotencyKey,
   });

@@ -428,6 +428,14 @@ export class OutboundDispatcher {
           return { kind: 'failed', code: 'storage_unavailable' as const };
         }
       }
+      if (social.headerMedia) {
+        try {
+          social.headerMediaUrl = await this.files.providerLink(social.headerMedia.storageKey, social.headerMedia.kind, social.headerMedia.mimeType, social.headerMedia.filename, social.queuedAt);
+        } catch {
+          await this.db.withTenant((tx) => tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: STORAGE_UNAVAILABLE, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: 'storage_unavailable' })}::jsonb` }).where(eq(messages.id, plan.messageId)));
+          return { kind: 'failed', code: 'storage_unavailable' as const };
+        }
+      }
       return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: '', phoneNumberId: '', accessToken: '', template: null, media: null, social } };
     }
     if (plan.ghl) return { kind: 'plan' as const, plan: { messageId: plan.messageId, channelAccountId: plan.channelAccountId, attempts: plan.attempts, text: plan.text, to: '', phoneNumberId: '', accessToken: '', template: null, media: null, ghl: plan.ghl } };
