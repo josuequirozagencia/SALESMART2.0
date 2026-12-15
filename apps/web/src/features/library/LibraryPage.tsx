@@ -5,7 +5,7 @@ import { Modal } from '../../ui/Modal';
 import { PageHeader } from '../../ui/PageHeader';
 import { Pill } from '../../ui/Pill';
 import { RequestSpaceDialog } from './RequestSpaceDialog';
-import { assetUrl, KIND_LABEL, sizeLabel, useAssetThumb, useAssetUsage, useLibrary, useLibraryAccess, useLibraryMutations, useUploadAsset, type AssetChanges, type LibraryAsset, type LibraryFilter, type LibraryFolder, type LibraryUsage } from './useLibrary';
+import { assetUrl, KIND_LABEL, showsThumb, sizeLabel, useAssetThumb, useAssetUsage, useLibrary, useLibraryAccess, useLibraryMutations, useUploadAsset, type AssetChanges, type LibraryAsset, type LibraryFilter, type LibraryFolder, type LibraryUsage } from './useLibrary';
 
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-[9px] text-[13.5px] font-normal text-fg';
 const SMALL = '!px-3 !py-1.5 !text-[12.5px]';
@@ -46,7 +46,14 @@ function UsageBar({ usage }: { usage: LibraryUsage }) {
 /** Miniatura de una imagen o una etiqueta del tipo para lo demás. */
 function Thumb({ asset }: { asset: LibraryAsset }) {
   const thumb = useAssetThumb(asset);
-  if (asset.kind === 'image' && thumb.data) return <img src={thumb.data.url} alt={`Vista previa de «${asset.name}»`} loading="lazy" className="h-28 w-full rounded-t-2xl object-cover" />;
+  if (showsThumb(asset) && thumb.data) {
+    return (
+      <div className="relative">
+        <img src={thumb.data.url} alt={`Vista previa de «${asset.name}»`} loading="lazy" className="h-28 w-full rounded-t-2xl object-cover" />
+        {asset.kind !== 'image' ? <span aria-hidden="true" className="absolute bottom-1.5 left-1.5 rounded-md bg-black/70 px-1.5 py-0.5 text-[11px] font-semibold text-white">{asset.kind === 'video' ? '▶ Video' : 'PDF'}</span> : null}
+      </div>
+    );
+  }
   return <div aria-hidden="true" className="grid h-28 w-full place-items-center rounded-t-2xl bg-surface2 text-[12.5px] font-semibold text-muted">{KIND_LABEL[asset.kind]}</div>;
 }
 

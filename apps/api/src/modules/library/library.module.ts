@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { AttachmentsModule } from '../attachments';
 import { OrganizationsModule } from '../organizations';
 import { StorageModule } from '../storage';
+import { LibraryThumbnailsJob } from './library-thumbnails.job';
+import { LibraryThumbnailsService } from './library-thumbnails.service';
 import { LibraryController } from './library.controller';
 import { LibraryService } from './library.service';
 
@@ -9,7 +11,7 @@ import { LibraryService } from './library.service';
 @Module({
   imports: [AttachmentsModule, OrganizationsModule, StorageModule],
   controllers: [LibraryController],
-  providers: [LibraryService],
-  exports: [LibraryService],
+  providers: [LibraryService, LibraryThumbnailsService, LibraryThumbnailsJob],
+  exports: [LibraryService, LibraryThumbnailsJob],
 })
 export class LibraryModule {}

@@ -82,6 +82,9 @@ export const envSchema = z.object({
   /** Conversión de audio a OGG/Opus (notas de voz de WhatsApp): 'ffmpeg' = el ejecutable FFMPEG_PATH; 'none' = no se aceptan grabaciones que no vengan ya en un formato de WhatsApp. */
   AUDIO_TRANSCODER: z.enum(['none', 'ffmpeg', 'fake']).default('none'),
   FFMPEG_PATH: z.string().min(1).max(300).default('ffmpeg'),
+  /** Miniaturas de la Biblioteca (videos con ffmpeg y PDF con pdftoppm): 'none' = se ve el rótulo de siempre. */
+  THUMBNAILER: z.enum(['none', 'ffmpeg', 'fake']).default('none'),
+  PDFTOPPM_PATH: z.string().min(1).max(300).default('pdftoppm'),
   /** Claves de los proveedores: sin valor por defecto, obligatorias solo si el proveedor está elegido, y sin espacios (se envían en cabeceras). */
   RESEND_API_KEY: z.string().regex(/^[A-Za-z0-9_-]{8,200}$/, 'formato inválido').optional(),
   /** Remitente verificado en Resend: «Sales Smart <no-reply@dominio>» o solo la dirección. */

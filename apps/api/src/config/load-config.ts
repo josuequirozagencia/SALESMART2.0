@@ -76,6 +76,8 @@ export interface AppConfig {
     readonly clamavHost: string | undefined;
     readonly clamavPort: number;
     readonly audioTranscoder: 'none' | 'ffmpeg' | 'fake';
+    readonly thumbnailer: 'none' | 'ffmpeg' | 'fake';
+    readonly pdftoppmPath: string;
     readonly ffmpegPath: string;
   };
   readonly frontend: {
@@ -213,6 +215,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     if (e.STORAGE_PROVIDER === 'fake') issues.push('STORAGE_PROVIDER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
     if (e.VIRUS_SCANNER === 'fake') issues.push('VIRUS_SCANNER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
     if (e.AUDIO_TRANSCODER === 'fake') issues.push('AUDIO_TRANSCODER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
+    if (e.THUMBNAILER === 'fake') issues.push('THUMBNAILER: "fake" es solo para desarrollo/pruebas y no se permite en producción');
   }
   // Push (ADR-64): las tres claves VAPID juntas o ninguna; sin ellas el push queda apagado (no impide arrancar)
   const vapid = [e.VAPID_PUBLIC_KEY, e.VAPID_PRIVATE_KEY, e.VAPID_SUBJECT];
@@ -270,7 +273,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     push: { provider: e.PUSH_PROVIDER, enabled: pushEnabled, vapidPublicKey: e.VAPID_PUBLIC_KEY, vapidPrivateKey: e.VAPID_PRIVATE_KEY, vapidSubject: e.VAPID_SUBJECT },
     automations: { httpProvider: e.HTTP_OUT_PROVIDER },
     ai: { provider: e.AI_PROVIDER },
-    attachments: { storageProvider: e.STORAGE_PROVIDER, virusScanner: e.VIRUS_SCANNER, requireVirusScan: e.REQUIRE_VIRUS_SCAN === 'true', clamavHost: e.CLAMAV_HOST, clamavPort: e.CLAMAV_PORT, audioTranscoder: e.AUDIO_TRANSCODER, ffmpegPath: e.FFMPEG_PATH },
+    attachments: { storageProvider: e.STORAGE_PROVIDER, virusScanner: e.VIRUS_SCANNER, requireVirusScan: e.REQUIRE_VIRUS_SCAN === 'true', clamavHost: e.CLAMAV_HOST, clamavPort: e.CLAMAV_PORT, audioTranscoder: e.AUDIO_TRANSCODER, ffmpegPath: e.FFMPEG_PATH, thumbnailer: e.THUMBNAILER, pdftoppmPath: e.PDFTOPPM_PATH },
     frontend: {
       baseUrl: frontendBase,
       resetLinkBase: frontendBase === undefined ? undefined : frontendBase + e.RESET_LINK_PATH,

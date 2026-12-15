@@ -1,4 +1,4 @@
-export { AttachmentsModule, buildScanner, buildTranscoder } from './attachments.module';
+export { AttachmentsModule, buildScanner, buildThumbnailer, buildTranscoder } from './attachments.module';
 export { AttachmentsService, URL_TTL_SECONDS, extensionOf, type PreparedFile } from './attachments.service';
 export { AttachmentsJob } from './attachments.job';
 export { InboundMediaService, DOWNLOAD_BATCH, DOWNLOAD_MAX_ATTEMPTS, DOWNLOAD_LEASE_MS, ORPHAN_TTL_MS } from './inbound-media.service';
@@ -10,3 +10,4 @@ export { StorageError, STORAGE, assertDeletablePrefix, type StorageAdapter, type
 export { VIRUS_SCANNER, ClamAvScanner, FakeScanner, NoScanner, ScanError, EICAR, type VirusScanner, type ScanResult } from './scanner';
 export { AUDIO_TRANSCODER, FfmpegTranscoder, FakeTranscoder, NoTranscoder, TranscodeError, type AudioTranscoder } from './transcoder';
 export { MAX_BYTES, MAX_UPLOAD_BYTES, ACCEPTED_MIMES, baseMime, checkUpload, inlineAllowed, kindOfInbound, outboundKind, safeFilename, sniff, storageKey, type AttachmentKind, type Signature } from './attachment-rules';
+export { THUMBNAILER, THUMB_WIDTH, FakeThumbnailer, NoThumbnailer, ToolThumbnailer, ThumbnailError, thumbnailKindOf, type Thumbnailer, type ThumbnailKind } from './thumbnailer';

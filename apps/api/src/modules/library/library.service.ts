@@ -7,7 +7,7 @@ import { AppError, ConflictError, NotFoundError, ValidationError } from '../../e
 import { TenantContext } from '../../tenant';
 import { APP_CONFIG } from '../../tokens';
 import { writeAudit } from '../audit';
-import { AttachmentsService } from '../attachments';
+import { AttachmentsService, thumbnailKindOf } from '../attachments';
 import { OrgDirectoryService } from '../organizations';
 import { openRequestIn, StorageQuotaService } from '../storage';
 import type { AssetView, FolderDto, FolderView, ListLibraryQuery, UpdateAssetDto, UploadAssetQuery, UsageView } from './library.dto';
@@ -38,6 +38,7 @@ const view = (r: AssetRow): AssetView => ({
   scan_status: r.scanStatus as AssetView['scan_status'],
   created_at: r.createdAt.toISOString(),
   archived_at: r.archivedAt?.toISOString() ?? null,
+  has_thumbnail: r.thumbnailState === 'ready',
 });
 
 const mb = (n: number): string => (n / MB >= 10 ? Math.round(n / MB) : Math.round((n / MB) * 10) / 10).toString();
@@ -117,11 +118,12 @@ export class LibraryService {
   }
 
   /** Una URL firmada de pocos minutos para ver o descargar el archivo. El asesor solo de lo marcado para asesores. 404 si no existe, está archivado o es de otra empresa. */
-  async assetUrl(access: LibraryAccess, id: string): Promise<{ url: string; expires_at: string; kind: string; mime_type: string; name: string }> {
+  async assetUrl(access: LibraryAccess, id: string, variant: 'original' | 'thumb' = 'original'): Promise<{ url: string; expires_at: string; kind: string; mime_type: string; name: string }> {
     const userId = TenantContext.current().userId ?? null;
     const row = await this.db.withTenant(async (tx) => {
       const [r] = await tx.select().from(mediaAssets).where(and(eq(mediaAssets.id, id), eq(mediaAssets.state, 'ready'), ...(access.manage ? [] : [eq(mediaAssets.usableByAdvisors, true)]))).limit(1);
       if (!r) throw new NotFoundError();
+      if (variant === 'thumb') return r; // la miniatura no deja rastro en la auditoría (solo el archivo)
       const key = `${TenantContext.current().organizationId}:${userId ?? '-'}:${id}`;
       const at = this.urlAudited.get(key) ?? 0;
       if (Date.now() - at > URL_AUDIT_WINDOW_MS) {
@@ -130,6 +132,12 @@ export class LibraryService {
       }
       return r;
     });
+    if (variant === 'thumb') {
+      // Misma visibilidad que el archivo; sin miniatura lista, 404 (la tarjeta se queda con el rótulo)
+      if (row.thumbnailState !== 'ready' || !row.thumbnailKey) throw new NotFoundError();
+      const t = await this.files.signedUrl(row.thumbnailKey, 'image', 'image/jpeg', null);
+      return { url: t.url, expires_at: t.expiresAt.toISOString(), kind: 'image', mime_type: 'image/jpeg', name: row.name };
+    }
     const signed = await this.files.signedUrl(row.storageKey, row.kind as 'image', row.mimeType, row.name);
     return { url: signed.url, expires_at: signed.expiresAt.toISOString(), kind: row.kind, mime_type: row.mimeType, name: row.name };
   }
@@ -267,6 +275,8 @@ export class LibraryService {
             storageKey: stored.key,
             checksum: prepared.checksum,
             scanStatus: stored.scanStatus,
+            // Videos y PDF: la miniatura la genera una tarea aparte (nunca bloquea la subida)
+            thumbnailState: thumbnailKindOf(prepared.kind, prepared.mime) ? 'pending' : 'not_applicable',
             usableByAdvisors: shareable,
             createdBy: userId,
           })
