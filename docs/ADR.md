@@ -3765,6 +3765,22 @@ Pedido del responsable al llevar su WhatsApp por Zernio a producción con campa�
 
 **Pendiente de decisión:** corregir en la base los 59 mensajes que se ven enviados y no salieron (devolverles su identificador y marcarlos fallidos).
 
+### Enmienda — Plantillas con archivo en el encabezado por Zernio (API v2) — PROPUESTA (2026-12-15)
+
+**Qué se pidió:** una Fase A (`docs/ZERNIO_PLANTILLAS_MEDIA_FASE_A_INFORME.md`) investigó si Zernio soporta plantillas de WhatsApp con imagen, video o documento en el encabezado (82.4a las dejó fuera: «Sin hacer: … encabezados con imagen, video o documento»). Conclusión: la **API v1** de Zernio (la que usa toda la integración) no tiene ese campo, pero su **API v2** (`POST /v2/messages`) sí, con un objeto `template` único (`{name, language, components}`) donde el encabezado es un componente más, en la misma forma que la API de Meta (`{type:'header', parameters:[{type:kind, [kind]:{link, filename?}}]}`). El responsable aprobó construirlo («si construye»).
+
+**Decisión:** extender, SOLO para este caso, el adaptador de Zernio para que hable con la API v2 (misma clave de plataforma; la v1 y la v2 comparten clave). Todo lo demás (texto, archivos sueltos, plantillas sin encabezado, abrir conversación) sigue por la v1, sin cambios.
+
+- `SocialSendInput.template` gana `headerMedia?: {kind, url, filename}` (un enlace firmado de vida corta que Zernio descarga él mismo, como ya hace con un adjunto suelto; sin subida previa, a diferencia de Meta, que exige subir el archivo primero).
+- `ZernioProvider.sendMessage` detecta `headerMedia` y, SOLO en ese caso, llama a `POST {v2Base}/messages` (`v2Base` configurable, por omisión `https://api.zernio.com/v2`) con `{accountId, conversationId, template}`, llave de idempotencia en la cabecera y el encabezado como primer componente. Sus errores llegan anidados (`{error:{code,type,message,retryable}}`, no el `code` plano de la v1) y se traducen con la misma tabla de códigos que la v1 (401 → `unauthorized`, 402/`payment_required` → `payment_required`, 429 → `rate_limited` con `Retry-After`, 404 → `not_found`, 5xx → `unavailable`, lo demás → `rejected`; nunca su texto).
+- `OutboundService.templateMessage` admite el archivo en el encabezado también por `provider === 'zernio' && network === 'whatsapp'` (antes solo `meta_cloud`); `listTemplates` deja de marcar esas plantillas como «no se puede enviar desde el Inbox» para Zernio.
+- El archivo es el adjunto saliente del mismo mensaje (igual que ADR-86): `social-send.ts` lo resuelve igual que `meta_cloud` resuelve el suyo, y `outbound-dispatcher.service.ts` lo convierte en un enlace firmado FUERA de la transacción (mismo mecanismo que un adjunto suelto, `providerLink`), nunca sube bytes.
+- Campañas masivas, automatizaciones, formularios y citas **siguen rechazando** estas plantillas por cualquier conexión (`getSendable`, sin cambios): la extensión es solo para responder desde el Inbox.
+
+**Sin migración ni rutas nuevas.**
+
+**Sin validar contra Zernio real:** la forma exacta del cuerpo de `POST /v2/messages` más allá de `template` (no se pudo confirmar en la documentación si `accountId`/`conversationId` van tal cual en el cuerpo), la forma real de un error v2, y que Meta acepte el archivo cuando llega por este camino (a diferencia de la v1, que ya se usa en producción). Probado solo contra un servidor simulado (contract test ampliado y prueba de integración con PostgreSQL real).
+
 ## ADR-83 — Ventana para editar antes de enviar: lo que espera vive aparte de los mensajes — APROBADO (2026-12-08)
 
 El responsable pidió el menú de mensajes y esta ventana; las decisiones del informe (`docs/MENU_MENSAJES_FASE_A_INFORME.md` §5 y §8) quedaron adoptadas «con tus recomendaciones». Las precisiones de abajo salieron al construir y están **PROPUESTAS**.

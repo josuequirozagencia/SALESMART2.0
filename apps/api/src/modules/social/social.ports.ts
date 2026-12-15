@@ -64,6 +64,13 @@ export class SocialError extends Error {
 
 export type SocialAttachmentType = 'image' | 'video' | 'audio' | 'file';
 
+/** Un archivo en el encabezado de una plantilla de WhatsApp, por un enlace firmado de vida corta (Zernio v2 lo descarga él mismo; sin subida previa). */
+export interface SocialHeaderMedia {
+  readonly kind: 'image' | 'video' | 'document';
+  readonly url: string;
+  readonly filename: string | null;
+}
+
 export interface SocialSendInput {
   readonly accountId: string;
   /** La conversación en el proveedor: a ella se le responde. */
@@ -77,8 +84,8 @@ export interface SocialSendInput {
   readonly humanAgent: boolean;
   /** Repetir el mismo envío con la misma llave no manda dos mensajes. */
   readonly idempotencyKey: string;
-  /** Una plantilla aprobada de WhatsApp (82.4a): va sola, sin texto ni archivo, y sale dentro o fuera de las 24 h. */
-  readonly template?: { readonly name: string; readonly language: string; readonly components: readonly TemplateSendComponent[] } | null;
+  /** Una plantilla aprobada de WhatsApp (82.4a): va sola, sin texto ni archivo, y sale dentro o fuera de las 24 h. Con `headerMedia`, lleva un archivo en el encabezado (API v2 de Zernio). */
+  readonly template?: { readonly name: string; readonly language: string; readonly components: readonly TemplateSendComponent[]; readonly headerMedia?: SocialHeaderMedia | null } | null;
 }
 
 /** Abrir una conversación de WhatsApp con alguien con quien aún no hay una en el proveedor (ADR-85): solo con una plantilla aprobada. */
