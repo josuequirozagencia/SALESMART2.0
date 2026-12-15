@@ -19,6 +19,8 @@ export interface LibraryAsset {
   scan_status: 'clean' | 'skipped';
   created_at: string;
   archived_at: string | null;
+  /** Hay una miniatura real (video y PDF). */
+  has_thumbnail?: boolean;
   /** Cuántos productos del catálogo lo usan (V26). Solo llega a quien administra. */
   product_count?: number;
 }
@@ -83,12 +85,17 @@ export function useAssetUsage(id: string) {
 }
 
 /** Una dirección firmada de pocos minutos para ver o descargar el archivo. */
-export const assetUrl = (id: string): Promise<{ url: string; expires_at: string; kind: string; mime_type: string; name: string }> => api(`/library/assets/${id}/url`);
+export const assetUrl = (id: string, variant?: 'thumb'): Promise<{ url: string; expires_at: string; kind: string; mime_type: string; name: string }> => api(`/library/assets/${id}/url${variant ? `?variant=${variant}` : ''}`);
 
 /** La miniatura (imágenes): se pide la dirección firmada y se vuelve a pedir antes de que venza. */
-export function useAssetThumb(asset: Pick<LibraryAsset, 'id' | 'kind'>, enabled = true) {
-  return useQuery({ queryKey: ['library-url', asset.id], enabled: enabled && asset.kind === 'image', retry: false, staleTime: 4 * 60_000, queryFn: () => assetUrl(asset.id) });
+export function useAssetThumb(asset: Pick<LibraryAsset, 'id' | 'kind' | 'has_thumbnail'>, enabled = true) {
+  // Imágenes: la URL del propio archivo. Video y PDF: la miniatura generada (solo si ya existe; si no, se queda el rótulo)
+  const derived = asset.kind !== 'image' && asset.has_thumbnail === true;
+  return useQuery({ queryKey: derived ? ['library-url', asset.id, 'thumb'] : ['library-url', asset.id], enabled: enabled && (asset.kind === 'image' || derived), retry: false, staleTime: 4 * 60_000, queryFn: () => assetUrl(asset.id, derived ? 'thumb' : undefined) });
 }
+
+/** ¿La miniatura de esta tarjeta es una imagen que se puede mostrar? (imágenes, y videos y PDF con miniatura). */
+export const showsThumb = (asset: Pick<LibraryAsset, 'kind' | 'has_thumbnail'>): boolean => asset.kind === 'image' || asset.has_thumbnail === true;
 
 function useDone() {
   const qc = useQueryClient();

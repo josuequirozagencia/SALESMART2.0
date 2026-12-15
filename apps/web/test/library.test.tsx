@@ -37,7 +37,7 @@ function server(w: World, me = ME_ADMIN): Record<string, Handler> {
     'GET /library/storage-plans': () => ({ body: { plans: w.plans, request: w.request } }),
     'POST /library/storage-requests': (c) => { rec(w, 'request', c); w.request = { id: 'rq1', plan_name: w.plans.find((p) => p.id === (c.body as { plan_id?: string }).plan_id)?.name ?? null, created_at: AT }; return { status: 201, body: { ...w.request, plan_id: null, status: 'open', note: null } }; },
     'GET /library/assets/a1/usage': (c) => { rec(w, 'usage', c); return { body: { automations: w.usedBy } }; },
-    'GET /library/assets/a1/url': (c) => { rec(w, 'url', c); return { body: { url: 'https://storage.test/a1?sig=1', expires_at: AT, kind: 'document', mime_type: 'application/pdf', name: 'Catálogo 2026.pdf' } }; },
+    'GET /library/assets/a1/url': (c) => { if (c.query.get('variant') === 'thumb') { rec(w, 'thumb', c); return { body: { url: 'https://storage.test/a1-thumb.jpg?sig=3', expires_at: AT, kind: 'image', mime_type: 'image/jpeg', name: 'Catálogo 2026.pdf' } }; } rec(w, 'url', c); return { body: { url: 'https://storage.test/a1?sig=1', expires_at: AT, kind: 'document', mime_type: 'application/pdf', name: 'Catálogo 2026.pdf' } }; },
     'GET /library/assets/a2/url': () => ({ body: { url: 'https://storage.test/a2?sig=2', expires_at: AT, kind: 'image', mime_type: 'image/jpeg', name: 'Corte clásico.jpg' } }),
     'POST /library/assets': (c) => {
       rec(w, 'upload', c);
@@ -79,6 +79,17 @@ describe('Biblioteca · administrador', () => {
     await waitFor(() => expect(w.calls['list']!.at(-1)!.query.get('kind')).toBe('document'));
     await userEvent.type(screen.getByLabelText('Buscar archivos'), 'catá');
     await waitFor(() => expect(w.calls['list']!.at(-1)!.query.get('q')).toBe('catá'));
+  });
+
+  it('un PDF o video con miniatura la muestra con su marca; sin miniatura se queda el rótulo', async () => {
+    const w = world({ assets: [asset({ has_thumbnail: true }), asset({ id: 'a3', name: 'Demo.mp4', kind: 'video', mime_type: 'video/mp4', has_thumbnail: false })] });
+    mockApi(server(w));
+    renderApp('/library');
+    const g = await grid();
+    await waitFor(() => expect(g.getByAltText('Vista previa de «Catálogo 2026.pdf»')).toHaveAttribute('src', 'https://storage.test/a1-thumb.jpg?sig=3'));
+    expect(g.getByText('PDF')).toBeInTheDocument();
+    expect(g.queryByAltText('Vista previa de «Demo.mp4»')).toBeNull(); // sin miniatura: rótulo, y ni siquiera se pide
+    expect(w.calls['thumb']).toHaveLength(1);
   });
 
   it('avisa cuando queda poco espacio (80 %) y cuando se llena (100 %)', async () => {

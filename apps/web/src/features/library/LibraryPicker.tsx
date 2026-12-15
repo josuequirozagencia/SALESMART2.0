@@ -4,7 +4,7 @@ import type { Conversation } from '../../lib/types';
 import { humanOnly } from '../inbox/inboxFormat';
 import { Alert, Button, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
-import { KIND_LABEL, sizeLabel, useAssetThumb, useLibrary, useSendLibraryAsset, type AssetKind, type LibraryAsset, type LibraryFilter } from './useLibrary';
+import { KIND_LABEL, showsThumb, sizeLabel, useAssetThumb, useLibrary, useSendLibraryAsset, type AssetKind, type LibraryAsset, type LibraryFilter } from './useLibrary';
 
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-[9px] text-[13.5px] font-normal text-fg';
 
@@ -13,7 +13,7 @@ function PickCard({ asset, selected, onPick }: { asset: LibraryAsset; selected: 
   return (
     <li>
       <button type="button" aria-pressed={selected} aria-label={`Elegir ${asset.name}`} onClick={() => onPick(asset)} className={`grid w-full overflow-hidden rounded-xl border text-left ${selected ? 'border-accent ring-2 ring-accent' : 'border-line hover:border-line-strong'}`}>
-        {asset.kind === 'image' && thumb.data ? <img src={thumb.data.url} alt="" loading="lazy" className="h-20 w-full object-cover" /> : <span aria-hidden="true" className="grid h-20 w-full place-items-center bg-surface2 text-[12px] font-semibold text-muted">{KIND_LABEL[asset.kind]}</span>}
+        {showsThumb(asset) && thumb.data ? <img src={thumb.data.url} alt="" loading="lazy" className="h-20 w-full object-cover" /> : <span aria-hidden="true" className="grid h-20 w-full place-items-center bg-surface2 text-[12px] font-semibold text-muted">{KIND_LABEL[asset.kind]}</span>}
         <span className="grid gap-0.5 p-2">
           <b className="line-clamp-2 break-words text-[12.5px]">{asset.name}</b>
           <span className="text-[11.5px] text-muted">{KIND_LABEL[asset.kind]} · {sizeLabel(asset.size_bytes)}</span>

@@ -28,11 +28,11 @@ jobs:
       - uses: pnpm/action-setup@v4          # versión tomada de "packageManager"
       - uses: actions/setup-node@v4
         with: { node-version-file: .nvmrc, cache: pnpm }
-      - name: Instalar PgBouncer (modo transacción) y ffmpeg (conversión de audio real)
+      - name: Instalar PgBouncer (modo transacción) , ffmpeg (conversión de audio real) y poppler-utils (miniaturas de PDF)
         run: |
           # El espejo de Ubuntu a veces no resuelve el DNS: se reintenta antes de dar la prueba por perdida (REQUIRE_PGBOUNCER=1 y REQUIRE_FFMPEG=1 las exigen).
           for i in 1 2 3 4; do
-            if sudo apt-get update && sudo apt-get install -y --no-install-recommends pgbouncer ffmpeg; then break; fi
+            if sudo apt-get update && sudo apt-get install -y --no-install-recommends pgbouncer ffmpeg poppler-utils; then break; fi
             echo "apt falló (intento $i); espero y reintento"; sleep $((i * 15))
           done
           sudo systemctl stop pgbouncer || true

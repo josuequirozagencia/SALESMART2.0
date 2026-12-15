@@ -51,6 +51,11 @@ export const mediaAssets = tenantTable(
     /** Reservado para V22 (la IA compartirá archivos): hoy no tiene efecto. */
     usableByAi: boolean('usable_by_ai').notNull().default(false),
     archivedAt: ts('archived_at'),
+    /** Miniatura real de videos y PDF: `not_applicable` (otros tipos) · `pending` · `ready` (hay `thumbnail_key`) · `failed` (se muestra el rótulo). Nunca bloquea la subida ni el envío. */
+    thumbnailState: text('thumbnail_state').notNull().default('not_applicable'),
+    thumbnailKey: text('thumbnail_key'),
+    thumbnailAttempts: integer('thumbnail_attempts').notNull().default(0),
+    thumbnailNextAt: ts('thumbnail_next_at'),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
@@ -62,6 +67,8 @@ export const mediaAssets = tenantTable(
     check('media_assets_scan_valid', sql`${t['scanStatus']!} IN ('clean', 'skipped')`),
     check('media_assets_size_valid', sql`${t['sizeBytes']!} BETWEEN 1 AND 26214400`),
     check('media_assets_name_len', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 200 AND length(${t['mimeType']!}) BETWEEN 3 AND 127 AND (${t['description']!} IS NULL OR length(${t['description']!}) <= 300)`),
+    check('media_assets_thumbnail_valid', sql`${t['thumbnailState']!} IN ('not_applicable', 'pending', 'ready', 'failed') AND (${t['thumbnailState']!} = 'ready') = (${t['thumbnailKey']!} IS NOT NULL) AND ${t['thumbnailAttempts']!} >= 0`),
+    index('media_assets_thumbnail_pending_idx').on(t['organizationId']!, t['thumbnailNextAt']!).where(sql`${t['thumbnailState']!} = 'pending'`),
     check('media_assets_archived_consistent', sql`(${t['state']!} = 'archived') = (${t['archivedAt']!} IS NOT NULL)`),
     index('media_assets_org_state_idx').on(t['organizationId']!, t['state']!, t['folderId']!),
     index('media_assets_org_created_idx').on(t['organizationId']!, t['createdAt']!, t['id']!),

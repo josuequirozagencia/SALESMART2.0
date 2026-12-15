@@ -71,8 +71,8 @@ export class LibraryController {
   @RequirePermission('library.read')
   @Get('assets/:id/url')
   @Header('Cache-Control', 'no-store')
-  url(@Req() req: AuthedRequest, @Param('id', idParam) id: string) {
-    return this.library.assetUrl(accessOf(req), id);
+  url(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Query('variant') variant?: string) {
+    return this.library.assetUrl(accessOf(req), id, variant === 'thumb' ? 'thumb' : 'original');
   }
 
   @RequirePermission('library.manage')

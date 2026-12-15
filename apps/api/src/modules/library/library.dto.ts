@@ -57,6 +57,8 @@ export interface AssetView {
   scan_status: 'clean' | 'skipped';
   created_at: string;
   archived_at: string | null;
+  /** Hay una miniatura real (video y PDF) que se pide con `GET /library/assets/:id/url?variant=thumb`. */
+  has_thumbnail: boolean;
   /** Cuántos productos del catálogo lo usan (V26). Solo en el listado de quien administra. */
   product_count?: number;
 }
