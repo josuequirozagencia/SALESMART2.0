@@ -36,6 +36,13 @@ export interface ConnectionHealthView {
   last_event_at: string | null;
   /** Mensajes entrantes de las últimas 24 h y cuánto tardaron en entrar frente a la hora que informó el proveedor. */
   inbound_24h: { count: number; lag_median_s: number | null; lag_p95_s: number | null; lag_max_s: number | null; last_at: string | null };
+  /**
+   * V34: el atraso partido en dos, solo de los mensajes de WhatsApp por QR de las últimas 24 h. Externo = desde que WhatsApp fechó el mensaje hasta que Evolution nos avisó (no depende de nosotros);
+   * interno = desde que nos avisó hasta que quedó guardado. Sin mensajes en la ventana, todo nulo.
+   */
+  delay_24h: { count: number; external: { median_s: number | null; p95_s: number | null; max_s: number | null }; internal: { median_s: number | null; p95_s: number | null; max_s: number | null } } | null;
+  /** V34: reconexiones de la sesión (pasos a «conectando») de las últimas 24 h, cada cuántos minutos en promedio y cuándo fue la última. */
+  reconnects_24h: { count: number; avg_gap_min: number | null; last_at: string | null } | null;
   /** El retraso mediano de los últimos 30 minutos (con al menos 3 mensajes): lo que decide el nivel. */
   recent_lag_median_s: number | null;
   events: { pending: number; overdue: number; failed: number };
@@ -58,6 +65,8 @@ interface Computed {
 
 type LagRow = { channel: string; n: number; p50: number | null; p95: number | null; max: number | null; last_at: Date | null; recent_n: number; recent_p50: number | null };
 type EventRow = { channel: string; pending: number; overdue: number; failed: number; last_event: Date | null };
+type DelayRow = { channel: string; n: number; e50: number | null; e95: number | null; emax: number | null; i50: number | null; i95: number | null; imax: number | null };
+type ReconnectRow = { channel: string; n: number; first_at: Date | null; last_at: Date | null };
 type IgnoredRow = { channel: string; reason: string; n: number };
 
 const kindOf = (provider: string): ConnectionKind | null => (provider === 'meta_cloud' ? 'whatsapp_official' : provider === 'evolution' ? 'whatsapp_qr' : provider === 'ghl' ? 'ghl' : null);
@@ -168,6 +177,25 @@ export class ConnectionHealthService {
                max(received_at) AS last_event
           FROM webhook_events WHERE received_at > ${since30d}::timestamptz GROUP BY channel_account_id`)
     ).rows;
+    // V34: atraso externo (hora de WhatsApp → aviso de Evolution) e interno (aviso → procesado), de los avisos de mensajes entrantes de QR de 24 h. Se lee del contenido del aviso (se borra a los 30 días)
+    const delays = (
+      await tx.execute<DelayRow>(sql`
+        WITH d AS (
+          SELECT channel_account_id AS channel,
+                 extract(epoch FROM (received_at - to_timestamp((payload->'data'->>'messageTimestamp')::double precision))) AS ext,
+                 extract(epoch FROM (processed_at - received_at)) AS int
+            FROM webhook_events
+           WHERE payload->>'event' = 'messages.upsert' AND payload ? '__qr' AND NOT (payload ? '__catchup')
+             AND payload->'data'->'key'->>'fromMe' = 'false' AND jsonb_typeof(payload->'data'->'messageTimestamp') = 'number'
+             AND status = 'done' AND processed_at IS NOT NULL AND received_at > ${since24}::timestamptz)
+        SELECT channel, count(*)::int AS n,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY ext) AS e50, percentile_cont(0.95) WITHIN GROUP (ORDER BY ext) AS e95, max(ext) AS emax,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY int) AS i50, percentile_cont(0.95) WITHIN GROUP (ORDER BY int) AS i95, max(int) AS imax
+          FROM d GROUP BY channel`)
+    ).rows;
+    const reconnects = (
+      await tx.execute<ReconnectRow>(sql`SELECT channel_account_id AS channel, count(*)::int AS n, min(at) AS first_at, max(at) AS last_at FROM qr_connection_events WHERE to_state = 'connecting' AND at > ${since24}::timestamptz GROUP BY channel_account_id`)
+    ).rows;
     const ignored = (await tx.execute<IgnoredRow>(sql`SELECT channel_account_id AS channel, reason, sum(n)::int AS n FROM webhook_ignored WHERE hour > ${since24}::timestamptz GROUP BY channel_account_id, reason`)).rows;
     const failedRows = await tx
       .select({ id: webhookEvents.id, channel: webhookEvents.channelAccountId, receivedAt: webhookEvents.receivedAt, attempts: webhookEvents.attempts, lastError: webhookEvents.lastError, hasPayload: sql<boolean>`${webhookEvents.payload} IS NOT NULL` })
@@ -189,6 +217,8 @@ export class ConnectionHealthService {
       // Horas de horario laboral sin recibir NADA, desde el último aviso (o desde que la sesión se conectó, si aún no llegó ninguno)
       const ref = lastEvent ?? q?.connectedAt ?? null;
       const silentBusinessHours = q && ref ? Math.round((businessSecondsBetween(cal, ref, now) / 3600) * 10) / 10 : null;
+      const dl = delays.find((d) => d.channel === c.id);
+      const rc = reconnects.find((r) => r.channel === c.id);
       const recentN = lag?.recent_n ?? 0;
       const facts: HealthFacts = {
         lagCount: recentN,
@@ -209,6 +239,8 @@ export class ConnectionHealthService {
         session: q ? { state: q.state, down_since: q.downSince?.toISOString() ?? null } : null,
         last_event_at: lastEvent?.toISOString() ?? null,
         inbound_24h: { count: lag?.n ?? 0, lag_median_s: num(lag?.p50), lag_p95_s: num(lag?.p95), lag_max_s: num(lag?.max), last_at: lag?.last_at ? new Date(lag.last_at).toISOString() : null },
+        delay_24h: dl ? { count: dl.n, external: { median_s: num(dl.e50), p95_s: num(dl.e95), max_s: num(dl.emax) }, internal: { median_s: num(dl.i50), p95_s: num(dl.i95), max_s: num(dl.imax) } } : null,
+        reconnects_24h: q ? { count: rc?.n ?? 0, avg_gap_min: rc && rc.n >= 2 && rc.first_at && rc.last_at ? Math.round(((new Date(rc.last_at).getTime() - new Date(rc.first_at).getTime()) / 60_000 / (rc.n - 1)) * 10) / 10 : null, last_at: rc?.last_at ? new Date(rc.last_at).toISOString() : null } : null,
         recent_lag_median_s: recentN >= 3 && facts.lagMedianS !== null ? num(facts.lagMedianS) : null,
         events: { pending: ev?.pending ?? 0, overdue: ev?.overdue ?? 0, failed: ev?.failed ?? 0 },
         ignored_24h: ign,

@@ -3,7 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { uuidv7 } from '@sales-smart/shared';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { AppConfig } from '../../config';
-import { channelAccounts, Database, messages, qrAccounts, type TenantTx } from '../../db';
+import { channelAccounts, Database, messages, qrAccounts, qrConnectionEvents, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ServiceUnavailableError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { APP_CONFIG, APP_LOGGER } from '../../tokens';
@@ -271,6 +271,8 @@ export class QrConnectionsService {
       // `connecting` encima de una sesión abierta suele ser una reconexión corta: se anota, sin alarma
     }
     await tx.update(qrAccounts).set(set).where(eq(qrAccounts.channelAccountId, channelAccountId));
+    // V34: cada cambio de estado deja una fila (para ver cada cuánto se reconecta la línea); los avisos repetidos del mismo estado no
+    if (cur.state !== c.state) await tx.insert(qrConnectionEvents).values({ channelAccountId, fromState: cur.state, toState: c.state, reason: c.reason, at: now });
     // Auditoría de los cambios que importan: ponerse en marcha (desde cualquier otro estado) o caerse (desde uno que no estaba caído); `connecting` y los avisos repetidos no dejan rastro
     const wasDown = cur.state === 'logged_out' || cur.state === 'closed';
     if ((c.state === 'open' && cur.state !== 'open') || (down && !wasDown)) {
