@@ -605,6 +605,28 @@ describe('Zernio · lo que sale (ADR-82, 82.3)', () => {
     expect(await outRows(id)).toHaveLength(1);
   });
 
+  // Extensión 2026-12 (ADR-82, 82.4a): una plantilla con archivo en el encabezado también se envía por WhatsApp vía Zernio (su API v2, que la v1 no tiene). El archivo viaja por un
+  // enlace firmado, igual que un adjunto suelto (ADR-86, aquí extendido a Zernio). SIN VALIDAR contra la cuenta real de Zernio.
+  it('82.4a · extensión v2: una plantilla con archivo en el encabezado sale por Zernio con el enlace firmado al archivo', async () => {
+    const { a, id } = await mine('whatsapp', WA);
+    await inboundAgo(id, 30);
+    const up = await fetch(`${base}/conversations/${id}/attachments`, { method: 'POST', headers: { authorization: `Bearer ${T.alice}`, 'content-type': 'image/png', 'x-filename': 'foto.png' }, body: new Uint8Array(PNG) });
+    const att = await json<{ id: string }>(up, 201);
+    const cita = (await offered(id)).items.find((t) => t.name === 'catalogo_imagen')!;
+    const sent = await json<{ status: string; kind: string }>(await call('POST', `/conversations/${id}/template`, T.alice, { template_id: cita.id, params: {}, header_attachment_id: att.id }), 201);
+    expect(sent).toMatchObject({ kind: 'template', status: 'sent' });
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]).toMatchObject({ accountId: a.accountId, conversationId: 'conv-593987001122', template: { name: 'catalogo_imagen', language: 'es' } });
+    // `filename` llega siempre del adjunto (como en ADR-86); el adaptador solo lo manda a Zernio para un documento
+    expect(fake.sent[0]!.template!.headerMedia).toMatchObject({ kind: 'image', filename: 'foto.png' });
+    expect(fake.sent[0]!.template!.headerMedia!.url).toMatch(/^https?:\/\//);
+    const [m] = await outRows(id);
+    expect(m).toMatchObject({ status: 'sent', external_id: fake.sent[0]!.messageIds[0] });
+    // el mismo adjunto no sirve para otro mensaje (regla de ADR-86, sin cambios)
+    const cita2 = (await offered(id)).items.find((t) => t.name === 'catalogo_imagen')!;
+    expect(await errorMessage(await call('POST', `/conversations/${id}/template`, T.alice, { template_id: cita2.id, params: {}, header_attachment_id: att.id }), 409)).toMatchObject({ code: 'ATTACHMENT_ALREADY_SENT' });
+  });
+
   it('82.4a · si WhatsApp rechaza la plantilla el mensaje queda fallido con la explicación; una caída se reintenta con la misma llave', async () => {
     const { id } = await mine('whatsapp', WA);
     await inboundAgo(id, 30);

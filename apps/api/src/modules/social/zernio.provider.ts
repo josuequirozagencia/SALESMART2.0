@@ -3,6 +3,8 @@ import { downloadSocialMedia, type DownloadedFile } from './media-download';
 import { SOCIAL_CONVERSATION_SHAPE, SOCIAL_ID_SHAPE, SocialError, type SocialAccountInfo, type SocialMessagingProvider, type SocialPlatform, type SocialSendInput, type SocialSent, type WhatsappOnboarding, type SocialStartInput, type SocialStarted } from './social.ports';
 
 const BASE_URL = 'https://zernio.com/api/v1';
+/** API v2 de Zernio (la v1 no tiene campo de archivo en el encabezado): solo se usa para una plantilla CON archivo en el encabezado. Misma clave que la v1. */
+const V2_BASE_URL = 'https://api.zernio.com/v2';
 const TIMEOUT_MS = 15_000;
 /** Enviar puede tardar más: el proveedor baja el archivo y Meta lo procesa. Debe quedar por debajo de la reserva del despachador. */
 const SEND_TIMEOUT_MS = 30_000;
@@ -20,11 +22,13 @@ const id = (v: unknown): string | null => (typeof v === 'string' && SOCIAL_ID_SH
 export class ZernioProvider implements SocialMessagingProvider {
   readonly name = 'zernio';
   private readonly baseUrl: string;
+  private readonly v2BaseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
 
-  constructor(opts: { baseUrl?: string; fetch?: typeof fetch; timeoutMs?: number } = {}) {
+  constructor(opts: { baseUrl?: string; v2BaseUrl?: string; fetch?: typeof fetch; timeoutMs?: number } = {}) {
     this.baseUrl = opts.baseUrl ?? BASE_URL;
+    this.v2BaseUrl = opts.v2BaseUrl ?? V2_BASE_URL;
     this.fetchImpl = opts.fetch ?? fetch;
     this.timeoutMs = opts.timeoutMs ?? TIMEOUT_MS;
   }
@@ -95,6 +99,7 @@ export class ZernioProvider implements SocialMessagingProvider {
   async sendMessage(apiKey: string, input: SocialSendInput): Promise<SocialSent> {
     if (!SOCIAL_ID_SHAPE.test(input.accountId) || !SOCIAL_CONVERSATION_SHAPE.test(input.conversationId)) throw new SocialError('rejected');
     if (input.template && (input.text !== null || input.attachment)) throw new SocialError('rejected'); // una plantilla va sola
+    if (input.template?.headerMedia) return this.sendTemplateWithHeaderMedia(apiKey, input.accountId, input.conversationId, input.template, input.template.headerMedia, input.idempotencyKey);
     const template = input.template ? { elements: [{ name: input.template.name, language: input.template.language, ...(input.template.components.length > 0 ? { components: sendComponents(input.template.components) } : {}) }] } : null;
     const body = {
       accountId: input.accountId,
@@ -112,6 +117,34 @@ export class ZernioProvider implements SocialMessagingProvider {
     // Sin identificador no se puede reconocer el eco: se reintenta con la misma llave, que devuelve la misma respuesta sin enviar otra vez
     if (!first) throw new SocialError('unavailable');
     return { messageIds: [first, ...rest], textFailed: Boolean(data['partialFailure']) };
+  }
+
+  /**
+   * Plantilla CON archivo en el encabezado: la v1 de Zernio no tiene ese campo, así que este caso —y SOLO este— usa `POST {v2Base}/messages` (API v2; misma clave). El archivo va por un
+   * enlace firmado que Zernio descarga él mismo (sin subida previa), igual que un adjunto suelto de la v1. Forma reconstruida de la documentación (confirmada que existe un único objeto
+   * `template` con `{name, language, components}`, también al abrir conversación; SIN VALIDAR contra la cuenta real): `{accountId, conversationId, template}`, con el encabezado como un
+   * componente más, igual que en la API de Meta (`{type:'header', parameters:[{type:kind, [kind]:{link, filename?}}]}`).
+   */
+  private async sendTemplateWithHeaderMedia(
+    apiKey: string,
+    accountId: string,
+    conversationId: string,
+    template: { readonly name: string; readonly language: string; readonly components: readonly import('../channels').TemplateSendComponent[] },
+    headerMedia: { readonly kind: 'image' | 'video' | 'document'; readonly url: string; readonly filename: string | null },
+    idempotencyKey: string,
+  ): Promise<SocialSent> {
+    const components = sendComponents(template.components);
+    const media = { link: headerMedia.url, ...(headerMedia.kind === 'document' && headerMedia.filename ? { filename: headerMedia.filename.slice(0, 200) } : {}) };
+    components.unshift({ type: 'header', parameters: [{ type: headerMedia.kind, [headerMedia.kind]: media }] });
+    const body = { accountId, conversationId, template: { name: template.name, language: template.language, components } };
+    const res = await this.send(apiKey, 'POST', '/messages', { body, headers: { 'Idempotency-Key': idempotencyKey }, timeoutMs: SEND_TIMEOUT_MS, base: this.v2BaseUrl });
+    this.expectSentV2(res);
+    const data = obj(obj(res.body)['data']);
+    const rawId = data['messageId'] ?? obj(res.body)['messageId'];
+    const first = typeof rawId === 'string' && rawId.length > 0 && rawId.length <= MAX_MESSAGE_ID ? rawId : null;
+    // Sin identificador no se puede reconocer el eco: se reintenta con la misma llave, que devuelve la misma respuesta sin enviar otra vez
+    if (!first) throw new SocialError('unavailable');
+    return { messageIds: [first], textFailed: false };
   }
 
   /**
@@ -175,10 +208,26 @@ export class ZernioProvider implements SocialMessagingProvider {
     }
   }
 
-  private async send(apiKey: string, method: string, path: string, opts: { body?: unknown; headers?: Record<string, string>; timeoutMs?: number } = {}): Promise<{ status: number; body: unknown; retryAfter: number | undefined }> {
+  /** La API v2 lleva el error anidado en `{error:{code,type,message,retryable}}` (en vez del `code` plano de la v1): solo se usa para la plantilla con archivo en el encabezado. */
+  private expectSentV2(res: { status: number; body: unknown; retryAfter: number | undefined }): void {
+    if (res.status >= 200 && res.status < 300) return;
+    const err = obj(obj(res.body)['error']);
+    const raw = err['code'];
+    const code = typeof raw === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(raw) ? raw : undefined;
+    if (res.status === 409) throw new SocialError('in_progress', undefined, code);
+    const s = res.status;
+    if (s === 401) throw new SocialError('unauthorized', undefined, code);
+    if (s === 402 || code === 'payment_required') throw new SocialError('payment_required', undefined, code);
+    if (s === 429) throw new SocialError('rate_limited', res.retryAfter, code);
+    if (s === 404) throw new SocialError('not_found', undefined, code);
+    if (s >= 500) throw new SocialError('unavailable', undefined, code);
+    throw new SocialError('rejected', undefined, code);
+  }
+
+  private async send(apiKey: string, method: string, path: string, opts: { body?: unknown; headers?: Record<string, string>; timeoutMs?: number; base?: string } = {}): Promise<{ status: number; body: unknown; retryAfter: number | undefined }> {
     let r: Response;
     try {
-      r = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      r = await this.fetchImpl(`${opts.base ?? this.baseUrl}${path}`, {
         method,
         redirect: 'error',
         signal: AbortSignal.timeout(opts.timeoutMs ?? this.timeoutMs),

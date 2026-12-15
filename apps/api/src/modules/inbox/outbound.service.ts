@@ -132,10 +132,8 @@ export class OutboundService {
     });
     // GoHighLevel (M7.4), Messenger e Instagram no tienen plantillas de WhatsApp: lista vacía en vez de consultar por un canal que no las admite
     if (found.provider === 'ghl' || (found.provider === 'zernio' && found.network !== 'whatsapp')) return { items: [], synced_at: null, sync_error: null };
-    const list = await this.templates.forChannel(found.channelId);
-    // Las plantillas con archivo en el encabezado solo se envían por la conexión oficial de WhatsApp (por Zernio aún no, ADR-86)
-    if (found.provider === 'zernio') return { ...list, items: list.items.map((t) => (t.header_media === null ? t : { ...t, inbox_sendable: false, inbox_unsupported_reason: 'Lleva un archivo en el encabezado y por esta conexión aún no se puede enviar' })) };
-    return list;
+    // Las plantillas con archivo en el encabezado también se envían por WhatsApp vía Zernio (API v2, extensión de ADR-86): sin filtro extra aquí
+    return this.templates.forChannel(found.channelId);
   }
 
   /**
@@ -170,7 +168,9 @@ export class OutboundService {
     const format = this.templates.headerMediaOf(row);
     let attachment: string | undefined;
     if (format !== null) {
-      if (channel.provider !== 'meta_cloud') throw new ConflictError('TEMPLATE_MEDIA_UNSUPPORTED', 'Esta plantilla lleva un archivo en el encabezado y por esta conexión aún no se puede enviar');
+      // ADR-86 (WhatsApp oficial) y su extensión por Zernio v2 (ADR-82): las demás conexiones (GHL, Messenger, Instagram, QR) aún no admiten un archivo en el encabezado
+      const supportsHeaderMedia = channel.provider === 'meta_cloud' || (channel.provider === 'zernio' && channel.network === 'whatsapp');
+      if (!supportsHeaderMedia) throw new ConflictError('TEMPLATE_MEDIA_UNSUPPORTED', 'Esta plantilla lleva un archivo en el encabezado y por esta conexión aún no se puede enviar');
       if (attachmentId === null) throw new AppError(400, 'TEMPLATE_MEDIA_REQUIRED', 'Esta plantilla lleva un archivo en el encabezado: elige el archivo para enviarla');
       attachment = await this.headerFile(tx, c.id, format, attachmentId);
     } else if (attachmentId !== null) {

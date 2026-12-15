@@ -89,6 +89,16 @@ function simulatedZernio() {
       sentByKey.set(key, out);
       return json(200, out);
     }
+    // API v2 (extensión 2026-12): SOLO la plantilla con archivo en el encabezado pasa por aquí; sus errores llegan en `{error:{code}}`, no en `code` plano
+    if (method === 'POST' && path === '/v2/messages') {
+      const key = `v2:${headers['idempotency-key']!}`;
+      const before = sentByKey.get(key);
+      if (before) return json(200, before);
+      const mid = `mid${++seq}`;
+      const out = { success: true, data: { messageId: mid } };
+      sentByKey.set(key, out);
+      return json(200, out);
+    }
     return json(404, { error: 'ruta desconocida' });
   }) as typeof fetch;
 
@@ -330,5 +340,69 @@ describe('ADR-85 · abrir una conversación por Zernio', () => {
     const e = await z.provider.startConversation(KEY, base).catch((x: unknown) => x);
     expect(e).toMatchObject({ code: 'rejected' });
     expect((e as Error).message).not.toContain('593999');
+  });
+});
+
+// Extensión 2026-12 (ADR-82, 82.4a): una plantilla con archivo en el encabezado usa la API v2 de Zernio (`POST /v2/messages`), que la v1 no tiene (docs/ZERNIO_PLANTILLAS_MEDIA_FASE_A_INFORME.md).
+// Forma reconstruida de la documentación pública de Zernio: SIN VALIDAR contra la cuenta real.
+describe('ADR-82 · extensión v2 · plantilla con archivo en el encabezado', () => {
+  const base = { accountId: 'acc1', conversationId: 'conv-1', text: null, attachment: null, replyToId: null, humanAgent: false, idempotencyKey: 'llave-v2' };
+  const template = { name: 'catalogo_imagen', language: 'es', components: [] as const };
+
+  it('usa la API v2 con el archivo como componente de encabezado (link), no la v1', async () => {
+    const z = simulatedZernio();
+    const sent = await z.provider.sendMessage(KEY, { ...base, template: { ...template, headerMedia: { kind: 'image' as const, url: 'https://r2.ejemplo.test/foto.jpg?firma=1', filename: null } } });
+    expect(z.seen).toHaveLength(1);
+    expect(z.seen.at(-1)).toMatchObject({ method: 'POST', path: '/v2/messages' });
+    expect(z.seen.at(-1)!.body).toEqual({
+      accountId: 'acc1',
+      conversationId: 'conv-1',
+      template: { name: 'catalogo_imagen', language: 'es', components: [{ type: 'header', parameters: [{ type: 'image', image: { link: 'https://r2.ejemplo.test/foto.jpg?firma=1' } }] }] },
+    });
+    expect(z.seen.at(-1)!.headers['idempotency-key']).toBe('llave-v2');
+    expect(sent.messageIds).toHaveLength(1);
+    expect(sent.textFailed).toBe(false);
+  });
+
+  it('un documento lleva su nombre de archivo; un video no', async () => {
+    const z = simulatedZernio();
+    await z.provider.sendMessage(KEY, { ...base, template: { ...template, headerMedia: { kind: 'document' as const, url: 'https://r2.ejemplo.test/doc.pdf?firma=1', filename: 'catalogo.pdf' } } });
+    const body1 = z.seen.at(-1)!.body as { template: { components: unknown[] } };
+    expect(body1.template.components[0]).toEqual({ type: 'header', parameters: [{ type: 'document', document: { link: 'https://r2.ejemplo.test/doc.pdf?firma=1', filename: 'catalogo.pdf' } }] });
+    await z.provider.sendMessage(KEY, { ...base, idempotencyKey: 'llave-video', template: { ...template, headerMedia: { kind: 'video' as const, url: 'https://r2.ejemplo.test/v.mp4?firma=1', filename: 'no-se-manda.mp4' } } });
+    const body2 = z.seen.at(-1)!.body as { template: { components: unknown[] } };
+    expect(body2.template.components[0]).toEqual({ type: 'header', parameters: [{ type: 'video', video: { link: 'https://r2.ejemplo.test/v.mp4?firma=1' } }] });
+  });
+
+  it('repetir la misma llave no vuelve a construir otro envío distinto: devuelve la misma respuesta', async () => {
+    const z = simulatedZernio();
+    const input = { ...base, template: { ...template, headerMedia: { kind: 'image' as const, url: 'https://r2.ejemplo.test/foto.jpg?firma=1', filename: null } } };
+    const first = await z.provider.sendMessage(KEY, input);
+    const second = await z.provider.sendMessage(KEY, input);
+    expect(second).toEqual(first);
+  });
+
+  it('un error con la forma `{error:{code}}` de la API v2 se traduce igual que la v1, sin su texto', async () => {
+    const z = simulatedZernio();
+    z.answer(new Response(JSON.stringify({ error: { code: 'unauthorized', type: 'auth_error', message: 'texto con datos +593999', retryable: false } }), { status: 401, headers: { 'content-type': 'application/json' } }));
+    const e = await z.provider.sendMessage(KEY, { ...base, template: { ...template, headerMedia: { kind: 'image' as const, url: 'https://x.test/a.jpg', filename: null } } }).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: 'unauthorized' });
+    expect((e as Error).message).not.toContain('593999');
+  });
+
+  it('un 429 de la v2 respeta Retry-After; un 5xx es «no disponible»', async () => {
+    const z = simulatedZernio();
+    z.answer(new Response(JSON.stringify({ error: { code: 'rate_limited' } }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '12' } }));
+    const e1 = await z.provider.sendMessage(KEY, { ...base, template: { ...template, headerMedia: { kind: 'image' as const, url: 'https://x.test/a.jpg', filename: null } } }).catch((x: unknown) => x);
+    expect(e1).toMatchObject({ code: 'rate_limited', retryAfterSeconds: 12 });
+    z.answer(new Response(JSON.stringify({ error: { code: 'internal' } }), { status: 502, headers: { 'content-type': 'application/json' } }));
+    const e2 = await z.provider.sendMessage(KEY, { ...base, idempotencyKey: 'llave-5xx', template: { ...template, headerMedia: { kind: 'image' as const, url: 'https://x.test/a.jpg', filename: null } } }).catch((x: unknown) => x);
+    expect(e2).toMatchObject({ code: 'unavailable' });
+  });
+
+  it('una plantilla SIN archivo en el encabezado sigue yendo por la v1 (regresión)', async () => {
+    const z = simulatedZernio();
+    await z.provider.sendMessage(KEY, { ...base, template });
+    expect(z.seen.at(-1)!.path).toBe('/api/v1/inbox/conversations/conv-1/messages');
   });
 });
