@@ -151,6 +151,28 @@ export const qrAccounts = tenantTable(
 );
 
 /**
+ * Cambios de estado de cada sesión de WhatsApp por QR (V34, medición): una fila por transición (`connecting`, `open`, `closed`…) con el código que informó Evolution. Sirve para ver cada cuánto
+ * se reconecta una línea y relacionarlo con el atraso de los mensajes. TABLA DE NEGOCIO (RLS forzada); solo se inserta; sin teléfonos ni textos. La retención de 30 días la hace la tarea de salud.
+ */
+export const qrConnectionEvents = tenantTable(
+  'qr_connection_events',
+  {
+    id: uuid('id').primaryKey().$defaultFn(uuidv7),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    fromState: text('from_state').notNull(),
+    toState: text('to_state').notNull(),
+    /** `statusReason` de Evolution (200 normal, 401 cerrada desde el teléfono, 428 QR agotado…). */
+    reason: integer('reason'),
+    at: ts('at').notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({ name: 'qr_connection_events_channel_fk', columns: [t['organizationId']!, t['channelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
+    index('qr_connection_events_recent_idx').on(t['organizationId']!, t['channelAccountId']!, t['at']!),
+    check('qr_connection_events_state_valid', sql`${t['fromState']!} IN ('created', 'connecting', 'open', 'logged_out', 'closed') AND ${t['toState']!} IN ('created', 'connecting', 'open', 'logged_out', 'closed')`),
+  ],
+);
+
+/**
  * App de Meta PROPIA de una empresa (ADR-80), para su WhatsApp oficial. Tabla de NEGOCIO. El secreto de la app y el token de verificación viven SOLO cifrados en un mismo sobre
  * (`credentials_sealed`, bóveda de ADR-42, AAD `wa-app/<empresa>`); el secreto no vuelve a salir (solo últimos 4). Una vigente por empresa; sin DELETE: quitarla marca `removed_at` y BORRA el sobre.
  */

@@ -27,7 +27,7 @@ function reasonText(r: HealthReason, c: Health): string {
   switch (r) {
     case 'session_down': return 'La sesión de WhatsApp está caída: vuelve a vincular el número.';
     case 'failed': return `Hay ${c.events.failed} ${c.events.failed === 1 ? 'aviso que no se pudo procesar' : 'avisos que no se pudieron procesar'}. Puedes reintentarlos abajo.`;
-    case 'lag': return `Los mensajes están entrando con ${durationLabel(c.recent_lag_median_s ?? 0)} de retraso (mediana de los últimos 30 min) respecto a la hora de WhatsApp. Suele ser el teléfono o el servidor de WhatsApp, no tu plataforma.`;
+    case 'lag': return `Los mensajes están entrando con ${durationLabel(c.recent_lag_median_s ?? 0)} de retraso (mediana de los últimos 30 min) respecto a la hora de WhatsApp. Revisa abajo el atraso externo e interno para saber dónde se atrasa.`;
     case 'backlog': return `Hay ${c.events.overdue} ${c.events.overdue === 1 ? 'aviso esperando' : 'avisos esperando'} procesarse hace más de 1 minuto.`;
     case 'silent': return 'Lleva horas sin recibir ningún aviso en tu horario de atención. Revisa que el teléfono tenga internet y que la sesión siga vinculada.';
   }
@@ -60,6 +60,15 @@ function Card({ c, now }: { c: Health; now: number }) {
         <div className="flex gap-1.5"><dt className="text-muted">Último aviso</dt><dd>{last === null ? 'ninguno todavía' : last < 60 ? 'hace menos de 1 min' : `hace ${durationLabel(last)}`}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Mensajes recibidos (24 h)</dt><dd className="font-mono">{n(c.inbound_24h.count)}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Retraso mediano (24 h)</dt><dd><Lag s={c.inbound_24h.lag_median_s} /></dd></div>
+        {c.delay_24h && (
+          <>
+            <div className="flex gap-1.5"><dt className="text-muted">Atraso externo (WhatsApp → Evolution): mediana / P95</dt><dd><Lag s={c.delay_24h.external.median_s} /> / <Lag s={c.delay_24h.external.p95_s} /></dd></div>
+            <div className="flex gap-1.5"><dt className="text-muted">Atraso interno (aviso → guardado): mediana / P95</dt><dd><Lag s={c.delay_24h.internal.median_s} /> / <Lag s={c.delay_24h.internal.p95_s} /></dd></div>
+          </>
+        )}
+        {c.reconnects_24h && (
+          <div className="flex gap-1.5"><dt className="text-muted">Reconexiones (24 h)</dt><dd className="font-mono">{n(c.reconnects_24h.count)}{c.reconnects_24h.avg_gap_min !== null ? ` · una cada ${Math.round(c.reconnects_24h.avg_gap_min)} min` : ''}</dd></div>
+        )}
         <div className="flex gap-1.5"><dt className="text-muted">Retraso P95 / máximo</dt><dd><Lag s={c.inbound_24h.lag_p95_s} /> / <Lag s={c.inbound_24h.lag_max_s} /></dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Avisos pendientes</dt><dd className="font-mono">{n(c.events.pending)}{c.events.overdue > 0 ? ` (${n(c.events.overdue)} atrasados)` : ''}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Avisos fallidos (7 días)</dt><dd className="font-mono">{n(c.events.failed)}</dd></div>

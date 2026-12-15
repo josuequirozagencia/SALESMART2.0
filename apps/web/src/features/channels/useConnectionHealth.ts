@@ -23,6 +23,10 @@ export interface ConnectionHealth {
   session: { state: string; down_since: string | null } | null;
   last_event_at: string | null;
   inbound_24h: { count: number; lag_median_s: number | null; lag_p95_s: number | null; lag_max_s: number | null; last_at: string | null };
+  /** Atraso partido en externo (WhatsApp → Evolution) e interno (aviso → guardado), solo QR. */
+  delay_24h?: { count: number; external: { median_s: number | null; p95_s: number | null; max_s: number | null }; internal: { median_s: number | null; p95_s: number | null; max_s: number | null } } | null;
+  /** Reconexiones de la sesión QR en 24 h. */
+  reconnects_24h?: { count: number; avg_gap_min: number | null; last_at: string | null } | null;
   recent_lag_median_s: number | null;
   events: { pending: number; overdue: number; failed: number };
   ignored_24h: Partial<Record<IgnoredReason, number>>;

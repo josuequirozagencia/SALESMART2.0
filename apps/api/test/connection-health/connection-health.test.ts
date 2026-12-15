@@ -154,6 +154,38 @@ const byName = (h: Health, name: string): ConnectionHealthView => h.connections.
 const passA = (): Promise<number> => TenantContext.run({ organizationId: ORG_A }, () => app.get(ConnectionHealthService).alertPass(new Date()));
 const alerts = async (user: string) => (await admin.query(`SELECT alert_reason AS reason, channel_account_id AS channel, read_at FROM notifications WHERE type = 'connection_health' AND user_id = $1 ORDER BY alert_reason`, [user])).rows as Array<{ reason: string; channel: string; read_at: Date | null }>;
 
+describe('V34: atraso externo e interno y reconexiones', () => {
+  it('parte el atraso, cuenta las reconexiones y no mezcla empresas', async () => {
+    const id = ch['Chip principal']!;
+    // Dos mensajes: WhatsApp los fechó hace 20 y 10 min; el aviso llegó hace 1 min y se procesó 2 s después
+    for (const agoMin of [20, 10]) {
+      await admin.query(
+        `INSERT INTO webhook_events(id, organization_id, channel_account_id, phone_number_id, payload, payload_hash, status, attempts, received_at, next_attempt_at, processed_at)
+         VALUES (gen_random_uuid(), $1, $2, 'ss-x', $3::jsonb, $4, 'done', 1, now() - interval '1 minute', now(), now() - interval '1 minute' + interval '2 seconds')`,
+        [ORG_A, id, JSON.stringify({ __qr: 1, instance: 'ss-x', event: 'messages.upsert', data: { key: { fromMe: false }, messageTimestamp: Math.floor(Date.now() / 1000) - agoMin * 60 } }), randomBytes(32).toString('hex')],
+      );
+    }
+    // Un aviso recuperado y uno propio no cuentan
+    await admin.query(
+      `INSERT INTO webhook_events(id, organization_id, channel_account_id, phone_number_id, payload, payload_hash, status, attempts, received_at, next_attempt_at, processed_at)
+       VALUES (gen_random_uuid(), $1, $2, 'ss-x', $3::jsonb, $4, 'done', 1, now(), now(), now())`,
+      [ORG_A, id, JSON.stringify({ __qr: 1, __catchup: 1, instance: 'ss-x', event: 'messages.upsert', data: { key: { fromMe: false }, messageTimestamp: 1 } }), randomBytes(32).toString('hex')],
+    );
+    // Tres reconexiones, una cada 50 min
+    for (const agoMin of [100, 50, 0]) await admin.query(`INSERT INTO qr_connection_events(organization_id, id, channel_account_id, from_state, to_state, reason, at) VALUES ($1, gen_random_uuid(), $2, 'open', 'connecting', 200, now() - $3 * interval '1 minute')`, [ORG_A, id, agoMin]);
+    await admin.query(`INSERT INTO qr_connection_events(organization_id, id, channel_account_id, from_state, to_state, reason, at) VALUES ($1, gen_random_uuid(), $2, 'open', 'connecting', 200, now())`, [ORG_B, ch['Chip de B']]);
+    const p = byName(await list(T.alice), 'Chip principal');
+    expect(p.delay_24h!.count).toBe(2);
+    expect(p.delay_24h!.external.median_s!).toBeGreaterThan(14 * 60);
+    expect(p.delay_24h!.external.median_s!).toBeLessThan(16 * 60);
+    expect(p.delay_24h!.internal.median_s).toBe(2);
+    expect(p.reconnects_24h).toMatchObject({ count: 3, avg_gap_min: 50 });
+    const b = byName(await list(T.bob), 'Chip de B');
+    expect(b.reconnects_24h!.count).toBe(1);
+    expect(b.delay_24h).toBeNull();
+  });
+});
+
 describe('el panel de salud', () => {
   it('cada conexión con su retraso (24 h y reciente), avisos pendientes/atrasados/fallidos con su motivo, ignorados por motivo, nivel y razones', async () => {
     const h = await list(T.alice);
