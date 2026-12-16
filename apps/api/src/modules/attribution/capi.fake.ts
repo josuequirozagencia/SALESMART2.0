@@ -40,6 +40,22 @@ export class FakeCapiProvider implements CapiProvider {
     return Promise.resolve(Object.fromEntries(adIds.map((id) => [id, this.ads.get(id) ?? null])));
   }
 
+  /** Imagen que «da Meta» para cada anuncio en las pruebas (id → dirección). Los demás salen sin imagen. */
+  readonly adImages = new Map<string, string>();
+  readonly imageLookups: string[][] = [];
+  private imageLookupFailures: CapiSendError[] = [];
+
+  failNextImageLookup(error: CapiSendError): void {
+    this.imageLookupFailures.push(error);
+  }
+
+  lookupAdImages(adIds: readonly string[], _credentials: CapiCredentials): Promise<Record<string, string | null>> {
+    const fail = this.imageLookupFailures.shift();
+    if (fail) return Promise.reject(fail);
+    this.imageLookups.push([...adIds]);
+    return Promise.resolve(Object.fromEntries(adIds.map((id) => [id, this.adImages.get(id) ?? null])));
+  }
+
   /** Dataset de mensajes que «devuelve Meta» por cuenta de WhatsApp (las pruebas lo cargan; si no, uno fijo). */
   readonly messagingDatasets = new Map<string, string>();
   readonly ensured: Array<{ wabaId: string; credentials: CapiCredentials }> = [];

@@ -4,12 +4,13 @@ import type { InboundKind, NormalizedIdentityChange, NormalizedInboundEvent, Nor
 import { bsuidOf } from './bsuid';
 import type { ParsedWebhook } from './whatsapp.port';
 
-/** El `referral` que Meta agrega al primer mensaje tras un clic a un anuncio (M6.6). Solo se toma lo conocido y acotado; sin `ctwa_clid` igual se conserva lo demás. */
+/** El `referral` que Meta agrega al primer mensaje tras un clic a un anuncio (M6.6). Solo se toma lo conocido y acotado; sin `ctwa_clid` igual se conserva lo demás.
+ * Miniatura: en un anuncio de video Meta manda un fotograma en `thumbnail_url`; en uno de imagen solo trae `image_url` (la imagen misma). Se toma la que venga; `video_url` nunca, porque es el video. */
 export function referralOf(v: unknown): NormalizedReferral | null {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
   const r = v as Record<string, unknown>;
   const s = (k: string, n: number): string | null => (typeof r[k] === 'string' && r[k] !== '' ? (r[k]).replace(/\p{Cc}/gu, ' ').trim().slice(0, n) || null : null);
-  const out: NormalizedReferral = { sourceId: s('source_id', 100), sourceType: s('source_type', 20), sourceUrl: s('source_url', 1000), headline: s('headline', 300), body: s('body', 500), thumbnailUrl: s('thumbnail_url', 1000), ctwaClid: s('ctwa_clid', 500) };
+  const out: NormalizedReferral = { sourceId: s('source_id', 100), sourceType: s('source_type', 20), sourceUrl: s('source_url', 1000), headline: s('headline', 300), body: s('body', 500), thumbnailUrl: s('thumbnail_url', 1000) ?? s('image_url', 1000), ctwaClid: s('ctwa_clid', 500) };
   return Object.values(out).some((x) => x !== null) ? out : null;
 }
 

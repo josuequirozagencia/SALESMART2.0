@@ -129,7 +129,8 @@ function referralOfZernio(metadata: Json, network: Network): NormalizedReferral 
     sourceUrl: httpsUrl(r['source_url'], 1000) ?? httpsUrl(r['referer_uri'], 1000),
     headline: oneLine(context['ad_title'], 300) ?? oneLine(r['headline'], 300),
     body: oneLine(r['body'], 500),
-    thumbnailUrl: httpsUrl(context['photo_url'], 1000) ?? httpsUrl(r['thumbnail_url'], 1000),
+    // Video: fotograma en `thumbnail_url`. Imagen (WhatsApp): solo `image_url`, o `ctwa_image_url` en los metadatos. `video_url` nunca: es el video, no una imagen
+    thumbnailUrl: httpsUrl(context['photo_url'], 1000) ?? httpsUrl(r['thumbnail_url'], 1000) ?? httpsUrl(r['image_url'], 1000) ?? httpsUrl(metadata['ctwa_thumbnail_url'], 1000) ?? httpsUrl(metadata['ctwa_image_url'], 1000),
     ctwaClid,
     ...(network === 'facebook' || network === 'instagram' ? { platform: network } : {}),
   };
