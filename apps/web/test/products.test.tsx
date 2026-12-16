@@ -12,7 +12,7 @@ const queue: Queue = {
   greeting: null, out_of_hours_message: null, auto_close_hours: 0, hours: null, open_now: true, members: [], channels: [], unassigned_count: 0,
   created_at: '2026-10-18T15:00:00.000Z', updated_at: '2026-10-18T15:00:00.000Z',
 };
-const product = (over: Partial<QueueProduct> = {}): QueueProduct => ({ id: 'p1', queue_id: 'q1', name: 'Corte de cabello', kind: 'service', price: '12.50', active: true, description: null, photos: [], created_at: '2026-10-23T10:00:00.000Z', updated_at: '2026-10-23T10:00:00.000Z', ...over });
+const product = (over: Partial<QueueProduct> = {}): QueueProduct => ({ id: 'p1', queue_id: 'q1', name: 'Corte de cabello', kind: 'service', price: '12.50', active: true, negotiable: false, description: null, photos: [], created_at: '2026-10-23T10:00:00.000Z', updated_at: '2026-10-23T10:00:00.000Z', ...over });
 
 interface World { items: QueueProduct[]; currency: string; posts: unknown[]; patches: Array<{ id: string; body: unknown }>; failCreate?: () => ReturnType<Handler> }
 function server(w: World): Record<string, Handler> {
@@ -58,7 +58,7 @@ describe('Departamentos › Catálogo', () => {
     await userEvent.selectOptions(c.getByLabelText('Tipo'), 'service');
     await userEvent.type(c.getByLabelText('Precio (USD)'), '12,5'); // coma decimal
     await userEvent.click(c.getByRole('button', { name: 'Agregar' }));
-    await waitFor(() => expect(w.posts).toEqual([{ name: 'Corte de cabello', kind: 'service', price: '12.5' }]));
+    await waitFor(() => expect(w.posts).toEqual([{ name: 'Corte de cabello', kind: 'service', price: '12.5', negotiable: false }]));
     const list = await c.findByRole('list', { name: 'Productos del departamento' });
     expect(within(list).getByText('Corte de cabello')).toBeInTheDocument();
     expect(within(list).getByText('Servicio')).toBeInTheDocument();
@@ -111,6 +111,24 @@ describe('Departamentos › Catálogo', () => {
     await waitFor(() => expect(w.patches.at(-1)).toEqual({ id: 'p2', body: { active: false } }));
     expect(await c.findByText('Desactivado')).toBeInTheDocument();
     expect(await c.findByRole('button', { name: 'Activar Gel fijador' })).toBeInTheDocument();
+  });
+
+  it('un producto se puede crear como negociable y cambiar entre negociable y precio fijo', async () => {
+    const w = world({ items: [product()] });
+    mockApi(server(w));
+    renderApp('/departments');
+    const c = await open();
+    await userEvent.type(await c.findByLabelText('Nombre'), 'Tinte');
+    await userEvent.type(c.getByLabelText('Precio (USD)'), '30');
+    await userEvent.click(c.getByLabelText(/Precio negociable/));
+    await userEvent.click(c.getByRole('button', { name: 'Agregar' }));
+    await waitFor(() => expect(w.posts).toEqual([{ name: 'Tinte', kind: 'product', price: '30', negotiable: true }]));
+    expect(c.getByLabelText(/Precio negociable/)).not.toBeChecked(); // el siguiente empieza sin marcar
+    await userEvent.click(c.getByRole('button', { name: 'Marcar Corte de cabello como negociable' }));
+    await waitFor(() => expect(w.patches.at(-1)).toEqual({ id: 'p1', body: { negotiable: true } }));
+    expect(await c.findByRole('button', { name: 'Fijar el precio de Corte de cabello' })).toBeInTheDocument();
+    await userEvent.click(c.getByRole('button', { name: 'Fijar el precio de Corte de cabello' }));
+    await waitFor(() => expect(w.patches.at(-1)).toEqual({ id: 'p1', body: { negotiable: false } }));
   });
 
   it('con otra moneda de la empresa los precios se muestran en ella', async () => {

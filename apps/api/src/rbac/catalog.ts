@@ -39,6 +39,8 @@ export const PERMISSIONS = {
   'sales.view_all': 'tenant',
   'sales.register_payment': 'tenant',
   'sales.manage': 'tenant',
+  // 2026-12-16: cambiar el total de la venta en los productos marcados como negociables (sin él, el total es precio × cantidad). El administrador lo tiene; al asesor se lo concede el administrador.
+  'sales.negotiate_price': 'tenant',
   'appointments.manage': 'tenant',
   // M6.3 (ADR-51): ver y gestionar las citas PROPIAS (las de sus conversaciones), y ver/gestionar las de toda la empresa.
   'appointments.read': 'tenant',

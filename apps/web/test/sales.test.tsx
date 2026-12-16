@@ -28,7 +28,7 @@ const conv = (over: Partial<Conversation> = {}): Conversation =>
     can: { reply: true, note: true, accept: false, take: false, close: true, transfer: false, share: false }, sla: null, ...over,
   }) as Conversation;
 
-const OPTIONS: SaleOptions = { currency: 'USD', queue: { id: 'q1', name: 'Ventas' }, products: [{ id: 'p1', name: 'Corte de cabello', kind: 'service', price: '12.50' }, { id: 'p2', name: 'Gel fijador', kind: 'product', price: '8.00' }], blocked: null };
+const OPTIONS: SaleOptions = { currency: 'USD', queue: { id: 'q1', name: 'Ventas' }, products: [{ id: 'p1', name: 'Corte de cabello', kind: 'service', price: '12.50', negotiable: false }, { id: 'p2', name: 'Gel fijador', kind: 'product', price: '8.00', negotiable: true }], can_negotiate: true, blocked: null };
 const sale = (over: Partial<SaleDetail> = {}): SaleDetail => ({
   id: 's1', contact: { id: 'k1', name: 'Ana Torres' }, conversation_id: 'c1', product: { id: 'p1', name: 'Corte de cabello', kind: 'service' }, quantity: 2, amount: '25.00', currency: 'USD',
   paid: '10.00', balance: '15.00', collected: false, status: 'active', seller: { id: 'u2', name: 'Luis Navas' }, note: null, created_at: NOW, cancelled_at: null, cancel_reason: null, open_requests: 0, purchase: 'pending',
@@ -170,7 +170,33 @@ describe('Registrar venta desde el chat', () => {
     expect(screen.getByText(/Saldo por cobrar: .*15,00/)).toBeInTheDocument();
   });
 
-  it('el total se puede ajustar; sin abono no se manda ni abono ni método', async () => {
+  it('un producto de precio fijo no deja cambiar el total: se cobra precio × cantidad', async () => {
+    const w = world();
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    await userEvent.selectOptions(await d.findByLabelText('Producto o servicio'), 'p1');
+    const total = d.getByLabelText(/Total de la venta/);
+    expect(total).toHaveAttribute('readonly');
+    expect(d.getByText('Precio fijo: precio × cantidad.')).toBeInTheDocument();
+    await userEvent.type(total, '9');
+    expect(total).toHaveValue('12.50');
+    await userEvent.click(d.getByRole('button', { name: 'Registrar venta' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+    expect(w.posts[0]!.body).toMatchObject({ product_id: 'p1', amount: '12.50' });
+  });
+
+  it('un producto negociable sin el permiso queda en precio × cantidad y explica qué permiso falta', async () => {
+    const w = world({ options: { ...OPTIONS, can_negotiate: false } });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    await userEvent.selectOptions(await d.findByLabelText('Producto o servicio'), 'p2');
+    expect(d.getByLabelText(/Total de la venta/)).toHaveAttribute('readonly');
+    expect(d.getByText(/necesitas el permiso «Cambiar el precio de productos negociables»/)).toBeInTheDocument();
+  });
+
+  it('el total se puede ajustar en un producto negociable con permiso; sin abono no se manda ni abono ni método', async () => {
     const w = world();
     mockApi(server(w));
     renderApp('/inbox/c1');
@@ -315,5 +341,49 @@ describe('Ventas', () => {
     await screen.findByRole('button', { name: 'Abrir la venta de Ana Torres' });
     expect(screen.queryByRole('combobox', { name: 'Moneda de la empresa' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Solicitudes de corrección abiertas' })).toBeNull();
+  });
+  it('desde la lista, el icono abre la conversación en la que se registró la venta', async () => {
+    const api = mockApi(server(world()));
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver la conversación con Ana Torres' }));
+    await waitFor(() => expect(api.count('GET /conversations/c1/messages')).toBeGreaterThan(0));
+    expect(api.count('GET /contacts/k1/conversation')).toBe(0);
+    expect(screen.queryByRole('button', { name: 'Abrir la venta de Ana Torres' })).toBeNull();
+  });
+
+  it('desde el detalle, «Ver conversación» abre la conversación de la venta', async () => {
+    const api = mockApi(server(world()));
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Abrir la venta de Ana Torres' }));
+    const d = within(await screen.findByRole('dialog', { name: 'Venta' }));
+    await userEvent.click(await d.findByRole('button', { name: 'Ver conversación' }));
+    await waitFor(() => expect(api.count('GET /conversations/c1/messages')).toBeGreaterThan(0));
+  });
+
+  it('una venta registrada desde el contacto (sin conversación) abre la conversación que el servidor da para ese contacto', async () => {
+    const api = mockApi({ ...server(world({ sale: sale({ conversation_id: null }) })), 'GET /contacts/k1/conversation': () => ({ body: { conversation_id: 'c1' } }) });
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver la conversación con Ana Torres' }));
+    await waitFor(() => expect(api.count('GET /conversations/c1/messages')).toBeGreaterThan(0));
+    expect(api.count('GET /contacts/k1/conversation')).toBe(1);
+  });
+
+  it('si la conversación de la venta ya no es visible, usa la del contacto; sin ninguna, el icono queda deshabilitado con «Sin conversaciones»', async () => {
+    const api = mockApi({ ...server(world({ sale: sale({ conversation_id: 'c9' }) })), 'GET /conversations/c9': () => err(404, 'NOT_FOUND'), 'GET /contacts/k1/conversation': () => err(404, 'NO_CONVERSATION') });
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver la conversación con Ana Torres' }));
+    const off = await screen.findByRole('button', { name: 'Sin conversaciones con Ana Torres' });
+    expect(off).toBeDisabled();
+    expect(off).toHaveAttribute('title', 'Sin conversaciones');
+    expect(api.count('GET /contacts/k1/conversation')).toBe(1);
+    expect(screen.getByRole('button', { name: 'Abrir la venta de Ana Torres' })).toBeInTheDocument();
+  });
+
+  it('un error del servidor no deshabilita el icono: se puede reintentar', async () => {
+    mockApi({ ...server(world()), 'GET /conversations/c1': () => err(500, 'INTERNAL_ERROR') });
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver la conversación con Ana Torres' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Ver la conversación con Ana Torres' })).toHaveAttribute('title', expect.stringContaining('inténtalo de nuevo')));
+    expect(screen.getByRole('button', { name: 'Ver la conversación con Ana Torres' })).toBeEnabled();
   });
 });

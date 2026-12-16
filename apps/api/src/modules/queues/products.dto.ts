@@ -20,11 +20,11 @@ const description = z
   .transform((s) => (s === '' ? null : s))
   .nullable();
 
-export const createProductSchema = z.object({ name, kind: kind.optional(), price, active: z.boolean().optional(), description: description.optional() }).strict();
+export const createProductSchema = z.object({ name, kind: kind.optional(), price, active: z.boolean().optional(), negotiable: z.boolean().optional(), description: description.optional() }).strict();
 export type CreateProductDto = z.infer<typeof createProductSchema>;
 
 export const updateProductSchema = z
-  .object({ name: name.optional(), kind: kind.optional(), price: price.optional(), active: z.boolean().optional(), description: description.optional() })
+  .object({ name: name.optional(), kind: kind.optional(), price: price.optional(), active: z.boolean().optional(), negotiable: z.boolean().optional(), description: description.optional() })
   .strict()
   .refine((b) => Object.keys(b).length > 0, { message: 'no hay nada que cambiar' });
 export type UpdateProductDto = z.infer<typeof updateProductSchema>;

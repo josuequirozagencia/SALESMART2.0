@@ -1324,6 +1324,13 @@
       "when": 1800300000000,
       "tag": "0188_escalamiento_ad_thumbnails",
       "breakpoints": true
+    },
+    {
+      "idx": 189,
+      "version": "7",
+      "when": 1800400000000,
+      "tag": "0189_precio_negociable",
+      "breakpoints": true
     }
   ]
 }

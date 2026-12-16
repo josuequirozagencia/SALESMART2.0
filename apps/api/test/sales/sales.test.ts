@@ -124,6 +124,11 @@ const detail = async (id: string, token = T.alice): Promise<Detail> => {
   return json<Detail>(r);
 };
 const pay = (token: string, id: string, amount: number | string, k = key(), method = 'cash') => call('POST', `/sales/${id}/payments`, token, { amount, method }, idem(k));
+/** Concede o quita a una persona de A el permiso por persona `sales.negotiate_price` (el ajuste que hace el administrador en Usuarios › Permisos). */
+const negotiate = async (userId: string, on: boolean): Promise<void> => {
+  await admin.query(`UPDATE member_permissions SET revoked_at = now() WHERE revoked_at IS NULL AND permission_key = 'sales.negotiate_price' AND membership_id = (SELECT id FROM organization_members WHERE user_id = $1 AND organization_id = $2)`, [userId, ORG_A]);
+  if (on) await admin.query(`INSERT INTO member_permissions(id, membership_id, permission_key, effect) SELECT gen_random_uuid(), id, 'sales.negotiate_price', 'grant' FROM organization_members WHERE user_id = $1 AND organization_id = $2`, [userId, ORG_A]);
+};
 const count = async (sql: string): Promise<number> => (await admin.query(sql)).rows[0].n as number;
 
 beforeAll(async () => {
@@ -137,7 +142,9 @@ beforeEach(async () => {
   await seed();
   T = { alice: await login('alice@a.test'), carol: await login('carol@a.test'), eve: await login('eve@a.test'), bob: await login('bob@b.test') };
   queueA = (await json<{ id: string }>(await call('POST', '/queues', T.alice, { name: 'Ventas' }))).id;
-  productA = (await json<ProductDto>(await call('POST', `/queues/${queueA}/products`, T.alice, { name: 'Corte de cabello', kind: 'service', price: 12.5 }))).id;
+  // Negociable y con el permiso para las asesoras: estas pruebas venden con totales distintos de precio × cantidad (el precio negociable se prueba aparte)
+  productA = (await json<ProductDto>(await call('POST', `/queues/${queueA}/products`, T.alice, { name: 'Corte de cabello', kind: 'service', price: 12.5, negotiable: true }))).id;
+  for (const id of [IDS.carol, IDS.eve]) await negotiate(id, true);
   const ch = await call('POST', '/channels', T.alice, { name: 'Ventas', waba_id: '1234567890123', phone_number_id: '1090123456789', access_token: FAKE_WHATSAPP_TOKEN });
   expect(ch.status).toBe(201);
   channelA = (await json<{ id: string }>(ch)).id;
@@ -718,5 +725,59 @@ describe('aviso de venta nueva (v13 S4.2)', () => {
     await expect(admin.query(`INSERT INTO notifications(id, organization_id, user_id, type, actor_id, sale_id) VALUES (gen_random_uuid(), $1, $2, 'sale_created', $3, $4)`, [ORG_B, IDS.bob, IDS.carol, sale.id])).rejects.toThrow(/notifications_sale_fk/);
     await expect(admin.query(`INSERT INTO notifications(id, organization_id, user_id, type, actor_id, sale_id, conversation_id) VALUES (gen_random_uuid(), $1, $2, 'sale_created', $3, $4, $5)`, [ORG_A, IDS.eve, IDS.carol, sale.id, conv])).rejects.toThrow(/notifications_sale_shape/);
     await expect(admin.query(`INSERT INTO notifications(id, organization_id, user_id, type, actor_id) VALUES (gen_random_uuid(), $1, $2, 'sale_created', $3)`, [ORG_A, IDS.eve, IDS.carol])).rejects.toThrow(/notifications_sale_shape/);
+  });
+});
+
+describe('precio negociable (2026-12-16)', () => {
+  const product = async (negotiable?: boolean): Promise<string> =>
+    (await json<ProductDto & { negotiable: boolean }>(await call('POST', `/queues/${queueA}/products`, T.alice, { name: `Tinte ${randomUUID().slice(0, 6)}`, kind: 'service', price: 10, ...(negotiable === undefined ? {} : { negotiable }) }))).id;
+
+  it('un producto nuevo NO es negociable salvo que el administrador lo marque; el cambio queda auditado', async () => {
+    const id = await product();
+    const list = await json<{ items: Array<{ id: string; negotiable: boolean }> }>(await call('GET', `/queues/${queueA}/products`, T.alice));
+    expect(list.items.find((p) => p.id === id)?.negotiable).toBe(false);
+    const r = await call('PATCH', `/queues/${queueA}/products/${id}`, T.alice, { negotiable: true });
+    expect(r.status).toBe(200);
+    expect((await json<{ negotiable: boolean }>(r)).negotiable).toBe(true);
+    expect(await count(`SELECT count(*)::int AS n FROM audit_logs WHERE entity_type = 'queue_product' AND entity_id = '${id}' AND field = 'negotiable'`)).toBe(1);
+  });
+
+  it('en un producto NO negociable el total es precio × cantidad para todos, también con el permiso o siendo administrador', async () => {
+    const id = await product(false);
+    const { conv } = await mkConv();
+    for (const t of [T.carol, T.alice]) {
+      const r = await sell(t, { conversation_id: conv, product_id: id, quantity: 2, amount: 15 });
+      expect(r.status).toBe(409);
+      expect(await code(r)).toBe('PRICE_NOT_NEGOTIABLE');
+    }
+    const ok = await sell(T.carol, { conversation_id: conv, product_id: id, quantity: 2, amount: '20.00' });
+    expect(ok.status).toBe(201);
+    expect((await json<Sale>(ok)).amount).toBe('20.00');
+  });
+
+  it('en un producto negociable cambia el total solo quien tiene el permiso; sin él se cobra precio × cantidad', async () => {
+    const id = await product(true);
+    const { conv } = await mkConv();
+    await negotiate(IDS.carol, false);
+    const denied = await sell(T.carol, { conversation_id: conv, product_id: id, amount: 8 });
+    expect(denied.status).toBe(409);
+    expect(await code(denied)).toBe('PRICE_NOT_NEGOTIABLE');
+    expect((await sell(T.carol, { conversation_id: conv, product_id: id, amount: 10 })).status).toBe(201);
+    await negotiate(IDS.carol, true);
+    const { conv: conv2 } = await mkConv();
+    const ok = await sell(T.carol, { conversation_id: conv2, product_id: id, amount: 8 });
+    expect(ok.status).toBe(201);
+    expect((await json<Sale>(ok)).amount).toBe('8.00');
+  });
+
+  it('las opciones del formulario dicen qué producto es negociable y si la persona puede negociar', async () => {
+    await product(false);
+    const { conv } = await mkConv();
+    const withPerm = await json<{ can_negotiate: boolean; products: Array<{ name: string; negotiable: boolean }> }>(await call('GET', `/sales/options?conversation_id=${conv}`, T.carol));
+    expect(withPerm.can_negotiate).toBe(true);
+    expect(withPerm.products.find((p) => p.name === 'Corte de cabello')?.negotiable).toBe(true);
+    expect(withPerm.products.find((p) => p.name.startsWith('Tinte'))?.negotiable).toBe(false);
+    await negotiate(IDS.carol, false);
+    expect((await json<{ can_negotiate: boolean }>(await call('GET', `/sales/options?conversation_id=${conv}`, T.carol))).can_negotiate).toBe(false);
   });
 });

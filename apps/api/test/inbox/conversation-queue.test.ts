@@ -85,7 +85,7 @@ const code = async (r: Response): Promise<string> => (await json<{ error: { code
 const count = async (sql: string): Promise<number> => (await admin.query(sql)).rows[0].n as number;
 const queueOf = async (conv: string): Promise<string | null> => (await admin.query(`SELECT queue_id FROM conversations WHERE id = $1`, [conv])).rows[0].queue_id as string | null;
 const setQueue = (token: string, conv: string, queue_id: string) => call('PUT', `/conversations/${conv}/queue`, token, { queue_id });
-const sell = (token: string, conv: string) => call('POST', '/sales', token, { conversation_id: conv, product_id: productId, amount: 25 }, { 'idempotency-key': `k-${randomUUID()}` });
+const sell = (token: string, conv: string) => call('POST', '/sales', token, { conversation_id: conv, product_id: productId, amount: 12.5 }, { 'idempotency-key': `k-${randomUUID()}` });
 const notes = (conv: string) => count(`SELECT count(*)::int n FROM messages WHERE conversation_id = '${conv}' AND sender_type = 'system' AND kind = 'note'`);
 const audits = (conv: string) => admin.query(`SELECT old_value, new_value, source, actor_user_id FROM audit_logs WHERE entity_type = 'conversation' AND entity_id = $1 AND field = 'queue_id' ORDER BY at`, [conv]).then((r) => r.rows);
 const linkChannel = (queue: string | null) => admin.query(`UPDATE channel_accounts SET queue_id = $2 WHERE id = $1`, [channelA, queue]);

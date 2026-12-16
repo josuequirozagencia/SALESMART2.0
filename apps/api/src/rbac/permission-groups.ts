@@ -68,6 +68,7 @@ export const PERMISSION_META: Readonly<Record<ManageableKey, PermissionMeta>> = 
   'sales.create': own('sales', 'Registrar ventas', 'Registrar una venta desde una conversación o desde un contacto.'),
   'sales.register_payment': own('sales', 'Registrar abonos', 'Registrar abonos sobre sus ventas.'),
   'sales.cancel': own('sales', 'Anular y corregir ventas', 'Anular una venta o corregir un abono.'),
+  'sales.negotiate_price': own('sales', 'Cambiar el precio de productos negociables', 'Al registrar una venta, cambiar el total de los productos marcados como negociables. Sin este permiso se cobra precio × cantidad.'),
   'sales.view_all': all('sales', 'Ver todas las ventas', 'Ver las ventas de toda la empresa.'),
   'sales.manage': cfg('sales', 'Ajustes de ventas', 'Moneda y ventana de gracia del evento de compra.', false),
   'appointments.read': own('agenda', 'Ver sus citas', 'Ver las citas de sus conversaciones.'),

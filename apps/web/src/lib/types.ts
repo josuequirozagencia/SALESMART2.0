@@ -741,6 +741,8 @@ export interface QueueProduct {
   kind: 'product' | 'service';
   price: string;
   active: boolean;
+  /** Precio negociable: con el permiso «Cambiar el precio de productos negociables», el total de la venta se puede ajustar. */
+  negotiable: boolean;
   description: string | null;
   photos: ProductPhoto[];
   created_at: string;

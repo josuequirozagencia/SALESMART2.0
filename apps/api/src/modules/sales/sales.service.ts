@@ -100,7 +100,10 @@ export interface SaleList {
 export interface SaleOptions {
   currency: string;
   queue: { id: string; name: string } | null;
-  products: Array<{ id: string; name: string; kind: 'product' | 'service'; price: string }>;
+  /** `negotiable`: el administrador marcó que su precio se puede negociar al vender. */
+  products: Array<{ id: string; name: string; kind: 'product' | 'service'; price: string; negotiable: boolean }>;
+  /** ¿Esta persona puede cambiar el total de los productos negociables? (permiso `sales.negotiate_price`). Sin él, o en un producto no negociable, el total es precio × cantidad. */
+  can_negotiate: boolean;
   /** Por qué no se puede vender desde esta conversación (null = se puede). */
   blocked: 'no_queue' | 'no_products' | 'unassigned' | 'not_owner' | null;
 }
@@ -115,6 +118,8 @@ export interface ContactSaleOptions {
   departments: Array<{ id: string; name: string; products: SaleOptions['products'] }>;
   /** Conversación abierta donde la venta se registra como siempre; null = se registra sin conversación. */
   conversation_id: string | null;
+  /** Igual que en `SaleOptions`. */
+  can_negotiate: boolean;
   blocked: 'no_products' | 'no_seller' | null;
 }
 
@@ -129,6 +134,7 @@ interface SaleOrigin {
 }
 
 type SaleRow = typeof sales.$inferSelect;
+const productOption = (p: typeof queueProducts.$inferSelect): SaleOptions['products'][number] => ({ id: p.id, name: p.name, kind: p.kind as 'product' | 'service', price: p.price, negotiable: p.negotiable });
 const AUDIT = 'sale';
 /** Pasos de dinero en centavos enteros: nunca se suman flotantes. */
 const cents = (v: string): number => Math.round(Number(v) * 100);
@@ -166,7 +172,7 @@ export class SalesService {
   // ------------------------------------------------------------------ opciones del formulario
 
   /** Lo que el formulario «Registrar venta» de una conversación necesita: la cola, sus productos activos, la moneda y si se puede vender. */
-  async options(access: InboxAccess, conversationId: string): Promise<SaleOptions> {
+  async options(access: InboxAccess, conversationId: string, canNegotiate = false): Promise<SaleOptions> {
     const currency = await this.directory.currency();
     return this.db.withTenant(async (tx) => {
       const scope = scopeOf(access);
@@ -183,7 +189,7 @@ export class SalesService {
       else if (products.length === 0) blocked = 'no_products';
       else if (c.ownerId === null) blocked = 'unassigned';
       else if (c.ownerId !== scope.userId && !scope.viewAll) blocked = 'not_owner';
-      return { currency, queue: queue ?? null, products: products.map((p) => ({ id: p.id, name: p.name, kind: p.kind as 'product' | 'service', price: p.price })), blocked };
+      return { currency, queue: queue ?? null, products: products.map(productOption), can_negotiate: canNegotiate, blocked };
     });
   }
 
@@ -191,7 +197,7 @@ export class SalesService {
    * Lo que necesita «Registrar venta» desde el contacto. El contacto debe ser visible para la persona (404 uniforme). Si tiene una conversación abierta, con asesor y departamento, en la que la
    * persona puede vender, se devuelve para registrarla ahí (decisión 2 de ADR-85); si no, se elige un departamento y la venta queda sin conversación.
    */
-  async contactOptions(access: InboxAccess, contactScope: ContactScope, contactId: string): Promise<ContactSaleOptions> {
+  async contactOptions(access: InboxAccess, contactScope: ContactScope, contactId: string, canNegotiate = false): Promise<ContactSaleOptions> {
     const currency = await this.directory.currency();
     const team = await this.members.assignable(); // identidad: fuera de la transacción de negocio (ADR-25)
     const scope = scopeOf(access);
@@ -206,7 +212,7 @@ export class SalesService {
       const departments = new Map<string, ContactSaleOptions['departments'][number]>();
       for (const r of rows) {
         const d = departments.get(r.queueId) ?? { id: r.queueId, name: r.queueName, products: [] };
-        d.products.push({ id: r.p.id, name: r.p.name, kind: r.p.kind as 'product' | 'service', price: r.p.price });
+        d.products.push(productOption(r.p));
         departments.set(r.queueId, d);
       }
       return { contact, departments: [...departments.values()], conversationId: await this.openConversationToSell(tx, scope, contactId) };
@@ -219,6 +225,7 @@ export class SalesService {
       seller: sellerId === null ? null : { id: sellerId, name: team.find((p) => p.id === sellerId)!.name },
       departments: out.departments,
       conversation_id: out.conversationId,
+      can_negotiate: canNegotiate,
       blocked,
     };
   }
@@ -244,10 +251,10 @@ export class SalesService {
 
   // ------------------------------------------------------------------ crear
 
-  async create(access: InboxAccess, contactScope: ContactScope, key: string, input: CreateSaleDto): Promise<Created> {
+  async create(access: InboxAccess, contactScope: ContactScope, key: string, input: CreateSaleDto, canNegotiate = false): Promise<Created> {
     const currency = await this.directory.currency();
     const team = input.conversation_id === undefined ? await this.members.assignable() : []; // identidad: fuera de la transacción (ADR-25)
-    const run = (): Promise<Created> => this.db.withTenant((tx) => this.createIn(tx, access, contactScope, team, key, input, currency));
+    const run = (): Promise<Created> => this.db.withTenant((tx) => this.createIn(tx, access, contactScope, team, key, input, currency, canNegotiate));
     try {
       const made = await this.hydrate(await run());
       // v13 S4.2: la administración se entera de una venta NUEVA, ya confirmada. Una repetición con la misma llave (`created: false`) no avisa otra vez
@@ -292,7 +299,7 @@ export class SalesService {
     return { contactId: contact.id, conversation: null, queueId: queue.id, sellerId, fallback: null };
   }
 
-  private async createIn(tx: TenantTx, access: InboxAccess, contactScope: ContactScope, team: ReadonlyArray<{ id: string }>, key: string, input: CreateSaleDto, currency: string): Promise<Created> {
+  private async createIn(tx: TenantTx, access: InboxAccess, contactScope: ContactScope, team: ReadonlyArray<{ id: string }>, key: string, input: CreateSaleDto, currency: string, canNegotiate: boolean): Promise<Created> {
     const scope = scopeOf(access);
     const prior = await this.byKey(tx, key);
     if (prior) {
@@ -307,6 +314,11 @@ export class SalesService {
     const { conversation: c, queueId, fallback } = origin;
     const [product] = await tx.select().from(queueProducts).where(and(eq(queueProducts.id, input.product_id), eq(queueProducts.queueId, queueId))).limit(1);
     if (!product || !product.active) throw new ConflictError('PRODUCT_UNAVAILABLE', c ? 'Ese producto no está disponible en el catálogo del departamento de esta conversación' : 'Ese producto no está disponible en el catálogo de ese departamento');
+    // Precio negociable (2026-12-16): solo con el permiso y en un producto marcado como negociable el total puede ser distinto de precio × cantidad
+    const listTotal = cents(product.price) * (input.quantity ?? 1);
+    if (!(product.negotiable && canNegotiate) && cents(input.amount) !== listTotal) {
+      throw new ConflictError('PRICE_NOT_NEGOTIABLE', product.negotiable ? `No tienes permiso para cambiar el precio: el total es ${fixed(listTotal)} (precio × cantidad)` : `El precio de este producto no se negocia: el total es ${fixed(listTotal)} (precio × cantidad)`);
+    }
 
     const down = input.down_payment ?? '0.00';
     const now = new Date();

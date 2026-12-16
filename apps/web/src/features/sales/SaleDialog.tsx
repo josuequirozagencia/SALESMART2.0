@@ -34,6 +34,8 @@ interface SaleSource {
   ready: boolean;
   currency: string;
   products: SaleOptions['products'];
+  /** Si la persona puede cambiar el total de un producto negociable. */
+  canNegotiate: boolean;
   summary: ReactNode;
   /** Selector de departamento (solo sin conversación). */
   picker?: ReactNode;
@@ -61,14 +63,22 @@ function SaleForm({ source, onClose }: { source: SaleSource; onClose: () => void
   const [error, setError] = useState<string>();
   const [done, setDone] = useState<{ amount: string; balance: string; currency: string }>();
 
-  const { currency, products } = source;
+  const { currency, products, canNegotiate } = source;
   const product = products.find((p) => p.id === chosen);
   // Al cambiar de departamento, el producto elegido antes deja de valer
   const productId = product?.id ?? '';
   const qty = /^\d+$/.test(quantity) ? Number(quantity) : 0;
-  // El total sugerido es precio × cantidad; si la persona lo escribe, se respeta lo suyo
+  // El total es precio × cantidad. Solo en un producto negociable, y con permiso, la persona puede escribir otro (el servidor lo vuelve a comprobar)
   const suggested = product && qty > 0 ? ((cents(product.price) * qty) / 100).toFixed(2) : '';
-  const shownTotal = totalEdited ? total : suggested;
+  const editable = !!product && product.negotiable && canNegotiate;
+  const shownTotal = totalEdited && editable ? total : suggested;
+  const totalHint = !product
+    ? 'Precio × cantidad.'
+    : editable
+      ? 'Precio negociable: se sugiere precio × cantidad y puedes ajustarlo.'
+      : product.negotiable
+        ? 'Precio × cantidad. Para ajustarlo necesitas el permiso «Cambiar el precio de productos negociables».'
+        : 'Precio fijo: precio × cantidad.';
   const balance = MONEY.test(shownTotal.trim()) ? Math.max(cents(shownTotal) - (MONEY.test(down.trim()) ? cents(down) : 0), 0) : null;
 
   const submit = (): void => {
@@ -143,8 +153,8 @@ function SaleForm({ source, onClose }: { source: SaleSource; onClose: () => void
           </Field>
           <div className="grid items-start gap-3 sm:grid-cols-2">
             <Field label="Cantidad" error={errors.quantity}>{(f) => <Input {...f} inputMode="numeric" value={quantity} onChange={(e) => { setQuantity(e.target.value); setTotalEdited(false); }} />}</Field>
-            <Field label={`Total de la venta (${currency})`} error={errors.total} hint="Se sugiere precio × cantidad; puedes ajustarlo.">
-              {(f) => <Input {...f} inputMode="decimal" value={shownTotal} onChange={(e) => { setTotal(e.target.value); setTotalEdited(true); }} />}
+            <Field label={`Total de la venta (${currency})`} error={errors.total} hint={totalHint}>
+              {(f) => <Input {...f} inputMode="decimal" value={shownTotal} readOnly={!editable} onChange={(e) => { setTotal(e.target.value); setTotalEdited(true); }} />}
             </Field>
           </div>
           <div className="grid items-start gap-3 sm:grid-cols-2">
@@ -201,6 +211,7 @@ export function SaleDialog({ c, onClose }: { c: Conversation; onClose: () => voi
         ready: !!data && !data.blocked,
         currency,
         products: data?.products ?? [],
+        canNegotiate: data?.can_negotiate ?? false,
         summary: <p className="text-[12.5px] text-muted">Cliente: <b>{c.contact.name}</b> · Departamento: <b>{data?.queue?.name}</b> · Moneda: <b>{currency}</b></p>,
         origin: { conversation_id: c.id },
       }}
@@ -241,6 +252,7 @@ export function ContactSaleDialog({ contactId, onClose }: { contactId: string; o
         ready: !!data && !data.blocked && !conversationId,
         currency,
         products: department?.products ?? [],
+        canNegotiate: data?.can_negotiate ?? false,
         summary: (
           <p className="text-[12.5px] text-muted">Cliente: <b>{data?.contact.name}</b> · Vendedor: <b>{data?.seller ? personName(data.seller.name) : '—'}</b> · Moneda: <b>{currency}</b></p>
         ),

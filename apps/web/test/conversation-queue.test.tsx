@@ -18,8 +18,8 @@ const conv = (over: Partial<Conversation> = {}, setQueue = true): Conversation =
     can: { reply: true, note: true, accept: false, take: false, close: true, transfer: false, share: false, set_queue: setQueue }, sla: null, ...over,
   }) as Conversation;
 
-const BLOCKED: SaleOptions = { currency: 'USD', queue: null, products: [], blocked: 'no_queue' };
-const READY: SaleOptions = { currency: 'USD', queue: { id: 'q1', name: 'Ventas' }, products: [{ id: 'p1', name: 'Corte de cabello', kind: 'service', price: '12.50' }], blocked: null };
+const BLOCKED: SaleOptions = { currency: 'USD', queue: null, products: [], can_negotiate: false, blocked: 'no_queue' };
+const READY: SaleOptions = { currency: 'USD', queue: { id: 'q1', name: 'Ventas' }, products: [{ id: 'p1', name: 'Corte de cabello', kind: 'service', price: '12.50', negotiable: false }], can_negotiate: false, blocked: null };
 
 function server(admin: boolean, o: { warning?: boolean; fail?: boolean } = {}) {
   const world = { current: conv({}, admin), options: BLOCKED, puts: [] as unknown[] };

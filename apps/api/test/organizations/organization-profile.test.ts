@@ -130,7 +130,7 @@ const get = async (token: string): Promise<Profile> => {
   return json<Profile>(r);
 };
 const patch = (token: string, body: unknown) => call('PATCH', '/organization/profile', token, body);
-const sell = (token: string, conv: string) => call('POST', '/sales', token, { conversation_id: conv, product_id: productId, amount: 25 }, { 'idempotency-key': `k-${randomUUID()}` });
+const sell = (token: string, conv: string) => call('POST', '/sales', token, { conversation_id: conv, product_id: productId, amount: 12.5 }, { 'idempotency-key': `k-${randomUUID()}` });
 const audit = () => admin.query(`SELECT organization_id, old_value, new_value, actor_user_id, acting_as FROM audit_logs WHERE entity_type = 'organization.profile' ORDER BY at`).then((r) => r.rows);
 const CONTACT = { legal_name: 'Barbería Norte S.A.', tax_id: '0999999999001', contact_phone: '+593987654321', contact_email: 'hola@barberia.test', website: 'https://barberia.test', address: 'Av. Siempre Viva 742', city: 'Guayaquil', description: 'Cortes y barba.\nCon cita.' };
 
