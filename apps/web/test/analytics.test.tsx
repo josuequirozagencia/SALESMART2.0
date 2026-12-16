@@ -202,6 +202,35 @@ describe('Analítica · Escalamiento', () => {
   });
 });
 
+describe('Analítica · Escalamiento con más de 50 anuncios', () => {
+  it('pide los anuncios en tandas de 50 y muestra la miniatura y la campaña también después del anuncio 50', async () => {
+    // 60 anuncios: los 55 primeros (en el orden del reporte) con ids «5…» que ordenados como texto quedan DESPUÉS de los «1…»; antes solo se pedían los 50 primeros ordenados
+    const ids = [...Array.from({ length: 55 }, (_, i) => `52596104${String(i).padStart(6, '0')}`), ...Array.from({ length: 5 }, (_, i) => `120250000000000${i}`)];
+    const late = ids[54]!;
+    const report: Report = { ...WINNING(false), rows: ids.map((id, i) => ({ ad: `Anuncio ${i}`, ad_id: id, chats: 1, sales: 0, revenue: '0.00', close_rate: '0.0 %' })) };
+    const asked: string[][] = [];
+    mockApi({
+      ...server(world()),
+      'GET /analytics/reports/winning_ads': () => ({ body: report }),
+      'GET /ads/creatives': (c) => {
+        const batch = (c.query.get('ids') ?? '').split(',');
+        asked.push(batch);
+        const items = Object.fromEntries(batch.filter((id) => id === late).map((id) => [id, { source_id: id, headline: 'Conviértete en Maquilladora Profesional', body: null, source_url: null, platform: 'facebook', ad_name: 'Maquillaje video1 WINNER', adset_name: 'Interesadas en belleza', campaign_name: 'Maquillaje', names_status: 'ok', thumbnail_url: 'https://cdn.example/t.jpg' }]));
+        return { body: { items } };
+      },
+    });
+    renderApp('/analytics');
+    await screen.findByRole('table', { name: 'Ventas' });
+    await userEvent.click(screen.getByRole('tab', { name: 'Escalamiento' }));
+    await screen.findByRole('table', { name: /fecha de llegada/ });
+    expect(await screen.findByRole('img', { name: 'Miniatura del anuncio «Maquillaje video1 WINNER»' })).toBeInTheDocument();
+    expect(screen.getByText('Maquillaje · Interesadas en belleza')).toBeInTheDocument();
+    expect(asked).toHaveLength(2);
+    expect(asked.map((b) => b.length).sort((a, b) => a - b)).toEqual([10, 50]);
+    expect(new Set(asked.flat())).toEqual(new Set(ids));
+  });
+});
+
 describe('Descargas', () => {
   it('el administrador ve la pestaña con el registro (quién, qué, cuándo) y el interruptor activado', async () => {
     const w = world({ log: [REC(), REC({ id: 'x2', by: { id: 'u1', name: 'Ana Pérez' }, report: 'advisors', scope: 'all', rows: 3 })] });
@@ -283,9 +312,34 @@ describe('Escalamiento · miniatura y titular (v20)', () => {
     await userEvent.click(await screen.findByRole('tab', { name: 'Escalamiento' }));
     const table = within(await screen.findByRole('table', { name: /fecha de llegada/ }));
     expect(await table.findByAltText('Miniatura del anuncio «Define Tu Abdomen»')).toHaveAttribute('src', 'https://almacen.test/a.jpg');
-    expect(table.getByText('ID 120210…0011')).toBeInTheDocument();
+    expect(table.getByText('ID 120210000000000011')).toBeInTheDocument();
     expect(table.getByText('Sin datos del anuncio')).toBeInTheDocument();
     expect(calls).toEqual(['120210000000000011']); // solo pide los anuncios con id
+  });
+});
+
+describe('Escalamiento · id completo y enlace al anuncio', () => {
+  it('dos anuncios distintos con el mismo titular se distinguen por su id completo, y solo un enlace https se ofrece como «Ver anuncio»', async () => {
+    const w = world();
+    const a = '120251000000110691';
+    const b = '120251000000220691';
+    mockApi({
+      ...server(w),
+      'GET /analytics/reports/winning_ads': () => ({ body: { ...WINNING(false), rows: [{ ad: 'Especialízate en Pestañas', ad_id: a, chats: 12, sales: 1, revenue: '50.00', close_rate: '8.3 %' }, { ad: 'Especialízate en Pestañas', ad_id: b, chats: 17, sales: 1, revenue: '50.00', close_rate: '5.9 %' }] } }),
+      'GET /ads/creatives': () => ({ body: { items: {
+        [a]: { source_id: a, headline: 'Especialízate en Pestañas', body: null, source_url: 'https://fb.me/anuncio-a', platform: 'facebook', thumbnail_url: null },
+        [b]: { source_id: b, headline: 'Especialízate en Pestañas', body: null, source_url: 'javascript:alert(1)', platform: 'facebook', thumbnail_url: null },
+      } } }),
+    });
+    renderApp('/analytics');
+    await userEvent.click(await screen.findByRole('tab', { name: 'Escalamiento' }));
+    const table = within(await screen.findByRole('table', { name: /fecha de llegada/ }));
+    expect(await table.findByText(`ID ${a}`)).toBeInTheDocument();
+    expect(table.getByText(`ID ${b}`)).toBeInTheDocument();
+    const links = await table.findAllByRole('link', { name: 'Ver anuncio' });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute('href', 'https://fb.me/anuncio-a');
+    expect(links[0]).toHaveAttribute('rel', 'noopener noreferrer');
   });
 });
 
