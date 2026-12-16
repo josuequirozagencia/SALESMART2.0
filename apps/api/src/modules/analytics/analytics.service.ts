@@ -319,7 +319,7 @@ export class AnalyticsService {
         const sum = (f: (r: (typeof list)[number]) => number): number => list.reduce((a, r) => a + f(r), 0);
         return {
           ...base,
-          title: mode === 'conversion' ? 'Anuncio ganador (por fecha de conversión)' : 'Anuncio ganador (por fecha de llegada)',
+          title: mode === 'conversion' ? 'Escalamiento (por fecha de conversión)' : 'Escalamiento (por fecha de llegada)',
           columns: [
             { key: 'ad', label: 'Anuncio', type: 'text' }, { key: 'campaign', label: 'Campaña', type: 'text' }, { key: 'chats', label: 'Chats nuevos', type: 'number' }, { key: 'appointments', label: 'Citas', type: 'number' },
             { key: 'sales', label: 'Ventas', type: 'number' }, { key: 'revenue', label: 'Ingresos', type: 'money' }, { key: 'close_rate', label: 'Cierre', type: 'text' },

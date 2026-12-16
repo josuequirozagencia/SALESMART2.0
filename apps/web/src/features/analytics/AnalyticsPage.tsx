@@ -16,9 +16,9 @@ const TABS: ReadonlyArray<{ name: ReportName; label: string }> = [
   { name: 'appointments', label: 'Citas' },
   { name: 'funnel', label: 'Embudo' },
   { name: 'advisors', label: 'Asesores' },
-  { name: 'winning_ads', label: 'Anuncio ganador' },
+  { name: 'winning_ads', label: 'Escalamiento' },
 ];
-const REPORT_LABEL: Record<ReportName, string> = { sales: 'Ventas', appointments: 'Citas', funnel: 'Embudo', advisors: 'Asesores', winning_ads: 'Anuncio ganador', follow_ups: 'Seguimientos con IA' };
+const REPORT_LABEL: Record<ReportName, string> = { sales: 'Ventas', appointments: 'Citas', funnel: 'Embudo', advisors: 'Asesores', winning_ads: 'Escalamiento', follow_ups: 'Seguimientos con IA' };
 const MODES: ReadonlyArray<{ value: WinningMode; label: string; hint: string }> = [
   { value: 'cohort', label: 'Por llegada', hint: 'Cuenta a quienes llegaron en el periodo y cuántos de ellos ya compraron (aunque la venta sea después).' },
   { value: 'conversion', label: 'Por conversión', hint: 'Cuenta las citas y ventas que ocurrieron en el periodo, sin importar cuándo llegó el contacto.' },
@@ -32,7 +32,7 @@ function cell(col: ReportColumn, value: unknown, currency: string): string {
   return String(value);
 }
 
-/** La celda «Anuncio» del reporte «Anuncio ganador»: miniatura, titular y id (v20). Sin miniatura se muestra el nombre o el titular como texto. */
+/** La celda «Anuncio» del reporte «Escalamiento» (antes «Anuncio ganador»): miniatura, titular y id (v20). Sin miniatura se muestra el nombre o el titular como texto. */
 function AdCell({ name, id, creative }: { name: unknown; id: unknown; creative: { headline: string | null; thumbnail_url: string | null; ad_name?: string | null; adset_name?: string | null; campaign_name?: string | null } | undefined }) {
   const title = creative?.ad_name ?? creative?.headline ?? (typeof name === 'string' ? name : 'Anuncio sin título');
   const where = [creative?.campaign_name, creative?.adset_name].filter((x): x is string => !!x).join(' · ');

@@ -56,7 +56,7 @@ let T: Record<'alice' | 'bob' | 'root', string>;
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE message_templates, social_routes, social_accounts, social_profiles, provider_credentials, provider_selection, platform_audit, message_attachments, messages, conversations, webhook_events, webhook_ignored, agent_channels, agents, queue_distribution_state, queue_members, channel_accounts, queues, contact_touch_events, contact_identities, contact_tags, contact_phones, contacts, tags, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE message_templates, social_routes, social_accounts, social_profiles, provider_credentials, provider_selection, platform_audit, message_attachments, messages, conversations, webhook_events, webhook_ignored, agent_channels, agents, queue_distribution_state, queue_members, channel_accounts, queues, ad_creatives, contact_touch_events, contact_identities, contact_tags, contact_phones, contacts, tags, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) {
     await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'America/Guayaquil')`, [id, kind, name]);
   }
@@ -437,6 +437,22 @@ describe('Zernio · mensajes que entran', () => {
     await received(notice(a, { metadata: { referral: { ad_id: '120000000000001', source: 'ADS', ads_context_data: { ad_title: 'Promo corte' } } } }));
     expect(await rows(`SELECT first_touch_ad_id FROM contacts WHERE organization_id = $1`, [ORG_A])).toEqual([{ first_touch_ad_id: '120000000000001' }]);
     expect(await rows(`SELECT kind, ad_id, headline FROM contact_touch_events WHERE organization_id = $1`, [ORG_A])).toEqual([{ kind: 'ad_click', ad_id: '120000000000001', headline: 'Promo corte' }]);
+  });
+
+  it('Escalamiento (enmienda a ADR-55): la miniatura del anuncio que trae Zernio queda pendiente de descargar en ad_creatives, nunca inventada', async () => {
+    await configurePlatform();
+    const a = await link(T.alice);
+    await received(notice(a, { metadata: { referral: { ad_id: '120000000000002', source: 'ADS', ads_context_data: { ad_title: 'Promo corte', photo_url: 'https://scontent.fbcdn.net/thumb.jpg' } } } }));
+    expect(await rows(`SELECT source_id, headline, thumbnail_key, thumbnail_pending_url, thumbnail_attempts FROM ad_creatives WHERE organization_id = $1`, [ORG_A])).toEqual([
+      { source_id: '120000000000002', headline: 'Promo corte', thumbnail_key: null, thumbnail_pending_url: 'https://scontent.fbcdn.net/thumb.jpg', thumbnail_attempts: 0 },
+    ]);
+  });
+
+  it('Escalamiento: sin dirección de miniatura, el anuncio queda sin ninguna (nunca una inventada)', async () => {
+    await configurePlatform();
+    const a = await link(T.alice);
+    await received(notice(a, { metadata: { referral: { ad_id: '120000000000003', source: 'ADS', ads_context_data: { ad_title: 'Sin foto' } } } }));
+    expect(await rows(`SELECT thumbnail_key, thumbnail_pending_url FROM ad_creatives WHERE organization_id = $1 AND source_id = $2`, [ORG_A, '120000000000003'])).toEqual([{ thumbnail_key: null, thumbnail_pending_url: null }]);
   });
 
   it('un archivo se descarga del enlace temporal, se guarda como adjunto y el enlace se borra', async () => {

@@ -1,7 +1,9 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { conversations, messageAttachments, messages, type TenantTx } from '../../db';
+import { TenantContext } from '../../tenant';
 import { writeAudit, type AuditSource } from '../audit';
+import { AdReferralsService, adInfoOf } from '../ad-referrals';
 import { DomainEventBus } from '../events';
 import { AttributionService, type ClickInput } from '../attribution';
 import { ContactsService, ContactTouchesService } from '../contacts';
@@ -68,6 +70,7 @@ export class ConversationsService {
     @Inject(ContactsService) private readonly contacts: ContactsService,
     @Inject(ContactTouchesService) private readonly touches: ContactTouchesService,
     @Inject(AttributionService) private readonly attribution: AttributionService,
+    @Inject(AdReferralsService) private readonly referrals: AdReferralsService,
     @Inject(AssignmentService) private readonly assignment: AssignmentService,
     @Inject(SlaService) private readonly sla: SlaService,
     @Inject(AutoMessagesService) private readonly autoMessages: AutoMessagesService,
@@ -91,6 +94,9 @@ export class ConversationsService {
     // La etiqueta `Lead` ya no se pone sola al llegar alguien nuevo (2026-11-23): la coloca el asesor (`LeadMarkService`) y entonces sale el evento a Meta
     // Clic a un anuncio (M6.6): Meta trae el anuncio en el primer mensaje. Se graba el toque (primero y último, historial); un mensaje común de alguien nuevo deja solo su toque «primer mensaje»
     const clid = m.referral?.ctwaClid ?? null;
+    // El anuncio (titular, texto, dirección) con su miniatura, sin bloquear la ingesta con una descarga (Escalamiento, enmienda a ADR-55): WhatsApp por QR ya la recuerda aparte con sus
+    // bytes inline ANTES de llegar aquí (`thumbnailUrl` entonces es null, así que esta llamada no le toca nada); Meta oficial y Zernio solo traen una dirección, que queda pendiente.
+    await this.rememberAdThumbnail(m);
     // WhatsApp por QR puede traer el clic de un contacto que WhatsApp identifica solo con su código `@lid` (sin teléfono): el clic se guarda igual (v20, ADR-55)
     if (clid) {
       await this.attribution.recordIn(tx, this.clickOf(m, clid), m.sentAt, contact);
@@ -169,6 +175,18 @@ export class ConversationsService {
     const r = m.referral!;
     await this.contacts.applyTouch(tx, contactId, { ctwaClId: null, source, campaign: null, adset: null, ad: null, adId: r.sourceId, at: m.sentAt });
     await this.touches.record(tx, contactId, { kind: 'ad_click', at: m.sentAt, source, adId: r.sourceId, headline: r.headline, thumbnailUrl: r.thumbnailUrl, sourceUrl: r.sourceUrl, originRef: m.externalId });
+  }
+
+  /**
+   * El anuncio del mensaje (titular, texto, dirección), con su miniatura si la trae, por cualquier canal (Escalamiento, enmienda a ADR-55): en WhatsApp por QR `m.referral.thumbnailUrl` es
+   * siempre null (Evolution ya la entregó aparte, inline, y el módulo `qr` la recordó ANTES de llamar aquí: no se le toca nada), así que para QR esto solo actualiza titular/texto/dirección,
+   * nunca una miniatura. Para Meta oficial y Zernio, que solo traen la dirección, queda pendiente para que `AdThumbnailsJob` la descargue. Nunca espera a la red.
+   */
+  private async rememberAdThumbnail(m: NormalizedMessage): Promise<void> {
+    const ad = adInfoOf(m.referral);
+    if (!ad) return;
+    const url = m.referral?.thumbnailUrl ?? null;
+    await this.referrals.remember(ad, url ? { url } : null, TenantContext.current().organizationId).catch(() => undefined);
   }
 
   /** El clic de anuncio que trae un mensaje, como lo registra la atribución (el mismo para el mensaje que llega y para la recuperación de avisos guardados, v20). */

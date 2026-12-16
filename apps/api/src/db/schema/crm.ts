@@ -132,6 +132,13 @@ export const adCreatives = tenantTable(
     platform: text('platform'),
     thumbnailKey: text('thumbnail_key'),
     thumbnailMime: text('thumbnail_mime'),
+    /**
+     * Miniatura pendiente de descargar (Escalamiento, enmienda a ADR-55): Zernio y Meta oficial solo traen una dirección, nunca los bytes (a diferencia de WhatsApp por QR, que los trae
+     * inline). Mientras `thumbnailKey` siga vacío, la tarea `ad-thumbnails` la intenta bajar; al lograrlo (o al agotar los intentos) esta columna vuelve a null.
+     */
+    thumbnailPendingUrl: text('thumbnail_pending_url'),
+    thumbnailAttempts: integer('thumbnail_attempts').notNull().default(0),
+    nextThumbnailAttemptAt: ts('next_thumbnail_attempt_at'),
     /** Nombres reales de la Marketing API (v20): anuncio, conjunto y campaña. Se rellenan con la tarea `ad-names` si la empresa conectó Meta; null = aún no consultado o Meta no lo devolvió. */
     adName: text('ad_name'),
     adsetId: text('adset_id'),
@@ -150,6 +157,9 @@ export const adCreatives = tenantTable(
     check('ad_creatives_platform_valid', sql`${t['platform']!} IS NULL OR ${t['platform']!} IN ('facebook', 'instagram')`),
     check('ad_creatives_names_status_valid', sql`${t['namesStatus']!} IS NULL OR ${t['namesStatus']!} IN ('ok', 'not_found', 'no_access', 'error')`),
     check('ad_creatives_mime_valid', sql`${t['thumbnailMime']!} IS NULL OR ${t['thumbnailMime']!} IN ('image/jpeg', 'image/png', 'image/webp')`),
+    check('ad_creatives_thumbnail_attempts_valid', sql`${t['thumbnailAttempts']!} BETWEEN 0 AND 20`),
+    check('ad_creatives_pending_url_shape', sql`${t['thumbnailPendingUrl']!} IS NULL OR length(${t['thumbnailPendingUrl']!}) BETWEEN 1 AND 2000`),
+    index('ad_creatives_pending_thumb_idx').on(t['organizationId']!, t['nextThumbnailAttemptAt']!).where(sql`${t['thumbnailPendingUrl']!} IS NOT NULL AND ${t['thumbnailKey']!} IS NULL`),
   ],
 );
 
