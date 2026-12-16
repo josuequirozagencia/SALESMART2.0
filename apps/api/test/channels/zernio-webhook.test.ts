@@ -104,6 +104,14 @@ describe('mensajes', () => {
     expect(first(notice({ event: 'message.sent', metadata })).referral).toBeUndefined();
     expect(first(notice({ metadata: { referral: { source: 'SHORTLINK' } } })).referral).toBeUndefined();
   });
+
+  it('la miniatura del anuncio sale del fotograma del video o, si es de imagen, de la imagen (referral o metadata de Zernio)', () => {
+    const thumb = (metadata: Record<string, unknown>) => first(notice({ platform: 'whatsapp', conversation: { participantId: '593987001122' }, metadata })).referral?.thumbnailUrl;
+    expect(thumb({ referral: { source_id: '1200002', source_type: 'ad', image_url: 'https://scontent.fbcdn.net/img.jpg' } })).toBe('https://scontent.fbcdn.net/img.jpg');
+    expect(thumb({ referral: { source_id: '1200003', source_type: 'ad', video_url: 'https://video.fbcdn.net/v.mp4', thumbnail_url: 'https://scontent.fbcdn.net/frame.jpg', image_url: 'https://scontent.fbcdn.net/img.jpg' } })).toBe('https://scontent.fbcdn.net/frame.jpg');
+    expect(thumb({ referral: { source_id: '1200004', source_type: 'ad' }, ctwa_image_url: 'https://scontent.fbcdn.net/ctwa.jpg' })).toBe('https://scontent.fbcdn.net/ctwa.jpg');
+    expect(thumb({ referral: { source_id: '1200005', source_type: 'ad', image_url: 'http://inseguro.test/a.jpg' } })).toBeNull();
+  });
 });
 
 describe('descarga de archivos', () => {

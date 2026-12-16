@@ -8,6 +8,9 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 /** Cuántos anuncios se piden a la vez a la Marketing API. */
 const AD_LOOKUP_CONCURRENCY = 5;
 type AdNode = { name?: unknown; adset?: { id?: unknown; name?: unknown }; campaign?: { id?: unknown; name?: unknown } };
+type CreativeNode = { creative?: { image_url?: unknown; thumbnail_url?: unknown; object_story_spec?: { video_data?: { image_url?: unknown }; link_data?: { picture?: unknown } } } };
+/** Lo que se pide del creativo de un anuncio para su miniatura: la imagen, la portada del video, la foto del enlace y, al final, la miniatura pequeña (en un video es un fotograma). */
+const CREATIVE_FIELDS = 'creative{image_url,thumbnail_url,object_story_spec{video_data{image_url},link_data{picture}}}';
 /** Por qué Meta no dio UN anuncio: `missing` = no existe o no se puede leer; `blocked` = falta permiso u otro rechazo de la petición. */
 interface AdFailure { failure: 'missing' | 'blocked'; error: CapiSendError }
 
@@ -110,6 +113,42 @@ export class MetaCapiProvider implements CapiProvider {
       if (blocking) throw blocking.error;
     }
     return out;
+  }
+
+  /**
+   * Un `GET /{anuncio}?fields=creative{…}` por anuncio, de a pocos a la vez. Lo que falla en un solo anuncio (borrado, sin acceso, sin imagen) queda en `null`: no detiene a los demás.
+   * Solo un token inválido o un fallo pasajero de Meta cortan todo (se lanza, y quien llama reintenta más tarde).
+   */
+  async lookupAdImages(adIds: readonly string[], credentials: CapiCredentials): Promise<Record<string, string | null>> {
+    const out: Record<string, string | null> = Object.fromEntries(adIds.map((x) => [x, null]));
+    const ids = [...new Set(adIds)].filter((x) => /^\d{5,30}$/.test(x)).slice(0, 50);
+    for (let i = 0; i < ids.length; i += AD_LOOKUP_CONCURRENCY) {
+      const chunk = ids.slice(i, i + AD_LOOKUP_CONCURRENCY);
+      const results = await Promise.all(chunk.map((id) => this.lookupAdImage(id, credentials.accessToken)));
+      results.forEach((url, n) => {
+        out[chunk[n]!] = url;
+      });
+    }
+    return out;
+  }
+
+  private async lookupAdImage(id: string, token: string): Promise<string | null> {
+    const res = await this.call(`${this.baseUrl}/${GRAPH_VERSION}/${id}?fields=${CREATIVE_FIELDS}`, token, { method: 'GET' });
+    if (!res.ok) {
+      const g = await readError(res);
+      const error = this.errorFor(res.status, g);
+      if (error.retryable || res.status === 401 || g.code === 190 || g.code === 102) throw error;
+      return null;
+    }
+    let a: CreativeNode | null;
+    try {
+      a = (await res.json()) as CreativeNode | null;
+    } catch {
+      throw new CapiSendError('Meta respondió algo que no se entiende', true);
+    }
+    const c = a?.creative;
+    const https = (v: unknown): string | null => (typeof v === 'string' && v.length <= 1000 && /^https:\/\/\S+$/.test(v) ? v : null);
+    return https(c?.image_url) ?? https(c?.object_story_spec?.video_data?.image_url) ?? https(c?.object_story_spec?.link_data?.picture) ?? https(c?.thumbnail_url);
   }
 
   private async lookupAd(id: string, token: string): Promise<{ names: AdNames } | AdFailure> {

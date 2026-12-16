@@ -5,7 +5,7 @@ import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createLogger } from '../../src/logger';
 import { AdReferralsService, type AdInfo } from '../../src/modules/ad-referrals';
-import { AdCreativesService, AdThumbnailsJob } from '../../src/modules/ads';
+import { AD_THUMBNAIL_GIVE_UP_MS, AdCreativesService, AdThumbnailsJob } from '../../src/modules/ads';
 import type { AttachmentsService } from '../../src/modules/attachments';
 import type { AttributionEndpointsService } from '../../src/modules/organizations';
 import { ORG_A, ORG_B } from '../support/constants';
@@ -142,13 +142,16 @@ describe('AdThumbnailsJob', () => {
     const job = jobWith([ORG_A]);
     const original = globalThis.fetch;
     globalThis.fetch = (async () => new Response(null, { status: 404 })) as unknown as typeof fetch;
+    const now = new Date();
     try {
-      await job.run(new Date());
+      await job.run(now);
     } finally {
       globalThis.fetch = original;
     }
     const [row] = (await admin.query(`SELECT thumbnail_key, thumbnail_pending_url, next_thumbnail_attempt_at FROM ad_creatives WHERE organization_id = $1`, [ORG_A])).rows;
-    expect(row).toMatchObject({ thumbnail_key: null, thumbnail_pending_url: null, next_thumbnail_attempt_at: null });
+    expect(row).toMatchObject({ thumbnail_key: null, thumbnail_pending_url: null });
+    // la consulta a Meta de la imagen del anuncio espera un día antes de volver a pedirla
+    expect(new Date(row.next_thumbnail_attempt_at).getTime()).toBe(now.getTime() + AD_THUMBNAIL_GIVE_UP_MS);
   });
 
   it('tras agotar los intentos, se deja de insistir', async () => {

@@ -189,6 +189,38 @@ describe('MetaCapiProvider · nombres de anuncios (lookupAds)', () => {
   });
 });
 
+describe('MetaCapiProvider · imagen del anuncio para la miniatura (lookupAdImages)', () => {
+  const AD = '120250251830440318';
+  const OTHER = '120250251830440999';
+  const FIELDS = 'creative{image_url,thumbnail_url,object_story_spec{video_data{image_url},link_data{picture}}}';
+
+  it('pide UN GET /{anuncio}?fields=creative{…} por anuncio con el token en la cabecera; prefiere la imagen grande y, si es video, la portada', async () => {
+    reply = (q, res) =>
+      q.url!.includes(AD)
+        ? ok(res, 200, { creative: { image_url: 'https://scontent.fbcdn.net/grande.jpg', thumbnail_url: 'https://scontent.fbcdn.net/chica.jpg' } })
+        : ok(res, 200, { creative: { thumbnail_url: 'https://scontent.fbcdn.net/chica2.jpg', object_story_spec: { video_data: { image_url: 'https://scontent.fbcdn.net/portada.jpg' } } } });
+    expect(await provider().lookupAdImages([AD, OTHER], creds)).toEqual({ [AD]: 'https://scontent.fbcdn.net/grande.jpg', [OTHER]: 'https://scontent.fbcdn.net/portada.jpg' });
+    expect(seen.map((x) => x.url).sort()).toEqual([AD, OTHER].map((id) => `/${GRAPH_VERSION}/${id}?fields=${FIELDS}`).sort());
+    for (const s of seen) {
+      expect(s).toMatchObject({ method: 'GET', auth: `Bearer ${TOKEN}` });
+      expect(s.url).not.toContain(TOKEN);
+    }
+  });
+
+  it('sin imagen https, sin creativo o con el anuncio inaccesible queda null; nunca un video ni una dirección http', async () => {
+    reply = (q, res) => (q.url!.includes(AD) ? ok(res, 200, { creative: { image_url: 'http://inseguro.test/a.jpg' } }) : ok(res, 400, { error: { code: 100, error_subcode: 33, message: 'Unsupported get request' } }));
+    expect(await provider().lookupAdImages([AD, OTHER, 'abc'], creds)).toEqual({ [AD]: null, [OTHER]: null, abc: null });
+    expect(seen).toHaveLength(2);
+  });
+
+  it('un token inválido o un límite de uso cortan la consulta para reintentar después', async () => {
+    reply = (_q, res) => ok(res, 400, { error: { code: 190, message: 'Invalid OAuth access token' } });
+    expect(await fail(provider().lookupAdImages([AD], creds))).toMatchObject({ credentials: true });
+    reply = (_q, res) => ok(res, 429, { error: { message: 'límite', code: 4 } });
+    expect(await fail(provider().lookupAdImages([AD], creds))).toMatchObject({ retryable: true });
+  });
+});
+
 describe('MetaCapiProvider · el motivo real del rechazo (v20)', () => {
   it('«Invalid parameter» llega con el título, el mensaje para el usuario y el subcódigo que da Meta, sin pasar de 300 caracteres ni filtrar el token', async () => {
     reply = (_q, res) => ok(res, 400, { error: { message: 'Invalid parameter', type: 'OAuthException', code: 100, error_subcode: 2804132, error_user_title: 'No hay ninguna cuenta de WhatsApp Business vinculada con este conjunto de datos', error_user_msg: `Enviaste "whatsapp_business_account_id" en user_data, pero el conjunto de datos no tiene ninguna cuenta vinculada. ${TOKEN}` } });

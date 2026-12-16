@@ -15,6 +15,8 @@ export const AD_THUMBNAILS_BATCH = 5;
 export const AD_THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024;
 /** Tras este número de intentos se deja de insistir: la dirección probablemente venció o nunca sirvió. */
 export const AD_THUMBNAIL_MAX_ATTEMPTS = 5;
+/** Tras rendirse con una dirección, cuánto esperar antes de pedirle a Meta una nueva (`AdNamesService.images`). */
+export const AD_THUMBNAIL_GIVE_UP_MS = 24 * 60 * 60_000;
 
 const MIME_OF_SIGNATURE: Readonly<Record<string, string>> = { jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
 
@@ -81,7 +83,8 @@ export class AdThumbnailsJob implements ScheduledJob {
     // No vale la pena reintentar: la dirección no es de confianza, el archivo no existe, lo descargado no es una imagen reconocible, o ya se agotaron los intentos
     const permanent = result.ok || result.reason === 'untrusted' || result.reason === 'not_found';
     if (permanent || attempts >= AD_THUMBNAIL_MAX_ATTEMPTS) {
-      await this.db.withTenant((tx) => tx.update(adCreatives).set({ thumbnailPendingUrl: null, thumbnailAttempts: attempts, nextThumbnailAttemptAt: null }).where(eq(adCreatives.id, id)));
+      // La hora del siguiente intento queda un día adelante: así la búsqueda en Meta (`AdNamesService.images`) no pide otra dirección enseguida
+      await this.db.withTenant((tx) => tx.update(adCreatives).set({ thumbnailPendingUrl: null, thumbnailAttempts: attempts, nextThumbnailAttemptAt: new Date(now.getTime() + AD_THUMBNAIL_GIVE_UP_MS) }).where(eq(adCreatives.id, id)));
       this.log.info({ organization_id: organizationId, ad_creative_id: id, attempts }, 'miniatura de anuncio: se dejó de intentar');
       return;
     }

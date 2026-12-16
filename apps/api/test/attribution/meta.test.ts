@@ -383,6 +383,8 @@ describe('nombres de anuncio, conjunto y campaña (v20 · ADR-55)', () => {
   beforeEach(() => {
     fake.lookups.length = 0;
     fake.ads.clear();
+    fake.imageLookups.length = 0;
+    fake.adImages.clear();
   });
 
   it('sin conexión con Meta no consulta nada y el anuncio sigue sin consultar', async () => {
@@ -432,6 +434,42 @@ describe('nombres de anuncio, conjunto y campaña (v20 · ADR-55)', () => {
     expect(await lookup(ORG_A, new Date(t0.getTime() + 7 * 3_600_000 + 30 * 60_000))).toBe(0);
     expect(await lookup(ORG_A, new Date(t0.getTime() + 9 * 3_600_000))).toBe(1);
     expect(await row(ORG_A, AD1)).toMatchObject({ names_status: 'ok', campaign_name: 'SERVICIOS PASIEL - RMKT NOV 2026' });
+  });
+
+  const thumb = async (org: string, sourceId: string) => (await admin.query(`SELECT thumbnail_pending_url, thumbnail_attempts, next_thumbnail_attempt_at FROM ad_creatives WHERE organization_id = $1 AND source_id = $2`, [org, sourceId])).rows[0] as { thumbnail_pending_url: string | null; thumbnail_attempts: number; next_thumbnail_attempt_at: Date | null };
+  const images = (org: string, now = new Date()) => inOrg(org, () => app.get(AdNamesService).images(now));
+
+  it('miniaturas que faltan: pide a Meta la imagen de los anuncios sin miniatura y la deja pendiente de descarga; lo que Meta no da se vuelve a pedir en un día', async () => {
+    expect(await images(ORG_A)).toBe(0); // sin conexión no consulta
+    expect(fake.imageLookups).toEqual([]);
+    await save(T.alice, good());
+    await creative(ORG_A, AD1);
+    await creative(ORG_A, AD2);
+    await creative(ORG_B, AD1);
+    fake.adImages.set(AD1, 'https://scontent.fbcdn.net/anuncio1.jpg');
+    const t0 = new Date();
+    expect(await images(ORG_A, t0)).toBe(2);
+    expect([...fake.imageLookups[0]!].sort()).toEqual([AD1, AD2]);
+    expect(await thumb(ORG_A, AD1)).toMatchObject({ thumbnail_pending_url: 'https://scontent.fbcdn.net/anuncio1.jpg', thumbnail_attempts: 0, next_thumbnail_attempt_at: null });
+    const second = await thumb(ORG_A, AD2);
+    expect(second.thumbnail_pending_url).toBeNull();
+    expect(new Date(second.next_thumbnail_attempt_at!).getTime()).toBe(t0.getTime() + 24 * 3_600_000);
+    expect((await thumb(ORG_B, AD1)).thumbnail_pending_url).toBeNull(); // B no se toca
+    // AD1 ya tiene dirección pendiente y AD2 espera su día: nada que pedir
+    expect(await images(ORG_A, new Date(t0.getTime() + 3_600_000))).toBe(0);
+  });
+
+  it('miniaturas que faltan: solo se aceptan direcciones de Meta, y un token sin acceso espera 6 horas', async () => {
+    await save(T.alice, good());
+    await creative(ORG_A, AD1);
+    fake.adImages.set(AD1, 'https://malo.test/a.jpg');
+    const t0 = new Date();
+    expect(await images(ORG_A, t0)).toBe(1);
+    expect((await thumb(ORG_A, AD1)).thumbnail_pending_url).toBeNull();
+    const t1 = new Date(t0.getTime() + 25 * 3_600_000);
+    fake.failNextImageLookup(new CapiSendError('Meta rechazó las credenciales', false, true));
+    expect(await images(ORG_A, t1)).toBe(1);
+    expect(new Date((await thumb(ORG_A, AD1)).next_thumbnail_attempt_at!).getTime()).toBe(t1.getTime() + 6 * 3_600_000);
   });
 });
 

@@ -56,6 +56,11 @@ export interface CapiProvider {
    */
   lookupAds(adIds: readonly string[], credentials: CapiCredentials): Promise<Record<string, AdNames | null>>;
   /**
+   * La imagen de hasta 50 anuncios (Marketing API, solo lectura), para la miniatura de «Escalamiento»: la imagen del creativo o, si es un video, su portada o un fotograma.
+   * Devuelve una entrada por id pedido: `null` = sin imagen, borrado o sin acceso. Lanza `CapiSendError` solo si el token no sirve o Meta no responde.
+   */
+  lookupAdImages(adIds: readonly string[], credentials: CapiCredentials): Promise<Record<string, string | null>>;
+  /**
    * Crea o recupera el dataset vinculado a una cuenta de WhatsApp Business (`POST /{cuenta}/dataset`): es donde Meta recibe los eventos de mensajería. Si la cuenta ya tenía uno, devuelve ese.
    * El token necesita los permisos de WhatsApp (`whatsapp_business_management` y `whatsapp_business_manage_events`). Lanza `CapiSendError`.
    */
@@ -75,6 +80,9 @@ export class NoCapiProvider implements CapiProvider {
     return Promise.reject(new CapiSendError('No hay proveedor de Conversions API configurado', false));
   }
   lookupAds(): Promise<Record<string, AdNames | null>> {
+    return Promise.reject(new CapiSendError('No hay proveedor de Conversions API configurado', false));
+  }
+  lookupAdImages(): Promise<Record<string, string | null>> {
     return Promise.reject(new CapiSendError('No hay proveedor de Conversions API configurado', false));
   }
   ensureMessagingDataset(): Promise<{ datasetId: string }> {

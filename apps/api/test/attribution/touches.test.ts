@@ -130,6 +130,10 @@ describe('el aviso de Meta y las direcciones (funciones puras)', () => {
   it('referralOf toma solo lo conocido y acotado; sin nada útil es null', () => {
     expect(referralOf({ source_id: '120001', source_type: 'ad', headline: 'Corte 2x1', ctwa_clid: 'abc', thumbnail_url: 'https://x.test/a.jpg', extra: 'se ignora' })).toEqual({ sourceId: '120001', sourceType: 'ad', sourceUrl: null, headline: 'Corte 2x1', body: null, thumbnailUrl: 'https://x.test/a.jpg', ctwaClid: 'abc' });
     expect(referralOf({ headline: 'x'.repeat(900) })!.headline).toHaveLength(300);
+    // un anuncio de imagen manda image_url; uno de video, un fotograma en thumbnail_url (que gana); video_url nunca se usa
+    expect(referralOf({ source_id: '120002', image_url: 'https://scontent.fbcdn.net/img.jpg' })!.thumbnailUrl).toBe('https://scontent.fbcdn.net/img.jpg');
+    expect(referralOf({ source_id: '120003', video_url: 'https://video.fbcdn.net/v.mp4', thumbnail_url: 'https://scontent.fbcdn.net/frame.jpg', image_url: 'https://scontent.fbcdn.net/img.jpg' })!.thumbnailUrl).toBe('https://scontent.fbcdn.net/frame.jpg');
+    expect(referralOf({ source_id: '120004', video_url: 'https://video.fbcdn.net/v.mp4' })!.thumbnailUrl).toBeNull();
     expect(referralOf({})).toBeNull();
     expect(referralOf(null)).toBeNull();
     expect(referralOf('texto')).toBeNull();
