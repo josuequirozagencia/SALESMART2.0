@@ -142,7 +142,7 @@ beforeEach(async () => {
   channelA = await connect(T.alice, '1090123456789', 'Ventas');
   channelB = await connect(T.bob, '1090123456780', 'Soporte', '1234567890124');
   const f = fake();
-  f.templates = [...FAKE_TEMPLATES, { ...imageTpl, externalId: 'tpl-video', name: 'promo_video', header: { format: 'video', text: null, examples: {} } }, { ...imageTpl, externalId: 'tpl-doc', name: 'lista_precios', header: { format: 'document', text: null, examples: {} } }];
+  f.templates = [...FAKE_TEMPLATES, { ...imageTpl, externalId: 'tpl-video', name: 'promo_video', header: { format: 'video', text: null, examples: {}, mediaExampleUrl: null } }, { ...imageTpl, externalId: 'tpl-doc', name: 'lista_precios', header: { format: 'document', text: null, examples: {}, mediaExampleUrl: null } }];
   f.listed.length = 0;
   f.outbox.length = 0;
   await sync(T.alice, channelA);

@@ -55,11 +55,11 @@ describe('analyze: qué se puede enviar y por qué no', () => {
     expect(why('catalogo_imagen')).toBe('Lleva una imagen en el encabezado: se podrá usar cuando estén los adjuntos');
     expect(why('codigo_acceso')).toBe('Es de autenticación (código de un solo uso): no se envía desde el Inbox');
     expect(analyze({ ...t('bienvenida'), unsupported: ['carousel'] }).unsupportedReason).toBe('Tiene partes que aún no se pueden enviar desde aquí (carousel)');
-    expect(analyze({ ...t('bienvenida'), header: { format: 'other', text: null, examples: {} } }).unsupportedReason).toBe('Tiene un encabezado que aún no se puede enviar desde aquí');
-    expect(analyze({ ...t('bienvenida'), header: { format: 'video', text: null, examples: {} } }).unsupportedReason).toContain('un video');
+    expect(analyze({ ...t('bienvenida'), header: { format: 'other', text: null, examples: {}, mediaExampleUrl: null } }).unsupportedReason).toBe('Tiene un encabezado que aún no se puede enviar desde aquí');
+    expect(analyze({ ...t('bienvenida'), header: { format: 'video', text: null, examples: {}, mediaExampleUrl: null } }).unsupportedReason).toContain('un video');
     expect(analyze({ ...t('bienvenida'), buttons: [{ type: 'other', text: 'Copiar', url: null, phone: null }] }).unsupportedReason).toBe('Tiene un botón que no se puede enviar desde aquí');
     expect(analyze({ ...t('bienvenida'), body: null }).unsupportedReason).toBe('No tiene cuerpo de mensaje');
-    expect(analyze({ ...t('bienvenida'), header: { format: 'text', text: '{{1}} y {{2}}', examples: {} } }).unsupportedReason).toBe('El encabezado tiene más de una variable');
+    expect(analyze({ ...t('bienvenida'), header: { format: 'text', text: '{{1}} y {{2}}', examples: {}, mediaExampleUrl: null } }).unsupportedReason).toBe('El encabezado tiene más de una variable');
     expect(analyze({ ...t('bienvenida'), buttons: [{ type: 'url', text: 'Ver', url: 'https://x.example/{{1}}/{{2}}', phone: null }] }).unsupportedReason).toBe('Un botón de enlace tiene más de una variable');
   });
 });
@@ -163,7 +163,7 @@ describe('plantillas con archivo en el encabezado (ADR-86)', () => {
     expect(a.inboxSendable).toBe(true);
     expect(a.inboxUnsupportedReason).toBeNull();
     for (const format of ['video', 'document'] as const) {
-      const b = analyze({ ...t('bienvenida'), header: { format, text: null, examples: {} } });
+      const b = analyze({ ...t('bienvenida'), header: { format, text: null, examples: {}, mediaExampleUrl: null } });
       expect([b.sendable, b.headerMedia, b.inboxSendable]).toEqual([false, format, true]);
     }
   });
@@ -171,10 +171,10 @@ describe('plantillas con archivo en el encabezado (ADR-86)', () => {
   it('una plantilla sin archivo en el encabezado no cambia; ubicación y otros encabezados siguen sin poder enviarse', () => {
     const a = analyze(t('bienvenida'));
     expect([a.sendable, a.headerMedia, a.inboxSendable]).toEqual([true, null, true]);
-    const loc = analyze({ ...t('bienvenida'), header: { format: 'location', text: null, examples: {} } });
+    const loc = analyze({ ...t('bienvenida'), header: { format: 'location', text: null, examples: {}, mediaExampleUrl: null } });
     expect([loc.headerMedia, loc.inboxSendable]).toEqual([null, false]);
     expect(loc.inboxUnsupportedReason).toContain('una ubicación');
-    expect(analyze({ ...t('bienvenida'), header: { format: 'other', text: null, examples: {} } }).inboxSendable).toBe(false);
+    expect(analyze({ ...t('bienvenida'), header: { format: 'other', text: null, examples: {}, mediaExampleUrl: null } }).inboxSendable).toBe(false);
   });
 
   it('aun con archivo, lo demás sigue mandando: sin aprobar, de autenticación o con partes no soportadas no se puede enviar desde ningún lado', () => {

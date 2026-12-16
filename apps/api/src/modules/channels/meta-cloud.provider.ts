@@ -355,6 +355,24 @@ export class MetaCloudProvider implements WhatsAppProvider {
     return this.sentOrThrow(res);
   }
 
+  /** Descarga de una dirección ya confirmada de confianza, con el token; no sigue redirecciones y corta si pesa más que `maxBytes`. */
+  private async fetchTrustedMedia(credentials: WhatsAppCredentials, url: URL, maxBytes: number): Promise<DownloadedMedia> {
+    let res: Response;
+    try {
+      res = await this.fetchFn(url, { method: 'GET', headers: { authorization: `Bearer ${credentials.accessToken}` }, redirect: 'error', signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS) });
+    } catch {
+      throw new WhatsAppProviderError('unavailable', 'No pudimos descargar el archivo de Meta');
+    }
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 410) throw new WhatsAppProviderError('media_unavailable', 'El archivo ya no está disponible en Meta');
+      throw this.failure(res.status, null);
+    }
+    const declared = Number(res.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) throw new WhatsAppProviderError('media_rejected', 'El archivo pesa más de lo permitido');
+    const bytes = await readLimited(res, maxBytes);
+    return { bytes, mimeType: res.headers.get('content-type') ?? null };
+  }
+
   /**
    * Descarga un archivo del cliente: primero pregunta a Meta por su dirección (`GET /{id}`) y luego lo lee de ahí con el token. La dirección debe ser https de un dominio de
    * Meta (si no, el token no se envía); no se sigue ninguna redirección; y se corta si pesa más que `maxBytes`.
@@ -381,21 +399,23 @@ export class MetaCloudProvider implements WhatsAppProvider {
     }
     if (!this.trustMediaUrl(url)) throw new WhatsAppProviderError('unavailable', 'Meta indicó una dirección de descarga que no es de confianza');
     if (typeof meta?.file_size === 'number' && meta.file_size > maxBytes) throw new WhatsAppProviderError('media_rejected', 'El archivo pesa más de lo permitido');
-    let res: Response;
+    const got = await this.fetchTrustedMedia(credentials, url, maxBytes);
+    return { bytes: got.bytes, mimeType: typeof meta?.mime_type === 'string' ? meta.mime_type : got.mimeType };
+  }
+
+  /**
+   * Descarga el archivo de ejemplo del encabezado de una plantilla (enmienda ADR-86, Tres mejoras · Parte 3): la dirección ya viene dada (`header.mediaExampleUrl`), así que no hay
+   * búsqueda previa como en `downloadMedia`; mismas reglas de confianza y tope.
+   */
+  async downloadTemplateHeaderExample(credentials: WhatsAppCredentials, url: string, maxBytes: number): Promise<DownloadedMedia> {
+    let u: URL;
     try {
-      res = await this.fetchFn(url, { method: 'GET', headers: { authorization: `Bearer ${credentials.accessToken}` }, redirect: 'error', signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS) });
+      u = new URL(url);
     } catch {
-      throw new WhatsAppProviderError('unavailable', 'No pudimos descargar el archivo de Meta');
+      throw new WhatsAppProviderError('media_unavailable', 'Meta no dio una dirección válida para el archivo de ejemplo');
     }
-    if (!res.ok) {
-      if (res.status === 404 || res.status === 410) throw new WhatsAppProviderError('media_unavailable', 'El archivo ya no está disponible en Meta');
-      throw this.failure(res.status, null);
-    }
-    const declared = Number(res.headers.get('content-length'));
-    if (Number.isFinite(declared) && declared > maxBytes) throw new WhatsAppProviderError('media_rejected', 'El archivo pesa más de lo permitido');
-    const bytes = await readLimited(res, maxBytes);
-    const mime = typeof meta?.mime_type === 'string' ? meta.mime_type : (res.headers.get('content-type') ?? null);
-    return { bytes, mimeType: mime };
+    if (!this.trustMediaUrl(u)) throw new WhatsAppProviderError('unavailable', 'Meta indicó una dirección de descarga que no es de confianza');
+    return this.fetchTrustedMedia(credentials, u, maxBytes);
   }
 
   /** Un error HTTP de Meta traducido a un código nuestro (mensajes seguros: nunca el texto enviado, el teléfono ni el token). */

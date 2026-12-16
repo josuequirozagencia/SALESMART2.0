@@ -290,6 +290,51 @@ export class LibraryService {
     }
   }
 
+  /**
+   * Crea un archivo de la biblioteca SIN que lo suba una persona (enmienda ADR-86, Tres mejoras · Parte 3): la sincronización de plantillas trae el archivo de ejemplo que Meta ya tenía
+   * guardado. Mismas reglas que una subida manual (tipo por contenido, tamaño, antivirus) y mismo tope de espacio (`QUOTA_EXCEEDED` si no cabe, y no se guarda nada); nace en la raíz, marcado
+   * para asesores si el antivirus lo permite. La auditoría queda con origen `meta` (nadie lo subió).
+   */
+  async createFromSync(file: { bytes: Buffer; contentType: string | undefined; filename: string | null }, opts: { name: string; description?: string }): Promise<AssetView> {
+    const organizationId = TenantContext.current().organizationId;
+    const quota = await this.directory.storageQuotaBytes();
+    const prepared = await this.files.prepareUpload(file.bytes, file.contentType, file.filename);
+    const size = prepared.bytes.length;
+    await this.db.withTenant((tx) => this.assertFits(tx, quota, size));
+    const id = uuidv7();
+    const stored = await this.files.scanAndStore(organizationId, id, prepared, 'library');
+    const shareable = !(this.cfg.attachments.requireVirusScan && stored.scanStatus === 'skipped');
+    try {
+      return await this.db.withTenant(async (tx) => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(('library:' || app_org()::text), 0))`);
+        await this.assertFits(tx, quota, size);
+        const [row] = await tx
+          .insert(mediaAssets)
+          .values({
+            id,
+            folderId: null,
+            name: opts.name,
+            description: opts.description ? opts.description : null,
+            kind: prepared.kind,
+            mimeType: prepared.mime,
+            sizeBytes: size,
+            storageKey: stored.key,
+            checksum: prepared.checksum,
+            scanStatus: stored.scanStatus,
+            thumbnailState: thumbnailKindOf(prepared.kind, prepared.mime) ? 'pending' : 'not_applicable',
+            usableByAdvisors: shareable,
+            createdBy: null,
+          })
+          .returning();
+        await writeAudit(tx, { entityType: 'media_asset', entityId: id, field: 'uploaded', oldValue: null, newValue: { kind: prepared.kind, size_bytes: size, synced_from: 'meta' }, source: 'meta' });
+        return view(row!);
+      });
+    } catch (e) {
+      await this.files.remove(stored.key);
+      throw e;
+    }
+  }
+
   /** Cambia el nombre, la descripción, la carpeta o los usos de un archivo. No cambia el contenido (se sube otro). */
   async update(id: string, input: UpdateAssetDto): Promise<AssetView> {
     return this.db.withTenant(async (tx) => {

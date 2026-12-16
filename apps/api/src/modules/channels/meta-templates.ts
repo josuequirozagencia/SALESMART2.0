@@ -44,6 +44,22 @@ function examplesOf(example: unknown, kind: 'body' | 'header'): Record<string, s
 }
 
 /**
+ * La dirección del archivo de ejemplo de un encabezado con imagen, video o documento (`example.header_handle`; enmienda ADR-86): antes de aprobarse, Meta devuelve el handle opaco de la
+ * subida (`"4::aW..."`), pero una vez aprobada, al CONSULTAR la plantilla, la Graph API la cambia por una URL directa y descargable (confirmado en su documentación). Solo se reconoce una
+ * dirección https de verdad; el handle opaco se ignora (no es una dirección a la que se pueda volver).
+ */
+function mediaExampleUrlOf(example: unknown): string | null {
+  const handle = obj(example)?.['header_handle'];
+  const first = Array.isArray(handle) ? handle[0] : undefined;
+  if (typeof first !== 'string' || first.length > 2000) return null;
+  try {
+    return new URL(first).protocol === 'https:' ? first : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Traduce una plantilla tal como la devuelve la Graph API a la forma normalizada del núcleo. Una entrada sin identificador, nombre o idioma válidos se descarta
  * (`null`): no se puede enviar ni identificar. Lo que no se entiende queda anotado en `unsupported` en vez de perderse.
  */
@@ -66,7 +82,7 @@ export function normalizeMetaTemplate(raw: unknown): NormalizedTemplate | null {
     if (!comp || !type) continue;
     if (type === 'HEADER') {
       const format = HEADER[str(comp['format'], 20)?.toUpperCase() ?? ''] ?? 'other';
-      header = { format, text: format === 'text' ? str(comp['text']) : null, examples: examplesOf(comp['example'], 'header') };
+      header = { format, text: format === 'text' ? str(comp['text']) : null, examples: examplesOf(comp['example'], 'header'), mediaExampleUrl: format !== 'text' ? mediaExampleUrlOf(comp['example']) : null };
     } else if (type === 'BODY') {
       body = { text: str(comp['text']) ?? '', examples: examplesOf(comp['example'], 'body') };
     } else if (type === 'FOOTER') {

@@ -5,7 +5,9 @@ import { ConflictError, NotFoundError, ServiceUnavailableError, ValidationError 
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
-import { ChannelVault, WHATSAPP_PROVIDER, WhatsAppProviderError, type CreatedTemplate, type NewTemplate, type NormalizedTemplate, type WhatsAppProvider } from '../channels';
+import { MAX_BYTES } from '../attachments';
+import { ChannelVault, WHATSAPP_PROVIDER, WhatsAppProviderError, type CreatedTemplate, type NewTemplate, type NormalizedTemplate, type WhatsAppCredentials, type WhatsAppProvider } from '../channels';
+import { LibraryService } from '../library';
 import { SOCIAL_CHANNEL_PROVIDER, SocialError, SocialOutboundService } from '../social';
 import { pendingTemplate, validateNewTemplate } from './new-template';
 import { analyze, checkHeaderFile, componentsOf, fromRow, headerMediaOf, prepare, variablesOf, type HeaderMedia, type Prepared, type TemplateVariable } from './template-model';
@@ -165,6 +167,7 @@ export class TemplatesService {
     @Inject(ChannelVault) private readonly vault: ChannelVault,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
     @Inject(SocialOutboundService) private readonly social: SocialOutboundService,
+    @Inject(LibraryService) private readonly library: LibraryService,
   ) {}
 
   /** La conexión como origen de plantillas; null si no existe, está borrada o no es de WhatsApp. */
@@ -229,7 +232,10 @@ export class TemplatesService {
       this.log.warn({ channel_id: channelId, code: p.code }, 'no se pudieron sincronizar las plantillas');
       throw p.error;
     }
-    return this.apply(channelId, r.via, list);
+    const summary = await this.apply(channelId, r.via, list);
+    // Solo la conexión oficial: el adaptador necesita el token de la empresa para descargar de Meta (Zernio queda fuera por ahora)
+    if (r.via === 'meta') await this.syncHeaderMedia(channelId, { accessToken: r.token }, list);
+    return summary;
   }
 
   /**
@@ -338,6 +344,58 @@ export class TemplatesService {
       await this.saveSyncState(tx, channelId, via, { syncedAt: now, error: null });
       return { synced_at: now.toISOString(), total: seen.size, added, updated, removed };
     });
+  }
+
+  /**
+   * Trae, SOLO de la conexión oficial de Meta, el archivo de ejemplo del encabezado de las plantillas con imagen, video o documento que Meta ya aprobó, y lo deja como archivo por
+   * defecto de la biblioteca (enmienda ADR-86, Tres mejoras · Parte 3): así nadie tiene que volver a subir lo mismo que ya subió al crear la plantilla en Meta. Corre DESPUÉS de `apply()`
+   * y FUERA de su transacción (cada intento es una llamada de red); Zernio queda fuera por ahora (su API no da esta dirección con el token de la empresa). Un fallo nunca interrumpe la
+   * sincronización, y se intenta como máximo UNA vez por plantilla (`header_media_auto_synced_at`), para no deshacer después lo que decida el administrador (`setDefaultMedia`,
+   * `clearDefaultMedia`); si falla (o Meta aún no da la dirección), se vuelve a intentar en la siguiente sincronización.
+   */
+  private async syncHeaderMedia(channelId: string, credentials: WhatsAppCredentials, list: readonly NormalizedTemplate[]): Promise<void> {
+    const pending = await this.db.withTenant(async (tx) => {
+      const rows = await tx
+        .select({ id: messageTemplates.id, name: messageTemplates.name, language: messageTemplates.language })
+        .from(messageTemplates)
+        .where(and(eq(messageTemplates.channelAccountId, channelId), isNull(messageTemplates.deletedAt), isNull(messageTemplates.headerMediaAutoSyncedAt)));
+      if (rows.length === 0) return [];
+      const already = await this.defaultsOf(tx, rows.map((r) => r.id));
+      // Ya tienen un archivo por defecto (lo puso una persona antes de que esto corriera, o una sincronización anterior que no llegó a anotarlo): se dan por resueltas, sin tocarlo
+      const resolved = rows.filter((r) => already.has(r.id)).map((r) => r.id);
+      if (resolved.length > 0) await tx.update(messageTemplates).set({ headerMediaAutoSyncedAt: new Date() }).where(inArray(messageTemplates.id, resolved));
+      return rows.filter((r) => !already.has(r.id));
+    });
+    for (const row of pending) {
+      const t = list.find((x) => x.name === row.name && x.language === row.language);
+      const format = t ? headerMediaOf(t) : null;
+      const url = format !== null ? (t!.header?.mediaExampleUrl ?? null) : null;
+      if (format === null || url === null) continue; // sin archivo en el encabezado, o Meta todavía no da la dirección: se vuelve a mirar en la próxima sincronización
+      try {
+        const file = await this.provider.downloadTemplateHeaderExample(credentials, url, MAX_BYTES[format]);
+        const asset = await this.library.createFromSync(
+          { bytes: file.bytes, contentType: file.mimeType ?? undefined, filename: null },
+          { name: `${row.name} (ejemplo de Meta)`, description: 'Archivo de ejemplo que esta plantilla ya tenía en Meta: se trajo solo, sin que nadie lo subiera.' },
+        );
+        if (checkHeaderFile(format, { kind: asset.kind, mimeType: asset.mime_type })) {
+          this.log.warn({ channel_id: channelId, template: row.name }, 'el archivo de ejemplo de Meta no sirve para el encabezado de esta plantilla');
+          continue;
+        }
+        await this.db.withTenant(async (tx) => {
+          await this.lock(tx, channelId);
+          const [still] = await tx.select({ id: messageTemplates.id }).from(messageTemplates).where(and(eq(messageTemplates.id, row.id), isNull(messageTemplates.headerMediaAutoSyncedAt))).limit(1);
+          if (!still) return; // otra pasada (o una persona) ya lo resolvió entretanto: no se pisa
+          const already = (await this.defaultsOf(tx, [row.id])).get(row.id);
+          if (!already) {
+            await tx.insert(messageTemplateMedia).values({ templateId: row.id, assetId: asset.id, format, source: 'meta_sync' });
+            await writeAudit(tx, { entityType: 'message_template', entityId: row.id, field: 'default_media', oldValue: null, newValue: { asset_id: asset.id, format, source: 'meta_sync' }, source: 'meta' });
+          }
+          await tx.update(messageTemplates).set({ headerMediaAutoSyncedAt: new Date() }).where(eq(messageTemplates.id, row.id));
+        });
+      } catch (e) {
+        this.log.warn({ channel_id: channelId, template: row.name, err: e instanceof Error ? e.message : String(e) }, 'no se pudo sincronizar el archivo de ejemplo de una plantilla desde Meta');
+      }
+    }
   }
 
   /** Las plantillas vigentes de una conexión (enviables primero), con el estado de la última sincronización. 404 si la conexión no existe. */
