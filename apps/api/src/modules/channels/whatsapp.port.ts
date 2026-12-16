@@ -109,7 +109,8 @@ export interface NormalizedTemplate {
   readonly category: TemplateCategory;
   readonly status: TemplateStatus;
   readonly parameterFormat: 'positional' | 'named';
-  readonly header: { readonly format: TemplateHeaderFormat; readonly text: string | null; readonly examples: Readonly<Record<string, string>> } | null;
+  /** `mediaExampleUrl`: solo con imagen, video o documento (enmienda ADR-86): la dirección del archivo de ejemplo que Meta guardó al aprobarla, si la da (Tres mejoras · Parte 3). */
+  readonly header: { readonly format: TemplateHeaderFormat; readonly text: string | null; readonly examples: Readonly<Record<string, string>>; readonly mediaExampleUrl: string | null } | null;
   readonly body: { readonly text: string; readonly examples: Readonly<Record<string, string>> } | null;
   readonly footer: string | null;
   readonly buttons: readonly TemplateButton[];
@@ -255,6 +256,12 @@ export interface WhatsAppProvider {
   requestContactInfo(credentials: WhatsAppCredentials, phoneNumberId: string, input: RequestContactInfoInput): Promise<SentMessage>;
   /** Descarga un archivo que el cliente mandó. `maxBytes` acota lo que se acepta leer. Lanza `WhatsAppProviderError` (`media_unavailable` si ya no existe o supera el tope). */
   downloadMedia(credentials: WhatsAppCredentials, mediaId: string, maxBytes: number): Promise<DownloadedMedia>;
+  /**
+   * Descarga el archivo de ejemplo del encabezado de una plantilla (`header.mediaExampleUrl`; enmienda ADR-86, Tres mejoras · Parte 3): para sincronizarlo como archivo por defecto sin que
+   * alguien lo vuelva a subir. `maxBytes` acota lo que se acepta leer. Lanza `WhatsAppProviderError` (`media_unavailable` si la dirección no es válida o ya no existe, `unavailable` si no es de
+   * confianza o no se pudo leer).
+   */
+  downloadTemplateHeaderExample(credentials: WhatsAppCredentials, url: string, maxBytes: number): Promise<DownloadedMedia>;
   /** ¿El aviso entrante lo firmó de verdad el proveedor? `rawBody` es el cuerpo EXACTO recibido; `appSecret`, el secreto de la aplicación de la plataforma. */
   verifyWebhook(rawBody: Buffer, signature: string | undefined, appSecret: string): boolean;
   /** Lee un aviso entrante (ya verificado) y lo traduce a eventos normalizados, uno por número. Nunca lanza por un contenido mal formado. */

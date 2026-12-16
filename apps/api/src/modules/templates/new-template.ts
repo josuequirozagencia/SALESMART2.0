@@ -134,7 +134,7 @@ export function pendingTemplate(t: NewTemplate, created: { externalId: string; s
     category: created.category,
     status: created.status,
     parameterFormat: 'positional',
-    header: t.header ? { format: 'text', text: t.header.text, examples: t.header.example !== null ? { [keysIn(t.header.text)[0] ?? '1']: t.header.example } : {} } : null,
+    header: t.header ? { format: 'text', text: t.header.text, examples: t.header.example !== null ? { [keysIn(t.header.text)[0] ?? '1']: t.header.example } : {}, mediaExampleUrl: null } : null,
     body: { text: t.body.text, examples: Object.fromEntries(t.body.examples.map((v, i) => [String(i + 1), v])) },
     footer: t.footer,
     buttons: t.buttons.map((b) => ({ type: b.type, text: b.text, url: b.url, phone: b.phone })),

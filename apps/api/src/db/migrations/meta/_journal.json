@@ -1310,6 +1310,13 @@
       "when": 1800100000000,
       "tag": "0186_biblioteca_miniaturas",
       "breakpoints": true
+    },
+    {
+      "idx": 187,
+      "version": "7",
+      "when": 1800200000000,
+      "tag": "0187_plantillas_sync_meta_media",
+      "breakpoints": true
     }
   ]
 }

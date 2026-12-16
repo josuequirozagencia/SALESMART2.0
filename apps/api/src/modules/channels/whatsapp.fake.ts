@@ -11,6 +11,9 @@ export const FAKE_UNKNOWN_PREFIX = '00000';
 /** Con este id el fake simula que Meta no responde. */
 export const FAKE_UNAVAILABLE_ID = '99999999';
 
+/** La dirección de ejemplo que el fake da para `catalogo_imagen` (enmienda ADR-86): registrarla en `media` antes de sincronizar simula que Meta ya tiene el archivo de ejemplo. */
+export const FAKE_TEMPLATE_MEDIA_EXAMPLE_URL = 'https://scontent.whatsapp.net/v/t61.example/catalogo_imagen';
+
 /** Con estas marcas al inicio del texto el fake simula un fallo del proveedor en el envío (solo desarrollo y pruebas). */
 export const FAKE_SEND_FAILURES: Readonly<Record<string, [WhatsAppErrorCode, string]>> = {
   '[fallar:caida]': ['unavailable', 'El proveedor no responde'],
@@ -43,9 +46,10 @@ const base = { parameterFormat: 'positional', footer: null, buttons: [], unsuppo
 export const FAKE_TEMPLATES: readonly NormalizedTemplate[] = [
   { ...base, externalId: 'tpl-1', name: 'bienvenida', language: 'es', category: 'utility', status: 'approved', header: null, body: { text: 'Hola, gracias por escribirnos. Aquí estamos para ayudarte.', examples: ex({}) }, footer: 'Barbería Norte' },
   { ...base, externalId: 'tpl-2', name: 'recordatorio_cita', language: 'es', category: 'utility', status: 'approved', header: null, body: { text: 'Hola {{1}}, te recordamos tu cita el {{2}} a las {{3}}.', examples: ex({ '1': 'Ana', '2': 'viernes 24', '3': '10:00' }) }, footer: 'Responde para confirmar', buttons: [{ type: 'quick_reply', text: 'Confirmar', url: null, phone: null }, { type: 'quick_reply', text: 'Reprogramar', url: null, phone: null }] },
-  { ...base, externalId: 'tpl-3', name: 'promo_corte', language: 'es', category: 'marketing', status: 'approved', header: { format: 'text', text: 'Promo para {{1}}', examples: ex({ '1': 'Ana' }) }, body: { text: 'Este mes tu corte tiene 20% de descuento. Reserva con el código {{1}}.', examples: ex({ '1': 'CORTE20' }) }, buttons: [{ type: 'url', text: 'Reservar', url: 'https://barberia.example/reservar/{{1}}', phone: null }, { type: 'phone', text: 'Llamar', url: null, phone: '+593984217730' }] },
+  { ...base, externalId: 'tpl-3', name: 'promo_corte', language: 'es', category: 'marketing', status: 'approved', header: { format: 'text', text: 'Promo para {{1}}', examples: ex({ '1': 'Ana' }), mediaExampleUrl: null }, body: { text: 'Este mes tu corte tiene 20% de descuento. Reserva con el código {{1}}.', examples: ex({ '1': 'CORTE20' }) }, buttons: [{ type: 'url', text: 'Reservar', url: 'https://barberia.example/reservar/{{1}}', phone: null }, { type: 'phone', text: 'Llamar', url: null, phone: '+593984217730' }] },
   { ...base, externalId: 'tpl-4', name: 'seguimiento_nombrado', language: 'es', category: 'utility', status: 'approved', parameterFormat: 'named', header: null, body: { text: 'Hola {{nombre}}, ¿pudiste revisar la propuesta de {{servicio}}?', examples: ex({ nombre: 'Ana', servicio: 'corte y barba' }) } },
-  { ...base, externalId: 'tpl-5', name: 'catalogo_imagen', language: 'es', category: 'marketing', status: 'approved', header: { format: 'image', text: null, examples: ex({}) }, body: { text: 'Mira nuestro catálogo de este mes.', examples: ex({}) } },
+  // Sin `mediaExampleUrl` a propósito: las pruebas de sincronización automática (enmienda ADR-86) clonan esta plantilla y le ponen una.
+  { ...base, externalId: 'tpl-5', name: 'catalogo_imagen', language: 'es', category: 'marketing', status: 'approved', header: { format: 'image', text: null, examples: ex({}), mediaExampleUrl: null }, body: { text: 'Mira nuestro catálogo de este mes.', examples: ex({}) } },
   { ...base, externalId: 'tpl-6', name: 'codigo_acceso', language: 'es', category: 'authentication', status: 'approved', header: null, body: { text: 'Tu código de verificación es {{1}}.', examples: ex({ '1': '123456' }) } },
   { ...base, externalId: 'tpl-7', name: 'en_revision', language: 'es', category: 'utility', status: 'pending', header: null, body: { text: 'Tu pedido {{1}} está en camino.', examples: ex({ '1': '#123' }) } },
   { ...base, externalId: 'tpl-8', name: 'rechazada_ejemplo', language: 'es', category: 'marketing', status: 'rejected', header: null, body: { text: 'Compra ahora con descuento.', examples: ex({}) }, rejectedReason: 'Contenido promocional en una plantilla que no es de marketing' },
@@ -68,7 +72,7 @@ export function fakeCreated(externalId: string, t: NewTemplate): NormalizedTempl
     language: t.language,
     category: t.category,
     status: 'pending',
-    header: t.header ? { format: 'text', text: t.header.text, examples: ex(t.header.example !== null ? { '1': t.header.example } : {}) } : null,
+    header: t.header ? { format: 'text', text: t.header.text, examples: ex(t.header.example !== null ? { '1': t.header.example } : {}), mediaExampleUrl: null } : null,
     body: { text: t.body.text, examples: ex(Object.fromEntries(t.body.examples.map((v, i) => [String(i + 1), v]))) },
     footer: t.footer,
     buttons: t.buttons.map((b) => ({ type: b.type, text: b.text, url: b.url, phone: b.phone })),
@@ -184,6 +188,17 @@ export class FakeWhatsAppProvider implements WhatsAppProvider {
     if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
     if (mediaId === 'down') return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
     const m = this.media.get(mediaId);
+    if (!m) return Promise.reject(new WhatsAppProviderError('media_unavailable', 'El archivo ya no está disponible en el proveedor'));
+    if (m.bytes.length > maxBytes) return Promise.reject(new WhatsAppProviderError('media_rejected', 'El archivo pesa más de lo permitido'));
+    return Promise.resolve({ bytes: Buffer.from(m.bytes), mimeType: m.mimeType });
+  }
+
+  /** Mismo almacén `media` que `downloadMedia` (enmienda ADR-86): una prueba registra ahí la dirección de ejemplo como si fuera un identificador de archivo. */
+  downloadTemplateHeaderExample(credentials: WhatsAppCredentials, url: string, maxBytes: number): Promise<DownloadedMedia> {
+    this.downloaded.push(url);
+    if (credentials.accessToken !== FAKE_WHATSAPP_TOKEN) return Promise.reject(new WhatsAppProviderError('invalid_token', 'El proveedor rechazó el token'));
+    if (url.includes('down')) return Promise.reject(new WhatsAppProviderError('unavailable', 'El proveedor no responde'));
+    const m = this.media.get(url);
     if (!m) return Promise.reject(new WhatsAppProviderError('media_unavailable', 'El archivo ya no está disponible en el proveedor'));
     if (m.bytes.length > maxBytes) return Promise.reject(new WhatsAppProviderError('media_rejected', 'El archivo pesa más de lo permitido'));
     return Promise.resolve({ bytes: Buffer.from(m.bytes), mimeType: m.mimeType });

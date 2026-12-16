@@ -312,14 +312,15 @@ describe('MetaCloudProvider · plantillas · detalles de la Graph API', () => {
     const list = await new MetaCloudProvider({ baseUrl: origin }).listTemplates({ accessToken: VALID }, '1234567890123');
     const by = Object.fromEntries(list.map((t) => [t.name, t]));
     expect(by['bienvenida']).toMatchObject({ externalId: '1001', category: 'utility', status: 'approved', footer: 'Barbería Norte', buttons: [], header: null, parameterFormat: 'positional' });
-    expect(by['promo_corte']!.header).toEqual({ format: 'text', text: 'Promo para {{1}}', examples: { '1': 'Ana' } });
+    expect(by['promo_corte']!.header).toEqual({ format: 'text', text: 'Promo para {{1}}', examples: { '1': 'Ana' }, mediaExampleUrl: null });
     expect(by['promo_corte']!.category).toBe('marketing');
     expect(by['promo_corte']!.buttons).toEqual([
       { type: 'url', text: 'Reservar', url: 'https://barberia.example/reservar/{{1}}', phone: null },
       { type: 'phone', text: 'Llamar', url: null, phone: '+593984217730' },
     ]);
     expect(by['seguimiento_nombrado']).toMatchObject({ parameterFormat: 'named', body: { examples: { nombre: 'Ana', servicio: 'el corte' } } });
-    expect(by['catalogo_imagen']!.header).toEqual({ format: 'image', text: null, examples: {} });
+    // El servidor simulado le da un `header_handle` (como Meta real, enmienda ADR-86): se reconoce como la dirección del archivo de ejemplo.
+    expect(by['catalogo_imagen']!.header).toEqual({ format: 'image', text: null, examples: {}, mediaExampleUrl: 'https://scontent.example/x.jpg' });
     expect(by['en_revision']!.status).toBe('pending');
     expect(by['rechazada_ejemplo']).toMatchObject({ status: 'rejected', rejectedReason: 'INVALID_FORMAT' });
   });

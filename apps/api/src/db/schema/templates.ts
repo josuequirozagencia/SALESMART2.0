@@ -33,6 +33,11 @@ export const messageTemplates = tenantTable(
     sendable: boolean('sendable').notNull().default(false),
     unsupportedReason: text('unsupported_reason'),
     rejectedReason: text('rejected_reason'),
+    /**
+     * Cuándo se intentó, con éxito, traer el archivo de ejemplo del encabezado desde Meta y dejarlo como archivo por defecto (enmienda ADR-86, Tres mejoras · Parte 3). Null: nunca se logró
+     * (se vuelve a intentar en cada sincronización). Una vez lograda, NUNCA se repite: así «Cambiar archivo» o «Quitar» (ADR-86) no se deshacen solos en la siguiente sincronización.
+     */
+    headerMediaAutoSyncedAt: ts('header_media_auto_synced_at'),
     syncedAt: ts('synced_at').notNull(),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
@@ -65,6 +70,8 @@ export const messageTemplateMedia = tenantTable(
     assetId: uuid('asset_id').notNull(),
     /** El formato del encabezado para el que se eligió (`image|video|document`): si la plantilla cambia de formato en Meta, el archivo deja de proponerse. */
     format: text('format').notNull(),
+    /** `manual`: lo eligió una persona (Configuración › Plantillas). `meta_sync`: se trajo solo del archivo de ejemplo de Meta (enmienda ADR-86). Solo para mostrarlo; no cambia las reglas. */
+    source: text('source').notNull().default('manual'),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
   },
@@ -73,6 +80,7 @@ export const messageTemplateMedia = tenantTable(
     foreignKey({ name: 'message_template_media_template_fk', columns: [t['organizationId']!, t['templateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
     foreignKey({ name: 'message_template_media_asset_fk', columns: [t['organizationId']!, t['assetId']!], foreignColumns: [mediaAssets.organizationId, mediaAssets.id] }),
     check('message_template_media_format_valid', sql`${t['format']!} IN ('image', 'video', 'document')`),
+    check('message_template_media_source_valid', sql`${t['source']!} IN ('manual', 'meta_sync')`),
     index('message_template_media_asset_idx').on(t['organizationId']!, t['assetId']!),
   ],
 );
