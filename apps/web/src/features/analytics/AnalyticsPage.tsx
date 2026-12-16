@@ -32,18 +32,28 @@ function cell(col: ReportColumn, value: unknown, currency: string): string {
   return String(value);
 }
 
-/** La celda «Anuncio» del reporte «Escalamiento» (antes «Anuncio ganador»): miniatura, titular y id (v20). Sin miniatura se muestra el nombre o el titular como texto. */
-function AdCell({ name, id, creative }: { name: unknown; id: unknown; creative: { headline: string | null; thumbnail_url: string | null; ad_name?: string | null; adset_name?: string | null; campaign_name?: string | null } | undefined }) {
+/** Solo enlaces https: la dirección del anuncio llega en el mensaje del cliente y no se confía en ella para otra cosa. */
+const safeAdHref = (u: string | null | undefined): string | null => (u && /^https:\/\/\S+$/.test(u) ? u : null);
+
+/** La celda «Anuncio» del reporte «Escalamiento» (antes «Anuncio ganador»): miniatura, titular, id completo y enlace al anuncio (v20). Sin miniatura se muestra el nombre o el titular como texto. */
+function AdCell({ name, id, creative }: { name: unknown; id: unknown; creative: { headline: string | null; thumbnail_url: string | null; source_url?: string | null; ad_name?: string | null; adset_name?: string | null; campaign_name?: string | null } | undefined }) {
   const title = creative?.ad_name ?? creative?.headline ?? (typeof name === 'string' ? name : 'Anuncio sin título');
   const where = [creative?.campaign_name, creative?.adset_name].filter((x): x is string => !!x).join(' · ');
   const adId = typeof id === 'string' ? id : null;
+  const href = safeAdHref(creative?.source_url);
   return (
     <div className="flex items-center gap-2.5">
       {creative?.thumbnail_url ? <img src={creative.thumbnail_url} alt={`Miniatura del anuncio «${title}»`} width={40} height={40} loading="lazy" className="h-10 w-10 shrink-0 rounded-md border border-line object-cover" /> : null}
       <div className="grid min-w-0">
         <span className="break-words">{title}</span>
         {where ? <span className="break-words text-[11.5px] text-muted">{where}</span> : null}
-        {adId ? <span className="text-[11.5px] text-muted">ID {adId.length > 14 ? `${adId.slice(0, 6)}…${adId.slice(-4)}` : adId}</span> : null}
+        {adId ? (
+          <span className="flex flex-wrap items-center gap-x-2 text-[11.5px] text-muted">
+            {/* ID completo: dos anuncios distintos de Meta pueden compartir titular y el principio y el final del número */}
+            <span className="select-all font-mono">ID {adId}</span>
+            {href ? <a href={href} target="_blank" rel="noopener noreferrer" className="font-semibold text-accent hover:underline">Ver anuncio</a> : null}
+          </span>
+        ) : null}
       </div>
     </div>
   );

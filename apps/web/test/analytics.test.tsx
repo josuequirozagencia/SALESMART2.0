@@ -312,9 +312,34 @@ describe('Escalamiento · miniatura y titular (v20)', () => {
     await userEvent.click(await screen.findByRole('tab', { name: 'Escalamiento' }));
     const table = within(await screen.findByRole('table', { name: /fecha de llegada/ }));
     expect(await table.findByAltText('Miniatura del anuncio «Define Tu Abdomen»')).toHaveAttribute('src', 'https://almacen.test/a.jpg');
-    expect(table.getByText('ID 120210…0011')).toBeInTheDocument();
+    expect(table.getByText('ID 120210000000000011')).toBeInTheDocument();
     expect(table.getByText('Sin datos del anuncio')).toBeInTheDocument();
     expect(calls).toEqual(['120210000000000011']); // solo pide los anuncios con id
+  });
+});
+
+describe('Escalamiento · id completo y enlace al anuncio', () => {
+  it('dos anuncios distintos con el mismo titular se distinguen por su id completo, y solo un enlace https se ofrece como «Ver anuncio»', async () => {
+    const w = world();
+    const a = '120251000000110691';
+    const b = '120251000000220691';
+    mockApi({
+      ...server(w),
+      'GET /analytics/reports/winning_ads': () => ({ body: { ...WINNING(false), rows: [{ ad: 'Especialízate en Pestañas', ad_id: a, chats: 12, sales: 1, revenue: '50.00', close_rate: '8.3 %' }, { ad: 'Especialízate en Pestañas', ad_id: b, chats: 17, sales: 1, revenue: '50.00', close_rate: '5.9 %' }] } }),
+      'GET /ads/creatives': () => ({ body: { items: {
+        [a]: { source_id: a, headline: 'Especialízate en Pestañas', body: null, source_url: 'https://fb.me/anuncio-a', platform: 'facebook', thumbnail_url: null },
+        [b]: { source_id: b, headline: 'Especialízate en Pestañas', body: null, source_url: 'javascript:alert(1)', platform: 'facebook', thumbnail_url: null },
+      } } }),
+    });
+    renderApp('/analytics');
+    await userEvent.click(await screen.findByRole('tab', { name: 'Escalamiento' }));
+    const table = within(await screen.findByRole('table', { name: /fecha de llegada/ }));
+    expect(await table.findByText(`ID ${a}`)).toBeInTheDocument();
+    expect(table.getByText(`ID ${b}`)).toBeInTheDocument();
+    const links = await table.findAllByRole('link', { name: 'Ver anuncio' });
+    expect(links).toHaveLength(1);
+    expect(links[0]).toHaveAttribute('href', 'https://fb.me/anuncio-a');
+    expect(links[0]).toHaveAttribute('rel', 'noopener noreferrer');
   });
 });
 
