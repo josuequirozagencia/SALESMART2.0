@@ -50,7 +50,10 @@
       "minimatch": ">=11.0.8",
       "engine.io": ">=6.6.12 <7",
       "cross-spawn": ">=7.1.0 <8",
-      "ws": ">=8.23.0 <9"
+      "ws": ">=8.23.0 <9",
+      "@typescript-eslint/typescript-estree>semver": ">=7.8.6 <8",
+      "@babel/core>semver": ">=6.3.2 <7",
+      "sharp>semver": ">=7.8.6 <8"
     }
   }
 }
