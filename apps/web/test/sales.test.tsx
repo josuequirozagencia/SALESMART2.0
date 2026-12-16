@@ -316,4 +316,48 @@ describe('Ventas', () => {
     expect(screen.queryByRole('combobox', { name: 'Moneda de la empresa' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Solicitudes de corrección abiertas' })).toBeNull();
   });
+  it('desde la lista, el icono abre la conversación en la que se registró la venta', async () => {
+    const api = mockApi(server(world()));
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver la conversación con Ana Torres' }));
+    await waitFor(() => expect(api.count('GET /conversations/c1/messages')).toBeGreaterThan(0));
+    expect(api.count('GET /contacts/k1/conversation')).toBe(0);
+    expect(screen.queryByRole('button', { name: 'Abrir la venta de Ana Torres' })).toBeNull();
+  });
+
+  it('desde el detalle, «Ver conversación» abre la conversación de la venta', async () => {
+    const api = mockApi(server(world()));
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Abrir la venta de Ana Torres' }));
+    const d = within(await screen.findByRole('dialog', { name: 'Venta' }));
+    await userEvent.click(await d.findByRole('button', { name: 'Ver conversación' }));
+    await waitFor(() => expect(api.count('GET /conversations/c1/messages')).toBeGreaterThan(0));
+  });
+
+  it('una venta registrada desde el contacto (sin conversación) abre la conversación que el servidor da para ese contacto', async () => {
+    const api = mockApi({ ...server(world({ sale: sale({ conversation_id: null }) })), 'GET /contacts/k1/conversation': () => ({ body: { conversation_id: 'c1' } }) });
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver la conversación con Ana Torres' }));
+    await waitFor(() => expect(api.count('GET /conversations/c1/messages')).toBeGreaterThan(0));
+    expect(api.count('GET /contacts/k1/conversation')).toBe(1);
+  });
+
+  it('si la conversación de la venta ya no es visible, usa la del contacto; sin ninguna, el icono queda deshabilitado con «Sin conversaciones»', async () => {
+    const api = mockApi({ ...server(world({ sale: sale({ conversation_id: 'c9' }) })), 'GET /conversations/c9': () => err(404, 'NOT_FOUND'), 'GET /contacts/k1/conversation': () => err(404, 'NO_CONVERSATION') });
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver la conversación con Ana Torres' }));
+    const off = await screen.findByRole('button', { name: 'Sin conversaciones con Ana Torres' });
+    expect(off).toBeDisabled();
+    expect(off).toHaveAttribute('title', 'Sin conversaciones');
+    expect(api.count('GET /contacts/k1/conversation')).toBe(1);
+    expect(screen.getByRole('button', { name: 'Abrir la venta de Ana Torres' })).toBeInTheDocument();
+  });
+
+  it('un error del servidor no deshabilita el icono: se puede reintentar', async () => {
+    mockApi({ ...server(world()), 'GET /conversations/c1': () => err(500, 'INTERNAL_ERROR') });
+    renderApp('/sales');
+    await userEvent.click(await screen.findByRole('button', { name: 'Ver la conversación con Ana Torres' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Ver la conversación con Ana Torres' })).toHaveAttribute('title', expect.stringContaining('inténtalo de nuevo')));
+    expect(screen.getByRole('button', { name: 'Ver la conversación con Ana Torres' })).toBeEnabled();
+  });
 });

@@ -7,6 +7,7 @@ import { Modal } from '../../ui/Modal';
 import { Pill } from '../../ui/Pill';
 import { METHOD_LABEL, useAddPayment, useIdempotencyKey, useCancelSale, useChangeRequests, useCorrectPayment, useRequestChange, useResolveRequest, useSale, useSales, useSalesSettings, useSetCurrency, type PaymentMethod, type Sale, type SaleFilters } from './useSales';
 import { PAGE_TITLE } from '../../ui/PageHeader';
+import { SaleConversationButton, SaleConversationIcon } from './SaleConversationAction';
 
 const SMALL = '!px-3 !py-1.5 !text-[12.5px]';
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-[9px] text-[13.5px] font-normal text-fg';
@@ -74,7 +75,10 @@ function SaleDetailDialog({ id, admin, onClose }: { id: string; admin: boolean; 
               <b className="text-[15px]">{s.contact.name}</b>
               <p className="text-[12.5px] text-muted">{s.product.name} × {s.quantity} · {s.seller?.name ?? 'Sin vendedor'} · {when(s.created_at)}</p>
             </div>
-            <StatusPill s={s} />
+            <div className="flex items-center gap-2">
+              <SaleConversationButton sale={s} className={SMALL} />
+              <StatusPill s={s} />
+            </div>
           </div>
           <dl className="grid grid-cols-3 gap-2 text-center">
             {[['Total', s.amount], ['Cobrado', s.paid], ['Saldo', s.balance]].map(([l, v]) => (
@@ -249,8 +253,8 @@ export function SalesPage() {
       {items.length > 0 ? (
         <ul className="grid gap-2" aria-label="Ventas">
           {items.map((s) => (
-            <li key={s.id}>
-              <button type="button" aria-label={`Abrir la venta de ${s.contact.name}`} onClick={() => setOpen(s.id)} className="grid w-full gap-1 rounded-xl border border-line bg-surface px-4 py-3 text-left hover:bg-surface2">
+            <li key={s.id} className="flex items-center gap-1 rounded-xl border border-line bg-surface pr-2 hover:bg-surface2">
+              <button type="button" aria-label={`Abrir la venta de ${s.contact.name}`} onClick={() => setOpen(s.id)} className="grid min-w-0 flex-1 gap-1 rounded-xl px-4 py-3 text-left">
                 <span className="flex flex-wrap items-center justify-between gap-2">
                   <b className="text-[14px]">{s.contact.name}</b>
                   <StatusPill s={s} />
@@ -260,6 +264,7 @@ export function SalesPage() {
                   <span className="font-mono text-fg">{money(s.amount, s.currency)}{s.status === 'active' && !s.collected ? ` · saldo ${money(s.balance, s.currency)}` : ''}</span>
                 </span>
               </button>
+              <SaleConversationIcon sale={s} />
             </li>
           ))}
         </ul>
