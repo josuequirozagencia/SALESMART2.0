@@ -202,6 +202,35 @@ describe('Analítica · Escalamiento', () => {
   });
 });
 
+describe('Analítica · Escalamiento con más de 50 anuncios', () => {
+  it('pide los anuncios en tandas de 50 y muestra la miniatura y la campaña también después del anuncio 50', async () => {
+    // 60 anuncios: los 55 primeros (en el orden del reporte) con ids «5…» que ordenados como texto quedan DESPUÉS de los «1…»; antes solo se pedían los 50 primeros ordenados
+    const ids = [...Array.from({ length: 55 }, (_, i) => `52596104${String(i).padStart(6, '0')}`), ...Array.from({ length: 5 }, (_, i) => `120250000000000${i}`)];
+    const late = ids[54]!;
+    const report: Report = { ...WINNING(false), rows: ids.map((id, i) => ({ ad: `Anuncio ${i}`, ad_id: id, chats: 1, sales: 0, revenue: '0.00', close_rate: '0.0 %' })) };
+    const asked: string[][] = [];
+    mockApi({
+      ...server(world()),
+      'GET /analytics/reports/winning_ads': () => ({ body: report }),
+      'GET /ads/creatives': (c) => {
+        const batch = (c.query.get('ids') ?? '').split(',');
+        asked.push(batch);
+        const items = Object.fromEntries(batch.filter((id) => id === late).map((id) => [id, { source_id: id, headline: 'Conviértete en Maquilladora Profesional', body: null, source_url: null, platform: 'facebook', ad_name: 'Maquillaje video1 WINNER', adset_name: 'Interesadas en belleza', campaign_name: 'Maquillaje', names_status: 'ok', thumbnail_url: 'https://cdn.example/t.jpg' }]));
+        return { body: { items } };
+      },
+    });
+    renderApp('/analytics');
+    await screen.findByRole('table', { name: 'Ventas' });
+    await userEvent.click(screen.getByRole('tab', { name: 'Escalamiento' }));
+    await screen.findByRole('table', { name: /fecha de llegada/ });
+    expect(await screen.findByRole('img', { name: 'Miniatura del anuncio «Maquillaje video1 WINNER»' })).toBeInTheDocument();
+    expect(screen.getByText('Maquillaje · Interesadas en belleza')).toBeInTheDocument();
+    expect(asked).toHaveLength(2);
+    expect(asked.map((b) => b.length).sort((a, b) => a - b)).toEqual([10, 50]);
+    expect(new Set(asked.flat())).toEqual(new Set(ids));
+  });
+});
+
 describe('Descargas', () => {
   it('el administrador ve la pestaña con el registro (quién, qué, cuándo) y el interruptor activado', async () => {
     const w = world({ log: [REC(), REC({ id: 'x2', by: { id: 'u1', name: 'Ana Pérez' }, report: 'advisors', scope: 'all', rows: 3 })] });
