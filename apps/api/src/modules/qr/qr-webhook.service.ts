@@ -8,7 +8,8 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { adThumbnailOf, errorLabel, parseEvolutionWebhook, WebhookEventsJob, WebhookEventsService } from '../channels';
 import { QrRoutesService } from '../organizations';
-import { AdCreativesService, adInfoOf } from './ad-creatives.service';
+import { adInfoOf } from '../ad-referrals';
+import { AdCreativesService } from '../ads';
 import { QrConnectionsService } from './qr-connections.service';
 
 /**

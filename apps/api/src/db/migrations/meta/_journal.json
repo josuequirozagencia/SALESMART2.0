@@ -1317,6 +1317,13 @@
       "when": 1800200000000,
       "tag": "0187_plantillas_sync_meta_media",
       "breakpoints": true
+    },
+    {
+      "idx": 188,
+      "version": "7",
+      "when": 1800300000000,
+      "tag": "0188_escalamiento_ad_thumbnails",
+      "breakpoints": true
     }
   ]
 }

@@ -35,7 +35,7 @@ const REPORT: Report = {
 
 const REC = (over: Partial<ExportRecord> = {}): ExportRecord => ({ id: 'x1', by: { id: 'u2', name: 'Luis Navas' }, report: 'sales', from: '2026-09-24T05:00:00.000Z', to: '2026-10-24T05:00:00.000Z', rows: 7, scope: 'own', at: '2026-10-24T15:30:00.000Z', ...over });
 const WINNING = (conversion: boolean): Report => ({
-  report: 'winning_ads', title: conversion ? 'Anuncio ganador (por fecha de conversión)' : 'Anuncio ganador (por fecha de llegada)', period: SUMMARY.period, timezone: 'America/Guayaquil', currency: 'USD', truncated: false, access: { export: true, manage: true },
+  report: 'winning_ads', title: conversion ? 'Escalamiento (por fecha de conversión)' : 'Escalamiento (por fecha de llegada)', period: SUMMARY.period, timezone: 'America/Guayaquil', currency: 'USD', truncated: false, access: { export: true, manage: true },
   columns: [{ key: 'ad', label: 'Anuncio', type: 'text' }, { key: 'chats', label: 'Chats nuevos', type: 'number' }, { key: 'sales', label: 'Ventas', type: 'number' }, { key: 'revenue', label: 'Ingresos', type: 'money' }, { key: 'close_rate', label: 'Cierre', type: 'text' }],
   rows: [{ ad: 'Corte promo', chats: 3, sales: conversion ? 2 : 1, revenue: conversion ? '100.00' : '30.00', close_rate: '33.3 %' }, { ad: 'Sin datos del anuncio', chats: 2, sales: 0, revenue: '0.00', close_rate: '0.0 %' }],
   totals: { chats: 5, sales: conversion ? 2 : 1, revenue: conversion ? '100.00' : '30.00' },
@@ -167,13 +167,13 @@ describe('Analítica', () => {
   });
 });
 
-describe('Analítica · Anuncio ganador', () => {
+describe('Analítica · Escalamiento', () => {
   it('muestra los anuncios con chats, ventas y cierre; por omisión cuenta por llegada y cambiar a «Por conversión» vuelve a pedir ese modo', async () => {
     const w = world();
     mockApi(server(w));
     renderApp('/analytics');
     await screen.findByRole('table', { name: 'Ventas' });
-    await userEvent.click(screen.getByRole('tab', { name: 'Anuncio ganador' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Escalamiento' }));
     const table = await screen.findByRole('table', { name: /fecha de llegada/ });
     expect(within(table).getByText('Corte promo')).toBeInTheDocument();
     expect(within(table).getByText('Sin datos del anuncio')).toBeInTheDocument();
@@ -192,7 +192,7 @@ describe('Analítica · Anuncio ganador', () => {
     renderApp('/analytics');
     await screen.findByRole('table', { name: 'Ventas' });
     expect(w.reportCalls[0]!.query.has('mode')).toBe(false);
-    await userEvent.click(screen.getByRole('tab', { name: 'Anuncio ganador' }));
+    await userEvent.click(screen.getByRole('tab', { name: 'Escalamiento' }));
     await screen.findByRole('table', { name: /fecha de llegada/ });
     await userEvent.click(screen.getByLabelText('Por conversión'));
     await screen.findByRole('table', { name: /fecha de conversión/ });
@@ -270,7 +270,7 @@ describe('Descargas', () => {
   });
 });
 
-describe('Anuncio ganador · miniatura y titular (v20)', () => {
+describe('Escalamiento · miniatura y titular (v20)', () => {
   it('cada anuncio del reporte se ve con su miniatura, su titular y su id; lo que no tiene id sigue como texto', async () => {
     const w = world();
     const calls: string[] = [];
@@ -280,7 +280,7 @@ describe('Anuncio ganador · miniatura y titular (v20)', () => {
       'GET /ads/creatives': (c) => { calls.push(c.query.get('ids') ?? ''); return { body: { items: { '120210000000000011': { source_id: '120210000000000011', headline: 'Define Tu Abdomen', body: null, source_url: null, platform: 'instagram', thumbnail_url: 'https://almacen.test/a.jpg' } } } }; },
     });
     renderApp('/analytics');
-    await userEvent.click(await screen.findByRole('tab', { name: 'Anuncio ganador' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Escalamiento' }));
     const table = within(await screen.findByRole('table', { name: /fecha de llegada/ }));
     expect(await table.findByAltText('Miniatura del anuncio «Define Tu Abdomen»')).toHaveAttribute('src', 'https://almacen.test/a.jpg');
     expect(table.getByText('ID 120210…0011')).toBeInTheDocument();
@@ -289,7 +289,7 @@ describe('Anuncio ganador · miniatura y titular (v20)', () => {
   });
 });
 
-describe('Anuncio ganador · campaña y conjunto (v20)', () => {
+describe('Escalamiento · campaña y conjunto (v20)', () => {
   it('la celda del anuncio muestra su nombre real y debajo la campaña y el conjunto', async () => {
     const w = world();
     mockApi({
@@ -298,7 +298,7 @@ describe('Anuncio ganador · campaña y conjunto (v20)', () => {
       'GET /ads/creatives': () => ({ body: { items: { '120210000000000011': { source_id: '120210000000000011', headline: 'Define Tu Abdomen', body: null, source_url: null, platform: 'instagram', thumbnail_url: null, ad_name: 'Prefiero sufrir así', adset_name: 'RMKT', campaign_name: 'SERVICIOS PASIEL', names_status: 'ok' } } } }),
     });
     renderApp('/analytics');
-    await userEvent.click(await screen.findByRole('tab', { name: 'Anuncio ganador' }));
+    await userEvent.click(await screen.findByRole('tab', { name: 'Escalamiento' }));
     const table = within(await screen.findByRole('table', { name: /fecha de llegada/ }));
     expect(await table.findByText('Prefiero sufrir así')).toBeInTheDocument();
     expect(table.getByText('SERVICIOS PASIEL · RMKT')).toBeInTheDocument();

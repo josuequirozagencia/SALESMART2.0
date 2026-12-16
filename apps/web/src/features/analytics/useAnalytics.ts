@@ -20,7 +20,7 @@ export interface Summary {
 /** Lo que el servidor deja hacer a la persona: descargar CSV y administrar (ver las descargas y decidir si el asesor puede). */
 export interface Access { export: boolean; manage: boolean }
 export type ReportName = 'sales' | 'appointments' | 'funnel' | 'advisors' | 'winning_ads' | 'follow_ups';
-/** «Anuncio ganador»: por fecha de llegada del contacto (cohorte) o por la fecha en que ocurrió la cita o la venta (conversión). */
+/** «Escalamiento» (antes «Anuncio ganador»): por fecha de llegada del contacto (cohorte) o por la fecha en que ocurrió la cita o la venta (conversión). */
 export type WinningMode = 'cohort' | 'conversion';
 export interface ReportColumn { key: string; label: string; type: 'text' | 'number' | 'money' | 'date' | 'person' | 'status' }
 export interface Report {
@@ -62,7 +62,7 @@ export function useSummary(p: Period) {
   return useQuery({ queryKey: ['analytics-summary', p], retry: false, queryFn: () => api<Summary>(`/analytics/summary?${range(p)}`) });
 }
 
-/** `mode` solo cuenta para «Anuncio ganador»; los demás reportes no lo mandan. */
+/** `mode` solo cuenta para «Escalamiento»; los demás reportes no lo mandan. */
 export function useReport(name: ReportName, p: Period, mode?: WinningMode) {
   const m = name === 'winning_ads' ? mode ?? 'cohort' : undefined;
   return useQuery({ queryKey: ['analytics-report', name, p, m], retry: false, queryFn: () => api<Report>(`/analytics/reports/${name}?${range(p, m)}`) });

@@ -6,7 +6,8 @@ import { APP_LOGGER } from '../../tokens';
 import { adThumbnailOf, errorLabel, redactEvolutionPayload, WebhookEventsService } from '../channels';
 import { ConversationsService, type NormalizedMessage } from '../conversations';
 import { TenantContext } from '../../tenant';
-import { adInfoOf, AdCreativesService } from './ad-creatives.service';
+import { adInfoOf } from '../ad-referrals';
+import { AdCreativesService } from '../ads';
 
 export interface AdBackfillResult {
   /** Avisos con anuncio revisados en esta pasada. */

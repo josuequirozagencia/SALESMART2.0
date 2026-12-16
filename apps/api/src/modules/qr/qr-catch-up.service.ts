@@ -6,7 +6,8 @@ import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
 import { adThumbnailOf, errorLabel, lidFromJid, parseEvolutionWebhook, phoneFromJid, WebhookEventsService } from '../channels';
-import { AdCreativesService, adInfoOf } from './ad-creatives.service';
+import { adInfoOf } from '../ad-referrals';
+import { AdCreativesService } from '../ads';
 import { QrConnectionsService } from './qr-connections.service';
 import { QR_SESSION, QrSessionError, type QrSessionProvider } from './qr-session.port';
 
