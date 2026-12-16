@@ -50,7 +50,7 @@ export function useQueueProducts(queueId: string) {
 export function useCreateProduct(queueId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: { name: string; kind: QueueProduct['kind']; price: string }) => api<QueueProduct>(`/queues/${queueId}/products`, { method: 'POST', body: input }),
+    mutationFn: (input: { name: string; kind: QueueProduct['kind']; price: string; negotiable?: boolean }) => api<QueueProduct>(`/queues/${queueId}/products`, { method: 'POST', body: input }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['queue-products', queueId] }),
   });
 }
@@ -58,7 +58,7 @@ export function useCreateProduct(queueId: string) {
 export function useUpdateProduct(queueId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ productId, input }: { productId: string; input: Partial<{ name: string; kind: QueueProduct['kind']; price: string; active: boolean; description: string | null }> }) =>
+    mutationFn: ({ productId, input }: { productId: string; input: Partial<{ name: string; kind: QueueProduct['kind']; price: string; active: boolean; negotiable: boolean; description: string | null }> }) =>
       api<QueueProduct>(`/queues/${queueId}/products/${productId}`, { method: 'PATCH', body: input }),
     onSettled: () => qc.invalidateQueries({ queryKey: ['queue-products', queueId] }),
   });

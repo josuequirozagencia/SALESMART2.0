@@ -28,7 +28,7 @@ const conv = (over: Partial<Conversation> = {}): Conversation =>
     can: { reply: true, note: true, accept: false, take: false, close: true, transfer: false, share: false }, sla: null, ...over,
   }) as Conversation;
 
-const OPTIONS: SaleOptions = { currency: 'USD', queue: { id: 'q1', name: 'Ventas' }, products: [{ id: 'p1', name: 'Corte de cabello', kind: 'service', price: '12.50' }, { id: 'p2', name: 'Gel fijador', kind: 'product', price: '8.00' }], blocked: null };
+const OPTIONS: SaleOptions = { currency: 'USD', queue: { id: 'q1', name: 'Ventas' }, products: [{ id: 'p1', name: 'Corte de cabello', kind: 'service', price: '12.50', negotiable: false }, { id: 'p2', name: 'Gel fijador', kind: 'product', price: '8.00', negotiable: true }], can_negotiate: true, blocked: null };
 const sale = (over: Partial<SaleDetail> = {}): SaleDetail => ({
   id: 's1', contact: { id: 'k1', name: 'Ana Torres' }, conversation_id: 'c1', product: { id: 'p1', name: 'Corte de cabello', kind: 'service' }, quantity: 2, amount: '25.00', currency: 'USD',
   paid: '10.00', balance: '15.00', collected: false, status: 'active', seller: { id: 'u2', name: 'Luis Navas' }, note: null, created_at: NOW, cancelled_at: null, cancel_reason: null, open_requests: 0, purchase: 'pending',
@@ -170,7 +170,33 @@ describe('Registrar venta desde el chat', () => {
     expect(screen.getByText(/Saldo por cobrar: .*15,00/)).toBeInTheDocument();
   });
 
-  it('el total se puede ajustar; sin abono no se manda ni abono ni método', async () => {
+  it('un producto de precio fijo no deja cambiar el total: se cobra precio × cantidad', async () => {
+    const w = world();
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    await userEvent.selectOptions(await d.findByLabelText('Producto o servicio'), 'p1');
+    const total = d.getByLabelText(/Total de la venta/);
+    expect(total).toHaveAttribute('readonly');
+    expect(d.getByText('Precio fijo: precio × cantidad.')).toBeInTheDocument();
+    await userEvent.type(total, '9');
+    expect(total).toHaveValue('12.50');
+    await userEvent.click(d.getByRole('button', { name: 'Registrar venta' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+    expect(w.posts[0]!.body).toMatchObject({ product_id: 'p1', amount: '12.50' });
+  });
+
+  it('un producto negociable sin el permiso queda en precio × cantidad y explica qué permiso falta', async () => {
+    const w = world({ options: { ...OPTIONS, can_negotiate: false } });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    await userEvent.selectOptions(await d.findByLabelText('Producto o servicio'), 'p2');
+    expect(d.getByLabelText(/Total de la venta/)).toHaveAttribute('readonly');
+    expect(d.getByText(/necesitas el permiso «Cambiar el precio de productos negociables»/)).toBeInTheDocument();
+  });
+
+  it('el total se puede ajustar en un producto negociable con permiso; sin abono no se manda ni abono ni método', async () => {
     const w = world();
     mockApi(server(w));
     renderApp('/inbox/c1');

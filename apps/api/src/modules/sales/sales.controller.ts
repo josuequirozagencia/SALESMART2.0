@@ -47,6 +47,8 @@ const inboxAccessOf = (req: AuthedRequest): InboxAccess => ({
 const scopeOf = (req: AuthedRequest): SalesScope => ({ userId: TenantContext.current().userId ?? '', viewAll: req.principal?.permissions?.has('sales.view_all') === true });
 
 /** Alcance sobre los contactos al vender sin conversación: sin `contacts.view_all`, solo los propios. */
+/** Precio negociable (2026-12-16): cambiar el total de los productos negociables. */
+const canNegotiate = (req: AuthedRequest): boolean => req.principal?.permissions?.has('sales.negotiate_price') === true;
 const contactScopeOf = (req: AuthedRequest): ContactScope => ({ viewAll: req.principal?.permissions?.has('contacts.view_all') === true });
 
 /** La llave de idempotencia es obligatoria en lo que mueve dinero: sin ella, un doble clic o un reintento de red podría duplicar la operación. */
@@ -66,7 +68,7 @@ export class SalesController {
   @Get('options')
   @Header('Cache-Control', 'no-store')
   options(@Req() req: AuthedRequest, @Query(new ZodValidationPipe(optionsQuerySchema)) q: OptionsQuery) {
-    return this.sales.options(inboxAccessOf(req), q.conversation_id);
+    return this.sales.options(inboxAccessOf(req), q.conversation_id, canNegotiate(req));
   }
 
   /** Lo mismo para vender desde el CONTACTO (ADR-85): departamentos con catálogo, quién quedaría como vendedor y, si hay una conversación abierta donde registrarla, cuál. */
@@ -74,7 +76,7 @@ export class SalesController {
   @Get('contact-options')
   @Header('Cache-Control', 'no-store')
   contactOptions(@Req() req: AuthedRequest, @Query(new ZodValidationPipe(contactOptionsQuerySchema)) q: ContactOptionsQuery) {
-    return this.sales.contactOptions(inboxAccessOf(req), contactScopeOf(req), q.contact_id);
+    return this.sales.contactOptions(inboxAccessOf(req), contactScopeOf(req), q.contact_id, canNegotiate(req));
   }
 
   @RequirePermission('sales.read')
@@ -111,7 +113,7 @@ export class SalesController {
   @Post()
   @Header('Cache-Control', 'no-store')
   async create(@Req() req: AuthedRequest, @Res({ passthrough: true }) res: Response, @Headers('idempotency-key') key: string | undefined, @Body(new ZodValidationPipe(createSaleSchema)) b: CreateSaleDto) {
-    const r = await this.sales.create(inboxAccessOf(req), contactScopeOf(req), keyOf(key), b);
+    const r = await this.sales.create(inboxAccessOf(req), contactScopeOf(req), keyOf(key), b, canNegotiate(req));
     res.status(r.created ? 201 : 200);
     return r.sale;
   }

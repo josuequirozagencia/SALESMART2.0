@@ -30,6 +30,8 @@ export interface ProductView {
   /** Precio sugerido, texto con 2 decimales en la moneda de la empresa (exacto, no flotante). */
   price: string;
   active: boolean;
+  /** El precio se puede negociar al vender (con el permiso `sales.negotiate_price`). */
+  negotiable: boolean;
   description: string | null;
   /** Hasta 5, en orden. */
   photos: ProductPhotoView[];
@@ -54,6 +56,7 @@ const view = (r: Row, photos: ProductPhotoView[]): ProductView => ({
   kind: r.kind as ProductView['kind'],
   price: r.price,
   active: r.active,
+  negotiable: r.negotiable,
   description: r.description,
   photos,
   created_at: r.createdAt.toISOString(),
@@ -91,9 +94,9 @@ export class ProductsService {
         if ((n?.n ?? 0) >= MAX_PRODUCTS_PER_QUEUE) throw new ConflictError('PRODUCT_LIMIT', `Se alcanzó el máximo de ${MAX_PRODUCTS_PER_QUEUE} productos en este departamento. Desactiva alguno antes de crear otro`);
         const [p] = await tx
           .insert(queueProducts)
-          .values({ queueId, name: input.name, kind: input.kind ?? 'product', price: input.price, active: input.active ?? true, description: input.description ?? null, createdBy: TenantContext.current().userId ?? null })
+          .values({ queueId, name: input.name, kind: input.kind ?? 'product', price: input.price, active: input.active ?? true, negotiable: input.negotiable ?? false, description: input.description ?? null, createdBy: TenantContext.current().userId ?? null })
           .returning();
-        await writeAudit(tx, { entityType: AUDIT, entityId: p!.id, newValue: { queue_id: queueId, name: p!.name, kind: p!.kind, price: p!.price, active: p!.active, description: p!.description }, source: 'manual' });
+        await writeAudit(tx, { entityType: AUDIT, entityId: p!.id, newValue: { queue_id: queueId, name: p!.name, kind: p!.kind, price: p!.price, active: p!.active, negotiable: p!.negotiable, description: p!.description }, source: 'manual' });
         return view(p!, []);
       })
       .catch((e: unknown) => {
@@ -107,7 +110,7 @@ export class ProductsService {
         const cur = await this.mustProduct(tx, queueId, productId);
         const set: Partial<typeof queueProducts.$inferInsert> = {};
         const audits: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
-        const change = (field: 'name' | 'kind' | 'price' | 'active' | 'description', before: unknown, next: unknown) => {
+        const change = (field: 'name' | 'kind' | 'price' | 'active' | 'negotiable' | 'description', before: unknown, next: unknown) => {
           if (next === undefined || next === before) return;
           (set as Record<string, unknown>)[field] = next;
           audits.push({ field, oldValue: before, newValue: next });
@@ -116,6 +119,7 @@ export class ProductsService {
         change('kind', cur.kind, input.kind);
         change('price', cur.price, input.price);
         change('active', cur.active, input.active);
+        change('negotiable', cur.negotiable, input.negotiable);
         change('description', cur.description, input.description);
         const photos = (await this.photosOf(tx, [productId])).get(productId) ?? [];
         if (audits.length === 0) return view(cur, photos);

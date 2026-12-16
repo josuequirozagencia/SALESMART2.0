@@ -50,7 +50,9 @@ export interface SaleList { items: Sale[]; next_cursor: string | null }
 export interface SaleOptions {
   currency: string;
   queue: { id: string; name: string } | null;
-  products: Array<{ id: string; name: string; kind: 'product' | 'service'; price: string }>;
+  products: Array<{ id: string; name: string; kind: 'product' | 'service'; price: string; negotiable: boolean }>;
+  /** Permiso «Cambiar el precio de productos negociables»: sin él, el total es precio × cantidad. */
+  can_negotiate: boolean;
   blocked: 'no_queue' | 'no_products' | 'unassigned' | 'not_owner' | null;
 }
 /** Lo necesario para vender desde la ficha de un contacto (ADR-85). */
@@ -61,6 +63,7 @@ export interface ContactSaleOptions {
   departments: Array<{ id: string; name: string; products: SaleOptions['products'] }>;
   /** Si hay una conversación abierta donde vender, la venta se registra en ella. */
   conversation_id: string | null;
+  can_negotiate: boolean;
   blocked: 'no_products' | 'no_seller' | null;
 }
 export interface SaleFilters { status: '' | 'active' | 'cancelled'; collected: '' | 'yes' | 'no' }

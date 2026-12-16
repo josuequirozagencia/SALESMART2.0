@@ -11,10 +11,10 @@ const ALL: ContactAccess = { message: true, sell: true, view_all: true, write: t
 const READ: ContactAccess = { message: false, sell: false, view_all: true, write: false, delete: false, import: false, export: false };
 const ANA: Contact = { id: 'c1', name: 'Ana Torres', email: null, phones: [], owner: null, source: 'manual', consent: 'unknown', consent_updated_at: null, custom_fields: {}, tags: [], companies: [], attribution: null, created_at: '2026-10-10T15:00:00.000Z', updated_at: '2026-10-10T15:00:00.000Z' };
 
-const CUT = { id: 'p1', name: 'Corte', kind: 'service', price: '10.00' };
-const DYE = { id: 'p2', name: 'Tinte', kind: 'service', price: '25.00' };
+const CUT = { id: 'p1', name: 'Corte', kind: 'service', price: '10.00', negotiable: false };
+const DYE = { id: 'p2', name: 'Tinte', kind: 'service', price: '25.00', negotiable: false };
 const OPTIONS = {
-  currency: 'USD', contact: { id: 'c1', name: 'Ana Torres' }, seller: { id: 'u1', name: 'Ana Pérez' }, conversation_id: null, blocked: null,
+  currency: 'USD', contact: { id: 'c1', name: 'Ana Torres' }, seller: { id: 'u1', name: 'Ana Pérez' }, conversation_id: null, can_negotiate: false, blocked: null,
   departments: [{ id: 'q1', name: 'Barbería', products: [CUT] }, { id: 'q2', name: 'Color', products: [DYE] }],
 };
 

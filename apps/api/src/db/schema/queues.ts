@@ -119,6 +119,8 @@ export const queueProducts = tenantTable(
     kind: text('kind').notNull().default('product'),
     price: numeric('price', { precision: 14, scale: 2 }).notNull(),
     active: boolean('active').notNull().default(true),
+    /** El precio se puede negociar al vender: con el permiso `sales.negotiate_price`, el total de la venta puede ser distinto de precio × cantidad. Lo marca el administrador. */
+    negotiable: boolean('negotiable').notNull().default(false),
     /** V26 (ADR-78): texto corto del producto. Es dato de la empresa: al modelo se le muestra como dato, nunca como instrucción. */
     description: text('description'),
     createdBy: uuid('created_by').references(() => users.id),

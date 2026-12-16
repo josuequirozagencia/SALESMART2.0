@@ -25,6 +25,7 @@ export function ProductsSection({ queueId }: { queueId: string }) {
   const [name, setName] = useState('');
   const [kind, setKind] = useState<QueueProduct['kind']>('product');
   const [price, setPrice] = useState('');
+  const [negotiable, setNegotiable] = useState(false);
   const [errors, setErrors] = useState<{ name?: string; price?: string }>({});
   const [error, setError] = useState<string>();
   const [editing, setEditing] = useState<string>();
@@ -42,8 +43,8 @@ export function ProductsSection({ queueId }: { queueId: string }) {
     setErrors(e);
     setError(undefined);
     if (Object.keys(e).length > 0) return;
-    create.mutate({ name: name.trim(), kind, price: asPrice(price) }, {
-      onSuccess: () => { setName(''); setPrice(''); setKind('product'); },
+    create.mutate({ name: name.trim(), kind, price: asPrice(price), negotiable }, {
+      onSuccess: () => { setName(''); setPrice(''); setKind('product'); setNegotiable(false); },
       onError: (err) => setError(friendlyError(err, 'No se pudo agregar el producto')),
     });
   };
@@ -61,6 +62,10 @@ export function ProductsSection({ queueId }: { queueId: string }) {
       onError: (err) => setEditError(friendlyError(err, 'No se pudo guardar el producto')),
     });
   };
+  const toggleNegotiable = (p: QueueProduct): void => {
+    setError(undefined);
+    update.mutate({ productId: p.id, input: { negotiable: !p.negotiable } }, { onError: (err) => setError(friendlyError(err, 'No se pudo cambiar el producto')) });
+  };
   const toggle = (p: QueueProduct): void => {
     setError(undefined);
     update.mutate({ productId: p.id, input: { active: !p.active } }, { onError: (err) => setError(friendlyError(err, 'No se pudo cambiar el producto')) });
@@ -70,7 +75,7 @@ export function ProductsSection({ queueId }: { queueId: string }) {
     <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 rounded-2xl border border-line p-4" aria-label="Catálogo de productos y servicios">
       <div>
         <span className="text-[13.5px] font-semibold">Catálogo de productos y servicios</span>
-        <p className="text-[12.5px] text-muted">Lo que se puede vender desde este departamento. El precio es el sugerido (en {currency}); al registrar la venta se puede ajustar. Un departamento sin productos activos no puede vender.</p>
+        <p className="text-[12.5px] text-muted">Lo que se puede vender desde este departamento. Precio en {currency}. Al registrar la venta se cobra precio × cantidad; en un producto negociable, quien tenga el permiso «Cambiar el precio de productos negociables» (Usuarios › Permisos) puede ajustar el total. Un departamento sin productos activos no puede vender.</p>
       </div>
 
       {products.isPending ? <p className="text-[13px] text-muted">Cargando el catálogo…</p> : null}
@@ -103,11 +108,13 @@ export function ProductsSection({ queueId }: { queueId: string }) {
                   <span className="min-w-0">
                     <b className="break-words text-[14px]">{p.name}</b>
                     <span className="ml-2"><Pill kind={p.kind === 'service' ? 'info' : 'muted'}>{KIND_LABEL[p.kind]}</Pill></span>
+                    {p.negotiable ? <span className="ml-2"><Pill kind="info">Negociable</Pill></span> : null}
                     {!p.active ? <span className="ml-2"><Pill kind="muted">Desactivado</Pill></span> : null}
                   </span>
                   <span className="flex flex-wrap items-center gap-2">
                     <b className="font-mono text-[13.5px]">{money(p.price, currency)}</b>
                     <Button className="!px-3 !py-1.5 !text-[12.5px]" aria-label={`Editar ${p.name}`} onClick={() => startEdit(p)}>Editar</Button>
+                    <Button className="!px-3 !py-1.5 !text-[12.5px]" aria-label={p.negotiable ? `Fijar el precio de ${p.name}` : `Marcar ${p.name} como negociable`} onClick={() => toggleNegotiable(p)}>{p.negotiable ? 'Precio fijo' : 'Negociable'}</Button>
                     <Button className="!px-3 !py-1.5 !text-[12.5px]" aria-label={`${p.active ? 'Desactivar' : 'Activar'} ${p.name}`} onClick={() => toggle(p)}>{p.active ? 'Desactivar' : 'Activar'}</Button>
                   </span>
                 </div>
@@ -141,6 +148,10 @@ export function ProductsSection({ queueId }: { queueId: string }) {
         <Field label={`Precio (${currency})`} error={errors.price}>{(f) => <Input {...f} inputMode="decimal" value={price} placeholder="12.50" onChange={(e) => setPrice(e.target.value)} />}</Field>
         <div className="sm:pt-[22px]"><Button variant="primary" loading={create.isPending} onClick={add}>Agregar</Button></div>
       </div>
+      <label className="flex items-center gap-2 text-[13px]">
+        <input type="checkbox" checked={negotiable} onChange={(e) => setNegotiable(e.target.checked)} />
+        Precio negociable (con permiso, se puede ajustar al vender)
+      </label>
       {error ? <Alert>{error}</Alert> : null}
     </section>
   );
