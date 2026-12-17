@@ -2,7 +2,10 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, date, foreignKey, index, integer, jsonb, primaryKey, smallint, text, timestamp, uniqueIndex, uuid, varchar } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
 import { tenantTable } from './helpers';
+import { channelAccounts } from './channels';
 import { users } from './identity';
+import { metaBranches } from './meta';
+import { queues } from './queues';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
@@ -31,6 +34,8 @@ export const contacts = tenantTable(
     consentUpdatedAt: ts('consent_updated_at'),
     // Atribución de Meta Ads (M3.3, ADR-45): primer clic (inmutable una vez grabado) y último clic de Click-to-WhatsApp. `ctwa_cl_id` es el del último clic.
     ctwaClId: text('ctwa_cl_id'),
+    /** Conexión por la que entró ese último clic (2026-12-17): decide a qué dataset de mensajería va el evento de clic-a-chat. Null = no se sabe (clics viejos o de un origen sin conexión). */
+    ctwaChannelAccountId: uuid('ctwa_channel_account_id'),
     firstTouchAt: ts('first_touch_at'),
     firstTouchSource: text('first_touch_source'),
     firstTouchCampaign: text('first_touch_campaign'),
@@ -53,7 +58,8 @@ export const contacts = tenantTable(
     deletedAt: ts('deleted_at'),
   },
   (t) => [
-    check('contacts_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 200`),
+foreignKey({ name: 'contacts_ctwa_channel_fk', columns: [t['organizationId']!, t['ctwaChannelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
+        check('contacts_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 200`),
     check('contacts_email_shape', sql`${t['email']!} IS NULL OR (${t['email']!} = lower(${t['email']!}) AND length(${t['email']!}) <= 254 AND ${t['email']!} ~ '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]{2,}$')`),
     check('contacts_channel_valid', sql`${t['channel']!} IN ('facebook', 'instagram', 'whatsapp', 'manual', 'other')`),
     check('contacts_source_shape', sql`${t['source']!} ~ '^[a-z][a-z0-9_]{1,31}$'`),
@@ -181,7 +187,7 @@ export const tags = tenantTable(
   (t) => [
     check('tags_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 60`),
     check('tags_color_shape', sql`${t['color']!} ~ '^#[0-9a-fA-F]{6}$'`),
-    check('tags_system_key_valid', sql`${t['systemKey']!} IS NULL OR ${t['systemKey']!} IN ('lead', 'appointment', 'sale')`),
+    check('tags_system_key_valid', sql`${t['systemKey']!} IS NULL OR ${t['systemKey']!} IN ('lead', 'appointment', 'sale', 'checkout')`),
     check('tags_system_consistent', sql`${t['isSystem']!} = (${t['systemKey']!} IS NOT NULL)`),
     uniqueIndex('tags_org_system_key_uq').on(t['organizationId']!, t['systemKey']!).where(sql`${t['systemKey']!} IS NOT NULL`),
     uniqueIndex('tags_org_name_uq').on(t['organizationId']!, sql`lower(${t['name']!})`).where(sql`${t['deletedAt']!} IS NULL`),
@@ -223,12 +229,22 @@ export const metaEvents = tenantTable(
     sentAt: ts('sent_at'),
     lastError: text('last_error'),
     payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    /**
+     * A qué sucursal, conexión y departamento se atribuyó el evento al crearlo (2026-12-17). Los llena el motor desde la Fase 2; los eventos viejos quedan en null
+     * y se mandan como antes (configuración de la empresa). Sirven para filtrar el panel por sucursal y para no recalcular el destino en cada reintento.
+     */
+    branchId: uuid('branch_id'),
+    channelAccountId: uuid('channel_account_id'),
+    queueId: uuid('queue_id'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({ name: 'meta_events_branch_fk', columns: [t['organizationId']!, t['branchId']!], foreignColumns: [metaBranches.organizationId, metaBranches.id] }),
+    foreignKey({ name: 'meta_events_channel_fk', columns: [t['organizationId']!, t['channelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
+    foreignKey({ name: 'meta_events_queue_fk', columns: [t['organizationId']!, t['queueId']!], foreignColumns: [queues.organizationId, queues.id] }),
     foreignKey({ name: 'meta_events_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
-    check('meta_events_type_valid', sql`${t['type']!} IN ('Lead', 'Schedule', 'Purchase', 'SaleCanceled')`),
+    check('meta_events_type_valid', sql`${t['type']!} IN ('Lead', 'Schedule', 'Purchase', 'SaleCanceled', 'InitiateCheckout')`),
     check('meta_events_status_valid', sql`${t['status']!} IN ('pending', 'sent', 'skipped', 'blocked', 'failed', 'expired', 'cancelled')`),
     check('meta_events_attempts_valid', sql`${t['attempts']!} >= 0`),
     check('meta_events_event_id_shape', sql`length(${t['eventId']!}) BETWEEN 1 AND 200`),
@@ -528,9 +544,12 @@ export const contactTouchEvents = tenantTable(
     sourceUrl: text('source_url'),
     utm: jsonb('utm').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
     originRef: text('origin_ref'),
+    /** Conexión por la que llegó el toque (2026-12-17), si se sabe. */
+    channelAccountId: uuid('channel_account_id'),
     createdAt: ts('created_at').notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({ name: 'contact_touch_events_channel_fk', columns: [t['organizationId']!, t['channelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
     foreignKey({ name: 'contact_touch_events_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
     check('contact_touch_events_kind_valid', sql`${t['kind']!} IN ('ad_click', 'form_submit', 'message_in', 'page_visit')`),
     check('contact_touch_events_source_shape', sql`${t['source']!} ~ '^[a-z][a-z0-9_]{1,31}$'`),

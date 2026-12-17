@@ -4,6 +4,7 @@ import { uuidv7 } from '@sales-smart/shared';
 import { tenantTable } from './helpers';
 import { users } from './identity';
 import { mediaAssets } from './library';
+import { metaBranches } from './meta';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
@@ -45,12 +46,15 @@ export const queues = tenantTable(
     isSample: boolean('is_sample').notNull().default(false),
     /** Clave estable del ejemplo (única por empresa): hace idempotente su creación. */
     sampleKey: text('sample_key'),
+    /** Sucursal de Meta cuyo PIXEL usan las ventas, citas y formularios de este departamento (2026-12-17). Null = la sucursal por omisión de la empresa. */
+    metaBranchId: uuid('meta_branch_id'),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
     deletedAt: ts('deleted_at'),
   },
   (t) => [
+    foreignKey({ name: 'queues_meta_branch_fk', columns: [t['organizationId']!, t['metaBranchId']!], foreignColumns: [metaBranches.organizationId, metaBranches.id] }),
     check('queues_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 60`),
     check('queues_color_shape', sql`${t['color']!} ~ '^#[0-9a-f]{6}$'`),
     check('queues_mode_valid', sql`${t['mode']!} IN ('equal', 'weighted', 'load')`),

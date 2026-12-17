@@ -58,7 +58,7 @@ let T: Record<'alice' | 'carol' | 'bob', string>;
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE meta_settings, meta_events, ad_creatives, conversations, whatsapp_accounts, channel_accounts, contact_tags, tags, contact_phones, contacts, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE meta_settings, meta_branches, meta_events, ad_creatives, conversations, whatsapp_accounts, channel_accounts, contact_tags, tags, contact_phones, contacts, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) {
     await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'UTC')`, [id, kind, name]);
   }
@@ -218,6 +218,24 @@ describe('conexión con Meta · guardar', () => {
     expect((await json<Settings>(await call('GET', '/meta/settings', T.alice))).last_check_at).not.toBeNull();
     await call('POST', '/meta/settings/test', T.alice);
     expect((await json<Settings>(await call('GET', '/meta/settings', T.alice))).last_error).toBeNull();
+  });
+
+  it('sucursales (Fase 1): la sucursal «Por omisión» queda igual a la conexión de la empresa al guardar y al probar; cada empresa la suya', async () => {
+    const branchOf = async (org: string) => (await admin.query(`SELECT * FROM meta_branches WHERE organization_id = $1`, [org])).rows;
+    expect(await branchOf(ORG_A)).toHaveLength(0);
+    await save(T.alice, good({ test_event_code: 'TEST1' }));
+    const settings = (await admin.query(`SELECT * FROM meta_settings WHERE organization_id = $1`, [ORG_A])).rows[0];
+    let [b] = await branchOf(ORG_A);
+    expect(b).toMatchObject({ name: 'Por omisión', is_default: true, status: 'active', dataset_id: DATASET_A, credentials_sealed: settings.credentials_sealed, key_version: settings.key_version, token_last4: 'cdef', legacy_aad: true, test_event_code: 'TEST1', created_by: IDS.alice });
+    await save(T.alice, { dataset_id: '999988887777666', access_token: TOKEN_B, grace_minutes: 30, test_event_code: null, enabled: true });
+    [b] = await branchOf(ORG_A);
+    expect(b).toMatchObject({ dataset_id: '999988887777666', token_last4: 'efgh', test_event_code: null });
+    fake.failNextVerify(new CapiSendError('Meta rechazó las credenciales: token vencido', false, true));
+    await call('POST', '/meta/settings/test', T.alice);
+    expect((await branchOf(ORG_A))[0].last_error).toContain('token vencido');
+    expect(await branchOf(ORG_A)).toHaveLength(1); // nunca una segunda «por omisión»
+    expect(await branchOf(ORG_B)).toHaveLength(0); // B no configuró nada
+    expect(JSON.stringify(await branchOf(ORG_A))).not.toContain(TOKEN_B);
   });
 
   it('la base no deja borrar la conexión a la aplicación y rechaza valores fuera de rango', async () => {

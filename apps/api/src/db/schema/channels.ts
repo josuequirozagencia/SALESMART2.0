@@ -3,6 +3,7 @@ import { boolean, check, foreignKey, index, integer, jsonb, text, timestamp, uni
 import { uuidv7 } from '@sales-smart/shared';
 import { tenantTable, identityTable } from './helpers';
 import { organizations, users } from './identity';
+import { metaBranches } from './meta';
 import { queues } from './queues';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
@@ -32,6 +33,18 @@ export const channelAccounts = tenantTable(
     settings: jsonb('settings').$type<Record<string, unknown>>().notNull().default(sql`'{}'::jsonb`),
     /** Cola por defecto de la conexión (M5.3): a dónde van las conversaciones nuevas de este número. Sin cola, quedan «sin asignar». */
     queueId: uuid('queue_id'),
+    /**
+     * Mensajería de Meta por conexión (2026-12-17, Fase 1 de «pixel y mensajería por sucursal»). Los eventos de clic-a-chat van al dataset de mensajería de la conexión por donde entró el clic,
+     * nunca al del departamento. `meta_branch_id`: con el token de qué sucursal se manda (null = la sucursal por omisión). `meta_waba_id`: la cuenta de WhatsApp Business que el administrador
+     * escribe a mano, SOLO en conexiones sin WABA propia (QR, Zernio); la oficial la toma de `whatsapp_accounts`. `meta_messaging_dataset_id`: el dataset que Meta vincula a esa WABA (uno por WABA).
+     * Sin WABA asignada, la conexión sigue mandando como antes, con la mensajería de la empresa (`meta_settings`).
+     */
+    metaBranchId: uuid('meta_branch_id'),
+    metaWabaId: text('meta_waba_id'),
+    metaMessagingDatasetId: text('meta_messaging_dataset_id'),
+    /** Resultado de la última comprobación de esa mensajería: null = bien. Texto seguro. */
+    metaMessagingError: text('meta_messaging_error'),
+    metaMessagingCheckedAt: ts('meta_messaging_checked_at'),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
@@ -43,6 +56,12 @@ export const channelAccounts = tenantTable(
     check('channel_accounts_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 60`),
     check('channel_accounts_last4_shape', sql`${t['tokenLast4']!} IS NULL OR length(${t['tokenLast4']!}) = 4`),
     check('channel_accounts_credentials_pair', sql`(${t['credentialsSealed']!} IS NULL) = (${t['keyVersion']!} IS NULL)`),
+    foreignKey({ name: 'channel_accounts_meta_branch_fk', columns: [t['organizationId']!, t['metaBranchId']!], foreignColumns: [metaBranches.organizationId, metaBranches.id] }),
+    check('channel_accounts_meta_waba_shape', sql`${t['metaWabaId']!} IS NULL OR ${t['metaWabaId']!} ~ '^[0-9]{5,30}$'`),
+    // La WABA a mano es solo para conexiones que no la traen (QR, Zernio): la oficial vive en whatsapp_accounts y no se duplica
+    check('channel_accounts_meta_waba_provider', sql`${t['metaWabaId']!} IS NULL OR ${t['provider']!} IN ('evolution', 'zernio')`),
+    check('channel_accounts_meta_messaging_shape', sql`${t['metaMessagingDatasetId']!} IS NULL OR ${t['metaMessagingDatasetId']!} ~ '^[0-9]{5,30}$'`),
+    check('channel_accounts_meta_error_len', sql`${t['metaMessagingError']!} IS NULL OR length(${t['metaMessagingError']!}) <= 300`),
     foreignKey({ name: 'channel_accounts_queue_fk', columns: [t['organizationId']!, t['queueId']!], foreignColumns: [queues.organizationId, queues.id] }),
     // GoHighLevel (M7.4): un solo canal de GHL por empresa (el de su Location)
     uniqueIndex('channel_accounts_ghl_uq').on(t['organizationId']!).where(sql`${t['provider']!} = 'ghl' AND ${t['deletedAt']!} IS NULL`),

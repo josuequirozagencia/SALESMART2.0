@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, count, desc, eq, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { AppConfig } from '../../config';
-import { contacts, Database, metaEvents, metaSettings, type TenantTx } from '../../db';
+import { contacts, Database, metaBranches, metaEvents, metaSettings, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ServiceUnavailableError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { APP_CONFIG } from '../../tokens';
@@ -12,6 +12,33 @@ import type { EventsQuery, SaveSettingsDto } from './meta-settings.dto';
 
 export const DEFAULT_GRACE_MINUTES = 30;
 const aadOf = (organizationId: string): string => `meta/${organizationId}`;
+
+/** Nombre de la sucursal que la migración 0190 crea para cada empresa con la configuración de hoy. */
+export const DEFAULT_BRANCH_NAME = 'Por omisión';
+
+/**
+ * Pixel por sucursal · Fase 1 (2026-12-17): mientras el envío siga leyendo `meta_settings` (hasta la Fase 2), la sucursal «Por omisión» se mantiene IGUAL a ella:
+ * mismo dataset, mismo token cifrado (con la llave de la empresa, por eso `legacy_aad`) y mismo código de prueba. Si la empresa aún no la tiene, se crea.
+ * Dentro de la transacción de quien guarda, para que nunca queden distintas.
+ */
+async function syncDefaultBranch(tx: TenantTx): Promise<void> {
+  const [s] = await tx.select().from(metaSettings).limit(1);
+  if (!s) return;
+  const values = {
+    datasetId: s.datasetId,
+    credentialsSealed: s.credentialsSealed,
+    keyVersion: s.keyVersion,
+    tokenLast4: s.tokenLast4,
+    legacyAad: true,
+    testEventCode: s.testEventCode,
+    lastError: s.lastError,
+    lastCheckAt: s.lastCheckAt,
+    updatedAt: new Date(),
+  };
+  const [b] = await tx.select({ id: metaBranches.id }).from(metaBranches).where(eq(metaBranches.isDefault, true)).for('update').limit(1);
+  if (b) await tx.update(metaBranches).set(values).where(eq(metaBranches.id, b.id));
+  else await tx.insert(metaBranches).values({ ...values, name: DEFAULT_BRANCH_NAME, isDefault: true, status: 'active', createdBy: s.createdBy });
+}
 
 export interface MetaSettingsView {
   configured: boolean;
@@ -172,6 +199,7 @@ export class MetaSettingsService {
           .returning({ id: metaSettings.id });
         await writeAudit(tx, { entityType: 'meta_settings', entityId: row!.id, newValue: { dataset_id: input.dataset_id, waba_id: nextWaba, messaging_dataset_id: nextMessaging, grace_minutes: input.grace_minutes, enabled: input.enabled, dataset_name: verifiedName }, source: 'manual' });
       }
+      await syncDefaultBranch(tx);
     });
     return this.get();
   }
@@ -190,12 +218,18 @@ export class MetaSettingsService {
       const { name } = await this.provider.verify(creds);
       // El dataset de mensajes también se comprueba: es por donde salen los eventos de los chats
       const messaging = creds.messagingDatasetId ? await this.provider.verify({ ...creds, datasetId: creds.messagingDatasetId }) : null;
-      await this.db.withTenant((tx) => tx.update(metaSettings).set({ lastError: null, lastCheckAt: now, updatedAt: now }).where(eq(metaSettings.id, creds.id)));
+      await this.db.withTenant(async (tx) => {
+        await tx.update(metaSettings).set({ lastError: null, lastCheckAt: now, updatedAt: now }).where(eq(metaSettings.id, creds.id));
+        await syncDefaultBranch(tx);
+      });
       return { ok: true, dataset_name: name, messaging_dataset_name: messaging?.name ?? null };
     } catch (e) {
       // Lo que se anota en la conexión es el motivo de Meta (seguro por contrato), no el mensaje genérico de validación
       const text = e instanceof CapiSendError ? e.message : 'No se pudo comprobar la conexión con Meta';
-      await this.db.withTenant((tx) => tx.update(metaSettings).set({ lastError: text.slice(0, 300), lastCheckAt: now, updatedAt: now }).where(eq(metaSettings.id, creds.id)));
+      await this.db.withTenant(async (tx) => {
+        await tx.update(metaSettings).set({ lastError: text.slice(0, 300), lastCheckAt: now, updatedAt: now }).where(eq(metaSettings.id, creds.id));
+        await syncDefaultBranch(tx);
+      });
       throw this.asUserError(e);
     }
   }
