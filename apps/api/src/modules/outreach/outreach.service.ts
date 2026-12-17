@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { channelAccounts, contacts, conversations, messageAttachments, messages, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
@@ -103,7 +103,7 @@ export class OutreachService {
     const [ch] = await tx
       .select({ id: channelAccounts.id, queueId: channelAccounts.queueId })
       .from(channelAccounts)
-      .where(and(eq(channelAccounts.id, i.channelId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), eq(channelAccounts.provider, 'evolution')))
+      .where(and(eq(channelAccounts.id, i.channelId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), inArray(channelAccounts.provider, ['evolution', 'waha'])))
       .limit(1);
     if (!ch) return { sent: false, reason: 'channel_unavailable' };
     const conv = await this.openAndAssign(tx, i, ch.queueId);
@@ -142,7 +142,7 @@ export class OutreachService {
     const [conv] = lock ? await q.for('update', { of: conversations }) : await q;
     if (!conv) return { ok: false, reason: 'no_conversation' };
     if (conv.state !== 'active') return { ok: false, reason: 'channel_unavailable' };
-    if (conv.provider !== 'ghl' && conv.provider !== 'evolution' && (!conv.lastInboundAt || i.now.getTime() - conv.lastInboundAt.getTime() >= WINDOW_MS)) return { ok: false, reason: 'window_closed' };
+    if (conv.provider !== 'ghl' && conv.provider !== 'evolution' && conv.provider !== 'waha' && (!conv.lastInboundAt || i.now.getTime() - conv.lastInboundAt.getTime() >= WINDOW_MS)) return { ok: false, reason: 'window_closed' };
     return { ok: true, conversationId: conv.id, channelId: conv.channelId, provider: conv.provider };
   }
 

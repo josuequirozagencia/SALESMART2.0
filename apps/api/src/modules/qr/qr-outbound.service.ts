@@ -8,7 +8,7 @@ import type { MediaKind } from '../channels';
 import { DEPENDENCY_WAIT_MS, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
 import { QrConnectionsService } from './qr-connections.service';
 import { sendGate } from './qr-limits';
-import { isRetryableQr, QR_SESSION, QrSessionError, type QrCredentials, type QrSessionProvider } from './qr-session.port';
+import { isRetryableQr, QrSessionError, type QrCredentials, type QrProviderName } from './qr-session.port';
 
 /** Mientras un envío está en curso el mensaje queda reservado este tiempo (igual que en el envío oficial). */
 const LEASE_MS = 60_000;
@@ -46,6 +46,7 @@ interface Plan {
   messageId: string;
   attempts: number;
   instance: string;
+  provider: QrProviderName;
   to: string;
   text: string;
   sentAt: Date;
@@ -66,7 +67,6 @@ interface Plan {
 export class QrOutboundService {
   constructor(
     @Inject(Database) private readonly db: Database,
-    @Inject(QR_SESSION) private readonly provider: QrSessionProvider,
     @Inject(QrConnectionsService) private readonly connections: QrConnectionsService,
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
@@ -77,7 +77,7 @@ export class QrOutboundService {
     if (claimed.kind !== 'plan') return claimed.kind === 'skipped' ? { outcome: 'skipped' } : claimed.kind === 'wait' ? { outcome: 'retry', code: claimed.code } : { outcome: 'failed', code: claimed.code };
     const plan = claimed.plan;
 
-    const creds = await this.connections.credentials();
+    const creds = await this.connections.credentials(plan.provider);
     if (!creds) return this.defer(plan, now, 'qr_not_configured', SESSION_RETRY_MS);
     let bytes: Buffer | null = null;
     if (plan.attachment) {
@@ -88,7 +88,8 @@ export class QrOutboundService {
       }
     }
     try {
-      const sent = plan.attachment && bytes ? await this.provider.sendMedia(creds, plan.instance, { to: plan.to, kind: plan.attachment.kind, bytes, mimeType: plan.attachment.mimeType, filename: plan.attachment.filename, caption: plan.text || null }) : await this.provider.sendText(creds, plan.instance, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined });
+      const provider = this.connections.adapter(plan.provider);
+      const sent = plan.attachment && bytes ? await provider.sendMedia(creds, plan.instance, { to: plan.to, kind: plan.attachment.kind, bytes, mimeType: plan.attachment.mimeType, filename: plan.attachment.filename, caption: plan.text || null }) : await provider.sendText(creds, plan.instance, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined });
       // El chat donde quedó se guarda para poder editarlo o eliminarlo después (solo en el servidor)
       const jid = sent.remoteJid ? { meta: sql`${messages.meta} || ${JSON.stringify({ remote_jid: sent.remoteJid })}::jsonb` } : {};
       await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sent.externalId, dispatchedAt: new Date(), nextAttemptAt: null, error: null, ...jid }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
@@ -172,6 +173,7 @@ export class QrOutboundService {
           status: channelAccounts.status,
           deletedAt: channelAccounts.deletedAt,
           instance: qrAccounts.instanceName,
+          provider: channelAccounts.provider,
           state: qrAccounts.state,
           firstConnectedAt: qrAccounts.firstConnectedAt,
           warmupWaived: qrAccounts.warmupWaived,
@@ -237,7 +239,7 @@ export class QrOutboundService {
       const replyInWindow = m.senderType !== 'campaign' && ctx.inWindow;
       const gate = sendGate({ sentLast24h: stat?.n ?? 0, lastSentAt: stat?.last ? new Date(stat.last) : null, firstConnectedAt: ctx.firstConnectedAt, now, replyInWindow, warmupWaived: ctx.warmupWaived });
       if (!gate.ok) return waitLocal(gate.reason === 'daily' ? 'rate_limited' : 'rate_limited', Math.max(gate.retryAt.getTime() - now.getTime(), 1_000));
-      return { kind: 'plan' as const, plan: { messageId: m.id, attempts: m.attempts, instance: ctx.instance, to, text: m.body ?? '', sentAt: m.sentAt, attachment, replyTo } };
+      return { kind: 'plan' as const, plan: { messageId: m.id, attempts: m.attempts, instance: ctx.instance, provider: ctx.provider as QrProviderName, to, text: m.body ?? '', sentAt: m.sentAt, attachment, replyTo } };
     });
   }
 }

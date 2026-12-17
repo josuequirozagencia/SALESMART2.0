@@ -76,7 +76,7 @@ export interface QrRecentMessages {
 }
 
 export interface QrSessionProvider {
-  readonly name: 'evolution' | 'fake';
+  readonly name: 'evolution' | 'waha' | 'fake';
   /** Crea la instancia y le dice a qué dirección avisar. `webhookUrl` ya lleva el token: es un secreto. Lanza `QrSessionError`. */
   createInstance(credentials: QrCredentials, input: { instance: string; webhookUrl: string }): Promise<void>;
   /** Pide un QR nuevo (dura ~30 s; un QR sin escanear se agota tras unas renovaciones). */
@@ -96,6 +96,8 @@ export interface QrSessionProvider {
   listRecentMessages(credentials: QrCredentials, instance: string, input: { sinceMs: number; maxRecords: number }): Promise<QrRecentMessages>;
   sendText(credentials: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<QrSent>;
   sendMedia(credentials: QrCredentials, instance: string, input: QrSendMedia): Promise<QrSent>;
+  /** Descarga segura de un archivo de la instancia (WAHA: el webhook entrega una URL efímera). */
+  downloadMedia?(credentials: QrCredentials, url: string, maxBytes: number): Promise<{ base64: string; mimeType: string } | null>;
   /** Cambia el texto de un mensaje nuestro ya enviado (solo texto: Evolution no edita bien los archivos). El límite de 15 minutos lo pone quien llama. */
   editText(credentials: QrCredentials, instance: string, input: QrSentTarget & { text: string }): Promise<void>;
   /** «Eliminar para todos» un mensaje nuestro ya enviado. WhatsApp no confirma que se haya borrado en el teléfono del cliente. */
@@ -103,3 +105,6 @@ export interface QrSessionProvider {
 }
 
 export const QR_SESSION = Symbol('QR_SESSION');
+export const QR_SESSION_ADAPTERS = Symbol('QR_SESSION_ADAPTERS');
+export type QrProviderName = 'evolution' | 'waha';
+export type QrSessionAdapters = Readonly<Record<QrProviderName, QrSessionProvider>>;

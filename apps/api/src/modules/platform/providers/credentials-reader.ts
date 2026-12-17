@@ -44,23 +44,44 @@ export class PlatformCredentialsReader {
     return value;
   }
 
+  /** Lee credenciales ya configuradas de un proveedor concreto aunque no sea el proveedor predeterminado. Se usa en servicios donde varias integraciones deben convivir durante una migración gradual. */
+  async forProvider(service: string, provider: string): Promise<ActiveCredentials | null> {
+    const key = `${service}:${provider}`;
+    const hit = this.cache.get(key);
+    if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
+    const value = await this.loadProvider(service, provider);
+    this.cache.set(key, { at: Date.now(), value });
+    return value;
+  }
+
   /** Olvida lo guardado (pruebas, y para notar al instante un cambio hecho en este mismo proceso). */
   invalidate(service?: string): void {
-    if (service) this.cache.delete(service);
+    if (service) {
+      this.cache.delete(service);
+      for (const key of this.cache.keys()) if (key.startsWith(`${service}:`)) this.cache.delete(key);
+    }
     else this.cache.clear();
   }
 
   private async load(service: string): Promise<ActiveCredentials | null> {
-    if (!this.vault) return null;
-    const vault = this.vault;
     const read = () =>
       this.db.withPlatform(async (tx) => {
         const [sel] = await tx.select().from(providerSelection).where(eq(providerSelection.service, service)).limit(1);
         if (!sel?.provider) return null; // el servicio no tiene proveedor en uso
-        const [row] = await tx.select().from(providerCredentials).where(and(eq(providerCredentials.service, service), eq(providerCredentials.provider, sel.provider))).limit(1);
-        return row?.secretsSealed ? { provider: sel.provider, sealed: row.secretsSealed } : null;
+        return { provider: sel.provider };
       });
     // Desde una petición de empresa (adjuntos) se sale de su contexto para leer como «el sistema»: los contextos son excluyentes y no se anidan
+    const found = PlatformContext.currentOrNull() ? await read() : await TenantContext.detach(() => PlatformContext.run({ actorUserId: SYSTEM_ACTOR }, read));
+    return found?.provider ? this.loadProvider(service, found.provider) : null;
+  }
+
+  private async loadProvider(service: string, provider: string): Promise<ActiveCredentials | null> {
+    if (!this.vault) return null;
+    const vault = this.vault;
+    const read = () => this.db.withPlatform(async (tx) => {
+      const [row] = await tx.select().from(providerCredentials).where(and(eq(providerCredentials.service, service), eq(providerCredentials.provider, provider))).limit(1);
+      return row?.secretsSealed ? { provider, sealed: row.secretsSealed } : null;
+    });
     const found = PlatformContext.currentOrNull() ? await read() : await TenantContext.detach(() => PlatformContext.run({ actorUserId: SYSTEM_ACTOR }, read));
     if (!found) return null;
     try {

@@ -1,0 +1,132 @@
+import type { EvolutionConnectionState } from '../channels';
+import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider, type QrSent, type QrSentTarget } from './qr-session.port';
+
+const TIMEOUT_MS = 20_000;
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | null => typeof v === 'string' && v !== '' ? v : null;
+
+/** Adaptador de WAHA (QR, canal no oficial). Traduce su API al puerto QR y no filtra claves, destinos ni contenido en errores. */
+export class WahaProvider implements QrSessionProvider {
+  readonly name = 'waha' as const;
+
+  private async call(c: QrCredentials, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<unknown> {
+    let res: Response;
+    try {
+      res = await fetch(`${c.baseUrl.replace(/\/+$/, '')}${path}`, {
+        method,
+        headers: { 'X-Api-Key': c.apiKey, accept: 'application/json', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+    } catch {
+      throw new QrSessionError('unavailable', 'No se pudo conectar con el servidor de WhatsApp por QR');
+    }
+    const text = await res.text().catch(() => '');
+    let json: unknown;
+    try { json = text === '' ? null : JSON.parse(text); } catch { json = null; }
+    if (res.ok) return json;
+    const detail = JSON.stringify(json ?? text).toLowerCase();
+    if (res.status === 401 || res.status === 403) throw new QrSessionError('not_configured', 'El servidor de WhatsApp por QR rechazó la clave de la plataforma');
+    if (res.status === 404) throw new QrSessionError('not_found', 'La sesión de WhatsApp por QR no existe');
+    if (res.status === 429) throw new QrSessionError('rate_limited', 'El servidor de WhatsApp por QR limitó las peticiones');
+    if (/not connected|session.*(stopped|closed)|not.*working|needs.*scan/.test(detail)) throw new QrSessionError('session_down', 'La sesión de WhatsApp no está abierta: hay que escanear el QR de nuevo');
+    if (/invalid.*(chat|number)|not.*whatsapp/.test(detail)) throw new QrSessionError('recipient_invalid', 'El número no puede recibir mensajes de WhatsApp');
+    if (res.status >= 500) throw new QrSessionError('unavailable', 'El servidor de WhatsApp por QR falló');
+    throw new QrSessionError('rejected', 'El servidor de WhatsApp por QR rechazó la solicitud');
+  }
+
+  async createInstance(c: QrCredentials, input: { instance: string; webhookUrl: string }): Promise<void> {
+    await this.call(c, 'POST', '/api/sessions', { name: input.instance, config: { webhooks: [{ url: input.webhookUrl, events: ['message', 'message.any', 'message.ack', 'message.reaction', 'session.status'] }] } });
+    await this.call(c, 'POST', `/api/sessions/${encodeURIComponent(input.instance)}/start`, {});
+  }
+
+  async requestQr(c: QrCredentials, instance: string): Promise<QrCodeResult> {
+    const state = await this.state(c, instance);
+    if (state === 'open') return { base64: null, state };
+    const j = await this.call(c, 'GET', `/api/${encodeURIComponent(instance)}/auth/qr?format=image`);
+    const data = isObj(j) ? str(j['data']) : null;
+    const mime = isObj(j) ? str(j['mimetype']) ?? 'image/png' : 'image/png';
+    return { base64: data ? (data.startsWith('data:') ? data : `data:${mime};base64,${data}`) : null, state: 'connecting' };
+  }
+
+  async state(c: QrCredentials, instance: string): Promise<EvolutionConnectionState> {
+    const j = await this.call(c, 'GET', `/api/sessions/${encodeURIComponent(instance)}`);
+    const raw = isObj(j) ? str(j['status'])?.toUpperCase() : null;
+    return raw === 'WORKING' ? 'open' : raw === 'STARTING' || raw === 'SCAN_QR_CODE' ? 'connecting' : 'closed';
+  }
+
+  async logout(c: QrCredentials, instance: string): Promise<void> {
+    await this.call(c, 'POST', `/api/sessions/${encodeURIComponent(instance)}/logout`, {});
+  }
+
+  async deleteInstance(c: QrCredentials, instance: string): Promise<void> {
+    try { await this.call(c, 'DELETE', `/api/sessions/${encodeURIComponent(instance)}`); }
+    catch (e) { if (!(e instanceof QrSessionError) || e.code !== 'not_found') throw e; }
+  }
+
+  fetchProfilePicture(_c: QrCredentials, _instance: string, _phone: string): Promise<string | null> { return Promise.resolve(null); }
+
+  async downloadMedia(c: QrCredentials, url: string, maxBytes: number): Promise<{ base64: string; mimeType: string } | null> {
+    let parsed: URL;
+    try { parsed = new URL(url); } catch { return null; }
+    let base: URL;
+    try { base = new URL(c.baseUrl); } catch { return null; }
+    if (parsed.origin !== base.origin || parsed.username || parsed.password) return null;
+    let res: Response;
+    try {
+      res = await fetch(parsed, { headers: { 'X-Api-Key': c.apiKey }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
+    } catch { throw new QrSessionError('unavailable', 'No se pudo descargar el archivo de WhatsApp'); }
+    if (!res.ok) return null;
+    const length = Number(res.headers.get('content-length'));
+    if (Number.isFinite(length) && length > maxBytes) return null;
+    if (!res.body) return null;
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > maxBytes) { await reader.cancel(); return null; }
+      chunks.push(value);
+    }
+    const contentType = (res.headers.get('content-type') ?? 'application/octet-stream').split(';')[0] ?? 'application/octet-stream';
+    return { base64: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('base64'), mimeType: contentType };
+  }
+
+  listRecentMessages(_c: QrCredentials, _instance: string, _input: { sinceMs: number; maxRecords: number }): Promise<QrRecentMessages> {
+    throw new QrSessionError('unsupported', 'La recuperación automática de mensajes todavía no está disponible para WAHA');
+  }
+
+  private chatId(to: string): string { return `${to}@c.us`; }
+
+  private sent(j: unknown, fallbackChatId: string): QrSent {
+    const id = isObj(j) ? str(j['id']) : null;
+    if (!id) throw new QrSessionError('rejected', 'El servidor de WhatsApp por QR no devolvió el identificador del mensaje');
+    return { externalId: id, remoteJid: (isObj(j) ? str(j['to']) : null) ?? fallbackChatId };
+  }
+
+  async sendText(c: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<QrSent> {
+    const chatId = this.chatId(input.to);
+    const response = await this.call(c, 'POST', '/api/sendText', { session: instance, chatId, text: input.text, ...(input.replyTo ? { reply_to: input.replyTo.externalId } : {}) });
+    return this.sent(response, chatId);
+  }
+
+  async sendMedia(c: QrCredentials, instance: string, input: QrSendMedia): Promise<QrSent> {
+    if (input.kind === 'sticker') throw new QrSessionError('unsupported', 'Por WhatsApp por QR no se pueden enviar stickers');
+    const chatId = this.chatId(input.to);
+    const file = { mimetype: input.mimeType, filename: input.filename ?? `archivo.${input.mimeType.split('/')[1] ?? 'bin'}`, data: input.bytes.toString('base64') };
+    const endpoint = input.kind === 'image' ? '/api/sendImage' : input.kind === 'video' ? '/api/sendVideo' : input.kind === 'audio' ? '/api/sendVoice' : '/api/sendFile';
+    const response = await this.call(c, 'POST', endpoint, { session: instance, chatId, file, ...(input.caption ? { caption: input.caption } : {}) });
+    return this.sent(response, chatId);
+  }
+
+  async editText(c: QrCredentials, instance: string, input: QrSentTarget & { text: string }): Promise<void> {
+    await this.call(c, 'PUT', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(input.externalId)}`, { text: input.text });
+  }
+
+  async deleteForEveryone(c: QrCredentials, instance: string, input: QrSentTarget): Promise<void> {
+    await this.call(c, 'DELETE', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(input.externalId)}`);
+  }
+}

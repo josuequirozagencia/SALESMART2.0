@@ -10,7 +10,7 @@ export interface ConnectionRow {
 
 export type ConnectionKind = 'channel' | 'qr' | 'social';
 
-export const connectionKindOf = (provider: string): ConnectionKind => (provider === 'evolution' ? 'qr' : provider === 'zernio' ? 'social' : 'channel');
+export const connectionKindOf = (provider: string): ConnectionKind => (provider === 'evolution' || provider === 'waha' ? 'qr' : provider === 'zernio' ? 'social' : 'channel');
 
 /**
  * Calcula, SIN tocar la base, lo que hay que mover para que `queueId` quede con exactamente las conexiones `wanted` (v7, ADR-65). `rows` son las conexiones no eliminadas que ya están en el departamento

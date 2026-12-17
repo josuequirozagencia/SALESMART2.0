@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
-import { Database, qrAccounts } from '../../db';
+import { channelAccounts, Database, qrAccounts } from '../../db';
 import { NotFoundError } from '../../errors';
 import { InvalidContextError, TenantContext } from '../../tenant';
 import { AttachmentsService } from '../attachments';
@@ -11,6 +11,7 @@ import { QrRoutesService } from '../organizations';
 import { adInfoOf } from '../ad-referrals';
 import { AdCreativesService } from '../ads';
 import { QrConnectionsService } from './qr-connections.service';
+import { parseWahaWebhook } from './waha-webhook';
 
 /**
  * Entrada de los avisos de Evolution (M9.6, ADR-54/ADR-31). PÚBLICA: la credencial es el identificador opaco de la dirección + el token (que solo existe como hash). Un identificador o token
@@ -51,7 +52,22 @@ export class QrWebhookService {
 
   /** Devuelve si guardó avisos de mensajes (para procesarlos al instante, ya fuera del contexto). */
   private async handle(organizationId: string, channelAccountId: string, body: unknown, now: Date): Promise<boolean> {
-    const parsed = parseEvolutionWebhook(body, now);
+    const [channel] = await this.db.withTenant((tx) => tx.select({ provider: channelAccounts.provider }).from(channelAccounts).where(eq(channelAccounts.id, channelAccountId)).limit(1));
+    if (!channel) return false;
+    let adaptedBody = body;
+    if (channel.provider === 'waha' && typeof body === 'object' && body !== null && !Array.isArray(body)) {
+      const envelope = body as Record<string, unknown>;
+      const payload = typeof envelope['payload'] === 'object' && envelope['payload'] !== null && !Array.isArray(envelope['payload']) ? envelope['payload'] as Record<string, unknown> : null;
+      const media = payload && typeof payload['media'] === 'object' && payload['media'] !== null && !Array.isArray(payload['media']) ? payload['media'] as Record<string, unknown> : null;
+      const mediaUrl = typeof media?.['url'] === 'string' ? media['url'] : null;
+      if (mediaUrl) {
+        const credentials = await this.connections.credentials('waha');
+        const download = this.connections.adapter('waha').downloadMedia;
+        const file = credentials && download ? await download.call(this.connections.adapter('waha'), credentials, mediaUrl, 25 * 1024 * 1024).catch(() => null) : null;
+        if (payload && file) adaptedBody = { ...envelope, payload: { ...payload, __media_base64: file.base64 } };
+      }
+    }
+    const parsed = channel.provider === 'waha' ? parseWahaWebhook(adaptedBody, now) : parseEvolutionWebhook(body, now);
     if (!parsed.instance) return false;
     const [q] = await this.db.withTenant((tx) => tx.select({ instance: qrAccounts.instanceName }).from(qrAccounts).where(eq(qrAccounts.channelAccountId, channelAccountId)).limit(1));
     if (!q || q.instance !== parsed.instance) return false; // un aviso de otra instancia no es de esta conexión
@@ -65,7 +81,8 @@ export class QrWebhookService {
       });
     }
     if (parsed.events.length === 0) return false;
-    const event = String((body as Record<string, unknown>)['event']);
+    const sourceEvent = String((body as Record<string, unknown>)['event']);
+    const event = channel.provider === 'waha' ? (sourceEvent === 'session.status' ? 'connection.update' : sourceEvent === 'message.ack' ? 'messages.update' : sourceEvent === 'message' || sourceEvent === 'message.any' || sourceEvent === 'message.reaction' ? 'messages.upsert' : sourceEvent) : sourceEvent;
     // Los archivos que traía el aviso: a una clave temporal del almacenamiento (el adjunto del mensaje los toma de ahí)
     const media_keys: Record<string, string> = {};
     for (const [messageId, b64] of parsed.inlineMedia) {
@@ -74,7 +91,7 @@ export class QrWebhookService {
       if (key) media_keys[messageId] = key;
     }
     // El anuncio de Meta que trae el mensaje (v20): se recuerda con su miniatura UNA vez; el aviso se guarda sin los bytes de la miniatura (la redacción los quita)
-    const data = typeof (body as Record<string, unknown>)['data'] === 'object' && (body as Record<string, unknown>)['data'] !== null ? ((body as Record<string, unknown>)['data'] as Record<string, unknown>) : null;
+    const data = channel.provider === 'waha' ? null : typeof (body as Record<string, unknown>)['data'] === 'object' && (body as Record<string, unknown>)['data'] !== null ? ((body as Record<string, unknown>)['data'] as Record<string, unknown>) : null;
     const thumb = data ? adThumbnailOf(data) : null;
     for (const m of parsed.events.flatMap((e) => e.event.messages)) {
       const ad = adInfoOf(m.referral);

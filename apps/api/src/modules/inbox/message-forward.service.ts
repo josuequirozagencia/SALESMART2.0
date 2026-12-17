@@ -74,7 +74,7 @@ export class MessageForwardService {
       if (source.file) {
         const original = await this.files.read(source.file.key);
         // Una foto o un video enviado como archivo original sigue siéndolo solo por WhatsApp por QR; por los demás canales sale como foto o video
-        const asFile = first.target.provider === 'evolution' && source.file.kind === 'document' && /^(image|video)\//.test(source.file.mime);
+        const asFile = (first.target.provider === 'evolution' || first.target.provider === 'waha') && source.file.kind === 'document' && /^(image|video)\//.test(source.file.mime);
         const file = await this.files.prepareUpload(original, source.file.mime, source.file.filename, asFile);
         const id = uuidv7();
         const stored = await this.files.scanAndStore(TenantContext.current().organizationId, id, file);

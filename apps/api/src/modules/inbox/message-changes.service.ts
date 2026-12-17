@@ -5,7 +5,7 @@ import { ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
-import { isRetryableQr, QR_SESSION, QrConnectionsService, QrSessionError, type QrCredentials, type QrSessionProvider } from '../qr';
+import { isRetryableQr, QrConnectionsService, QrSessionError, type QrCredentials, type QrProviderName } from '../qr';
 import { RealtimeService } from '../realtime';
 import { assertCanReply, loadConversation, scopeOf, type InboxAccess, type InboxScope } from './inbox.access';
 import { changeRefusal, DELETE_WINDOW_MS, EDIT_WINDOW_MS, isDeleted, remoteJidOf, type ChangeAction, type ChangeRefusal } from './message-change-rules';
@@ -71,6 +71,7 @@ export async function changesFor(tx: TenantTx, messageIds: readonly string[], vi
 
 interface Plan {
   readonly instance: string;
+  readonly provider: QrProviderName;
   readonly open: boolean;
   readonly externalId: string;
   readonly remoteJid: string;
@@ -90,7 +91,6 @@ interface Plan {
 export class MessageChangesService {
   constructor(
     @Inject(Database) private readonly db: Database,
-    @Inject(QR_SESSION) private readonly provider: QrSessionProvider,
     @Inject(QrConnectionsService) private readonly connections: QrConnectionsService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
@@ -114,7 +114,7 @@ export class MessageChangesService {
     if (found.same) return { id: messageId, edited_at: found.at, pending: false };
 
     const { plan } = found;
-    const waits = await this.tryNow(messageId, plan, (c) => this.provider.editText(c, plan.instance, { externalId: plan.externalId, remoteJid: plan.remoteJid, text }));
+    const waits = await this.tryNow(messageId, plan, (c) => this.connections.adapter(plan.provider).editText(c, plan.instance, { externalId: plan.externalId, remoteJid: plan.remoteJid, text }));
     if (waits) {
       await this.queue(conversationId, messageId, 'edit', text, scope.userId, plan, waits, now);
       return { id: messageId, edited_at: null, pending: true };
@@ -142,7 +142,7 @@ export class MessageChangesService {
     if (found.already !== null) return { id: messageId, deleted_at: found.already, pending: false };
 
     const { plan } = found;
-    const waits = await this.tryNow(messageId, plan, (c) => this.provider.deleteForEveryone(c, plan.instance, { externalId: plan.externalId, remoteJid: plan.remoteJid }));
+    const waits = await this.tryNow(messageId, plan, (c) => this.connections.adapter(plan.provider).deleteForEveryone(c, plan.instance, { externalId: plan.externalId, remoteJid: plan.remoteJid }));
     if (waits) {
       await this.queue(conversationId, messageId, 'delete', null, scope.userId, plan, waits, now);
       return { id: messageId, deleted_at: null, pending: true };
@@ -191,10 +191,9 @@ export class MessageChangesService {
       return rows;
     });
     if (claimed.length === 0) return 0;
-    const credentials = await this.connections.credentials();
     for (const change of claimed) {
       try {
-        await this.retry(change, credentials ?? null, now);
+        await this.retry(change, now);
       } catch (e) {
         // La reserva vence sola y otra pasada lo retoma
         this.log.error({ change_id: change.id, err: e instanceof Error ? e.name : 'desconocido' }, 'no se pudo reintentar el cambio de un mensaje');
@@ -203,10 +202,10 @@ export class MessageChangesService {
     return claimed.length;
   }
 
-  private async retry(change: Change, credentials: QrCredentials | null, now: Date): Promise<void> {
+  private async retry(change: Change, now: Date): Promise<void> {
     const found = await this.db.withTenant(async (tx) => {
       const [row] = await tx
-        .select({ meta: messages.meta, externalId: messages.externalId, conversationDeletedAt: conversations.deletedAt, channelDeletedAt: channelAccounts.deletedAt, instance: qrAccounts.instanceName, state: qrAccounts.state })
+        .select({ meta: messages.meta, externalId: messages.externalId, conversationDeletedAt: conversations.deletedAt, channelDeletedAt: channelAccounts.deletedAt, instance: qrAccounts.instanceName, state: qrAccounts.state, provider: channelAccounts.provider })
         .from(messages)
         .innerJoin(conversations, eq(conversations.id, messages.conversationId))
         .innerJoin(channelAccounts, eq(channelAccounts.id, conversations.channelAccountId))
@@ -221,12 +220,14 @@ export class MessageChangesService {
     if (now >= change.expiresAt) return this.settle(change, 'failed', 'expired', now);
     const remoteJid = remoteJidOf(found.meta);
     if (found.channelDeletedAt || !found.instance || !found.externalId || !remoteJid) return this.settle(change, 'failed', 'connection_removed', now);
-    if (!credentials || found.state !== 'open') return this.postpone(change, SESSION_WAIT_MS, change.attempts, now);
+    if ((found.provider !== 'evolution' && found.provider !== 'waha') || found.state !== 'open') return this.postpone(change, SESSION_WAIT_MS, change.attempts, now);
+    const credentials = await this.connections.credentials(found.provider);
+    if (!credentials) return this.postpone(change, SESSION_WAIT_MS, change.attempts, now);
 
     const target = { externalId: found.externalId, remoteJid };
     try {
-      if (change.action === 'edit') await this.provider.editText(credentials, found.instance, { ...target, text: change.body! });
-      else await this.provider.deleteForEveryone(credentials, found.instance, target);
+      if (change.action === 'edit') await this.connections.adapter(found.provider).editText(credentials, found.instance, { ...target, text: change.body! });
+      else await this.connections.adapter(found.provider).deleteForEveryone(credentials, found.instance, target);
     } catch (e) {
       const code = e instanceof QrSessionError ? e.code : 'unavailable';
       this.log.warn({ message_id: change.messageId, code, attempts: change.attempts + 1 }, 'cambio de un mensaje por WhatsApp por QR no salió');
@@ -259,7 +260,7 @@ export class MessageChangesService {
   /** Intenta el cambio ahora. Devuelve `null` si WhatsApp lo aceptó, o por qué hay que esperar; un rechazo de plano falla la petición. */
   private async tryNow(messageId: string, plan: Plan, call: (c: QrCredentials) => Promise<void>): Promise<'session' | 'unavailable' | null> {
     if (!plan.open) return 'session';
-    const credentials = await this.credentials();
+    const credentials = await this.credentials(plan.provider);
     try {
       await call(credentials);
       return null;
@@ -349,14 +350,15 @@ export class MessageChangesService {
   }
 
   private async session(tx: TenantTx, action: ChangeAction, m: { row: typeof messages.$inferSelect; channelAccountId: string }): Promise<Plan> {
-    const [qr] = await tx.select({ instance: qrAccounts.instanceName, state: qrAccounts.state }).from(qrAccounts).where(eq(qrAccounts.channelAccountId, m.channelAccountId)).limit(1);
+    const [qr] = await tx.select({ instance: qrAccounts.instanceName, state: qrAccounts.state, provider: channelAccounts.provider }).from(qrAccounts).innerJoin(channelAccounts, eq(channelAccounts.id, qrAccounts.channelAccountId)).where(eq(qrAccounts.channelAccountId, m.channelAccountId)).limit(1);
     if (!qr) throw sessionDown();
+    if (qr.provider !== 'evolution' && qr.provider !== 'waha') throw sessionDown();
     const expiresAt = new Date(m.row.dispatchedAt!.getTime() + (action === 'edit' ? EDIT_WINDOW_MS : DELETE_WINDOW_MS));
-    return { instance: qr.instance, open: qr.state === 'open', externalId: m.row.externalId!, remoteJid: remoteJidOf(m.row.meta)!, expiresAt };
+    return { instance: qr.instance, provider: qr.provider, open: qr.state === 'open', externalId: m.row.externalId!, remoteJid: remoteJidOf(m.row.meta)!, expiresAt };
   }
 
-  private async credentials(): Promise<QrCredentials> {
-    const found = await this.connections.credentials();
+  private async credentials(provider: QrProviderName): Promise<QrCredentials> {
+    const found = await this.connections.credentials(provider);
     if (!found) throw new ConflictError('QR_NOT_CONFIGURED', 'WhatsApp por QR no está configurado en la plataforma');
     return found;
   }

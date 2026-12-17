@@ -5,7 +5,7 @@ import type { ScheduledJob } from '../../jobs/scheduled-job';
 import { TenantContext } from '../../tenant';
 import { QrRoutesService } from '../organizations';
 import { QrConnectionsService } from './qr-connections.service';
-import { QR_SESSION, QrSessionError, type QrSessionProvider } from './qr-session.port';
+import { QrSessionError } from './qr-session.port';
 
 /**
  * Latido de las sesiones de WhatsApp por QR (M9.6, ADR-54/ADR-31). Los avisos de Evolution pueden PERDERSE (el spike lo comprobó: no hay reintentos) y una sesión puede caerse sin avisar, así que cada
@@ -21,7 +21,6 @@ export class QrHeartbeatJob implements ScheduledJob {
     @Inject(Database) private readonly db: Database,
     @Inject(QrRoutesService) private readonly routes: QrRoutesService,
     @Inject(QrConnectionsService) private readonly connections: QrConnectionsService,
-    @Inject(QR_SESSION) private readonly provider: QrSessionProvider,
   ) {}
 
   async run(now: Date): Promise<number> {
@@ -33,11 +32,9 @@ export class QrHeartbeatJob implements ScheduledJob {
   }
 
   private async org(now: Date): Promise<number> {
-    const creds = await this.connections.credentials();
-    if (!creds) return 0;
     const sessions = await this.db.withTenant((tx) =>
       tx
-        .select({ id: qrAccounts.channelAccountId, instance: qrAccounts.instanceName })
+        .select({ id: qrAccounts.channelAccountId, instance: qrAccounts.instanceName, provider: channelAccounts.provider })
         .from(qrAccounts)
         .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, qrAccounts.organizationId), eq(channelAccounts.id, qrAccounts.channelAccountId)))
         .where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), ne(qrAccounts.state, 'created'))),
@@ -45,7 +42,10 @@ export class QrHeartbeatJob implements ScheduledJob {
     let n = 0;
     for (const s of sessions) {
       try {
-        const state = await this.provider.state(creds, s.instance);
+        if (s.provider !== 'evolution' && s.provider !== 'waha') continue;
+        const creds = await this.connections.credentials(s.provider);
+        if (!creds) continue;
+        const state = await this.connections.adapter(s.provider).state(creds, s.instance);
         await this.db.withTenant(async (tx) => {
           await this.connections.applyState(tx, s.id, { state, reason: null, phone: null, profileName: null }, now);
           await tx.update(qrAccounts).set({ lastHeartbeatAt: now }).where(eq(qrAccounts.channelAccountId, s.id));

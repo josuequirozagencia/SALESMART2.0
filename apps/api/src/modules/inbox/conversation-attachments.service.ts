@@ -35,7 +35,7 @@ export class ConversationAttachmentsService {
   async upload(access: InboxAccess, conversationId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }, asFile = false): Promise<AttachmentInfo> {
     const scope = scopeOf(access);
     const provider = await this.assertWritable(scope, conversationId);
-    if (asFile && provider !== 'evolution') throw new ConflictError('AS_FILE_UNSUPPORTED', 'Enviar fotos o videos como archivo original solo está disponible por WhatsApp por QR');
+    if (asFile && provider !== 'evolution' && provider !== 'waha') throw new ConflictError('AS_FILE_UNSUPPORTED', 'Enviar fotos o videos como archivo original solo está disponible por WhatsApp por QR');
     return this.store(scope.userId, conversationId, file, asFile);
   }
 

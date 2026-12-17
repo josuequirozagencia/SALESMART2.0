@@ -205,7 +205,7 @@ export class FollowUpsService {
       .innerJoin(channelAccounts, and(eq(channelAccounts.id, agentChannels.channelId), eq(channelAccounts.organizationId, agentChannels.organizationId)))
       .where(and(eq(agentChannels.agentId, agentId), isNull(channelAccounts.deletedAt))); // sin conexiones eliminadas (V29)
     const providers = new Set(rows.map((r) => r.provider));
-    return { official: providers.has('meta_cloud'), qr: providers.has('evolution'), ghl: providers.has('ghl') };
+    return { official: providers.has('meta_cloud'), qr: providers.has('evolution') || providers.has('waha'), ghl: providers.has('ghl') };
   }
 
   /** Los textos fijos solo pueden llevar las variables permitidas (se rechaza lo demás antes de guardar). */

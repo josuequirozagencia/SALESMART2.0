@@ -122,7 +122,7 @@ const CAMPAIGN_BUILT_IN = new Set(['primer_nombre', 'nombre']);
 /** Para comparar textos sin mayúsculas, acentos ni signos (dos versiones que solo difieren en eso son la misma). */
 const foldText = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
 
-const kindOf = (provider: string): ChannelKind | null => (provider === 'meta_cloud' ? 'official' : provider === 'evolution' ? 'qr' : null);
+const kindOf = (provider: string): ChannelKind | null => (provider === 'meta_cloud' ? 'official' : provider === 'evolution' || provider === 'waha' ? 'qr' : null);
 const encodeCursor = (id: string): string => Buffer.from(id).toString('base64url');
 function decodeCursor(raw: string | undefined): string | null {
   if (!raw) return null;
@@ -191,7 +191,7 @@ export class CampaignsService {
       const rows = await tx
         .select({ id: channelAccounts.id, name: channelAccounts.name, provider: channelAccounts.provider, createdBy: channelAccounts.createdBy })
         .from(channelAccounts)
-        .where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), inArray(channelAccounts.provider, ['meta_cloud', 'evolution'])))
+        .where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), inArray(channelAccounts.provider, ['meta_cloud', 'evolution', 'waha'])))
         .orderBy(channelAccounts.name);
       const channels = rows.flatMap((r): ChannelOption[] => {
         const kind = kindOf(r.provider);
@@ -486,7 +486,7 @@ export class CampaignsService {
       const c = fromRow(row);
       await this.validate(tx, a, c);
       const [ch] = await tx.select({ provider: channelAccounts.provider }).from(channelAccounts).where(eq(channelAccounts.id, c.channelId)).limit(1);
-      const byQr = ch?.provider === 'evolution';
+      const byQr = ch?.provider === 'evolution' || ch?.provider === 'waha';
       if (byQr) {
         // Por WhatsApp QR (no oficial): el aviso de riesgo es obligatorio y la sesión tiene que estar conectada
         if (input.accept_qr_risk !== true) throw new ConflictError('QR_RISK_NOT_ACCEPTED', 'Antes de enviar por WhatsApp QR hay que aceptar el aviso de riesgo: el número puede bloquearse si envías muchos mensajes seguidos');

@@ -209,7 +209,7 @@ export class ConversationStartService {
       const open = own.find((h) => h.status !== 'closed') ?? null;
       const lastInboundAt = own.reduce<Date | null>((max, h) => (h.lastInboundAt && (!max || h.lastInboundAt > max) ? h.lastInboundAt : max), null);
       const network = networkOf(r.provider, r.settings);
-      const accountActive = r.provider === 'meta_cloud' ? r.numberActive === true : r.provider === 'evolution' ? r.qrState !== null : r.provider === 'zernio' ? r.socialStatus === 'connected' : true;
+      const accountActive = r.provider === 'meta_cloud' ? r.numberActive === true : r.provider === 'evolution' || r.provider === 'waha' ? r.qrState !== null : r.provider === 'zernio' ? r.socialStatus === 'connected' : true;
       const rule = startRule(
         { provider: r.provider, network, active: r.status === 'active' && accountActive, sessionOpen: r.qrState === 'open', departmentId: r.departmentId, anyDepartment: scope.viewAll, myDepartments: mine, lastInboundAt, open: open ? { visible: visible.has(open.id) } : null },
         now,

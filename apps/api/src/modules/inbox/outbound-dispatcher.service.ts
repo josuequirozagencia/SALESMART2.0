@@ -150,7 +150,7 @@ export class OutboundDispatcher {
         .where(eq(messages.id, messageId))
         .limit(1),
     );
-    return row?.provider === 'evolution';
+    return row?.provider === 'evolution' || row?.provider === 'waha';
   }
 
   private async attempt(messageId: string, now: Date): Promise<DispatchResult> {
