@@ -22,7 +22,7 @@ export { queues, queueMembers, queueDistributionState, queueProducts, productAss
 export { sales, salePayments, saleStatusHistory, saleChangeRequests } from './sales';
 export { appointments, appointmentReminders } from './appointments';
 export { agendas, appointmentTypes } from './agendas';
-export { metaSettings } from './meta';
+export { metaSettings, metaBranches } from './meta';
 export { analyticsSettings, analyticsExports } from './analytics';
 export { ghlConnections } from './ghl';
 export { ghlEvents, ghlContactLinks, ghlOutbox, ghlEnrollments } from './ghl-events';
