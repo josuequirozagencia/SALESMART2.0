@@ -185,7 +185,7 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
     participants: p.participants,
     my_access: myAccessOf(scope, c, p.collab),
     queue: p.queue,
-    channel: { id: c.channelAccountId, name: p.channelName, state: p.channelState, kind: p.channelProvider === 'ghl' ? 'ghl' : p.channelProvider === 'evolution' ? 'qr' : p.channelProvider === 'zernio' ? 'social' : 'whatsapp', ...(p.channelNetwork === null ? {} : { network: p.channelNetwork }), ...(p.qrState === null ? {} : { session: p.qrState === 'open' ? ('open' as const) : p.qrState === 'connecting' || p.qrState === 'created' ? ('connecting' as const) : ('down' as const) }) },
+    channel: { id: c.channelAccountId, name: p.channelName, state: p.channelState, kind: p.channelProvider === 'ghl' ? 'ghl' : p.channelProvider === 'evolution' || p.channelProvider === 'waha' ? 'qr' : p.channelProvider === 'zernio' ? 'social' : 'whatsapp', ...(p.channelNetwork === null ? {} : { network: p.channelNetwork }), ...(p.qrState === null ? {} : { session: p.qrState === 'open' ? ('open' as const) : p.qrState === 'connecting' || p.qrState === 'created' ? ('connecting' as const) : ('down' as const) }) },
     tags: [...p.tags],
     favorite: p.favorite,
     last_message: p.last ? { direction: p.last.direction as 'in' | 'out', kind: p.last.kind, preview: p.last.deleted ? 'Mensaje eliminado' : previewOf(p.last.kind, p.last.body), status: p.last.status, at: p.last.sentAt.toISOString() } : null,

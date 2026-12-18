@@ -39,7 +39,7 @@ export class QrCatchUpJob implements ScheduledJob {
         .select({ id: qrAccounts.channelAccountId, last: qrAccounts.lastCatchUpAt })
         .from(qrAccounts)
         .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, qrAccounts.organizationId), eq(channelAccounts.id, qrAccounts.channelAccountId)))
-        .where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), eq(qrAccounts.state, 'open'))),
+        .where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), eq(channelAccounts.provider, 'evolution'), eq(qrAccounts.state, 'open'))),
     );
     let n = 0;
     for (const s of sessions) if ((await this.catchUp.auto(s.id, s.last, now)) !== null) n += 1;

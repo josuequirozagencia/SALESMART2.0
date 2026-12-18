@@ -51,7 +51,7 @@ export const channelAccounts = tenantTable(
     deletedAt: ts('deleted_at'),
   },
   (t) => [
-    check('channel_accounts_provider_valid', sql`${t['provider']!} IN ('meta_cloud', 'evolution', 'ghl', 'zernio')`),
+    check('channel_accounts_provider_valid', sql`${t['provider']!} IN ('meta_cloud', 'evolution', 'waha', 'ghl', 'zernio')`),
     check('channel_accounts_status_valid', sql`${t['status']!} IN ('active', 'disabled')`),
     check('channel_accounts_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 60`),
     check('channel_accounts_last4_shape', sql`${t['tokenLast4']!} IS NULL OR length(${t['tokenLast4']!}) = 4`),

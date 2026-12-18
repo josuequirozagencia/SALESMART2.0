@@ -19,7 +19,8 @@ import { QrConnectionsService } from './qr-connections.service';
 import { QrHeartbeatJob } from './qr-heartbeat.job';
 import { QrOutboundService } from './qr-outbound.service';
 import { FakeQrSession } from './qr-session.fake';
-import { QR_SESSION, type QrSessionProvider } from './qr-session.port';
+import { QR_SESSION, QR_SESSION_ADAPTERS, type QrSessionAdapters, type QrSessionProvider } from './qr-session.port';
+import { WahaProvider } from './waha.provider';
 import { QrWebhookController } from './qr-webhook.controller';
 import { QrWebhookService } from './qr-webhook.service';
 import { QrController } from './qr.controller';
@@ -43,7 +44,8 @@ import { QrController } from './qr.controller';
     ContactPhotosJob,
     { provide: PHOTO_DOWNLOADER, useClass: HttpPhotoDownloader },
     { provide: QR_SESSION, useFactory: (cfg: AppConfig): QrSessionProvider => (cfg.channels.qrProvider === 'fake' ? new FakeQrSession() : new EvolutionProvider()), inject: [APP_CONFIG] },
+    { provide: QR_SESSION_ADAPTERS, useFactory: (cfg: AppConfig, defaultProvider: QrSessionProvider): QrSessionAdapters => cfg.channels.qrProvider === 'fake' ? { evolution: defaultProvider, waha: defaultProvider } : { evolution: new EvolutionProvider(), waha: new WahaProvider() }, inject: [APP_CONFIG, QR_SESSION] },
   ],
-  exports: [QR_SESSION, QrConnectionsService, QrOutboundService, QrHeartbeatJob, QrCatchUpJob, AdBackfillJob, ContactPhotosJob],
+  exports: [QR_SESSION, QR_SESSION_ADAPTERS, QrConnectionsService, QrOutboundService, QrHeartbeatJob, QrCatchUpJob, AdBackfillJob, ContactPhotosJob],
 })
 export class QrModule {}

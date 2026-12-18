@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, count, eq, gte, isNull, lte, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, eq, gte, inArray, isNull, lte, sql, type SQL } from 'drizzle-orm';
 import { campaignAdvisorLimits, campaignRecipients, campaignSettings, campaigns, channelAccounts, contacts, Database, qrAccounts, whatsappAccounts, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError } from '../../errors';
 import { writeAudit } from '../audit';
@@ -144,7 +144,7 @@ export class CampaignSenderService {
         .select({ state: qrAccounts.state, first: qrAccounts.firstConnectedAt, waived: qrAccounts.warmupWaived })
         .from(channelAccounts)
         .innerJoin(qrAccounts, and(eq(qrAccounts.organizationId, channelAccounts.organizationId), eq(qrAccounts.channelAccountId, channelAccounts.id)))
-        .where(and(eq(channelAccounts.id, c.channelAccountId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), eq(channelAccounts.provider, 'evolution')))
+        .where(and(eq(channelAccounts.id, c.channelAccountId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), inArray(channelAccounts.provider, ['evolution', 'waha'])))
         .limit(1);
       if (!q) return this.pauseNow(tx, c, CONNECTION_DOWN, now);
       // Sesión caída: la campaña espera con aviso; el mensaje NUNCA se reenvía por otra vía ni gasta intentos

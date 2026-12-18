@@ -34,7 +34,7 @@ export const isDeleted = (meta: Record<string, unknown>): boolean => typeof meta
  * Los permisos de la conversación (quién puede responder, que no esté finalizada) se comprueban aparte.
  */
 export function changeRefusal(action: ChangeAction, m: ChangeFacts, provider: string, viewer: { userId: string; viewAll: boolean }, now: Date): ChangeRefusal | null {
-  if (provider !== 'evolution') return 'channel';
+  if (provider !== 'evolution' && provider !== 'waha') return 'channel';
   if (m.direction !== 'out' || m.senderType !== 'human' || m.createdBy === null || m.kind === 'note') return 'not_ours';
   if (isDeleted(m.meta)) return 'deleted';
   if (!DELIVERED.has(m.status)) return 'not_sent';

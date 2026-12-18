@@ -19,7 +19,7 @@ export const networkOf = (provider: string, settings: Record<string, unknown>): 
 };
 
 /** ¿El canal tiene la ventana de 24 h de Meta? */
-export const hasWindow = (provider: string): boolean => provider !== 'ghl' && provider !== 'evolution';
+export const hasWindow = (provider: string): boolean => provider !== 'ghl' && provider !== 'evolution' && provider !== 'waha';
 
 /** ¿Pueden los envíos AUTOMÁTICOS (recordatorios de citas) usar plantillas? Hoy solo por la conexión oficial; por Zernio las envía una persona desde la Bandeja (82.4a). */
 export const supportsTemplates = (provider: string): boolean => provider === 'meta_cloud';

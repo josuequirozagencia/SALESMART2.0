@@ -26,7 +26,7 @@ import { BookingService, isBookingBusy, parseDay, type BookingRules, type DayAva
 /** Tope de recordatorios por cita (ADR-13): 3; 5 si la fuente es WhatsApp QR, Messenger o Instagram. Hoy solo existe WhatsApp oficial, pero la regla ya queda aplicada. */
 export const REMINDER_LIMIT = 3;
 export const REMINDER_LIMIT_EXTENDED = 5;
-const EXTENDED_SOURCES: ReadonlySet<string> = new Set(['whatsapp_qr', 'evolution', 'messenger', 'instagram']);
+const EXTENDED_SOURCES: ReadonlySet<string> = new Set(['whatsapp_qr', 'evolution', 'waha', 'messenger', 'instagram']);
 /** Margen antes de que cierre la ventana de 24 h en que todavía se confía en poder escribir con texto libre. */
 export const WINDOW_MARGIN_MS = 60_000;
 /** Un recordatorio que sale con más retraso que esto (p. ej. tras una caída del proceso) ya no se envía: «en 1 hora» llegaría desfasado. */

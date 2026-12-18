@@ -1,12 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { Database, qrAccounts } from '../../db';
+import { eq } from 'drizzle-orm';
+import { channelAccounts, Database, qrAccounts } from '../../db';
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
 import { StorageError, StorageGateway } from '../attachments';
 import { CompanyPurgeStore, type PurgeJob } from '../auth';
 import { PlatformAuditService } from '../platform';
-import { isRetryableQr, QR_SESSION, QrConnectionsService, QrSessionError, type QrSessionProvider } from '../qr';
+import { isRetryableQr, QrConnectionsService, QrSessionError, type QrProviderName } from '../qr';
 import { SocialConnectionService } from '../social';
 
 /** Pasadas máximas de la función de borrado en una sola ronda, y tiempo máximo: lo que falte se retoma en la siguiente ronda (la función es reanudable). */
@@ -40,7 +41,6 @@ export class CompanyPurgeService {
     @Inject(CompanyPurgeStore) private readonly store: CompanyPurgeStore,
     @Inject(StorageGateway) private readonly storage: StorageGateway,
     @Inject(QrConnectionsService) private readonly qr: QrConnectionsService,
-    @Inject(QR_SESSION) private readonly qrProvider: QrSessionProvider,
     @Inject(SocialConnectionService) private readonly social: SocialConnectionService,
     @Inject(PlatformAuditService) private readonly audit: PlatformAuditService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
@@ -120,29 +120,34 @@ export class CompanyPurgeService {
 
   /** Cierra la sesión y borra la instancia de cada conexión por QR de la empresa. `retry`: Evolution no respondió (se reintenta); si ya se intentó varias veces se sigue y se anota. */
   private async cleanQr(job: PurgeJob): Promise<{ instances: number; failed: number; skipped: boolean } | 'retry'> {
-    const instances = await TenantContext.run({ organizationId: job.organizationId, userId: job.requestedBy, actingAs: 'super_admin' }, () => this.db.withTenant((tx) => tx.select({ instance: qrAccounts.instanceName }).from(qrAccounts)));
+    const instances = await TenantContext.run({ organizationId: job.organizationId, userId: job.requestedBy, actingAs: 'super_admin' }, () => this.db.withTenant((tx) => tx.select({ instance: qrAccounts.instanceName, provider: channelAccounts.provider }).from(qrAccounts).innerJoin(channelAccounts, eq(channelAccounts.id, qrAccounts.channelAccountId))));
     if (instances.length === 0) return { instances: 0, failed: 0, skipped: false };
-    const creds = await this.qr.credentials();
-    if (!creds) {
-      // Sin la URL y la clave de Evolution no hay forma de hablarle: se anota y se sigue (si no, nunca se podría borrar la empresa)
-      this.log.warn({ deletionId: job.deletionId, instances: instances.length }, 'Evolution no está configurado: las instancias QR de la empresa no se pudieron cerrar');
-      return { instances: instances.length, failed: instances.length, skipped: true };
+    const credentials = new Map<QrProviderName, Awaited<ReturnType<QrConnectionsService['credentials']>>>();
+    for (const provider of ['evolution', 'waha'] as const) credentials.set(provider, await this.qr.credentials(provider));
+    const unreachable = instances.filter((i) => !((i.provider === 'evolution' || i.provider === 'waha') && credentials.get(i.provider))).length;
+    if (unreachable > 0) {
+      // Sin las credenciales de la plataforma no hay forma de cerrar la sesión: se anota y se sigue para no bloquear el borrado.
+      this.log.warn({ deletionId: job.deletionId, instances: unreachable }, 'el proveedor QR no está configurado: algunas instancias QR de la empresa no se pudieron cerrar');
     }
     let failed = 0;
-    for (const { instance } of instances) {
+    for (const { instance, provider: rawProvider } of instances) {
+      if (rawProvider !== 'evolution' && rawProvider !== 'waha') { failed += 1; continue; }
+      const creds = credentials.get(rawProvider);
+      if (!creds) { failed += 1; continue; }
+      const adapter = this.qr.adapter(rawProvider);
       try {
-        await this.qrProvider.logout(creds, instance).catch((e: unknown) => {
+        await adapter.logout(creds, instance).catch((e: unknown) => {
           if (e instanceof QrSessionError && (e.code === 'not_found' || e.code === 'session_down')) return; // ya estaba cerrada o no existe
           throw e;
         });
-        await this.qrProvider.deleteInstance(creds, instance);
+        await adapter.deleteInstance(creds, instance);
       } catch (e) {
         if (e instanceof QrSessionError && isRetryableQr(e.code) && job.attempts < QR_GIVE_UP_AFTER) return 'retry';
         failed += 1;
         this.log.warn({ deletionId: job.deletionId, code: e instanceof QrSessionError ? e.code : 'desconocido' }, 'no se pudo borrar una instancia de Evolution');
       }
     }
-    return { instances: instances.length, failed, skipped: false };
+    return { instances: instances.length, failed, skipped: unreachable > 0 };
   }
 
   /** Desconecta en Zernio las cuentas de la empresa. `retry`: no respondió; si ya se intentó varias veces se sigue y se anota (una cuenta huérfana no debe impedir el borrado de los datos). */

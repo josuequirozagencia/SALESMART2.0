@@ -92,6 +92,16 @@ export const PROVIDER_CATALOG: readonly ServiceDef[] = [
           { key: 'api_key', label: 'Clave global de la API', masked: true, required: true },
         ],
       },
+      {
+        key: 'waha',
+        label: 'WAHA (QR)',
+        maturity: 'planned',
+        note: 'No oficial: disponible por conexión durante el piloto; riesgo de bloqueo del número.',
+        fields: [
+          { key: 'base_url', label: 'URL de WAHA', masked: false, required: true, format: 'url' },
+          { key: 'api_key', label: 'Clave de la API', masked: true, required: true },
+        ],
+      },
     ],
   },
   {

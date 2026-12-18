@@ -4071,3 +4071,19 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 **Migración de datos (`0190`).** Cada empresa con `meta_settings` recibe su sucursal «Por omisión» con el mismo pixel y el **mismo sobre cifrado** (marcado `legacy_aad`: se abre con la llave `meta/<empresa>`; al guardar de nuevo el token desde la pantalla de sucursales se vuelve a cifrar con la llave de la sucursal). Ningún departamento ni conexión queda asignado. Se rellena la conexión de cada clic ya guardado solo cuando se sabe sin adivinar (mensaje entrante del contacto en el mismo instante, o el contacto escribió por una sola conexión); si no, queda vacía. Mientras el envío lea `meta_settings` (hasta la Fase 2), guardar o probar la conexión mantiene la sucursal «Por omisión» igual a ella.
 
 **Fases.** A: informe (hecho). 1: modelo de datos y migración (este cambio). 2: motor de envío por sucursal, resolutores puros `resolvePixelDataset(queue_id)` y `resolveMessagingDataset(channel_account_id)` que fallan por separado, ventana de gracia y reintentos por sucursal, «Pago iniciado». 3: API `GET|POST /v1/meta/branches`, desactivar, `PUT /v1/queues/:id/meta-branch`, asignación por conexión, filtro del panel de eventos y tarjeta por sucursal en la pantalla. Cada fase en su PR y con el OK del responsable.
+
+## ADR-91 — WAHA como segundo adaptador de WhatsApp por QR para una migración gradual — APROBADO (2026-12-17, solicitado por el responsable)
+
+**Contexto.** La comparación operativa reportada por el responsable encontró más estabilidad y menor latencia en WAHA que en Evolution durante una prueba de cuatro horas. Se solicita incorporar WAHA a Sale Smart y migrar cliente por cliente, empezando con un piloto. ADR-54 y M9.6 ya establecen el puerto intercambiable de QR, pero hoy las conexiones y credenciales asumen Evolution.
+
+**Decisión.** (1) Añadir WAHA como segundo adaptador del puerto QR. (2) Guardar la elección del adaptador en cada conexión `channel_accounts`, dejando Evolution vigente para las conexiones existentes; las credenciales de ambos proveedores permanecen cifradas y separadas en «Proveedores». (3) Incluir WAHA en QR, bandeja, envíos, campañas, automatizaciones, medios, estado y eliminación de sesiones. (4) Conservar la advertencia de que ambos son canales no oficiales. (5) No habilitar para WAHA la recuperación histórica «Ponerse al día» hasta implementar una lectura equivalente a la de Evolution; los mensajes siguen llegando por su webhook.
+
+**Alternativas.** Cambiar la selección global del servicio (impide el piloto por cliente); reemplazar Evolution (migra a todos a la vez); mantener dos sistemas desconectados fuera del adaptador común (duplica reglas y amplía errores).
+
+**Ventajas.** La migración es reversible por conexión, sin cambiar los clientes actuales, y ambos motores pasan por el mismo modelo de mensajes, colas, permisos y límites QR.
+
+**Desventajas y límites.** WAHA tiene APIs y eventos distintos que deben mantenerse alineados con su versión desplegada. La lectura de historial, fotos de perfil y algunos eventos accesorios permanecen exclusivos de Evolution. El canal sigue sujeto al riesgo de bloqueo de WhatsApp.
+
+**Impacto.** Migración `0191` amplía el proveedor aceptado en `channel_accounts`; no crea tablas y mantiene RLS existente. Las credenciales se leen solo en servidor mediante `PlatformCredentialsReader`. El webhook usa la ruta opaca ya existente; los medios se descargan con clave y límite de tamaño, restringidos al mismo origen configurado. La elección del adaptador se valida en el endpoint autenticado de conexiones.
+
+**Validación pendiente.** Guardar credenciales WAHA en «Proveedores», desplegar la aplicación en un entorno de piloto, escanear un número de prueba y verificar entrada, envío de texto y medios, reconexión, webhook y borrado antes de mover clientes reales. La incorporación de código no despliega ni migra Railway por sí sola.

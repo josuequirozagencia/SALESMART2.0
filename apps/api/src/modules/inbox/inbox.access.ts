@@ -134,6 +134,7 @@ export function assertCanReply(scope: InboxScope, c: Pick<ConversationRow, 'stat
 
 const CHANNEL_DISABLED_TEXT: Readonly<Record<string, string>> = {
   evolution: 'La conexión de WhatsApp por QR está desactivada o fue borrada: el administrador debe revisarla en Configuración › Conexiones',
+  waha: 'La conexión de WhatsApp por QR está desactivada o fue borrada: el administrador debe revisarla en Configuración › Conexiones',
   ghl: 'La conexión con GoHighLevel está desconectada o su token fue rechazado: el administrador debe revisarla en Configuración › GoHighLevel',
   zernio: 'La cuenta conectada de esta conversación está desconectada o hay que volver a autorizarla: el administrador debe revisarla en Configuración › Conexiones',
 };

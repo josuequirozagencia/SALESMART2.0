@@ -120,7 +120,7 @@ export class InboundMediaService {
     if (!creds || creds.deletedAt !== null || (creds.status !== 'active' && creds.provider !== SOCIAL_CHANNEL_PROVIDER)) return this.fail(a, FAILURE_TEXT.channel);
     if (creds.provider === SOCIAL_CHANNEL_PROVIDER) return this.processSocial(a, organizationId);
     // WhatsApp por QR (M9.6): el archivo llegó DENTRO del aviso y ya está en una clave temporal del almacenamiento (no hay nada que descargar del proveedor ni token por número)
-    const inline = creds.provider === 'evolution';
+    const inline = creds.provider === 'evolution' || creds.provider === 'waha';
     const token = inline ? 'qr' : creds.sealed ? this.vault.open(creds.channelId, creds.sealed)?.['access_token'] : undefined;
     if (!token) return this.fail(a, FAILURE_TEXT.credentials);
 

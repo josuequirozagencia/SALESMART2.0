@@ -43,7 +43,7 @@ export const START_BLOCK_TEXT: Readonly<Record<Exclude<StartBlock, 'unsupported'
   session_down: 'La sesión de WhatsApp por QR está caída: el administrador debe reconectarla en Configuración › Conexiones',
 };
 
-export const kindOf = (provider: string, network: SocialNetwork | null): StartKind => (provider === 'evolution' ? 'qr' : provider === 'meta_cloud' ? 'official' : provider === 'zernio' && network === 'whatsapp' ? 'whatsapp_social' : 'other');
+export const kindOf = (provider: string, network: SocialNetwork | null): StartKind => (provider === 'evolution' || provider === 'waha' ? 'qr' : provider === 'meta_cloud' ? 'official' : provider === 'zernio' && network === 'whatsapp' ? 'whatsapp_social' : 'other');
 
 export const unsupportedText = (provider: string): string =>
   provider === 'ghl' ? 'Por GoHighLevel no se puede escribir primero desde aquí' : 'Messenger e Instagram no permiten escribir primero: el cliente tiene que escribirte antes';

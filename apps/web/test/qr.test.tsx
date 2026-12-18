@@ -12,7 +12,7 @@ const chan = (over: Partial<QrChannel> = {}): QrChannel => ({
   down_since: null, last_error: null, warmup: { day: 1, daily_limit: 20, waived: false, waived_at: null }, volume: { sent_24h: 0, limit: 20, level: 'ok' }, catch_up: null, created_at: AT, ...over,
 });
 
-interface World { items: QrChannel[]; available: boolean; calls: Record<string, Call[]>; qr: string | null; stateAfterQr: QrState | null }
+interface World { items: QrChannel[]; available: boolean; providers?: Array<'evolution' | 'waha'>; calls: Record<string, Call[]>; qr: string | null; stateAfterQr: QrState | null }
 const world = (over: Partial<World> = {}): World => ({ items: [], available: true, calls: {}, qr: 'data:image/png;base64,QRQR', stateAfterQr: null, ...over });
 const rec = (w: World, k: string, c: Call): void => { (w.calls[k] ??= []).push(c); };
 
@@ -23,7 +23,7 @@ function server(w: World): Record<string, Handler> {
     ...noSocial(),
     'GET /channels': () => ({ body: { items: [], vault: { available: true } } }),
     'GET /queues': () => ({ body: { items: [{ id: 'q1', name: 'Captación' }, { id: 'q2', name: 'Soporte' }], limits: { max_queues: 20 } } as never }),
-    'GET /qr-channels': () => ({ body: { items: w.items, available: w.available, limits: { max_channels: 5 } } }),
+    'GET /qr-channels': () => ({ body: { items: w.items, available: w.available, ...(w.providers ? { available_providers: w.providers } : {}), limits: { max_channels: 5 } } }),
     'POST /qr-channels': guard('create', (c) => {
       const b = c.body as { name: string; queue_id: string | null };
       const ch = chan({ id: 'qc1', name: b.name, state: 'connecting', phone: null, profile_name: null, queue_id: b.queue_id, connected_at: null });
@@ -95,6 +95,28 @@ describe('Configuración › Conexiones › WhatsApp por QR', () => {
     w.items = w.items.map((i) => ({ ...i, state: 'open' as const, phone: '+593990000001', profile_name: 'Negocio' }));
     expect(await pair.findByText(/¡Conectado! \+593990000001/, {}, { timeout: 6000 })).toBeInTheDocument();
   }, 15000);
+
+  it('con WAHA configurado se elige el proveedor (WAHA por defecto) y va en el cuerpo', async () => {
+    const w = world({ providers: ['evolution', 'waha'] });
+    mockApi(server(w));
+    renderApp('/settings/connections');
+    await userEvent.click(await (await section()).findByRole('button', { name: 'Conectar por QR' }));
+    const dlg = within(await screen.findByRole('dialog', { name: 'Conectar WhatsApp por QR' }));
+    expect(dlg.getByLabelText(/^Proveedor QR/)).toHaveValue('waha');
+    await userEvent.type(dlg.getByLabelText(/^Nombre/), 'Chip WAHA');
+    await userEvent.click(dlg.getByRole('checkbox', { name: /canal no oficial/ }));
+    await userEvent.click(dlg.getByRole('button', { name: 'Crear y mostrar el QR' }));
+    await waitFor(() => expect(w.calls['create']).toHaveLength(1));
+    expect(w.calls['create']![0]!.body).toEqual({ name: 'Chip WAHA', provider: 'waha', queue_id: null, prior_use_risk_accepted: false });
+  }, 15000);
+
+  it('con solo Evolution no aparece el selector de proveedor', async () => {
+    mockApi(server(world({ providers: ['evolution'] })));
+    renderApp('/settings/connections');
+    await userEvent.click(await (await section()).findByRole('button', { name: 'Conectar por QR' }));
+    const dlg = within(await screen.findByRole('dialog', { name: 'Conectar WhatsApp por QR' }));
+    expect(dlg.queryByLabelText(/^Proveedor QR/)).toBeNull();
+  });
 
   it('una conexión abierta muestra su estado, teléfono, perfil y calentamiento; una caída lo explica y ofrece volver a vincular', async () => {
     mockApi(server(world({ items: [chan(), chan({ id: 'qc2', name: 'Chip caído', state: 'logged_out', phone: null, profile_name: null, down_since: AT, last_error: 'El teléfono cerró la sesión: escanea un QR nuevo para volver a conectar', warmup: { day: 3, daily_limit: 50, waived: false, waived_at: null } })] })));

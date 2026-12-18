@@ -55,7 +55,7 @@ export class ContactPhotosJob implements ScheduledJob {
           FROM contacts c
           JOIN conversations v ON v.contact_id = c.id AND v.organization_id = c.organization_id
           JOIN qr_accounts q ON q.channel_account_id = v.channel_account_id AND q.organization_id = v.organization_id AND q.state = 'open'
-          JOIN channel_accounts ch ON ch.id = q.channel_account_id AND ch.organization_id = q.organization_id AND ch.deleted_at IS NULL AND ch.status = 'active'
+          JOIN channel_accounts ch ON ch.id = q.channel_account_id AND ch.organization_id = q.organization_id AND ch.deleted_at IS NULL AND ch.status = 'active' AND ch.provider = 'evolution'
           JOIN contact_phones p ON p.contact_id = c.id AND p.organization_id = c.organization_id AND p.deleted_at IS NULL
          WHERE c.deleted_at IS NULL AND c.photo_key IS NULL AND (c.photo_checked_at IS NULL OR c.photo_checked_at < ${before})
          ORDER BY c.id, p.is_primary DESC

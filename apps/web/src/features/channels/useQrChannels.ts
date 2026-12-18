@@ -6,7 +6,7 @@ export type QrState = 'created' | 'connecting' | 'open' | 'logged_out' | 'closed
 
 export interface QrChannel {
   id: string;
-  provider: 'evolution';
+  provider: 'evolution' | 'waha';
   is_official: false;
   name: string;
   state: QrState;
@@ -37,6 +37,8 @@ export interface QrList {
   items: QrChannel[];
   /** `false`: la plataforma no tiene WhatsApp por QR configurado o está apagado. */
   available: boolean;
+  /** Ausente en una API anterior a WAHA: se toma como solo Evolution. */
+  available_providers?: Array<'evolution' | 'waha'>;
   limits: { max_channels: number };
 }
 export interface QrCode {
@@ -61,7 +63,7 @@ export function useQrMutations() {
   const qc = useQueryClient();
   const done = (): Promise<unknown> => Promise.all([qc.invalidateQueries({ queryKey: ['qr-channels'] }), qc.invalidateQueries({ queryKey: ['queues'] })]);
   return {
-    create: useMutation({ mutationFn: (b: { name: string; queue_id?: string | null; prior_use_risk_accepted?: boolean }) => api<QrChannel>('/qr-channels', { method: 'POST', body: b }), onSettled: done }),
+    create: useMutation({ mutationFn: (b: { name: string; provider?: 'evolution' | 'waha'; queue_id?: string | null; prior_use_risk_accepted?: boolean }) => api<QrChannel>('/qr-channels', { method: 'POST', body: b }), onSettled: done }),
     code: useMutation({ mutationFn: (id: string) => api<QrCode>(`/qr-channels/${id}/qr`, { method: 'POST' }), onSettled: done }),
     disconnect: useMutation({ mutationFn: (id: string) => api<QrChannel>(`/qr-channels/${id}/disconnect`, { method: 'POST' }), onSettled: done }),
     update: useMutation({ mutationFn: ({ id, patch }: { id: string; patch: { name?: string; queue_id?: string | null } }) => api<QrChannel>(`/qr-channels/${id}`, { method: 'PATCH', body: patch }), onSettled: done }),

@@ -14,7 +14,7 @@ import { QrRoutesService } from '../organizations';
 import { PlatformCredentialsReader } from '../platform';
 import type { EvolutionConnection } from '../channels';
 import { dailyLimit, warmupDay } from './qr-limits';
-import { QR_SESSION, QrSessionError, type QrCredentials, type QrSessionProvider } from './qr-session.port';
+import { QR_SESSION_ADAPTERS, QrSessionError, type QrCredentials, type QrProviderName, type QrSessionAdapters } from './qr-session.port';
 
 export const MAX_QR_CHANNELS = 5;
 const AUDIT = 'channel';
@@ -22,7 +22,7 @@ const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
 
 export interface QrChannelView {
   id: string;
-  provider: 'evolution';
+  provider: QrProviderName;
   is_official: false;
   name: string;
   /** `created` sin vincular · `connecting` esperando el QR o reconectando (NO es una caída) · `open` activa · `logged_out` el teléfono cerró la sesión · `closed` caída. */
@@ -49,6 +49,7 @@ export interface QrList {
   items: QrChannelView[];
   /** `false`: la plataforma no tiene WhatsApp por QR configurado (el Súper Admin debe guardar la URL y la clave de Evolution) o está apagado. */
   available: boolean;
+  available_providers: QrProviderName[];
   limits: { max_channels: number };
 }
 
@@ -63,7 +64,7 @@ type Row = { a: typeof channelAccounts.$inferSelect; q: typeof qrAccounts.$infer
 export class QrConnectionsService {
   constructor(
     @Inject(Database) private readonly db: Database,
-    @Inject(QR_SESSION) private readonly provider: QrSessionProvider,
+    @Inject(QR_SESSION_ADAPTERS) private readonly adapters: QrSessionAdapters,
     @Inject(QrRoutesService) private readonly routes: QrRoutesService,
     @Inject(PlatformCredentialsReader) private readonly platform: PlatformCredentialsReader,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
@@ -72,18 +73,22 @@ export class QrConnectionsService {
   ) {}
 
   /** Las credenciales de Evolution que la plataforma tiene en uso; null si no hay (o el QR está apagado). */
-  async credentials(): Promise<QrCredentials | null> {
+  adapter(provider: QrProviderName) { return this.adapters[provider]; }
+
+  async credentials(provider: QrProviderName = 'evolution'): Promise<QrCredentials | null> {
     if (this.cfg.channels.qrProvider === 'none') return null;
-    const c = await this.platform.active('whatsapp_qr');
+    // El proveedor en uso se lee como siempre (las conexiones de Evolution no cambian); el otro, por su cuenta, para que ambos convivan durante la migración
+    const active = await this.platform.active('whatsapp_qr');
+    const c = active?.provider === provider ? active : await this.platform.forProvider('whatsapp_qr', provider);
     const baseUrl = c?.values['base_url'];
     const apiKey = c?.values['api_key'];
     return baseUrl && apiKey ? { baseUrl, apiKey } : null;
   }
 
-  async mustCredentials(): Promise<QrCredentials> {
+  async mustCredentials(provider: QrProviderName = 'evolution'): Promise<QrCredentials> {
     if (this.cfg.channels.qrProvider === 'none') throw new ServiceUnavailableError('QR_DISABLED', 'WhatsApp por QR está apagado en este entorno');
-    const c = await this.credentials();
-    if (!c) throw new ServiceUnavailableError('QR_NOT_CONFIGURED', 'WhatsApp por QR no está configurado: el administrador de la plataforma debe guardar la URL y la clave de Evolution en Proveedores');
+    const c = await this.credentials(provider);
+    if (!c) throw new ServiceUnavailableError('QR_NOT_CONFIGURED', `WhatsApp por QR no está configurado: el administrador de la plataforma debe guardar la URL y la clave de ${provider === 'waha' ? 'WAHA' : 'Evolution'} en Proveedores`);
     return c;
   }
 
@@ -105,13 +110,16 @@ export class QrConnectionsService {
     const rows = await this.db.withTenant((tx) => this.rows(tx));
     const now = new Date();
     const sent = await this.db.withTenant((tx) => this.sentLast24h(tx, rows.map((r) => r.a.id)));
-    return { items: rows.map((r) => this.view(r, now, sent.get(r.a.id) ?? 0)), available: (await this.credentials()) !== null, limits: { max_channels: MAX_QR_CHANNELS } };
+    const availableProviders = (await Promise.all((['evolution', 'waha'] as const).map(async (provider) => (await this.credentials(provider)) ? provider : null))).filter((p): p is QrProviderName => p !== null);
+    return { items: rows.map((r) => this.view(r, now, sent.get(r.a.id) ?? 0)), available: availableProviders.length > 0, available_providers: availableProviders, limits: { max_channels: MAX_QR_CHANNELS } };
   }
 
-  async create(input: { name: string; queue_id?: string | null; prior_use_risk_accepted?: boolean }): Promise<QrChannelView> {
-    const creds = await this.mustCredentials();
+  async create(input: { name: string; provider?: QrProviderName; queue_id?: string | null; prior_use_risk_accepted?: boolean }): Promise<QrChannelView> {
+    const providerName = input.provider ?? 'evolution';
+    const provider = this.adapter(providerName);
+    const creds = await this.mustCredentials(providerName);
     await this.db.withTenant(async (tx) => {
-      const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(channelAccounts).where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.provider, 'evolution')));
+      const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(channelAccounts).where(and(isNull(channelAccounts.deletedAt), inArray(channelAccounts.provider, ['evolution', 'waha'])));
       if ((n?.n ?? 0) >= MAX_QR_CHANNELS) throw new ConflictError('CHANNEL_LIMIT', `Se alcanzó el máximo de ${MAX_QR_CHANNELS} conexiones por QR. Borra alguna para crear otra`);
       if (input.queue_id) await this.requireQueue(tx, input.queue_id);
     });
@@ -119,7 +127,7 @@ export class QrConnectionsService {
     const instance = `ss-${randomBytes(12).toString('hex')}`; // aleatorio: nunca el nombre de la empresa
     const route = await this.routes.issue(id);
     try {
-      await this.provider.createInstance(creds, { instance, webhookUrl: this.webhookUrl(route.id, route.token) });
+      await provider.createInstance(creds, { instance, webhookUrl: this.webhookUrl(route.id, route.token) });
     } catch (e) {
       await this.routes.revoke(id).catch(() => undefined);
       throw this.translate(e);
@@ -128,18 +136,18 @@ export class QrConnectionsService {
       const riskAccepted = input.prior_use_risk_accepted === true;
       const now = new Date();
       return await this.db.withTenant(async (tx) => {
-        const [a] = await tx.insert(channelAccounts).values({ id, provider: 'evolution', isOfficial: false, name: input.name, queueId: input.queue_id ?? null }).returning();
+        const [a] = await tx.insert(channelAccounts).values({ id, provider: providerName, isOfficial: false, name: input.name, queueId: input.queue_id ?? null }).returning();
         const [q] = await tx
           .insert(qrAccounts)
           .values({ channelAccountId: id, instanceName: instance, state: 'connecting', warmupWaived: riskAccepted, warmupWaivedAt: riskAccepted ? now : null })
           .returning();
-        await writeAudit(tx, { entityType: AUDIT, entityId: id, newValue: { name: a!.name, provider: 'evolution', official: false, queue_id: a!.queueId }, source: 'manual' });
+        await writeAudit(tx, { entityType: AUDIT, entityId: id, newValue: { name: a!.name, provider: providerName, official: false, queue_id: a!.queueId }, source: 'manual' });
         // Deja rastro de que el cliente declaró uso previo del chip y aceptó el riesgo de bloqueo (curva de calentamiento propia, más rápida y con techo más alto)
         if (riskAccepted) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'qr_warmup_waived', oldValue: false, newValue: true, source: 'manual' });
         return this.view({ a: a!, q: q! }, now);
       });
     } catch (e) {
-      await this.provider.deleteInstance(creds, instance).catch(() => undefined); // no quedan instancias huérfanas
+      await provider.deleteInstance(creds, instance).catch(() => undefined); // no quedan instancias huérfanas
       await this.routes.revoke(id).catch(() => undefined);
       throw this.nameTaken(e) ?? e;
     }
@@ -154,10 +162,10 @@ export class QrConnectionsService {
   /** El estado de la sesión AHORA, consultado a Evolution (la pantalla lo pide cada pocos segundos mientras se escanea el QR). */
   async status(id: string): Promise<QrChannelView> {
     const r = await this.db.withTenant((tx) => this.mustGet(tx, id));
-    const creds = await this.credentials();
+    const creds = await this.credentials(r.a.provider as QrProviderName);
     if (creds) {
       try {
-        const state = await this.provider.state(creds, r.q.instanceName);
+        const state = await this.adapter(r.a.provider as QrProviderName).state(creds, r.q.instanceName);
         await this.db.withTenant((tx) => this.applyState(tx, id, { state, reason: null, phone: null, profileName: null }));
       } catch (e) {
         if (!(e instanceof QrSessionError)) throw e; // si Evolution no contesta se muestra lo último que se sabe
@@ -168,17 +176,18 @@ export class QrConnectionsService {
 
   /** Un QR nuevo para vincular el teléfono (dura ~30 s). Si la instancia ya no existe en Evolution se vuelve a crear. */
   async qr(id: string): Promise<{ qr: string | null; state: QrChannelView['state']; expires_in: number }> {
-    const creds = await this.mustCredentials();
     const r = await this.db.withTenant((tx) => this.mustGet(tx, id));
+    const provider = this.adapter(r.a.provider as QrProviderName);
+    const creds = await this.mustCredentials(r.a.provider as QrProviderName);
     let res;
     try {
-      res = await this.provider.requestQr(creds, r.q.instanceName);
+      res = await provider.requestQr(creds, r.q.instanceName);
     } catch (e) {
       if (!(e instanceof QrSessionError) || e.code !== 'not_found') throw this.translate(e);
       const route = await this.routes.issue(id); // Evolution perdió la instancia (p. ej. se reinstaló): se crea de nuevo, con un token nuevo
       try {
-        await this.provider.createInstance(creds, { instance: r.q.instanceName, webhookUrl: this.webhookUrl(route.id, route.token) });
-        res = await this.provider.requestQr(creds, r.q.instanceName);
+        await provider.createInstance(creds, { instance: r.q.instanceName, webhookUrl: this.webhookUrl(route.id, route.token) });
+        res = await provider.requestQr(creds, r.q.instanceName);
       } catch (e2) {
         throw this.translate(e2);
       }
@@ -189,10 +198,10 @@ export class QrConnectionsService {
 
   /** Cierra la sesión de WhatsApp (el teléfono queda desvinculado); la conexión y su historial se conservan para volver a vincular. */
   async disconnect(id: string): Promise<QrChannelView> {
-    const creds = await this.mustCredentials();
     const r = await this.db.withTenant((tx) => this.mustGet(tx, id));
+    const creds = await this.mustCredentials(r.a.provider as QrProviderName);
     try {
-      await this.provider.logout(creds, r.q.instanceName);
+      await this.adapter(r.a.provider as QrProviderName).logout(creds, r.q.instanceName);
     } catch (e) {
       if (!(e instanceof QrSessionError) || e.code !== 'not_found') throw this.translate(e);
     }
@@ -228,11 +237,13 @@ export class QrConnectionsService {
   /** Borra la conexión: cierra la sesión, borra la instancia de Evolution, corta el webhook y la marca como borrada. Las conversaciones se conservan. */
   async remove(id: string): Promise<{ id: string; deleted: true }> {
     const r = await this.db.withTenant((tx) => this.mustGet(tx, id));
-    const creds = await this.credentials();
+    const providerName = r.a.provider as QrProviderName;
+    const provider = this.adapter(providerName);
+    const creds = await this.credentials(providerName);
     if (creds) {
-      await this.provider.logout(creds, r.q.instanceName).catch(() => undefined);
+      await provider.logout(creds, r.q.instanceName).catch(() => undefined);
       try {
-        await this.provider.deleteInstance(creds, r.q.instanceName);
+        await provider.deleteInstance(creds, r.q.instanceName);
       } catch (e) {
         throw this.translate(e); // si Evolution no responde NO se borra aquí: quedaría una sesión abierta sin dueño
       }
@@ -241,7 +252,7 @@ export class QrConnectionsService {
     await this.db.withTenant(async (tx) => {
       await tx.update(channelAccounts).set({ deletedAt: new Date(), status: 'disabled', updatedAt: new Date() }).where(eq(channelAccounts.id, id));
       await releaseAgentLinks(tx, id); // el agente deja de usar esta conexión en la misma transacción (V29)
-      await writeAudit(tx, { entityType: AUDIT, entityId: id, oldValue: { name: r.a.name, provider: 'evolution' }, newValue: null, source: 'manual' });
+      await writeAudit(tx, { entityType: AUDIT, entityId: id, oldValue: { name: r.a.name, provider: providerName }, newValue: null, source: 'manual' });
     });
     return { id, deleted: true };
   }
@@ -287,7 +298,7 @@ export class QrConnectionsService {
       .select({ a: channelAccounts, q: qrAccounts })
       .from(channelAccounts)
       .innerJoin(qrAccounts, and(eq(qrAccounts.organizationId, channelAccounts.organizationId), eq(qrAccounts.channelAccountId, channelAccounts.id)))
-      .where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.provider, 'evolution')))
+      .where(and(isNull(channelAccounts.deletedAt), inArray(channelAccounts.provider, ['evolution', 'waha'])))
       .orderBy(asc(channelAccounts.createdAt), asc(channelAccounts.id));
   }
 
@@ -296,7 +307,7 @@ export class QrConnectionsService {
       .select({ a: channelAccounts, q: qrAccounts })
       .from(channelAccounts)
       .innerJoin(qrAccounts, and(eq(qrAccounts.organizationId, channelAccounts.organizationId), eq(qrAccounts.channelAccountId, channelAccounts.id)))
-      .where(and(eq(channelAccounts.id, id), isNull(channelAccounts.deletedAt), eq(channelAccounts.provider, 'evolution')))
+      .where(and(eq(channelAccounts.id, id), isNull(channelAccounts.deletedAt), inArray(channelAccounts.provider, ['evolution', 'waha'])))
       .limit(1);
     const [row] = lock ? await q.for('update', { of: channelAccounts }) : await q;
     if (!row) throw new NotFoundError();
@@ -325,7 +336,7 @@ export class QrConnectionsService {
     const limit = dailyLimit(r.q.firstConnectedAt, now, r.q.warmupWaived);
     return {
       id: r.a.id,
-      provider: 'evolution',
+      provider: r.a.provider as QrProviderName,
       is_official: false,
       name: r.a.name,
       state: r.q.state as QrChannelView['state'],

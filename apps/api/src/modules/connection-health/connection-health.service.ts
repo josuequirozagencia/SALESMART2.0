@@ -69,7 +69,7 @@ type DelayRow = { channel: string; n: number; e50: number | null; e95: number | 
 type ReconnectRow = { channel: string; n: number; first_at: Date | null; last_at: Date | null };
 type IgnoredRow = { channel: string; reason: string; n: number };
 
-const kindOf = (provider: string): ConnectionKind | null => (provider === 'meta_cloud' ? 'whatsapp_official' : provider === 'evolution' ? 'whatsapp_qr' : provider === 'ghl' ? 'ghl' : null);
+const kindOf = (provider: string): ConnectionKind | null => (provider === 'meta_cloud' ? 'whatsapp_official' : provider === 'evolution' || provider === 'waha' ? 'whatsapp_qr' : provider === 'ghl' ? 'ghl' : null);
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Math.round(Number(v) * 10) / 10);
 
 /**
@@ -145,7 +145,7 @@ export class ConnectionHealthService {
     const conns = await tx
       .select({ id: channelAccounts.id, name: channelAccounts.name, provider: channelAccounts.provider, status: channelAccounts.status })
       .from(channelAccounts)
-      .where(and(isNull(channelAccounts.deletedAt), inArray(channelAccounts.provider, ['meta_cloud', 'evolution', 'ghl'])))
+      .where(and(isNull(channelAccounts.deletedAt), inArray(channelAccounts.provider, ['meta_cloud', 'evolution', 'waha', 'ghl'])))
       .orderBy(channelAccounts.name);
     if (conns.length === 0) return [];
     const nowIso = now.toISOString();

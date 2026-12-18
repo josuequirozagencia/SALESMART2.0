@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { channelAccounts, Database, messages, qrAccounts } from '../../db';
-import { NotFoundError } from '../../errors';
+import { ConflictError, NotFoundError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
@@ -102,12 +102,13 @@ export class QrCatchUpService {
   private async pass(channelAccountId: string, since: Date, hours: number, now: Date, rethrow: boolean): Promise<CatchUpResult> {
     const [row] = await this.db.withTenant((tx) =>
       tx
-        .select({ instance: qrAccounts.instanceName })
+        .select({ instance: qrAccounts.instanceName, provider: channelAccounts.provider })
         .from(qrAccounts)
         .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, qrAccounts.organizationId), eq(channelAccounts.id, qrAccounts.channelAccountId)))
         .where(and(eq(qrAccounts.channelAccountId, channelAccountId), isNull(channelAccounts.deletedAt))),
     );
     if (!row) throw new NotFoundError();
+    if (row.provider !== 'evolution') throw new ConflictError('QR_CATCH_UP_UNSUPPORTED', 'La recuperación de mensajes todavía no está disponible para WAHA');
     const organizationId = TenantContext.current().organizationId;
     const creds = await this.connections.mustCredentials();
     let recent;

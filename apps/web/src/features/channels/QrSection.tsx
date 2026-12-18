@@ -96,10 +96,11 @@ function PairDialog({ channel, onClose }: { channel: QrChannel; onClose: () => v
 }
 
 /** Crear la conexión: nombre, cola y el aviso de riesgo (hay que aceptarlo). Al crearla pasa a vincular el teléfono. */
-function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (c: QrChannel) => void }) {
+function CreateDialog({ onClose, onCreated, providers }: { onClose: () => void; onCreated: (c: QrChannel) => void; providers: Array<'evolution' | 'waha'> }) {
   const m = useQrMutations();
   const queues = useQueues();
   const [name, setName] = useState('');
+  const [provider, setProvider] = useState<'evolution' | 'waha'>(providers.includes('waha') ? 'waha' : 'evolution');
   const [queue, setQueue] = useState('');
   const [ack, setAck] = useState(false);
   const [priorUse, setPriorUse] = useState(false);
@@ -110,7 +111,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
     if (!ack) return setError('Confirma que entiendes el riesgo de un canal no oficial.');
     setError(undefined);
     m.create.mutate(
-      { name: name.trim(), queue_id: queue === '' ? null : queue, prior_use_risk_accepted: priorUse },
+      { name: name.trim(), ...(provider === 'waha' ? { provider } : {}), queue_id: queue === '' ? null : queue, prior_use_risk_accepted: priorUse },
       { onSuccess: onCreated, onError: (e2) => setError(friendlyError(e2, 'No pudimos crear la conexión.')) },
     );
   };
@@ -118,6 +119,7 @@ function CreateDialog({ onClose, onCreated }: { onClose: () => void; onCreated: 
     <Modal title="Conectar WhatsApp por QR" onClose={onClose}>
       <form onSubmit={submit} noValidate className="grid gap-3">
         <RiskNotice />
+        {providers.length > 1 ? <Field label="Proveedor QR" hint="Elige el motor para esta empresa. Las conexiones existentes no cambian.">{(f) => <select {...f} className={selectCls} value={provider} onChange={(e) => setProvider(e.target.value as 'evolution' | 'waha')}><option value="waha">WAHA · piloto recomendado</option><option value="evolution">Evolution API</option></select>}</Field> : null}
         <Field label="Nombre" required hint="Solo lo ves tú, por ejemplo «Chip de ventas».">{(f) => <Input {...f} value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />}</Field>
         <Field label="Departamento por defecto (opcional)" hint="A dónde van las conversaciones nuevas de este número.">
           {(f) => (
@@ -200,9 +202,9 @@ function QrCard({ c, queueName, queues, onPair, onError }: { c: QrChannel; queue
         <div className="flex gap-1.5"><dt className="text-muted">Último aviso</dt><dd>{c.last_event_at ? shortDateTime(c.last_event_at) : 'ninguno todavía'}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Volumen 24 h</dt><dd className="font-mono">{c.volume.sent_24h} de {c.volume.limit}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Calentamiento</dt><dd>{c.warmup.waived ? `Día ${c.warmup.day} (chip con uso previo): hasta ${c.warmup.daily_limit} mensajes al día` : `Día ${c.warmup.day}: hasta ${c.warmup.daily_limit} mensajes al día`}</dd></div>
-        {c.catch_up ? <div className="flex gap-1.5"><dt className="text-muted">Última revisión de mensajes</dt><dd>{shortDateTime(c.catch_up.at)}{c.catch_up.error ? ' · con error' : c.catch_up.recovered > 0 ? ` · recuperó ${c.catch_up.recovered}` : ' · al día'}</dd></div> : null}
+      {c.provider === 'evolution' && c.catch_up ? <div className="flex gap-1.5"><dt className="text-muted">Última revisión de mensajes</dt><dd>{shortDateTime(c.catch_up.at)}{c.catch_up.error ? ' · con error' : c.catch_up.recovered > 0 ? ` · recuperó ${c.catch_up.recovered}` : ' · al día'}</dd></div> : null}
       </dl>
-      {catching ? <CatchUpPanel c={c} onClose={() => setCatching(false)} onError={onError} /> : null}
+      {catching && c.provider === 'evolution' ? <CatchUpPanel c={c} onClose={() => setCatching(false)} onError={onError} /> : null}
       {moving ? (
         <div className="grid gap-2 rounded-xl border border-line bg-surface2 p-3">
           <label className="grid gap-1 text-[13px] font-semibold">
@@ -258,11 +260,11 @@ export function QrSection() {
       </div>
       {q.isPending ? <Spinner label="Cargando conexiones por QR" /> : null}
       {q.isError ? <Alert>{friendlyError(q.error, 'Solo el administrador de la empresa puede ver y cambiar las conexiones.')}</Alert> : null}
-      {q.isSuccess && !q.data.available ? <Alert kind="info">WhatsApp por QR no está disponible: el administrador de la plataforma debe configurar Evolution en Proveedores.</Alert> : null}
+      {q.isSuccess && !q.data.available ? <Alert kind="info">WhatsApp por QR no está disponible: el administrador de la plataforma debe configurar Evolution o WAHA en Proveedores.</Alert> : null}
       {error ? <Alert>{error}</Alert> : null}
       {q.isSuccess && q.data.available && items.length === 0 ? <p className="text-[13px] text-muted">Aún no hay conexiones por QR.</p> : null}
       {items.length > 0 ? <ul aria-label="Conexiones por QR" className="grid gap-3">{items.map((c) => <QrCard key={c.id} c={c} queueName={queueName(c.queue_id)} queues={queues.data?.items ?? []} onPair={() => setPairing(c)} onError={setError} />)}</ul> : null}
-      {creating ? <CreateDialog onClose={() => setCreating(false)} onCreated={(c) => { setCreating(false); setPairing(c); }} /> : null}
+      {creating && q.isSuccess ? <CreateDialog providers={q.data.available_providers ?? ['evolution']} onClose={() => setCreating(false)} onCreated={(c) => { setCreating(false); setPairing(c); }} /> : null}
       {pairing ? <PairDialog channel={pairing} onClose={() => setPairing(null)} /> : null}
     </section>
   );
