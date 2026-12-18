@@ -38,9 +38,9 @@ describe('parseWahaWebhook', () => {
   });
 
   it('acepta el alterno aunque venga solo con dígitos o con sufijo @c.us', () => {
-    const digits = parseWahaWebhook({ event: 'message', session: 's', payload: { id: 'a', from: '1@lid', fromMe: false, body: 'hola', _data: { key: { remoteJidAlt: '593939900348' } } } });
+    const digits = parseWahaWebhook({ event: 'message', session: 's', payload: { id: 'a', from: '11111@lid', fromMe: false, body: 'hola', _data: { key: { remoteJidAlt: '593939900348' } } } });
     expect(digits.events[0]?.event.messages[0]?.from).toBe('+593939900348');
-    const cus = parseWahaWebhook({ event: 'message', session: 's', payload: { id: 'a', from: '1@lid', fromMe: false, body: 'hola', _data: { key: { remoteJidAlt: '593939900348@c.us' } } } });
+    const cus = parseWahaWebhook({ event: 'message', session: 's', payload: { id: 'a', from: '11111@lid', fromMe: false, body: 'hola', _data: { key: { remoteJidAlt: '593939900348@c.us' } } } });
     expect(cus.events[0]?.event.messages[0]?.from).toBe('+593939900348');
   });
 
@@ -52,10 +52,10 @@ describe('parseWahaWebhook', () => {
   });
 
   it('ignora un _data.key.remoteJidAlt que es otro @lid (no inventa un teléfono falso)', () => {
-    const parsed = parseWahaWebhook({ event: 'message', session: 's', payload: { id: 'a', from: '1@lid', fromMe: false, body: 'hola', _data: { key: { remoteJidAlt: '2@lid' } } } });
+    const parsed = parseWahaWebhook({ event: 'message', session: 's', payload: { id: 'a', from: '11111@lid', fromMe: false, body: 'hola', _data: { key: { remoteJidAlt: '22222@lid' } } } });
     const msg = parsed.events[0]?.event.messages[0];
     expect(msg?.from).toBeNull();
-    expect(msg?.lid).toBe('1@lid');
+    expect(msg?.lid).toBe('11111@lid');
   });
 
   it('un chat que ya llega con teléfono real (@c.us) no necesita mirar _data', () => {
