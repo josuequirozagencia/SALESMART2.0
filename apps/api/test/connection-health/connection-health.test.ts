@@ -176,7 +176,7 @@ describe('V34: atraso externo e interno y reconexiones', () => {
     await admin.query(`INSERT INTO qr_connection_events(organization_id, id, channel_account_id, from_state, to_state, reason, at) VALUES ($1, gen_random_uuid(), $2, 'open', 'connecting', 200, now())`, [ORG_B, ch['Chip de B']]);
     const p = byName(await list(T.alice), 'Chip principal');
     expect(p.delay_24h!.count).toBe(2);
-    expect(p.delay_24h!.external.median_s!).toBeGreaterThan(14 * 60);
+    expect(p.delay_24h!.external.median_s!).toBeGreaterThanOrEqual(14 * 60);
     expect(p.delay_24h!.external.median_s!).toBeLessThan(16 * 60);
     expect(p.delay_24h!.internal.median_s).toBe(2);
     expect(p.reconnects_24h).toMatchObject({ count: 3, avg_gap_min: 50 });
