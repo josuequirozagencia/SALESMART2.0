@@ -124,9 +124,10 @@ export class CompanyPurgeService {
     if (instances.length === 0) return { instances: 0, failed: 0, skipped: false };
     const credentials = new Map<QrProviderName, Awaited<ReturnType<QrConnectionsService['credentials']>>>();
     for (const provider of ['evolution', 'waha'] as const) credentials.set(provider, await this.qr.credentials(provider));
-    if (instances.some((i) => (i.provider === 'evolution' || i.provider === 'waha') && !credentials.get(i.provider))) {
+    const unreachable = instances.filter((i) => !((i.provider === 'evolution' || i.provider === 'waha') && credentials.get(i.provider))).length;
+    if (unreachable > 0) {
       // Sin las credenciales de la plataforma no hay forma de cerrar la sesión: se anota y se sigue para no bloquear el borrado.
-      this.log.warn({ deletionId: job.deletionId, instances: instances.length }, 'Evolution no está configurado: las instancias QR de la empresa no se pudieron cerrar');
+      this.log.warn({ deletionId: job.deletionId, instances: unreachable }, 'el proveedor QR no está configurado: algunas instancias QR de la empresa no se pudieron cerrar');
     }
     let failed = 0;
     for (const { instance, provider: rawProvider } of instances) {
@@ -146,7 +147,7 @@ export class CompanyPurgeService {
         this.log.warn({ deletionId: job.deletionId, code: e instanceof QrSessionError ? e.code : 'desconocido' }, 'no se pudo borrar una instancia de Evolution');
       }
     }
-    return { instances: instances.length, failed, skipped: false };
+    return { instances: instances.length, failed, skipped: unreachable > 0 };
   }
 
   /** Desconecta en Zernio las cuentas de la empresa. `retry`: no respondió; si ya se intentó varias veces se sigue y se anota (una cuenta huérfana no debe impedir el borrado de los datos). */

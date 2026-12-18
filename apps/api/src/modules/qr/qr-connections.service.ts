@@ -77,7 +77,9 @@ export class QrConnectionsService {
 
   async credentials(provider: QrProviderName = 'evolution'): Promise<QrCredentials | null> {
     if (this.cfg.channels.qrProvider === 'none') return null;
-    const c = await this.platform.forProvider('whatsapp_qr', provider);
+    // El proveedor en uso se lee como siempre (las conexiones de Evolution no cambian); el otro, por su cuenta, para que ambos convivan durante la migración
+    const active = await this.platform.active('whatsapp_qr');
+    const c = active?.provider === provider ? active : await this.platform.forProvider('whatsapp_qr', provider);
     const baseUrl = c?.values['base_url'];
     const apiKey = c?.values['api_key'];
     return baseUrl && apiKey ? { baseUrl, apiKey } : null;
