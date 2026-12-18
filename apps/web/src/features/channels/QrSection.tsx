@@ -111,7 +111,7 @@ function CreateDialog({ onClose, onCreated, providers }: { onClose: () => void; 
     if (!ack) return setError('Confirma que entiendes el riesgo de un canal no oficial.');
     setError(undefined);
     m.create.mutate(
-      { name: name.trim(), provider, queue_id: queue === '' ? null : queue, prior_use_risk_accepted: priorUse },
+      { name: name.trim(), ...(provider === 'waha' ? { provider } : {}), queue_id: queue === '' ? null : queue, prior_use_risk_accepted: priorUse },
       { onSuccess: onCreated, onError: (e2) => setError(friendlyError(e2, 'No pudimos crear la conexión.')) },
     );
   };
@@ -264,7 +264,7 @@ export function QrSection() {
       {error ? <Alert>{error}</Alert> : null}
       {q.isSuccess && q.data.available && items.length === 0 ? <p className="text-[13px] text-muted">Aún no hay conexiones por QR.</p> : null}
       {items.length > 0 ? <ul aria-label="Conexiones por QR" className="grid gap-3">{items.map((c) => <QrCard key={c.id} c={c} queueName={queueName(c.queue_id)} queues={queues.data?.items ?? []} onPair={() => setPairing(c)} onError={setError} />)}</ul> : null}
-      {creating && q.isSuccess ? <CreateDialog providers={q.data.available_providers} onClose={() => setCreating(false)} onCreated={(c) => { setCreating(false); setPairing(c); }} /> : null}
+      {creating && q.isSuccess ? <CreateDialog providers={q.data.available_providers ?? ['evolution']} onClose={() => setCreating(false)} onCreated={(c) => { setCreating(false); setPairing(c); }} /> : null}
       {pairing ? <PairDialog channel={pairing} onClose={() => setPairing(null)} /> : null}
     </section>
   );

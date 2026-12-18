@@ -37,7 +37,8 @@ export interface QrList {
   items: QrChannel[];
   /** `false`: la plataforma no tiene WhatsApp por QR configurado o está apagado. */
   available: boolean;
-  available_providers: Array<'evolution' | 'waha'>;
+  /** Ausente en una API anterior a WAHA: se toma como solo Evolution. */
+  available_providers?: Array<'evolution' | 'waha'>;
   limits: { max_channels: number };
 }
 export interface QrCode {
