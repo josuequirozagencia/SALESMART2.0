@@ -41,7 +41,7 @@ describe('WahaProvider', () => {
   });
 
   it('pide al servidor configurado los archivos que WAHA anuncia como localhost, sin mandar la clave a otro host', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array(3), { status: 200, headers: { 'content-type': 'audio/ogg; codecs=opus' } }));
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(new Uint8Array(3), { status: 200, headers: { 'content-type': 'audio/ogg; codecs=opus' } }));
     vi.stubGlobal('fetch', fetchMock);
 
     await expect(new WahaProvider().downloadMedia(credentials, 'http://localhost:3000/api/files/ss-demo/a.oga', 1024)).resolves.toMatchObject({ mimeType: 'audio/ogg' });
