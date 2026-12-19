@@ -85,6 +85,13 @@ describe('parseWahaWebhook', () => {
     expect(parsed.events[0]?.event.messages[0]).toMatchObject({ from: '+593939900348', profileName: 'Ana Ruiz' });
   });
 
+  it('lee una ubicación compartida (aunque `body` traiga la miniatura) y una tarjeta de contacto', () => {
+    const where = gows({ id: 'false_88640357179513@lid_3EB0AA20', from: '88640357179513@lid', body: '/9j/miniatura', location: { latitude: '-2.6333', longitude: '-80.3833', name: 'Playas' } }, { Chat: '88640357179513@lid', SenderAlt: '593939900348@s.whatsapp.net' }).events[0]?.event.messages[0];
+    expect(where).toMatchObject({ kind: 'location', text: null, extra: { location: { latitude: -2.6333, longitude: -80.3833, name: 'Playas' } } });
+    const card = gows({ id: 'false_88640357179513@lid_3EB0AA21', from: '88640357179513@lid', body: '', vCards: ['BEGIN:VCARD'] }, { Chat: '88640357179513@lid' }).events[0]?.event.messages[0];
+    expect(card?.kind).toBe('contacts');
+  });
+
   it('guarda el mismo identificador que al enviar, también en los estados de entrega', () => {
     const parsed = parseWahaWebhook({ event: 'message.ack', session: 's', payload: { id: 'true_88640357179513@lid_3EB0AA15', ack: 3 } });
     expect(parsed.events[0]?.event.statuses[0]?.externalId).toBe('3EB0AA15');

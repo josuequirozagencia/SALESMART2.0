@@ -62,6 +62,19 @@ describe('WahaProvider', () => {
     expect(String(fetchMock.mock.calls[1]?.[0])).toContain(encodeURIComponent('true_593939900348@c.us_3EB0AA16'));
   });
 
+  it('envía la nota de voz OGG diciendo su códec y pide convertir cualquier otro audio', async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ id: 'true_593939900348@c.us_3EB0AA17' }), { status: 201 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const media = { to: '593939900348', kind: 'audio' as const, bytes: Buffer.from('x'), filename: null, caption: null };
+    await new WahaProvider().sendMedia(credentials, 'ss-demo', { ...media, mimeType: 'audio/ogg' });
+    await new WahaProvider().sendMedia(credentials, 'ss-demo', { ...media, mimeType: 'audio/mp4' });
+    const bodies = fetchMock.mock.calls.map((c) => JSON.parse(String(c[1]?.body)) as { file: { mimetype: string }; convert?: boolean });
+    expect(bodies[0]).toMatchObject({ file: { mimetype: 'audio/ogg; codecs=opus' } });
+    expect(bodies[0]?.convert).toBeUndefined();
+    expect(bodies[1]).toMatchObject({ file: { mimetype: 'audio/mp4' }, convert: true });
+  });
+
   it('limita el tamaño de medios descargados', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array(20), { status: 200, headers: { 'content-type': 'image/jpeg' } }));
     vi.stubGlobal('fetch', fetchMock);

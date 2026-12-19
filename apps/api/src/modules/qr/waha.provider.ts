@@ -122,9 +122,11 @@ export class WahaProvider implements QrSessionProvider {
   async sendMedia(c: QrCredentials, instance: string, input: QrSendMedia): Promise<QrSent> {
     if (input.kind === 'sticker') throw new QrSessionError('unsupported', 'Por WhatsApp por QR no se pueden enviar stickers');
     const chatId = this.chatId(input.to);
-    const file = { mimetype: input.mimeType, filename: input.filename ?? `archivo.${input.mimeType.split('/')[1] ?? 'bin'}`, data: input.bytes.toString('base64') };
+    // WhatsApp solo entrega una nota de voz OGG/Opus si el tipo dice su códec; a otro audio se le pide a WAHA que lo convierta
+    const ogg = input.kind === 'audio' && input.mimeType.startsWith('audio/ogg');
+    const file = { mimetype: ogg ? 'audio/ogg; codecs=opus' : input.mimeType, filename: input.filename ?? `archivo.${input.mimeType.split('/')[1] ?? 'bin'}`, data: input.bytes.toString('base64') };
     const endpoint = input.kind === 'image' ? '/api/sendImage' : input.kind === 'video' ? '/api/sendVideo' : input.kind === 'audio' ? '/api/sendVoice' : '/api/sendFile';
-    const response = await this.call(c, 'POST', endpoint, { session: instance, chatId, file, ...(input.caption ? { caption: input.caption } : {}) });
+    const response = await this.call(c, 'POST', endpoint, { session: instance, chatId, file, ...(input.kind === 'audio' && !ogg ? { convert: true } : {}), ...(input.caption ? { caption: input.caption } : {}) });
     return this.sent(response, chatId);
   }
 

@@ -13,6 +13,7 @@ import { useBubbleMenu } from './useBubbleMenu';
 import type { MenuAnchor } from './MessageMenu';
 import type { ReplyQuote } from '../../lib/types';
 import { splitMentions } from './mentions';
+import { linkify } from './linkify';
 import { LocationCard } from './LocationCard';
 import { AudioPlayer, useStableUrl } from './AudioPlayer';
 import { validPlace, type Place } from '../../lib/osm';
@@ -92,7 +93,7 @@ function Body({ m }: { m: ChatMessage }) {
     <>
       {card ? <LocationCard place={card.place} name={card.name} address={card.address} /> : null}
       {!isText && !card && (!FILE_KINDS.has(m.kind) || !att?.url) ? <span className="mb-0.5 block text-[12px] font-semibold opacity-80">{bubbleLabel(m)}</span> : null}
-      {m.text ? <span className="block whitespace-pre-wrap break-words">{m.is_note && m.mentions && m.mentions.length > 0 ? splitMentions(m.text, m.mentions).map((p, i) => (p.mention ? <mark key={i} className="rounded bg-accent-soft px-0.5 font-semibold text-accent">{p.text}</mark> : <span key={i}>{p.text}</span>)) : m.text}</span> : null}
+      {m.text ? <span className="block whitespace-pre-wrap [overflow-wrap:anywhere]">{m.is_note && m.mentions && m.mentions.length > 0 ? splitMentions(m.text, m.mentions).map((p, i) => (p.mention ? <mark key={i} className="rounded bg-accent-soft px-0.5 font-semibold text-accent">{p.text}</mark> : <span key={i}>{linkify(p.text)}</span>)) : linkify(m.text)}</span> : null}
       {extra ? <span className="block text-[12.5px] opacity-80">{extra}</span> : null}
       {att ? (
         att.scan_status === 'infected' ? <span className="mt-0.5 block text-[12px] font-semibold text-crit">El antivirus bloqueó este archivo{att.error ? `: ${att.error}` : ''}</span>
@@ -235,7 +236,7 @@ export function MessageBubble({ m, canRetry, retrying, onRetry, onReact, avatar,
             ) : null}
           </div>
         ) : m.deleted_at ? <div className="italic text-[var(--bubble-time)]"><Body m={m} /></div> : <Body m={m} />}
-        {bleed && m.text ? <span className={`block whitespace-pre-wrap break-words px-3 pt-1.5 ${m.deleted_at ? 'italic text-[var(--bubble-time)]' : ''}`}>{m.text}</span> : null}
+        {bleed && m.text ? <span className={`block whitespace-pre-wrap px-3 pt-1.5 [overflow-wrap:anywhere] ${m.deleted_at ? 'italic text-[var(--bubble-time)]' : ''}`}>{linkify(m.text)}</span> : null}
         {m.template && m.template.buttons.length > 0 ? (
           <span className="mt-1.5 flex flex-wrap gap-1.5" aria-label="Botones de la plantilla">
             {m.template.buttons.map((b, i) => <span key={i} className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[12px] font-semibold text-accent">{b.text}</span>)}

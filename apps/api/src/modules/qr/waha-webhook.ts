@@ -32,6 +32,13 @@ function altJidOf(payload: Record<string, unknown>, fromMe: boolean): string | n
   return normalizedAltJid(str(key?.['remoteJidAlt'])) ?? normalizedAltJid(str(info?.[fromMe ? 'RecipientAlt' : 'SenderAlt']));
 }
 
+/** La ubicación que comparte WhatsApp, del campo público de WAHA o del dato del motor; las coordenadas pueden llegar como texto. */
+function locationOf(payload: Record<string, unknown>): Record<string, unknown> | null {
+  const raw = obj(payload['location']);
+  if (raw) return { degreesLatitude: Number(raw['latitude']), degreesLongitude: Number(raw['longitude']), name: raw['name'] ?? raw['description'], address: raw['address'] };
+  return obj(obj(obj(payload['_data'])?.['Message'])?.['locationMessage']);
+}
+
 /** Adapta el sobre público de WAHA a los tipos normalizados ya cubiertos por el lector QR. No guarda el sobre original ni datos de configuración del proveedor. */
 export function parseWahaWebhook(body: unknown, now = new Date()): ParsedEvolution {
   if (!isObj(body)) return parseEvolutionWebhook(null, now);
@@ -71,7 +78,12 @@ export function parseWahaWebhook(body: unknown, now = new Date()): ParsedEvoluti
   const media = isObj(payload['media']) ? payload['media'] : null;
   const mime = str(media?.['mimetype']);
   let message: Record<string, unknown>;
-  if (mime?.startsWith('image/')) message = { imageMessage: { mimetype: mime, caption: payload['body'] } };
+  const place = locationOf(payload);
+  const cards = Array.isArray(payload['vCards']) ? payload['vCards'].length : 0;
+  // La ubicación y los contactos van antes que el texto: algunos motores ponen en `body` la miniatura del mapa o la tarjeta en crudo
+  if (place) message = { locationMessage: place };
+  else if (cards > 0) message = cards === 1 ? { contactMessage: {} } : { contactsArrayMessage: { contacts: payload['vCards'] } };
+  else if (mime?.startsWith('image/')) message = { imageMessage: { mimetype: mime, caption: payload['body'] } };
   else if (mime?.startsWith('video/')) message = { videoMessage: { mimetype: mime, caption: payload['body'] } };
   else if (mime?.startsWith('audio/')) message = { audioMessage: { mimetype: mime, ptt: true } };
   else if (mime) message = { documentMessage: { mimetype: mime, fileName: media?.['filename'], title: media?.['filename'], caption: payload['body'] } };
