@@ -1,4 +1,5 @@
 import type { EvolutionConnectionState } from '../channels';
+import { wahaBareId, wahaFullId } from './waha-id';
 import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider, type QrSent, type QrSentTarget } from './qr-session.port';
 
 const TIMEOUT_MS = 20_000;
@@ -72,7 +73,12 @@ export class WahaProvider implements QrSessionProvider {
     try { parsed = new URL(url); } catch { return null; }
     let base: URL;
     try { base = new URL(c.baseUrl); } catch { return null; }
-    if (parsed.origin !== base.origin || parsed.username || parsed.password) return null;
+    if (parsed.username || parsed.password) return null;
+    // Sin `WAHA_BASE_URL`, WAHA anuncia sus archivos como `http://localhost:3000`: se pide la MISMA ruta de archivos al servidor configurado. La clave nunca sale hacia otro host.
+    if (parsed.origin !== base.origin) {
+      if (!parsed.pathname.startsWith('/api/files/')) return null;
+      parsed = new URL(`${c.baseUrl.replace(/\/+$/, '')}${parsed.pathname}${parsed.search}`);
+    }
     let res: Response;
     try {
       res = await fetch(parsed, { headers: { 'X-Api-Key': c.apiKey }, redirect: 'manual', signal: AbortSignal.timeout(TIMEOUT_MS) });
@@ -104,12 +110,12 @@ export class WahaProvider implements QrSessionProvider {
   private sent(j: unknown, fallbackChatId: string): QrSent {
     const id = isObj(j) ? str(j['id']) : null;
     if (!id) throw new QrSessionError('rejected', 'El servidor de WhatsApp por QR no devolvió el identificador del mensaje');
-    return { externalId: id, remoteJid: (isObj(j) ? str(j['to']) : null) ?? fallbackChatId };
+    return { externalId: wahaBareId(id), remoteJid: (isObj(j) ? str(j['to']) : null) ?? fallbackChatId };
   }
 
   async sendText(c: QrCredentials, instance: string, input: { to: string; text: string; replyTo?: QrQuoted | undefined }): Promise<QrSent> {
     const chatId = this.chatId(input.to);
-    const response = await this.call(c, 'POST', '/api/sendText', { session: instance, chatId, text: input.text, ...(input.replyTo ? { reply_to: input.replyTo.externalId } : {}) });
+    const response = await this.call(c, 'POST', '/api/sendText', { session: instance, chatId, text: input.text, ...(input.replyTo ? { reply_to: wahaFullId(input.replyTo.fromMe, chatId, input.replyTo.externalId) } : {}) });
     return this.sent(response, chatId);
   }
 
@@ -123,10 +129,10 @@ export class WahaProvider implements QrSessionProvider {
   }
 
   async editText(c: QrCredentials, instance: string, input: QrSentTarget & { text: string }): Promise<void> {
-    await this.call(c, 'PUT', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(input.externalId)}`, { text: input.text });
+    await this.call(c, 'PUT', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(wahaFullId(true, input.remoteJid, input.externalId))}`, { text: input.text });
   }
 
   async deleteForEveryone(c: QrCredentials, instance: string, input: QrSentTarget): Promise<void> {
-    await this.call(c, 'DELETE', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(input.externalId)}`);
+    await this.call(c, 'DELETE', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(wahaFullId(true, input.remoteJid, input.externalId))}`);
   }
 }

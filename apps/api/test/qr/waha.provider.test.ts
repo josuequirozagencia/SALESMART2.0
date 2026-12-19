@@ -40,6 +40,28 @@ describe('WahaProvider', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('pide al servidor configurado los archivos que WAHA anuncia como localhost, sin mandar la clave a otro host', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array(3), { status: 200, headers: { 'content-type': 'audio/ogg; codecs=opus' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(new WahaProvider().downloadMedia(credentials, 'http://localhost:3000/api/files/ss-demo/a.oga', 1024)).resolves.toMatchObject({ mimeType: 'audio/ogg' });
+    await new WahaProvider().downloadMedia(credentials, 'https://attacker.test/api/files/../secret', 1024);
+    await new WahaProvider().downloadMedia(credentials, 'https://attacker.test/api/files/x', 1024);
+    expect(fetchMock.mock.calls.map((c) => String(c[0]))).toEqual(['https://waha.example.test/api/files/ss-demo/a.oga', 'https://waha.example.test/api/files/x']);
+  });
+
+  it('guarda solo el id del mensaje enviado y reconstruye el completo para editarlo', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'true_593939900348@c.us_3EB0AA16' }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const sent = await new WahaProvider().sendText(credentials, 'ss-demo', { to: '593939900348', text: 'hola' });
+    expect(sent.externalId).toBe('3EB0AA16');
+    await new WahaProvider().editText(credentials, 'ss-demo', { externalId: sent.externalId, remoteJid: sent.remoteJid!, text: 'hola!' });
+    expect(String(fetchMock.mock.calls[1]?.[0])).toContain(encodeURIComponent('true_593939900348@c.us_3EB0AA16'));
+  });
+
   it('limita el tamaño de medios descargados', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array(20), { status: 200, headers: { 'content-type': 'image/jpeg' } }));
     vi.stubGlobal('fetch', fetchMock);
