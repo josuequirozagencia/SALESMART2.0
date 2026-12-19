@@ -354,7 +354,7 @@ function Messages({ c, onReply }: { c: Conversation; onReply: (m: ChatMessage) =
       {q.hasNextPage ? <div className="grid place-items-center pb-3"><Button className={SMALL} loading={q.isFetchingNextPage} onClick={() => { stick.current = false; void q.fetchNextPage(); }}>Cargar mensajes anteriores</Button></div> : null}
       {q.isSuccess && items.length === 0 ? <p className="py-10 text-center text-[13px] text-muted">Todavía no hay mensajes en esta conversación.</p> : null}
       {retryError ? <div className="pb-2"><Alert>{retryError}</Alert></div> : null}
-      <ul className="grid">
+      <ul className="grid grid-cols-[minmax(0,1fr)]">
         {items.map((m, i) => (
           <Fragment key={m.id}>
             {i === 0 || dayKey(items[i - 1]!.sent_at) !== dayKey(m.sent_at) ? <li className="sticky top-1 z-[1] my-1 text-center"><span className="rounded-full bg-[var(--date-pill-bg)] px-3 py-1 text-[12px] font-semibold text-[var(--date-pill-fg)] shadow-[0_1px_1px_rgba(0,0,0,.08)]">{dayLabel(m.sent_at, now)}</span></li> : null}
