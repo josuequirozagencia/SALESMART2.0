@@ -96,4 +96,9 @@ describe('parseWahaWebhook', () => {
     const parsed = parseWahaWebhook({ event: 'message.ack', session: 's', payload: { id: 'true_88640357179513@lid_3EB0AA15', ack: 3 } });
     expect(parsed.events[0]?.event.statuses[0]?.externalId).toBe('3EB0AA15');
   });
+
+  it('un audio escuchado (ack 4) cuenta como leído', () => {
+    const parsed = parseWahaWebhook({ event: 'message.ack', session: 's', payload: { id: 'true_88640357179513@lid_3EB0AA30', ack: 4 } });
+    expect(parsed.events[0]?.event.statuses[0]).toMatchObject({ externalId: '3EB0AA30', state: 'read' });
+  });
 });

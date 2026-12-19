@@ -187,7 +187,8 @@ function parseIdentityChange(m: Record<string, unknown>, now: Date): NormalizedI
 
 function parseStatus(s: Record<string, unknown>, people: People, now: Date): NormalizedStatus | null {
   const id = str(s['id']);
-  const state = str(s['status']);
+  // «escuchado» (nota de voz) es un leído más
+  const state = s['status'] === 'played' ? 'read' : str(s['status']);
   if (!id || (state !== 'sent' && state !== 'delivered' && state !== 'read' && state !== 'failed')) return null;
   let error: NormalizedStatus['error'] = null;
   if (state === 'failed') {

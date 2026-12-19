@@ -10,6 +10,7 @@ import { Pill } from '../../ui/Pill';
 import { QuickRepliesDialog } from '../quick-replies/QuickRepliesPanel';
 import { AttachmentPicker } from './AttachmentPicker';
 import { ClipIcon, ClockIcon, IconButton, MicIcon, mmss, SmileIcon, StopIcon, useVoiceRecorder, XIcon } from './composerParts';
+import { RecordingWave } from './RecordingWave';
 import { mergeRestored, onRestoreText, readDraft, writeDraft } from './draftStore';
 import { SuggestButton, SuggestionCard, useReplySuggestion } from './ReplySuggestion';
 import { EmojiPicker } from './EmojiPicker';
@@ -364,8 +365,9 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
       {voice.recording ? (
         <div role="status" aria-live="polite" className="flex items-center gap-2 rounded-lg border border-crit bg-crit-soft px-3 py-2 text-[13px] font-semibold text-crit">
           <span aria-hidden="true" className="size-2.5 animate-pulse rounded-full bg-crit" />
-          Grabando {mmss(voice.seconds)}
-          <span className="ml-auto flex gap-2">
+          <span className="shrink-0 whitespace-nowrap tabular-nums">Grabando {mmss(voice.seconds)}</span>
+          <RecordingWave analyser={voice.analyser} />
+          <span className="flex shrink-0 gap-2">
             <IconButton label="Cancelar la grabación" onClick={voice.cancel}><XIcon /></IconButton>
             <IconButton label="Detener y adjuntar la nota de voz" danger onClick={voice.stop}><StopIcon /></IconButton>
           </span>

@@ -33,6 +33,8 @@ export const MAX_RECORD_SECONDS = 300;
 export interface Recorder {
   recording: boolean;
   seconds: number;
+  /** Escucha el micrófono mientras se graba, para dibujar la onda; `null` si el navegador no puede. */
+  analyser: AnalyserNode | null;
   error: string | undefined;
   start: () => Promise<void>;
   /** Termina y entrega el archivo grabado. */
@@ -59,6 +61,16 @@ export function recordingFilename(type: string): string {
   return `grabacion.${ext}`;
 }
 
+/** El contexto de audio se crea dentro del toque en «grabar» (iOS no lo deja arrancar después). La onda es un extra: si falla, se graba igual. */
+function audioContext(): AudioContext | null {
+  try {
+    const Ctx = window.AudioContext ?? (window as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    return Ctx ? new Ctx() : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Grabación de notas de voz desde el micrófono (M5.8): cuenta los segundos, se corta sola a los 5 minutos y entrega un archivo a `onFile`. Al cancelar o salir de la pantalla el
  * micrófono se libera siempre (si no, el navegador seguiría mostrando que graba).
@@ -67,6 +79,8 @@ export function useVoiceRecorder(onFile: (f: File) => void): Recorder {
   const [recording, setRecording] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState<string>();
+  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const listening = useRef<AudioContext | null>(null);
   const rec = useRef<MediaRecorder | null>(null);
   const stream = useRef<MediaStream | null>(null);
   const chunks = useRef<Blob[]>([]);
@@ -74,7 +88,9 @@ export function useVoiceRecorder(onFile: (f: File) => void): Recorder {
   const cb = useRef(onFile);
   useEffect(() => { cb.current = onFile; });
 
+  const deafen = (): void => { void listening.current?.close().catch(() => undefined); listening.current = null; setAnalyser(null); };
   const release = (): void => {
+    deafen();
     stream.current?.getTracks().forEach((t) => t.stop());
     stream.current = null;
     rec.current = null;
@@ -91,11 +107,13 @@ export function useVoiceRecorder(onFile: (f: File) => void): Recorder {
   useEffect(() => {
     if (recording && seconds >= MAX_RECORD_SECONDS) stop();
   });
-  useEffect(() => () => { discard.current = true; if (rec.current && rec.current.state !== 'inactive') rec.current.stop(); stream.current?.getTracks().forEach((t) => t.stop()); }, []);
+  useEffect(() => () => { discard.current = true; if (rec.current && rec.current.state !== 'inactive') rec.current.stop(); stream.current?.getTracks().forEach((t) => t.stop()); void listening.current?.close().catch(() => undefined); }, []);
 
   const start = async (): Promise<void> => {
     setError(undefined);
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') { setError('Este navegador no permite grabar audio.'); return; }
+    deafen();
+    listening.current = audioContext();
     try {
       const s = await navigator.mediaDevices.getUserMedia({ audio: true });
       const mimeType = pickRecordingType((t) => MediaRecorder.isTypeSupported(t));
@@ -114,10 +132,24 @@ export function useVoiceRecorder(onFile: (f: File) => void): Recorder {
       setSeconds(0);
       r.start();
       setRecording(true);
+      const ctx = listening.current;
+      if (ctx) {
+        try {
+          const node = ctx.createAnalyser();
+          node.fftSize = 256;
+          node.smoothingTimeConstant = 0.6;
+          ctx.createMediaStreamSource(s).connect(node);
+          void ctx.resume().catch(() => undefined);
+          setAnalyser(node);
+        } catch {
+          deafen();
+        }
+      }
     } catch {
+      deafen();
       setError('No pudimos acceder al micrófono. Revisa los permisos del navegador.');
     }
   };
 
-  return { recording, seconds, error, start, stop, cancel };
+  return { recording, seconds, analyser, error, start, stop, cancel };
 }
