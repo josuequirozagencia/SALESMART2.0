@@ -48,7 +48,8 @@ export function parseWahaWebhook(body: unknown, now = new Date()): ParsedEvoluti
 
   if (event === 'message.ack') {
     const ack = payload['ack'];
-    const status = ack === 3 ? 'READ' : ack === 2 ? 'DELIVERY_ACK' : ack === 1 ? 'SERVER_ACK' : null;
+    // 4 = escuchado (nota de voz): sin él un audio escuchado nunca se ponía azul
+    const status = ack === 4 ? 'PLAYED' : ack === 3 ? 'READ' : ack === 2 ? 'DELIVERY_ACK' : ack === 1 ? 'SERVER_ACK' : null;
     return status ? parseEvolutionWebhook({ instance, event: 'messages.update', data: { keyId: wahaBareId(str(payload['id']) ?? ''), fromMe: true, status } }, now) : parseEvolutionWebhook(null, now);
   }
 
