@@ -391,12 +391,17 @@ export class ContactsService {
     const identity: { kind: IdentityKind; value: string } | null = input.lid ? { kind: 'wa_lid', value: input.lid } : input.bsuid ? { kind: 'wa_bsuid', value: input.bsuid } : null;
     if (!identity) {
       if (!phone) throw new ValidationError([{ path: 'phone', code: 'required', message: 'Falta el teléfono del contacto' }]);
-      return this.findOrCreateByPhone(tx, phone, 'whatsapp', input.name, audit);
+      const c = await this.findOrCreateByPhone(tx, phone, 'whatsapp', input.name, audit);
+      if (!c.created) await this.nameFromProfile(tx, c.id, input.name, audit);
+      return c;
     }
     await this.lockIdentity(tx, identity.kind, identity.value);
     const known = await this.repo.idByIdentity(tx, identity.kind, identity.value);
     if (!phone) {
-      if (known) return { id: known, created: false };
+      if (known) {
+        await this.nameFromProfile(tx, known, input.name, audit);
+        return { id: known, created: false };
+      }
       const profile = (input.name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
       const finalName = profile === '' ? 'Contacto sin teléfono' : profile;
       const [c] = await tx.insert(contacts).values({ name: finalName, nameSource: 'profile', source: 'whatsapp', channel: channelOf('whatsapp'), consent: 'unknown', createdBy: null }).returning();
@@ -415,6 +420,7 @@ export class ContactsService {
         await touchContacts(tx, [known]);
         await writeAudit(tx, { entityType: 'contact', entityId: known, field: 'phones', newValue: [phone], source: audit });
       }
+      await this.nameFromProfile(tx, known, input.name, audit);
       return { id: known, created: false };
     }
     if (known && byPhone && known !== byPhone) {
@@ -423,7 +429,19 @@ export class ContactsService {
     }
     const c = byPhone ? { id: byPhone, created: false } : await this.findOrCreateByPhone(tx, phone, 'whatsapp', input.name, audit);
     if (!known) await this.repo.addIdentity(tx, c.id, identity.kind, identity.value);
+    if (!c.created) await this.nameFromProfile(tx, c.id, input.name, audit);
     return c;
+  }
+
+  /** Un contacto que sigue con un nombre automático (su teléfono o «Contacto sin teléfono») toma el del perfil cuando WhatsApp lo informa. Nunca pisa un nombre real. */
+  private async nameFromProfile(tx: TenantTx, id: string, name: string | null | undefined, audit: AuditSource): Promise<void> {
+    const profile = (name ?? '').replace(/\p{Cc}/gu, ' ').trim().slice(0, 200).trim();
+    if (profile === '') return;
+    const res = await tx.execute(sql`
+      WITH old AS (SELECT id, name FROM contacts WHERE id = ${id} AND deleted_at IS NULL AND name_source = 'profile' AND (name = 'Contacto sin teléfono' OR name ~ '^[+][0-9]{8,15}$') AND name <> ${profile} FOR UPDATE)
+      UPDATE contacts c SET name = ${profile}, updated_at = now() FROM old WHERE c.id = old.id RETURNING old.name AS before`);
+    const before = (res.rows as Array<{ before: string }>)[0]?.before;
+    if (before !== undefined) await writeAudit(tx, { entityType: 'contact', entityId: id, field: 'name', oldValue: before, newValue: profile, source: audit });
   }
 
   /**

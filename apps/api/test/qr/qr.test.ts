@@ -925,6 +925,20 @@ describe('contactos por su código @lid cuando WhatsApp no entrega el teléfono 
     expect((await contactsOf())[0]!.name).toBe('Contacto sin teléfono');
   });
 
+  it('un contacto con nombre automático toma el del perfil cuando llega, y un nombre ya puesto no se pisa', async () => {
+    const { v, inst } = await setup();
+    const sinNombre = lidMsg(inst, 'LIDN-0000000000001', 'hola');
+    (sinNombre.data as Record<string, unknown>)['pushName'] = '';
+    await post(v.id, sinNombre);
+    await runEvents();
+    await post(v.id, lidMsg(inst, 'LIDN-0000000000002', 'soy Ana', { name: 'Ana Ruiz' }));
+    await runEvents();
+    expect((await contactsOf())[0]!.name).toBe('Ana Ruiz');
+    await post(v.id, lidMsg(inst, 'LIDN-0000000000003', 'otra vez', { name: 'Otro Nombre' }));
+    await runEvents();
+    expect((await contactsOf())[0]!.name).toBe('Ana Ruiz');
+  });
+
   it('cuando después llega el teléfono (remoteJidAlt) el MISMO contacto lo aprende: no se duplica y el teléfono queda como principal', async () => {
     const { v, inst } = await setup();
     await post(v.id, lidMsg(inst, 'LID3-0000000000001', 'primero sin teléfono'));
