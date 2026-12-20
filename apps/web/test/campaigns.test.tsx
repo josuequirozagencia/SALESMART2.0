@@ -224,7 +224,7 @@ describe('guardar el borrador', () => {
     const dlg = within(await screen.findByRole('dialog', { name: 'Enviar campaña' }));
     expect(await dlg.findByText(/con el mensaje que escribiste/)).toBeInTheDocument();
     expect(dlg.getByText(/Conexión no oficial/)).toBeInTheDocument();
-    expect(dlg.getByText(/el 70 % del cupo diario del número/)).toBeInTheDocument();
+    expect(dlg.queryByText(/cupo diario del número/)).toBeNull(); // sin calentamiento por QR
     const confirm = dlg.getByRole('button', { name: 'Confirmar y enviar' });
     expect(confirm).toBeDisabled(); // sin aceptar el aviso no se puede
     await userEvent.click(dlg.getByRole('checkbox', { name: /Entiendo el riesgo/ }));

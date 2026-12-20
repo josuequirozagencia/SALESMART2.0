@@ -90,7 +90,7 @@ export function CampaignForm({ access, options, editing, onSaved, onLaunched, on
   const p = preview.data;
   const limits = p?.limits ?? null;
   const maxCap = limits ? Math.min(limits.channel_cap, limits.advisor_cap ?? Number.POSITIVE_INFINITY) : undefined;
-  // El tope por día nunca pasa del máximo de la conexión (un chip nuevo por QR solo admite unos pocos al día): se ajusta solo en vez de proponer algo que el servidor rechazaría
+  // El tope por día nunca pasa del máximo de la conexión: se ajusta solo en vez de proponer algo que el servidor rechazaría
   const capNow = maxCap !== undefined && cap > maxCap ? maxCap : cap;
 
   const pickChannel = (id: string): void => {

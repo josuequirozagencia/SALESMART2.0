@@ -9,7 +9,7 @@ beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 const AT = '2026-10-27T15:00:00.000Z';
 const chan = (over: Partial<QrChannel> = {}): QrChannel => ({
   id: 'qc1', provider: 'evolution', is_official: false, name: 'Chip de ventas', state: 'open', phone: '+593990000001', profile_name: 'Negocio', queue_id: null, connected_at: AT, last_event_at: AT,
-  down_since: null, last_error: null, warmup: { day: 1, daily_limit: 20, waived: false, waived_at: null }, volume: { sent_24h: 0, limit: 20, level: 'ok' }, catch_up: null, created_at: AT, ...over,
+  down_since: null, last_error: null, volume: { sent_24h: 0 }, catch_up: null, created_at: AT, ...over,
 });
 
 interface World { items: QrChannel[]; available: boolean; providers?: Array<'evolution' | 'waha'>; calls: Record<string, Call[]>; qr: string | null; stateAfterQr: QrState | null }
@@ -86,7 +86,7 @@ describe('Configuración › Conexiones › WhatsApp por QR', () => {
     await userEvent.click(dlg.getByRole('checkbox', { name: /canal no oficial/ }));
     await userEvent.click(dlg.getByRole('button', { name: 'Crear y mostrar el QR' }));
     await waitFor(() => expect(w.calls['create']).toHaveLength(1));
-    expect(w.calls['create']![0]!.body).toEqual({ name: 'Chip de ventas', queue_id: null, prior_use_risk_accepted: false });
+    expect(w.calls['create']![0]!.body).toEqual({ name: 'Chip de ventas', queue_id: null });
     const pair = within(await screen.findByRole('dialog', { name: 'Vincular «Chip de ventas»' }));
     const img = await pair.findByAltText('Código QR para vincular WhatsApp');
     expect(img).toHaveAttribute('src', 'data:image/png;base64,QRQR');
@@ -107,7 +107,7 @@ describe('Configuración › Conexiones › WhatsApp por QR', () => {
     await userEvent.click(dlg.getByRole('checkbox', { name: /canal no oficial/ }));
     await userEvent.click(dlg.getByRole('button', { name: 'Crear y mostrar el QR' }));
     await waitFor(() => expect(w.calls['create']).toHaveLength(1));
-    expect(w.calls['create']![0]!.body).toEqual({ name: 'Chip WAHA', provider: 'waha', queue_id: null, prior_use_risk_accepted: false });
+    expect(w.calls['create']![0]!.body).toEqual({ name: 'Chip WAHA', provider: 'waha', queue_id: null });
   }, 15000);
 
   it('con solo Evolution no aparece el selector de proveedor', async () => {
@@ -118,20 +118,19 @@ describe('Configuración › Conexiones › WhatsApp por QR', () => {
     expect(dlg.queryByLabelText(/^Proveedor QR/)).toBeNull();
   });
 
-  it('una conexión abierta muestra su estado, teléfono, perfil y calentamiento; una caída lo explica y ofrece volver a vincular', async () => {
-    mockApi(server(world({ items: [chan(), chan({ id: 'qc2', name: 'Chip caído', state: 'logged_out', phone: null, profile_name: null, down_since: AT, last_error: 'El teléfono cerró la sesión: escanea un QR nuevo para volver a conectar', warmup: { day: 3, daily_limit: 50, waived: false, waived_at: null } })] })));
+  it('una conexión abierta muestra su estado, teléfono, perfil y lo enviado en 24 h; una caída lo explica y ofrece volver a vincular', async () => {
+    mockApi(server(world({ items: [chan(), chan({ id: 'qc2', name: 'Chip caído', state: 'logged_out', phone: null, profile_name: null, down_since: AT, last_error: 'El teléfono cerró la sesión: escanea un QR nuevo para volver a conectar' })] })));
     renderApp('/settings/connections');
     const s = await section();
     const ok = within(await s.findByRole('listitem', { name: 'Chip de ventas' }));
     expect(ok.getByText('Conectado')).toBeInTheDocument();
     expect(ok.getByText(/\+593990000001 · Negocio/)).toBeInTheDocument();
-    expect(ok.getByText(/Día 1: hasta 20 mensajes al día/)).toBeInTheDocument();
+    expect(ok.getByText('Enviados en 24 h')).toBeInTheDocument();
     expect(ok.getByText('No oficial')).toBeInTheDocument();
     const down = within(s.getByRole('listitem', { name: 'Chip caído' }));
     expect(down.getByText('Desconectado')).toBeInTheDocument();
     expect(down.getByText(/escanea un QR nuevo para volver a conectar/)).toBeInTheDocument();
     expect(down.getByText(/Los mensajes que escribas esperan y salen cuando vuelvas a escanear el QR/)).toBeInTheDocument();
-    expect(down.getByText(/Día 3: hasta 50 mensajes al día/)).toBeInTheDocument();
     expect(down.getByRole('button', { name: 'Vincular Chip caído' })).toBeInTheDocument();
   });
 
@@ -195,23 +194,12 @@ describe('Configuración › Conexiones › WhatsApp por QR', () => {
   });
 });
 
-describe('aviso de volumen en la conexión QR (sin bloquear)', () => {
-  it('con el número cerca del límite del día muestra «Atención»; por encima, «Advertencia» con lo que significa; en ambos casos las respuestas siguen saliendo', async () => {
-    const w = world({ items: [chan({ volume: { sent_24h: 17, limit: 20, level: 'near' } })] });
-    mockApi(server(w));
+describe('volumen en la conexión QR (sin tope)', () => {
+  it('muestra cuántos envió en 24 h, sin límite, sin advertencias y sin casilla de «uso previo» al crear', async () => {
+    mockApi(server(world({ items: [chan({ volume: { sent_24h: 1250 } })] })));
     renderApp('/settings/connections');
     const s = await section();
-    expect(await s.findByText(/Atención: este número va en 17 de 20 mensajes del día/)).toBeInTheDocument();
-    expect(s.queryByText(/Advertencia: este número/)).toBeNull();
-  });
-
-  it('por encima del límite muestra la advertencia y deja claro que las respuestas a clientes siguen saliendo', async () => {
-    const w = world({ items: [chan({ volume: { sent_24h: 27, limit: 20, level: 'over' } })] });
-    mockApi(server(w));
-    renderApp('/settings/connections');
-    const s = await section();
-    expect(await s.findByText(/Advertencia: este número envió 27 mensajes en las últimas 24 h/)).toBeInTheDocument();
-    expect(s.getByText(/Las respuestas a clientes siguen saliendo/)).toBeInTheDocument();
-    expect(s.getByText('Volumen 24 h')).toBeInTheDocument();
+    expect(await s.findByText('1250')).toBeInTheDocument();
+    expect(s.queryByText(/Advertencia: este número|Atención: este número|Calentamiento|uso previo/)).toBeNull();
   });
 });

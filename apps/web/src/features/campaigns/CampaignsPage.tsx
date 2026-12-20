@@ -18,7 +18,7 @@ const SMALL = '!px-3 !py-1.5 !text-[12.5px]';
 /** Las reglas de protección del prototipo: lo que el sistema hace por ti al enviar. */
 const RULES: Array<[string, string, 'ok' | 'warn']> = [
   ['WhatsApp oficial', 'Solo plantillas aprobadas fuera de la ventana de 24 h', 'ok'],
-  ['WhatsApp QR', 'Texto libre con límites bajos: riesgo de bloqueo del número', 'warn'],
+  ['WhatsApp QR', 'Texto libre sin tope del número: WhatsApp puede bloquearlo', 'warn'],
   ['Lista', 'Excluye contactos con «no contactar» y sin consentimiento', 'ok'],
   ['Alcance', 'Un asesor solo envía a sus contactos', 'ok'],
   ['Informe', 'Enviados, entregados, leídos y respuestas por mensaje', 'ok'],
@@ -81,7 +81,7 @@ function CompanyCapCard() {
   return (
     <section aria-label="Tope diario de la empresa" className="grid gap-2 rounded-2xl border border-line bg-surface p-4">
       <h2 className="text-[16px] font-bold">Tope diario de la empresa</h2>
-      <p className="text-[13px] text-muted">Máximo de mensajes de campaña por día entre todas las campañas por WhatsApp oficial. Nunca debe pasar del nivel de mensajería de Meta de tu número: si Meta lo rechaza, la campaña se pausa sola.</p>
+      <p className="text-[13px] text-muted">Máximo de mensajes de campaña al día por cada número (oficial o por QR), sumando todas las campañas. En el oficial no debe pasar del nivel de mensajería de Meta: si Meta lo rechaza, la campaña se pausa sola.</p>
       <div className="flex flex-wrap items-end gap-2">
         <div className="w-[160px]"><Input type="number" inputMode="numeric" min={1} max={100000} aria-label="Mensajes por día" value={value} disabled={q.isPending} onChange={(e) => setDraft(e.target.value)} /></div>
         <Button loading={save.isPending} disabled={value === '' || value === String(saved)} onClick={submit}>Guardar tope</Button>

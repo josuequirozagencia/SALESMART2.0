@@ -1,6 +1,6 @@
 // v17 · 17.1 — la regla de quién recibe una campaña (ADR-72) es una función PURA: aquí se demuestra sin base de datos. Un contacto `revoked` jamás entra.
 import { describe, expect, it } from 'vitest';
-import { classify, effectiveDailyCap, estimate, qrChannelCap } from '../../src/modules/campaigns/audience';
+import { classify, effectiveDailyCap, estimate } from '../../src/modules/campaigns/audience';
 import type { AudienceContact } from '../../src/modules/contacts';
 
 const c = (id: string, consent: AudienceContact['consent'], phone: string | null = `+5939880${id.padStart(4, '0')}`): AudienceContact => ({ id, name: `Contacto ${id}`, consent, phone });
@@ -42,17 +42,11 @@ describe('classify', () => {
 });
 
 describe('effectiveDailyCap', () => {
-  it('oficial: el mínimo entre la campaña, el asesor y el tope de la empresa (1 000 provisional)', () => {
-    expect(effectiveDailyCap({ mode: 'template', campaignCap: 5000, advisorCap: null, qrWarmupLimit: 0 })).toEqual({ cap: 1000, channelCap: 1000 });
-    expect(effectiveDailyCap({ mode: 'template', campaignCap: 500, advisorCap: 100, qrWarmupLimit: 0 }).cap).toBe(100);
-    expect(effectiveDailyCap({ mode: 'template', campaignCap: 50, advisorCap: 100, qrWarmupLimit: 0 }).cap).toBe(50);
-  });
-
-  it('QR: la campaña usa como máximo el 70 % del cupo del calentamiento (el resto queda para las conversaciones) y nunca baja de 1', () => {
-    expect(effectiveDailyCap({ mode: 'text', campaignCap: 1000, advisorCap: null, qrWarmupLimit: 250 })).toEqual({ cap: 175, channelCap: 175 });
-    expect(effectiveDailyCap({ mode: 'text', campaignCap: 1000, advisorCap: null, qrWarmupLimit: 20 }).channelCap).toBe(14); // chip recién conectado
-    expect(effectiveDailyCap({ mode: 'text', campaignCap: 1000, advisorCap: 10, qrWarmupLimit: 250 }).cap).toBe(10);
-    expect(effectiveDailyCap({ mode: 'text', campaignCap: 1, advisorCap: null, qrWarmupLimit: 1 }).cap).toBe(1);
+  it('el mínimo entre la campaña, el asesor y el tope de la empresa por número (1 000 si no fijó el suyo), por oficial y por QR: sin calentamiento', () => {
+    expect(effectiveDailyCap({ campaignCap: 5000, advisorCap: null })).toEqual({ cap: 1000, channelCap: 1000 });
+    expect(effectiveDailyCap({ campaignCap: 500, advisorCap: 100 }).cap).toBe(100);
+    expect(effectiveDailyCap({ campaignCap: 50, advisorCap: 100 }).cap).toBe(50);
+    expect(effectiveDailyCap({ campaignCap: 5000, advisorCap: null, officialCap: 3000 })).toEqual({ cap: 3000, channelCap: 3000 });
   });
 });
 
@@ -62,11 +56,5 @@ describe('estimate', () => {
     expect(estimate(250, 100, 60)).toEqual({ days: 3, first_day_minutes: 100 });
     expect(estimate(10, 100, 45)).toEqual({ days: 1, first_day_minutes: 8 });
     expect(estimate(1, 100, 5).first_day_minutes).toBe(1);
-  });
-});
-
-describe('qrChannelCap', () => {
-  it('el 70 % del cupo del calentamiento de hoy para las campañas; nunca menos de 1', () => {
-    expect([qrChannelCap(20), qrChannelCap(50), qrChannelCap(100), qrChannelCap(250), qrChannelCap(1)]).toEqual([14, 35, 70, 175, 1]);
   });
 });

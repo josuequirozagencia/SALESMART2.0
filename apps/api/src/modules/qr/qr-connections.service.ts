@@ -13,7 +13,6 @@ import { ConnectionQueueService } from '../connection-queue';
 import { QrRoutesService } from '../organizations';
 import { PlatformCredentialsReader } from '../platform';
 import type { EvolutionConnection } from '../channels';
-import { dailyLimit, warmupDay } from './qr-limits';
 import { QR_SESSION_ADAPTERS, QrSessionError, type QrCredentials, type QrProviderName, type QrSessionAdapters } from './qr-session.port';
 
 export const MAX_QR_CHANNELS = 5;
@@ -36,10 +35,8 @@ export interface QrChannelView {
   /** Desde cuándo está caída la sesión (null si está bien). */
   down_since: string | null;
   last_error: string | null;
-  /** Calentamiento: día en que va y cuántos mensajes puede enviar hoy. */
-  warmup: { day: number; daily_limit: number; waived: boolean; waived_at: string | null };
-  /** Volumen de lo que la plataforma envió por esta sesión en las últimas 24 h (sin lo escrito desde el teléfono): `ok`, `near` (80 % del límite) u `over` (más que el límite). Es un aviso: no bloquea nada. */
-  volume: { sent_24h: number; limit: number; level: 'ok' | 'near' | 'over' };
+  /** Cuánto envió la plataforma por esta sesión en las últimas 24 h (sin lo escrito desde el teléfono). Es solo informativo: no hay tope. */
+  volume: { sent_24h: number };
   /** La última «puesta al día» (v19 B3), o null si nunca corrió. Solo cifras y el motivo del fallo: nada de clientes. */
   catch_up: { at: string; found: number; recovered: number; truncated: boolean; error: string | null } | null;
   created_at: string;
@@ -114,7 +111,7 @@ export class QrConnectionsService {
     return { items: rows.map((r) => this.view(r, now, sent.get(r.a.id) ?? 0)), available: availableProviders.length > 0, available_providers: availableProviders, limits: { max_channels: MAX_QR_CHANNELS } };
   }
 
-  async create(input: { name: string; provider?: QrProviderName; queue_id?: string | null; prior_use_risk_accepted?: boolean }): Promise<QrChannelView> {
+  async create(input: { name: string; provider?: QrProviderName; queue_id?: string | null }): Promise<QrChannelView> {
     const providerName = input.provider ?? 'evolution';
     const provider = this.adapter(providerName);
     const creds = await this.mustCredentials(providerName);
@@ -133,17 +130,14 @@ export class QrConnectionsService {
       throw this.translate(e);
     }
     try {
-      const riskAccepted = input.prior_use_risk_accepted === true;
       const now = new Date();
       return await this.db.withTenant(async (tx) => {
         const [a] = await tx.insert(channelAccounts).values({ id, provider: providerName, isOfficial: false, name: input.name, queueId: input.queue_id ?? null }).returning();
         const [q] = await tx
           .insert(qrAccounts)
-          .values({ channelAccountId: id, instanceName: instance, state: 'connecting', warmupWaived: riskAccepted, warmupWaivedAt: riskAccepted ? now : null })
+          .values({ channelAccountId: id, instanceName: instance, state: 'connecting' })
           .returning();
         await writeAudit(tx, { entityType: AUDIT, entityId: id, newValue: { name: a!.name, provider: providerName, official: false, queue_id: a!.queueId }, source: 'manual' });
-        // Deja rastro de que el cliente declaró uso previo del chip y aceptó el riesgo de bloqueo (curva de calentamiento propia, más rápida y con techo más alto)
-        if (riskAccepted) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'qr_warmup_waived', oldValue: false, newValue: true, source: 'manual' });
         return this.view({ a: a!, q: q! }, now);
       });
     } catch (e) {
@@ -333,7 +327,6 @@ export class QrConnectionsService {
   }
 
   private view(r: Row, now: Date, sent24h = 0): QrChannelView {
-    const limit = dailyLimit(r.q.firstConnectedAt, now, r.q.warmupWaived);
     return {
       id: r.a.id,
       provider: r.a.provider as QrProviderName,
@@ -347,8 +340,7 @@ export class QrConnectionsService {
       last_event_at: iso(r.q.lastEventAt),
       down_since: iso(r.q.downSince),
       last_error: r.q.lastError,
-      warmup: { day: warmupDay(r.q.firstConnectedAt, now), daily_limit: limit, waived: r.q.warmupWaived, waived_at: iso(r.q.warmupWaivedAt) },
-      volume: { sent_24h: sent24h, limit, level: sent24h > limit ? 'over' : sent24h >= Math.ceil(limit * 0.8) ? 'near' : 'ok' },
+      volume: { sent_24h: sent24h },
       catch_up: r.q.lastCatchUpAt ? { at: r.q.lastCatchUpAt.toISOString(), found: r.q.lastCatchUpFound ?? 0, recovered: r.q.lastCatchUpRecovered ?? 0, truncated: r.q.lastCatchUpTruncated ?? false, error: r.q.lastCatchUpError } : null,
       created_at: r.a.createdAt.toISOString(),
     };
