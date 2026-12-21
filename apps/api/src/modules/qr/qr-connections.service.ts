@@ -168,6 +168,52 @@ export class QrConnectionsService {
     return this.get(id);
   }
 
+  /**
+   * Cambia el servidor de una conexión (Evolution ↔ WAHA) SIN crear otra: la conexión es la misma, así que conserva chats, historial, responsable, departamento, agente y mensajes programados.
+   * Primero se crea la sesión nueva (si falla, no cambia nada); luego se anota el cambio y al final se borra la sesión anterior sin depender de que ese servidor responda. La nueva queda
+   * «conectando»: hay que escanear un QR con el mismo número, y mientras tanto lo que se escriba espera.
+   */
+  async switchProvider(id: string, target: QrProviderName): Promise<QrChannelView & { old_session_removed: boolean }> {
+    const r = await this.db.withTenant((tx) => this.mustGet(tx, id));
+    const from = r.a.provider as QrProviderName;
+    const label = target === 'waha' ? 'WAHA' : 'Evolution';
+    if (from === target) throw new ConflictError('QR_SAME_PROVIDER', `Esta conexión ya usa ${label}`);
+    const next = this.adapter(target);
+    const creds = await this.mustCredentials(target);
+    const instance = `ss-${randomBytes(12).toString('hex')}`;
+    const route = await this.routes.draft(id);
+    try {
+      await next.createInstance(creds, { instance, webhookUrl: this.webhookUrl(route.id, route.token) });
+    } catch (e) {
+      throw this.translate(e);
+    }
+    try {
+      const now = new Date();
+      await this.db.withTenant(async (tx) => {
+        const cur = await this.mustGet(tx, id, true);
+        if (cur.a.provider !== from || cur.q.instanceName !== r.q.instanceName) throw new ConflictError('QR_CHANGED', 'La conexión cambió mientras tanto: vuelve a intentarlo');
+        await tx.update(channelAccounts).set({ provider: target, updatedAt: now }).where(eq(channelAccounts.id, id));
+        // La primera conexión se conserva: «Recuperar mensajes» de WAHA la usa como suelo, y así cubre lo que llegue mientras se escanea
+        await tx.update(qrAccounts).set({ instanceName: instance, connectedAt: null, downSince: null, lastError: null, lastCatchUpError: null }).where(eq(qrAccounts.channelAccountId, id));
+        await this.applyState(tx, id, { state: 'connecting', reason: null, phone: null, profileName: null }, now);
+        await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'provider', oldValue: from, newValue: target, source: 'manual' });
+      });
+    } catch (e) {
+      await next.deleteInstance(creds, instance).catch(() => undefined); // no quedan instancias huérfanas
+      throw e;
+    }
+    await this.routes.activate(id, route); // desde aquí los avisos de la sesión anterior se rechazan
+
+    let removed = false;
+    const oldCreds = await this.credentials(from);
+    if (oldCreds) {
+      const old = this.adapter(from);
+      await old.logout(oldCreds, r.q.instanceName).catch(() => undefined);
+      removed = await old.deleteInstance(oldCreds, r.q.instanceName).then(() => true, (e: unknown) => e instanceof QrSessionError && e.code === 'not_found');
+    }
+    return { ...(await this.get(id)), old_session_removed: removed };
+  }
+
   /** Un QR nuevo para vincular el teléfono (dura ~30 s). Si la instancia ya no existe en Evolution se vuelve a crear. */
   async qr(id: string): Promise<{ qr: string | null; state: QrChannelView['state']; expires_in: number }> {
     const r = await this.db.withTenant((tx) => this.mustGet(tx, id));

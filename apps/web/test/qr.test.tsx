@@ -205,6 +205,37 @@ describe('«Recuperar mensajes» con WAHA', () => {
   });
 });
 
+describe('«Cambiar a WAHA» sin crear otra conexión', () => {
+  it('confirma que los chats se conservan, llama a la API y abre el QR para escanear', async () => {
+    const w = world({ items: [chan()], providers: ['evolution', 'waha'] });
+    mockApi({
+      ...server(w),
+      'POST /qr-channels/qc1/switch-provider': (c) => {
+        (w.calls['switch'] ??= []).push(c);
+        w.items = [chan({ provider: 'waha', state: 'connecting' })];
+        return { body: { ...w.items[0]!, old_session_removed: true } };
+      },
+    });
+    renderApp('/settings/connections');
+    const s = await section();
+    await userEvent.click(await s.findByRole('button', { name: 'Cambiar Chip de ventas a WAHA' }));
+    const panel = within(s.getByRole('group', { name: 'Cambiar Chip de ventas a WAHA' }));
+    expect(panel.getByText(/Los chats, el historial y los responsables se conservan/)).toBeInTheDocument();
+    await userEvent.click(panel.getByRole('button', { name: 'Sí, cambiar a WAHA' }));
+    await waitFor(() => expect(w.calls['switch']).toHaveLength(1));
+    expect((w.calls['switch']![0] as Call).body).toEqual({ provider: 'waha' });
+    expect(await screen.findByRole('dialog', { name: 'Vincular «Chip de ventas»' })).toBeInTheDocument();
+  });
+
+  it('sin WAHA configurado no se ofrece', async () => {
+    mockApi(server(world({ items: [chan()], providers: ['evolution'] })));
+    renderApp('/settings/connections');
+    const s = await section();
+    await s.findByRole('button', { name: 'Cambiar departamento de Chip de ventas' });
+    expect(s.queryByRole('button', { name: 'Cambiar Chip de ventas a WAHA' })).not.toBeInTheDocument();
+  });
+});
+
 describe('volumen en la conexión QR (sin tope)', () => {
   it('muestra cuántos envió en 24 h, sin límite, sin advertencias y sin casilla de «uso previo» al crear', async () => {
     mockApi(server(world({ items: [chan({ volume: { sent_24h: 1250 } })] })));

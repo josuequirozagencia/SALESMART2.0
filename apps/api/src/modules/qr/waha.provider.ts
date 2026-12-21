@@ -6,6 +6,8 @@ import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, t
 const TIMEOUT_MS = 20_000;
 const HISTORY_PAGE = 200;
 /** Los avisos que se piden a cada sesión: las correcciones y los borrados del cliente llegan en los suyos. */
+/** WAHA nombra un chat por teléfono como `@c.us`; lo enviado antes por Evolution (conexión cambiada a WAHA) guardó `@s.whatsapp.net`. */
+const wahaJid = (jid: string): string => jid.replace(/@s\.whatsapp\.net$/, '@c.us');
 export const WAHA_EVENTS = ['message', 'message.any', 'message.ack', 'message.reaction', 'message.edited', 'message.revoked', 'session.status', 'presence.update'] as const;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => typeof v === 'string' && v !== '' ? v : null;
@@ -177,11 +179,11 @@ export class WahaProvider implements QrSessionProvider {
   }
 
   async editText(c: QrCredentials, instance: string, input: QrSentTarget & { text: string }): Promise<void> {
-    await this.call(c, 'PUT', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(wahaFullId(true, input.remoteJid, input.externalId))}`, { text: input.text });
+    await this.call(c, 'PUT', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(wahaJid(input.remoteJid))}/messages/${encodeURIComponent(wahaFullId(true, wahaJid(input.remoteJid), input.externalId))}`, { text: input.text });
   }
 
   async deleteForEveryone(c: QrCredentials, instance: string, input: QrSentTarget): Promise<void> {
-    await this.call(c, 'DELETE', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(wahaFullId(true, input.remoteJid, input.externalId))}`);
+    await this.call(c, 'DELETE', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(wahaJid(input.remoteJid))}/messages/${encodeURIComponent(wahaFullId(true, wahaJid(input.remoteJid), input.externalId))}`);
   }
 
   /** `POST /api/{session}/presence` (v34): `presence` admite `typing`, `recording`, `paused`… por chat; aquí solo se usa `typing` (como «composing») y `paused`. */

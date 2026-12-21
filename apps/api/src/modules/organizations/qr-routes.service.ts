@@ -31,20 +31,29 @@ export class QrRoutesService {
 
   /** Crea la ruta de la conexión o ROTA su token (el anterior deja de servir al instante). Devuelve el identificador y el token en claro esta única vez. */
   async issue(channelAccountId: string): Promise<{ id: string; token: string }> {
+    const route = await this.draft(channelAccountId);
+    await this.activate(channelAccountId, route);
+    return route;
+  }
+
+  /**
+   * Prepara un token SIN activarlo: el anterior sigue valiendo hasta `activate`. Así, si crear la sesión en otro servidor falla (cambio de Evolution a WAHA), la conexión no deja de recibir.
+   */
+  async draft(channelAccountId: string): Promise<{ id: string; token: string }> {
     const organizationId = TenantContext.current().organizationId;
-    const token = `qrw_${randomBytes(32).toString('base64url')}`;
-    const hash = sha256(token);
-    const id = await this.db.withIdentity(async (tx) => {
+    const [cur] = await this.db.withIdentity((tx) => tx.select({ id: qrRoutes.id }).from(qrRoutes).where(and(eq(qrRoutes.organizationId, organizationId), eq(qrRoutes.channelAccountId, channelAccountId))).limit(1));
+    return { id: cur?.id ?? randomUUID(), token: `qrw_${randomBytes(32).toString('base64url')}` }; // v4: no secuencial ni derivado de la empresa
+  }
+
+  /** El token preparado pasa a ser el vigente (y el anterior deja de servir al instante). */
+  async activate(channelAccountId: string, route: { id: string; token: string }): Promise<void> {
+    const organizationId = TenantContext.current().organizationId;
+    const hash = sha256(route.token);
+    await this.db.withIdentity(async (tx) => {
       const [cur] = await tx.select({ id: qrRoutes.id }).from(qrRoutes).where(and(eq(qrRoutes.organizationId, organizationId), eq(qrRoutes.channelAccountId, channelAccountId))).limit(1);
-      if (cur) {
-        await tx.update(qrRoutes).set({ tokenHash: hash, rotatedAt: new Date() }).where(eq(qrRoutes.id, cur.id));
-        return cur.id;
-      }
-      const fresh = randomUUID(); // v4: no secuencial ni derivado de la empresa
-      await tx.insert(qrRoutes).values({ id: fresh, organizationId, channelAccountId, tokenHash: hash });
-      return fresh;
+      if (cur) await tx.update(qrRoutes).set({ tokenHash: hash, rotatedAt: new Date() }).where(eq(qrRoutes.id, cur.id));
+      else await tx.insert(qrRoutes).values({ id: route.id, organizationId, channelAccountId, tokenHash: hash });
     });
-    return { id, token };
   }
 
   /** La ruta deja de servir (al borrar la conexión): el token pasa a un valor que nadie conoce. La fila queda (la tabla no se borra). */
