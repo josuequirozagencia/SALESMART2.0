@@ -7,6 +7,7 @@
 //   PATCH /v1/qr-channels/:id
 //   DELETE /v1/qr-channels/:id
 //   POST /v1/qr-channels/:id/catch-up
+//   POST /v1/qr-channels/:id/switch-provider
 //   GET /v1/ads/creatives
 //   POST /v1/integrations/qr/webhook/:routeId
 import 'reflect-metadata';
@@ -368,8 +369,10 @@ describe('cambiar de Evolution a WAHA conservando la conexión', () => {
     expect(next).not.toBe(inst);
     expect(fake().instances.has(inst)).toBe(false);
     expect((await post(v.id, upsert(inst, 'SW-IN-000000000002', { conversation: 'de la sesión vieja' }), { token: hook.token })).status).toBe(404);
-    await open(v.id);
-    await post(v.id, upsert(next, 'SW-IN-000000000003', { conversation: 'Sigo aquí' }));
+    // La conexión ya es de WAHA: sus avisos llegan con la forma de WAHA
+    fake().setState(next, 'open');
+    expect((await post(v.id, { event: 'session.status', session: next, payload: { status: 'WORKING' } })).status).toBe(200);
+    await post(v.id, { event: 'message', session: next, payload: { id: 'SW-IN-000000000003', from: '593990000002@c.us', fromMe: false, body: 'Sigo aquí', timestamp: Math.floor(Date.now() / 1000) } });
     await runEvents();
     expect((await convOf(v.id))!['id']).toBe(conv);
     expect(await countOf('conversations')).toBe(1);
