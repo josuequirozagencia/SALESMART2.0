@@ -12,3 +12,5 @@ export { EvolutionProvider } from './evolution.provider';
 export { sendGate, MIN_GAP_MS } from './qr-limits';
 export { AdBackfillJob } from './ad-backfill.job';
 export { AdBackfillService, AD_BACKFILL_BATCH, type AdBackfillResult } from './ad-backfill.service';
+export { QrTypingService } from './qr-typing.service';
+export { parsePresenceWebhook, type QrPresenceParsed } from './qr-presence';

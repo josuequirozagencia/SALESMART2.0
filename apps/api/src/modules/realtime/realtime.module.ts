@@ -5,10 +5,11 @@ import { OrganizationsModule } from '../organizations';
 import { PushModule } from '../push';
 import { RealtimeInterceptor } from './realtime.interceptor';
 import { RealtimeService } from './realtime.service';
+import { TypingBus } from './typing.bus';
 
 @Module({
   imports: [AuthModule, OrganizationsModule, PushModule],
-  providers: [RealtimeService, { provide: APP_INTERCEPTOR, useClass: RealtimeInterceptor }],
-  exports: [RealtimeService],
+  providers: [RealtimeService, TypingBus, { provide: APP_INTERCEPTOR, useClass: RealtimeInterceptor }],
+  exports: [RealtimeService, TypingBus],
 })
 export class RealtimeModule {}

@@ -32,6 +32,8 @@ export class FakeQrSession implements QrSessionProvider {
   readonly changes: Array<{ readonly instance: string; readonly type: 'edit' | 'delete'; readonly externalId: string; readonly remoteJid: string; readonly text: string | null }> = [];
   /** Fotos de perfil por teléfono (dígitos): lo que «WhatsApp» devolvería. */
   readonly pictures = new Map<string, string>();
+  /** Indicadores de escribiendo pedidos (v34), en orden. */
+  readonly presences: Array<{ readonly instance: string; readonly to: string; readonly state: 'composing' | 'paused' }> = [];
   /** Lo que «Evolution» tiene guardado por instancia (forma de un `messages.upsert`): para probar «ponerse al día» (v19 B3). */
   readonly stored = new Map<string, Array<Record<string, unknown>>>();
   private failures: QrSessionError[] = [];
@@ -42,6 +44,7 @@ export class FakeQrSession implements QrSessionProvider {
     this.changes.length = 0;
     this.pictures.clear();
     this.stored.clear();
+    this.presences.length = 0;
     this.failures = [];
   }
 
@@ -188,5 +191,16 @@ export class FakeQrSession implements QrSessionProvider {
   sendMedia(c: QrCredentials, instance: string, input: QrSendMedia): Promise<QrSent> {
     if (input.kind === 'sticker') return Promise.reject(new QrSessionError('unsupported', 'Por WhatsApp por QR no se pueden enviar stickers'));
     return this.send(c, instance, input.to, input.caption, { kind: input.kind, mimeType: input.mimeType, bytes: input.bytes.length, filename: input.filename });
+  }
+
+  setPresence(c: QrCredentials, instance: string, input: { to: string; state: 'composing' | 'paused' }): Promise<void> {
+    try {
+      this.check(c);
+      this.get(instance);
+      this.presences.push({ instance, to: input.to, state: input.state });
+      return Promise.resolve();
+    } catch (e) {
+      return Promise.reject(e);
+    }
   }
 }

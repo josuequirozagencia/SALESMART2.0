@@ -36,6 +36,39 @@ export function reportPresence(conversationId: string | null, visible: boolean):
   if (activeSocket?.connected) activeSocket.emit('presence', { conversation_id: conversationId, visible });
 }
 
+/**
+ * Indicador de escribiendo (v34), hoy solo WhatsApp por QR: quien escribe en el redactor avisa; el servidor decide si corresponde mandarlo a WhatsApp (nunca da acceso a nada por sí
+ * mismo). Sin conexión en vivo no se manda nada (no hay a quién avisar). `composing: false` se manda SIEMPRE que se llame, nunca se descarta.
+ */
+export function sendTyping(conversationId: string, composing: boolean): void {
+  if (activeSocket?.connected) activeSocket.emit('typing', { conversation_id: conversationId, composing });
+}
+
+/** Conversaciones donde el CONTACTO está escribiendo ahora mismo (v34), según el último aviso del servidor. */
+const typingNow = new Set<string>();
+const typingListeners = new Set<() => void>();
+function setTypingNow(conversationId: string, composing: boolean): void {
+  const had = typingNow.has(conversationId);
+  if (composing) typingNow.add(conversationId);
+  else typingNow.delete(conversationId);
+  if (had !== composing) for (const fn of typingListeners) fn();
+}
+/** ¿El contacto de esta conversación está escribiendo ahora mismo? Se actualiza solo con lo que llegue por el tiempo real; nunca por una consulta a la API. */
+export function useContactTyping(conversationId: string | null | undefined): boolean {
+  const subscribeTyping = (fn: () => void): (() => void) => {
+    typingListeners.add(fn);
+    return () => { typingListeners.delete(fn); };
+  };
+  const getTyping = (): boolean => (conversationId ? typingNow.has(conversationId) : false);
+  return useSyncExternalStore(subscribeTyping, getTyping, getTyping);
+}
+/** Al caerse la conexión se pudo perder el aviso de que alguien dejó de escribir: mejor apagarlo que dejarlo encendido para siempre. */
+function clearTyping(): void {
+  if (typingNow.size === 0) return;
+  typingNow.clear();
+  for (const fn of typingListeners) fn();
+}
+
 let status: RealtimeStatus = 'off';
 const listeners = new Set<() => void>();
 function setStatus(next: RealtimeStatus): void {
@@ -87,6 +120,7 @@ export function startRealtime(h: Handlers): () => void {
     if (closed) return;
     wasDown = true;
     setStatus('down');
+    clearTyping();
     const wait = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)] ?? 30_000;
     attempt += 1;
     clearTimeout(timer);
@@ -117,7 +151,12 @@ export function startRealtime(h: Handlers): () => void {
     else if (!closed) {
       wasDown = true;
       setStatus('down');
+      clearTyping();
     }
+  });
+  socket.on('conversation.typing', (body: { data?: { conversation_id?: string; composing?: boolean } } | undefined) => {
+    const d = body?.data;
+    if (typeof d?.conversation_id === 'string' && typeof d.composing === 'boolean') setTypingNow(d.conversation_id, d.composing);
   });
   socket.on('notification.created', (body: { data?: { notification_id?: string; type?: string; own?: boolean; conversation_id?: string } } | undefined) => {
     const d = body?.data;

@@ -13,6 +13,7 @@ import { SessionService } from '../auth';
 import { OrgMembersService } from '../organizations';
 import { PushService } from '../push';
 import { personRoom, type RealtimeEnvelope, type RealtimeEvent, type TouchOptions } from './realtime.types';
+import { TypingBus } from './typing.bus';
 
 export const REALTIME_PATH = '/v1/realtime';
 /** Cuántas pestañas/dispositivos a la vez por persona; al pasarse se cierra la más antigua. */
@@ -34,6 +35,9 @@ export const PRESENCE_TTL_MS = 20_000;
 /** Latidos de presencia que se aceptan por conexión y ventana (el cliente manda uno cada ~10 s y al cambiar de pantalla). */
 const PRESENCE_PER_WINDOW = 20;
 const PRESENCE_WINDOW_MS = 10_000;
+/** Indicador de escribiendo (v34): el composer ya se debounce solo; esto solo pone un tope duro contra un cliente roto o malicioso. */
+const TYPING_PER_WINDOW = 20;
+const TYPING_WINDOW_MS = 10_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface Pending {
@@ -90,6 +94,7 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
   private io: Server | null = null;
   private readonly limiter = new WindowLimiter(HANDSHAKES_PER_MINUTE, 60_000);
   private readonly presenceLimiter = new WindowLimiter(PRESENCE_PER_WINDOW, PRESENCE_WINDOW_MS);
+  private readonly typingLimiter = new WindowLimiter(TYPING_PER_WINDOW, TYPING_WINDOW_MS);
   private readonly pending = new Map<string, Pending>();
   private readonly known = new Map<string, { at: number; users: Set<string> }>();
   /** Mensajes entrantes cuyo aviso de «mensaje nuevo» NO debe salir para ciertas personas porque ya reciben otro, más específico (ADR-87: «el cliente respondió a tu seguimiento»). Vence solo. */
@@ -105,6 +110,7 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     @Inject(Database) private readonly db: Database,
     @Inject(SessionService) private readonly sessions: SessionService,
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
+    @Inject(TypingBus) private readonly typingBus: TypingBus,
     @Optional() @Inject(PushService) private readonly push?: PushService,
   ) {}
 
@@ -159,6 +165,8 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     const room = personRoom(organizationId, userId);
     // Presencia (v13 S4.1): el cliente avisa qué conversación tiene abierta y si la pestaña está a la vista; con eso se decide si un mensaje nuevo merece una notificación del sistema
     socket.on('presence', (raw: unknown) => this.onPresence(socket, raw));
+    // Indicador de escribiendo (v34): el navegador avisa cuando la persona escribe o deja de hacerlo; quien sepa mandarlo al canal real (hoy solo `qr`) se suscribió a `typingBus`
+    socket.on('typing', (raw: unknown) => this.onTyping(socket, raw));
     await socket.join(room);
     // Tope por persona: se cierra la más antigua
     const io = this.io;
@@ -182,6 +190,41 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
     if (typeof o['visible'] !== 'boolean') return;
     if (cid !== null && !(typeof cid === 'string' && UUID.test(cid))) return;
     (socket.data as SocketData).presence = { conversationId: cid, visible: o['visible'], at: Date.now() };
+  }
+
+  /**
+   * La persona escribe (o dejó de hacerlo) en una conversación (v34): `{ conversation_id: uuid, composing: boolean }`. Nunca da acceso a nada: solo se publica en `typingBus` para que quien
+   * sepa mandarlo al canal real decida si puede y cómo (hoy solo `qr` valida que la persona pueda responder esa conversación antes de llamar a WhatsApp). Malformado o en exceso: se ignora.
+   */
+  private onTyping(socket: Socket, raw: unknown): void {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return;
+    if (!this.typingLimiter.take(socket.id).ok) return;
+    const o = raw as Record<string, unknown>;
+    const cid = o['conversation_id'];
+    if (typeof cid !== 'string' || !UUID.test(cid)) return;
+    if (typeof o['composing'] !== 'boolean') return;
+    const { userId, organizationId } = socket.data as SocketData;
+    this.typingBus.publish({ organizationId, userId, conversationId: cid, composing: o['composing'] });
+  }
+
+  /**
+   * Avisa a quien puede ver la conversación que el CONTACTO está escribiendo (o dejó de hacerlo) — v34, hoy solo WhatsApp por QR. Efímero (nunca se guarda) y de mejor esfuerzo: nunca lanza.
+   */
+  contactTyping(organizationId: string, conversationId: string, composing: boolean): void {
+    if (!this.io) return;
+    void this.deliverTyping(organizationId, conversationId, composing).catch((e: unknown) => {
+      this.log.warn({ err: e instanceof Error ? e.message : String(e), conversation: conversationId }, 'tiempo real: no se pudo avisar de que el contacto escribe');
+    });
+  }
+
+  private async deliverTyping(organizationId: string, conversationId: string, composing: boolean): Promise<void> {
+    const io = this.io;
+    if (!io) return;
+    const recipients = await this.recipientsOf(organizationId, conversationId);
+    if (recipients.size === 0) return;
+    const rooms = [...recipients].map((u) => personRoom(organizationId, u));
+    const body: RealtimeEnvelope = { organization_id: organizationId, request_id: crypto.randomUUID(), at: new Date().toISOString(), data: { conversation_id: conversationId, composing } };
+    io.to(rooms).emit('conversation.typing', body);
   }
 
   /**
@@ -336,7 +379,7 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
 
   /** Quién puede ver la conversación: dueño, colaboradores vigentes y quien ve todo; siempre con permiso de leer el Inbox. Misma regla que `InboxService`. */
   private recipientsOf(organizationId: string, conversationId: string): Promise<Set<string>> {
-    return TenantContext.run({ organizationId, requestId: crypto.randomUUID() }, async () => {
+    const run = async (): Promise<Set<string>> => {
       const [c] = await this.db.withTenant((tx) => tx.select({ ownerId: conversations.ownerId }).from(conversations).where(eq(conversations.id, conversationId)).limit(1));
       if (!c) return new Set<string>();
       const set = new Set<string>();
@@ -351,7 +394,11 @@ export class RealtimeService implements OnApplicationBootstrap, OnModuleDestroy 
       for (const u of await this.usersWith(organizationId, 'inbox.view_all')) set.add(u);
       const canRead = new Set(await this.usersWith(organizationId, 'inbox.read'));
       return new Set([...set].filter((u) => canRead.has(u)));
-    });
+    };
+    // `flushDue` llama desde un temporizador, sin contexto: abre el suyo. `qr` (indicador de escribiendo, v34) ya corre dentro del contexto de ESA empresa al procesar su webhook: abrir
+    // otro anidado lanzaría `InvalidContextError` (el mismo fallo, ya corregido una vez, de «TenantContext ya activo»).
+    const current = TenantContext.currentOrNull();
+    return current && current.organizationId === organizationId ? run() : TenantContext.run({ organizationId, requestId: crypto.randomUUID() }, run);
   }
 
   /** Quién tiene este permiso en la empresa (con una caché corta). Las tablas de identidad las lee `OrgMembersService`, no este módulo (ADR-25). */

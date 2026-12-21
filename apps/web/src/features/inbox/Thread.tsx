@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ApiError } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
 import { timeLeft } from '../../lib/format';
+import { useContactTyping } from '../../lib/realtime';
 import type { ChatMessage, Conversation } from '../../lib/types';
 import { useNow } from '../../lib/useNow';
 import { useBreakpoint } from '../../ui/breakpoints';
@@ -100,6 +101,7 @@ export function FavoriteButton({ c }: { c: Conversation }) {
 
 function Header({ c, meId, onBackError, layout }: { c: Conversation; meId: string; onBackError: (m: string | undefined) => void; layout: ThreadLayout }) {
   const headPhotos = usePhotos([c.contact.id], []);
+  const typing = useContactTyping(c.id); // v34: indicador de escribiendo, hoy solo WhatsApp por QR
   const { contactOpen, onToggleContact, contactBlocked = false, listOpen, onToggleList, onResetLayout } = layout;
   const act = useConversationAction(c.id);
   const leave = useRevoke(c.id);
@@ -148,7 +150,11 @@ function Header({ c, meId, onBackError, layout }: { c: Conversation; meId: strin
             <Avatar name={c.contact.name} src={headPhotos.contact(c.contact.id)} size={40} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[15px] font-bold">{c.contact.name}</span>
-              <span className="block truncate text-[12.5px] text-muted" title={c.channel.name}>{c.contact.phone ?? 'Sin teléfono'} · {channelTag(c.channel) ?? c.channel.name}{c.queue ? ` · ${c.queue.name}` : ''}</span>
+              {typing ? (
+                <span className="block truncate text-[12.5px] font-medium text-accent">Escribiendo…</span>
+              ) : (
+                <span className="block truncate text-[12.5px] text-muted" title={c.channel.name}>{c.contact.phone ?? 'Sin teléfono'} · {channelTag(c.channel) ?? c.channel.name}{c.queue ? ` · ${c.queue.name}` : ''}</span>
+              )}
             </span>
           </button>
           {/* v13 S1.2: el chip «QR» deja su lugar al icono de etiquetas; el canal sigue a la vista en el subtítulo */}
@@ -175,7 +181,11 @@ function Header({ c, meId, onBackError, layout }: { c: Conversation; meId: strin
         <Avatar name={c.contact.name} src={headPhotos.contact(c.contact.id)} size={40} />
         <div data-flex="" className="min-w-0 flex-1">
           <h2 onClick={onToggleContact} title="Ver los datos del contacto" className="cursor-pointer truncate text-[15px] font-bold hover:underline">{c.contact.name}</h2>
-          <p className="truncate text-[12.5px] text-muted">{c.contact.phone ?? 'Sin teléfono'} · {c.channel.name}{c.queue ? ` · ${c.queue.name}` : ''}{c.channel.kind === 'qr' ? <span className="ml-1.5 rounded-full border border-warn bg-warn-soft px-1.5 py-px text-[10.5px] font-semibold text-warn">QR</span> : null}</p>
+          {typing ? (
+            <p className="truncate text-[12.5px] font-medium text-accent">Escribiendo…</p>
+          ) : (
+            <p className="truncate text-[12.5px] text-muted">{c.contact.phone ?? 'Sin teléfono'} · {c.channel.name}{c.queue ? ` · ${c.queue.name}` : ''}{c.channel.kind === 'qr' ? <span className="ml-1.5 rounded-full border border-warn bg-warn-soft px-1.5 py-px text-[10.5px] font-semibold text-warn">QR</span> : null}</p>
+          )}
         </div>
         <HeaderActionBar actions={actions} row={rowEl} />
         <div className="flex shrink-0 items-center gap-1">

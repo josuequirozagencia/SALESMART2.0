@@ -8,6 +8,7 @@ import { ConversationsModule } from '../conversations';
 import { ConnectionQueueModule } from '../connection-queue';
 import { OrganizationsModule } from '../organizations';
 import { PlatformModule } from '../platform';
+import { RealtimeModule } from '../realtime';
 import { AdBackfillJob } from './ad-backfill.job';
 import { AdBackfillService } from './ad-backfill.service';
 import { ContactPhotosJob } from './contact-photos.job';
@@ -19,6 +20,7 @@ import { QrConnectionsService } from './qr-connections.service';
 import { QrHeartbeatJob } from './qr-heartbeat.job';
 import { QrOutboundService } from './qr-outbound.service';
 import { FakeQrSession } from './qr-session.fake';
+import { QrTypingService } from './qr-typing.service';
 import { QR_SESSION, QR_SESSION_ADAPTERS, type QrSessionAdapters, type QrSessionProvider } from './qr-session.port';
 import { WahaProvider } from './waha.provider';
 import { QrWebhookController } from './qr-webhook.controller';
@@ -30,7 +32,7 @@ import { QrController } from './qr.controller';
  * El adaptador es `evolution` (con la URL y la clave que el Súper Admin guarda en Proveedores) o `fake` (desarrollo y pruebas). Módulo aparte para no cruzar canales con adjuntos.
  */
 @Module({
-  imports: [OrganizationsModule, PlatformModule, ChannelsModule, ConversationsModule, AttachmentsModule, ConnectionQueueModule, AdsModule],
+  imports: [OrganizationsModule, PlatformModule, ChannelsModule, ConversationsModule, AttachmentsModule, ConnectionQueueModule, AdsModule, RealtimeModule],
   controllers: [QrController, QrWebhookController],
   providers: [
     QrConnectionsService,
@@ -42,6 +44,7 @@ import { QrController } from './qr.controller';
     AdBackfillService,
     AdBackfillJob,
     ContactPhotosJob,
+    QrTypingService,
     { provide: PHOTO_DOWNLOADER, useClass: HttpPhotoDownloader },
     { provide: QR_SESSION, useFactory: (cfg: AppConfig): QrSessionProvider => (cfg.channels.qrProvider === 'fake' ? new FakeQrSession() : new EvolutionProvider()), inject: [APP_CONFIG] },
     { provide: QR_SESSION_ADAPTERS, useFactory: (cfg: AppConfig, defaultProvider: QrSessionProvider): QrSessionAdapters => cfg.channels.qrProvider === 'fake' ? { evolution: defaultProvider, waha: defaultProvider } : { evolution: new EvolutionProvider(), waha: new WahaProvider() }, inject: [APP_CONFIG, QR_SESSION] },

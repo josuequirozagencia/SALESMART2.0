@@ -7,8 +7,8 @@ const TIMEOUT_MS = 20_000;
 /** Registros por página y páginas como máximo al recuperar mensajes (v19 B3): acota la lectura aunque Evolution tenga miles. */
 const FIND_PAGE_SIZE = 100;
 const FIND_MAX_PAGES = 100;
-/** Los eventos que Evolution debe mandar a nuestro webhook (los que lee `parseEvolutionWebhook`). */
-export const EVOLUTION_EVENTS = ['QRCODE_UPDATED', 'CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'MESSAGES_UPDATE'] as const;
+/** Los eventos que Evolution debe mandar a nuestro webhook: los que lee `parseEvolutionWebhook`, más `PRESENCE_UPDATE` (v34, indicador de escribiendo), que `QrWebhookService` intercepta aparte. */
+export const EVOLUTION_EVENTS = ['QRCODE_UPDATED', 'CONNECTION_UPDATE', 'MESSAGES_UPSERT', 'MESSAGES_UPDATE', 'PRESENCE_UPDATE'] as const;
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
@@ -91,6 +91,11 @@ export class EvolutionProvider implements QrSessionProvider {
       if (e instanceof QrSessionError && e.code === 'not_found') return; // ya no existía
       throw e;
     }
+  }
+
+  /** `POST /chat/sendPresence/{instance}` (v34). `delay` es cuánto dura el «escribiendo…» en el teléfono del cliente antes de apagarse solo; en `paused` no hace falta. */
+  async setPresence(c: QrCredentials, instance: string, input: { to: string; state: 'composing' | 'paused' }): Promise<void> {
+    await this.call(c, 'POST', `/chat/sendPresence/${encodeURIComponent(instance)}`, { number: input.to, presence: input.state, ...(input.state === 'composing' ? { delay: 8_000 } : {}) });
   }
 
   private idOf(j: unknown): QrSent {

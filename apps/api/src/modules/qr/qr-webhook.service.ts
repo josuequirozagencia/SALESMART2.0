@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
-import { channelAccounts, Database, qrAccounts } from '../../db';
+import { and, eq, ne } from 'drizzle-orm';
+import { channelAccounts, conversations, Database, qrAccounts } from '../../db';
 import { NotFoundError } from '../../errors';
 import { InvalidContextError, TenantContext } from '../../tenant';
 import { AttachmentsService } from '../attachments';
@@ -10,7 +10,9 @@ import { adThumbnailOf, errorLabel, parseEvolutionWebhook, WebhookEventsJob, Web
 import { QrRoutesService } from '../organizations';
 import { adInfoOf } from '../ad-referrals';
 import { AdCreativesService } from '../ads';
+import { RealtimeService } from '../realtime';
 import { QrConnectionsService } from './qr-connections.service';
+import { parsePresenceWebhook } from './qr-presence';
 import { parseWahaWebhook } from './waha-webhook';
 
 /**
@@ -29,6 +31,7 @@ export class QrWebhookService {
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
     @Inject(WebhookEventsJob) private readonly drainer: WebhookEventsJob,
     @Inject(AdCreativesService) private readonly ads: AdCreativesService,
+    @Inject(RealtimeService) private readonly realtime: RealtimeService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
   ) {}
 
@@ -54,6 +57,13 @@ export class QrWebhookService {
   private async handle(organizationId: string, channelAccountId: string, body: unknown, now: Date): Promise<boolean> {
     const [channel] = await this.db.withTenant((tx) => tx.select({ provider: channelAccounts.provider }).from(channelAccounts).where(eq(channelAccounts.id, channelAccountId)).limit(1));
     if (!channel) return false;
+    if (channel.provider === 'evolution' || channel.provider === 'waha') {
+      const presence = parsePresenceWebhook(channel.provider, body);
+      if (presence) {
+        await this.handlePresence(organizationId, channelAccountId, presence.chatRaw, presence.composing);
+        return false; // es efímero: no se guarda en `webhook_events` ni cuenta como mensaje
+      }
+    }
     let adaptedBody = body;
     if (channel.provider === 'waha' && typeof body === 'object' && body !== null && !Array.isArray(body)) {
       const envelope = body as Record<string, unknown>;
@@ -99,5 +109,47 @@ export class QrWebhookService {
     }
     for (const { raw } of parsed.events) await this.events.store(channelAccountId, parsed.instance, { __qr: 1, instance: parsed.instance, event, data: raw, media_keys }, now);
     return true;
+  }
+
+  /**
+   * El CONTACTO está escribiendo (o dejó de hacerlo) — v34. Busca la conversación abierta de ese chat en esta conexión (igual al `peerId` que dejó su último mensaje, o por sus dígitos si el
+   * formato no calza exacto) y solo entonces avisa por el tiempo real; sin conversación no hay a quién avisar y no se guarda nada. Nunca lanza.
+   */
+  private async handlePresence(organizationId: string, channelAccountId: string, chatRaw: string, composing: boolean): Promise<void> {
+    try {
+      const digits = chatRaw.replace(/@.*$/, '').replace(/\D/g, '');
+      const [row] = await this.db.withTenant((tx) =>
+        tx
+          .select({ id: conversations.id })
+          .from(conversations)
+          .where(and(eq(conversations.channelAccountId, channelAccountId), ne(conversations.status, 'closed'), eq(conversations.peerId, chatRaw)))
+          .limit(1),
+      );
+      let conversationId = row?.id ?? null;
+      if (!conversationId && digits) {
+        const [byDigits] = await this.db.withTenant((tx) =>
+          tx
+            .select({ id: conversations.id })
+            .from(conversations)
+            .where(and(eq(conversations.channelAccountId, channelAccountId), ne(conversations.status, 'closed'), eq(conversations.peerId, `${digits}@s.whatsapp.net`)))
+            .limit(1),
+        );
+        conversationId = byDigits?.id ?? null;
+        if (!conversationId) {
+          const [byWaha] = await this.db.withTenant((tx) =>
+            tx
+              .select({ id: conversations.id })
+              .from(conversations)
+              .where(and(eq(conversations.channelAccountId, channelAccountId), ne(conversations.status, 'closed'), eq(conversations.peerId, `${digits}@c.us`)))
+              .limit(1),
+          );
+          conversationId = byWaha?.id ?? null;
+        }
+      }
+      if (!conversationId) return;
+      this.realtime.contactTyping(organizationId, conversationId, composing);
+    } catch (e) {
+      this.log.warn({ organization_id: organizationId, err: errorLabel(e) }, 'no se pudo avisar de que el contacto escribe (indicador de escribiendo)');
+    }
   }
 }

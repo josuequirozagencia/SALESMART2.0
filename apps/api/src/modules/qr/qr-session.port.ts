@@ -102,6 +102,11 @@ export interface QrSessionProvider {
   editText(credentials: QrCredentials, instance: string, input: QrSentTarget & { text: string }): Promise<void>;
   /** «Eliminar para todos» un mensaje nuestro ya enviado. WhatsApp no confirma que se haya borrado en el teléfono del cliente. */
   deleteForEveryone(credentials: QrCredentials, instance: string, input: QrSentTarget): Promise<void>;
+  /**
+   * Indicador de escribiendo (v34): avisa a WhatsApp que estamos escribiendo (`composing`) o que dejamos de hacerlo (`paused`) en el chat de ese número. Mejor esfuerzo: quien llama nunca
+   * debe dejar que un fallo aquí tumbe nada más (no es un envío). Opcional porque el fake de pruebas no necesita implementarlo de verdad.
+   */
+  setPresence?(credentials: QrCredentials, instance: string, input: { to: string; state: 'composing' | 'paused' }): Promise<void>;
 }
 
 export const QR_SESSION = Symbol('QR_SESSION');
