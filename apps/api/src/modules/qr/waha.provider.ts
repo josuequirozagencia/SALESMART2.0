@@ -38,7 +38,8 @@ export class WahaProvider implements QrSessionProvider {
   }
 
   async createInstance(c: QrCredentials, input: { instance: string; webhookUrl: string }): Promise<void> {
-    await this.call(c, 'POST', '/api/sessions', { name: input.instance, config: { webhooks: [{ url: input.webhookUrl, events: ['message', 'message.any', 'message.ack', 'message.reaction', 'session.status'] }] } });
+    // `presence.update` (v34, indicador de escribiendo): solo las conexiones creadas desde aquí en adelante lo piden; una ya existente necesita recrearse para recibirlo
+    await this.call(c, 'POST', '/api/sessions', { name: input.instance, config: { webhooks: [{ url: input.webhookUrl, events: ['message', 'message.any', 'message.ack', 'message.reaction', 'session.status', 'presence.update'] }] } });
     await this.call(c, 'POST', `/api/sessions/${encodeURIComponent(input.instance)}/start`, {});
   }
 
@@ -136,5 +137,10 @@ export class WahaProvider implements QrSessionProvider {
 
   async deleteForEveryone(c: QrCredentials, instance: string, input: QrSentTarget): Promise<void> {
     await this.call(c, 'DELETE', `/api/${encodeURIComponent(instance)}/chats/${encodeURIComponent(input.remoteJid)}/messages/${encodeURIComponent(wahaFullId(true, input.remoteJid, input.externalId))}`);
+  }
+
+  /** `POST /api/{session}/presence` (v34): `presence` admite `typing`, `recording`, `paused`… por chat; aquí solo se usa `typing` (como «composing») y `paused`. */
+  async setPresence(c: QrCredentials, instance: string, input: { to: string; state: 'composing' | 'paused' }): Promise<void> {
+    await this.call(c, 'POST', `/api/${encodeURIComponent(instance)}/presence`, { chatId: this.chatId(input.to), presence: input.state === 'composing' ? 'typing' : 'paused' });
   }
 }

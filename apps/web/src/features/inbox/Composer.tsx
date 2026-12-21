@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import { ApiError } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
+import { sendTyping } from '../../lib/realtime';
 import type { ChatMessage, Conversation, MentionOption, ResolvedQuickReply } from '../../lib/types';
 import { useBreakpoint } from '../../ui/breakpoints';
 import { Alert, Button } from '../../ui/controls';
@@ -169,6 +170,20 @@ export function Composer({ c, replyTo = null, onReplyDone }: { c: Conversation; 
   // Al elegir un mensaje para responderlo, el cursor pasa al cuadro de texto (en el teléfono abre el teclado, como WhatsApp)
   const replyId = replyTo?.id;
   useEffect(() => { if (replyId) ref.current?.focus(); }, [replyId]);
+
+  // Indicador de escribiendo (v34), hoy solo WhatsApp por QR (el servidor decide si corresponde; aquí no hace falta saber el canal): «sigue escribiendo» cada vez que cambia el texto, y
+  // «dejó de escribir» a los 4 s de inactividad, al vaciar el cuadro, al cambiar de conversación o al cerrar esta pantalla.
+  const canType = !noteMode && c.can.reply;
+  useEffect(() => {
+    if (!canType || trimmed === '') return;
+    sendTyping(c.id, true);
+    const t = setTimeout(() => sendTyping(c.id, false), 4_000);
+    return () => clearTimeout(t);
+  }, [c.id, canType, trimmed]);
+  useEffect(() => {
+    if (canType && trimmed === '') sendTyping(c.id, false);
+  }, [c.id, canType, trimmed]);
+  useEffect(() => () => sendTyping(c.id, false), [c.id]);
 
   if (!c.can.reply && !c.can.note) return block ? <p className="border-t border-line bg-surface px-4 py-3 text-[13px] text-muted">{block}</p> : null;
 

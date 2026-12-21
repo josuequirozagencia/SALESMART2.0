@@ -4102,3 +4102,19 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 **Impacto.** Sin migración: `qr_accounts.warmup_waived` y `warmup_waived_at` quedan sin uso. La API de conexiones QR deja de devolver `warmup` y `volume.limit|level`. Al publicar, lo que esté en cola por el tope sale en su próximo reintento (antes de una hora). Las campañas ya guardadas conservan su «máximo por día».
 
+## ADR-93 — Indicador de escribiendo, solo WhatsApp por QR — APROBADO (2026-12-21, pedido del responsable)
+
+**Decisión.** Cuando un asesor escribe en el redactor de una conversación por WhatsApp por QR (Evolution o WAHA), el cliente ve «escribiendo…» en su WhatsApp; cuando el cliente escribe, el asesor lo ve en la cabecera del chat («Escribiendo…» en vez del teléfono y el canal). Es un parpadeo de presencia, nunca un mensaje: no se guarda, no cuenta como respuesta, no detiene el SLA ni mueve la conversación. Solo por QR por ahora; WhatsApp oficial, Zernio y GoHighLevel quedan fuera (ver Alternativas).
+
+**Diseño.** Un `TypingBus` nuevo en `realtime` (patrón de `ContactOwnerChangedBus`/`TagChangeBus`, pero sin transacción: es puramente en memoria) recibe el aviso `typing` que manda el navegador por el socket de siempre (`/v1/realtime`) y lo publica; `qr` se suscribe al arrancar (`QrTypingService`) y, si quien escribe puede ver esa conversación (dueño, colaborador vigente o quien ve todo) y es una conexión QR activa, llama a `QrSessionProvider.setPresence` (nuevo, opcional en el puerto: `POST /chat/sendPresence/{instancia}` en Evolution, `POST /api/{sesión}/presence` en WAHA). En sentido contrario, el webhook `presence.update` de cualquiera de los dos proveedores (interceptado ANTES del resto de la tubería de avisos: nunca se guarda en `webhook_events` ni pasa por el motor de mensajes) resuelve la conversación por el chat y el `RealtimeService.contactTyping` avisa en vivo a quien la puede ver. Un indicador que no cuenta con una API propia: solo existe mientras dura la conexión en vivo, y se apaga solo si la conexión se cae (para no quedarse encendido para siempre si se perdió el aviso de «pausa»).
+
+**Alternativas.** (a) Extenderlo también a WhatsApp oficial: Meta solo ofrece el indicador DE SALIDA (nunca de entrada) y con un límite fijo de 25 s atado al último mensaje leído — se deja para después, si se pide. (b) Guardarlo como un campo de la conversación en la base: se descartó porque es un dato que vence solo en segundos y una tabla o columna para esto sería «un hack temporal como solución definitiva» disfrazado de permanente.
+
+**Ventajas.** El redactor se siente como WhatsApp de verdad en ambos sentidos, sin tocar el modelo de datos ni el SLA.
+
+**Desventajas.** Una conexión QR que ya existía antes de este cambio no recibe `presence.update` de WAHA hasta que se vuelva a crear (el webhook se suscribe a sus eventos solo al crearse la sesión); Evolution sí los pide con cada instancia nueva sin este problema porque su suscripción es por evento declarado, pero las instancias YA creadas tampoco lo reciben hasta reconectarse.
+
+**Motivo.** Pedido explícito del responsable, junto con la pregunta de llamadas por WhatsApp (no viable: ni WAHA ni el protocolo de WhatsApp Web exponen llamadas por API) y la conversión universal de audio (ya cubierta por el `AudioTranscoder` existente; ver `CLAUDE.md`).
+
+**Impacto.** Sin migración. Puerto `QrSessionProvider.setPresence` opcional (el fake y los dos proveedores reales lo implementan). `RealtimeService.recipientsOf` ahora abre su propio `TenantContext` solo si no hay uno activo de la misma empresa (evita el mismo `InvalidContextError` de «contexto ya activo» que ya se corrigió una vez para el webhook de QR). **Sin validar** contra Evolution y WAHA reales (forma exacta de `presence.update` y del cuerpo de `sendPresence`).
+
