@@ -115,6 +115,13 @@ describe('WahaProvider', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('edita y elimina en el chat @c.us aunque el envío se anotó como @s.whatsapp.net (conexión que venía de Evolution)', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response('{}', { status: 200 })));
+    vi.stubGlobal('fetch', fetchMock);
+    await new WahaProvider().deleteForEveryone(credentials, 'ss-demo', { remoteJid: '593939900348@s.whatsapp.net', externalId: '3EB0AA' });
+    expect(decodeURIComponent(String(fetchMock.mock.calls[0]?.[0]))).toBe('https://waha.example.test/api/ss-demo/chats/593939900348@c.us/messages/true_593939900348@c.us_3EB0AA');
+  });
+
   it('limita el tamaño de medios descargados', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array(20), { status: 200, headers: { 'content-type': 'image/jpeg' } }));
     vi.stubGlobal('fetch', fetchMock);

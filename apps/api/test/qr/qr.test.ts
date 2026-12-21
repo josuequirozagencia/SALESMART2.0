@@ -147,7 +147,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('conexiones por QR', () => {
   it('sin sesión 401; el asesor 403; lo de A no se ve ni se toca desde B (404) y la lista de B está vacía', async () => {
     const v = await mk(T.alice);
-    const routes: Array<[string, string, unknown?]> = [['GET', '/qr-channels'], ['POST', '/qr-channels', { name: 'X' }], ['GET', `/qr-channels/${v.id}`], ['POST', `/qr-channels/${v.id}/qr`], ['POST', `/qr-channels/${v.id}/disconnect`], ['PATCH', `/qr-channels/${v.id}`, { name: 'Y' }], ['DELETE', `/qr-channels/${v.id}`]];
+    const routes: Array<[string, string, unknown?]> = [['GET', '/qr-channels'], ['POST', '/qr-channels', { name: 'X' }], ['GET', `/qr-channels/${v.id}`], ['POST', `/qr-channels/${v.id}/qr`], ['POST', `/qr-channels/${v.id}/disconnect`], ['PATCH', `/qr-channels/${v.id}`, { name: 'Y' }], ['DELETE', `/qr-channels/${v.id}`], ['POST', `/qr-channels/${v.id}/switch-provider`, { provider: 'waha' }]];
     for (const [m, p, b] of routes) {
       expect((await call(m, p, undefined, b)).status, `${m} ${p} sin sesión`).toBe(401);
       expect((await call(m, p, T.carol, b)).status, `${m} ${p} asesor`).toBe(403);
@@ -344,6 +344,62 @@ describe('webhook de Evolution', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════ envío
+
+describe('cambiar de Evolution a WAHA conservando la conexión', () => {
+  // La plataforma tiene además WAHA configurado (el falso atiende a los dos)
+  const withWaha = () => vi.spyOn(app.get(PlatformCredentialsReader), 'forProvider').mockImplementation((_service: string, provider: string) => Promise.resolve({ provider, values: { base_url: `https://${provider}.ejemplo.com`, api_key: FAKE_QR_KEY } }));
+  async function withChat(): Promise<{ v: View; conv: string; inst: string; hook: { route: string; token: string } }> {
+    const v = await mk(T.alice);
+    await open(v.id);
+    const inst = await instanceOf(v.id);
+    await post(v.id, upsert(inst, 'SW-IN-000000000001', { conversation: 'Le pago el viernes' }));
+    await runEvents();
+    return { v, conv: (await convOf(v.id))!['id'] as string, inst, hook: await hookOf(v.id) };
+  }
+  const change = (id: string, provider: string, token = T.alice) => call('POST', `/qr-channels/${id}/switch-provider`, token, { provider });
+
+  it('mantiene la conexión y sus chats: sesión nueva por escanear, la anterior borrada y sus avisos rechazados; al escanear, sigue en la misma conversación', async () => {
+    withWaha();
+    const { v, conv, inst, hook } = await withChat();
+    const r = await change(v.id, 'waha');
+    expect(r.status, JSON.stringify(await r.clone().json())).toBe(200);
+    expect(await json<Record<string, unknown>>(r)).toMatchObject({ id: v.id, provider: 'waha', state: 'connecting', phone: '+593990000001', old_session_removed: true });
+    const next = await instanceOf(v.id);
+    expect(next).not.toBe(inst);
+    expect(fake().instances.has(inst)).toBe(false);
+    expect((await post(v.id, upsert(inst, 'SW-IN-000000000002', { conversation: 'de la sesión vieja' }), { token: hook.token })).status).toBe(404);
+    await open(v.id);
+    await post(v.id, upsert(next, 'SW-IN-000000000003', { conversation: 'Sigo aquí' }));
+    await runEvents();
+    expect((await convOf(v.id))!['id']).toBe(conv);
+    expect(await countOf('conversations')).toBe(1);
+    expect(await countOf('messages')).toBe(2);
+    const id = await queueOut(conv, v.id, 'Perfecto, quedamos así');
+    expect(await dispatch(id)).toEqual({ outcome: 'sent' });
+    expect(fake().sent.at(-1)).toMatchObject({ instance: next, to: '593990000002' });
+    const audit = (await admin.query(`SELECT old_value, new_value FROM audit_logs WHERE entity_id = $1 AND field = 'provider'`, [v.id])).rows;
+    expect(audit).toEqual([{ old_value: 'evolution', new_value: 'waha' }]);
+  });
+
+  it('si el otro servidor no puede crear la sesión, no cambia nada y la conexión sigue recibiendo', async () => {
+    withWaha();
+    const { v, inst } = await withChat();
+    vi.spyOn(fake(), 'createInstance').mockRejectedValueOnce(new QrSessionError('unavailable', 'caído'));
+    expect((await change(v.id, 'waha')).status).toBe(503);
+    expect(await instanceOf(v.id)).toBe(inst);
+    expect((await json<View>(await call('GET', `/qr-channels/${v.id}`, T.alice))).provider).toBe('evolution');
+    expect((await post(v.id, upsert(inst, 'SW-IN-000000000004', { conversation: 'sigo llegando' }))).status).toBe(200);
+  });
+
+  it('el mismo servidor da 409, sin WAHA configurado 503 y desde otra empresa 404', async () => {
+    const { v } = await withChat();
+    expect((await change(v.id, 'evolution')).status).toBe(409);
+    vi.spyOn(app.get(PlatformCredentialsReader), 'forProvider').mockResolvedValue(null);
+    expect((await change(v.id, 'waha')).status).toBe(503);
+    vi.restoreAllMocks();
+    expect((await change(v.id, 'waha', T.bob)).status).toBe(404);
+  });
+});
 
 describe('envío por la sesión', () => {
   async function ready(): Promise<{ v: View; conv: string }> {

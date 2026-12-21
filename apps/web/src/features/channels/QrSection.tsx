@@ -167,9 +167,28 @@ function CatchUpPanel({ c, onClose, onError }: { c: QrChannel; onClose: () => vo
 /** Lo que de verdad hace el cambio de departamento de una conexión (v7, ADR-65): afecta a las conversaciones NUEVAS; las que ya existen siguen en el departamento que tenían. */
 export const MOVE_NOTICE = 'Las conversaciones nuevas de este número irán al departamento elegido. Las conversaciones que ya existen siguen en el departamento que tenían.';
 
-function QrCard({ c, queueName, queues, onPair, onError }: { c: QrChannel; queueName: string | null; queues: ReadonlyArray<{ id: string; name: string }>; onPair: () => void; onError: (m: string | undefined) => void }) {
+const PROVIDER_NAME = { evolution: 'Evolution', waha: 'WAHA' } as const;
+
+function QrCard({ c, queueName, queues, providers, onPair, onError }: { c: QrChannel; queueName: string | null; queues: ReadonlyArray<{ id: string; name: string }>; providers: ReadonlyArray<'evolution' | 'waha'>; onPair: (c: QrChannel) => void; onError: (m: string | undefined) => void }) {
   const m = useQrMutations();
   const [confirm, setConfirm] = useState<'disconnect' | 'remove' | null>(null);
+  // Cambiar de servidor sin crear otra conexión: solo si la plataforma tiene configurado el otro
+  const [switching, setSwitching] = useState(false);
+  const other = c.provider === 'waha' ? 'evolution' : 'waha';
+  const change = (): void => {
+    onError(undefined);
+    m.switchProvider.mutate(
+      { id: c.id, provider: other },
+      {
+        onSuccess: (r) => {
+          setSwitching(false);
+          if (!r.old_session_removed) onError(`No pudimos cerrar la sesión anterior de ${PROVIDER_NAME[c.provider]}. Si todavía aparece en «Dispositivos vinculados» del teléfono, ciérrala desde ahí.`);
+          onPair(r);
+        },
+        onError: (e) => { setSwitching(false); onError(friendlyError(e, `No pudimos cambiar a ${PROVIDER_NAME[other]}. La conexión sigue como estaba.`)); },
+      },
+    );
+  };
   // «Cambiar departamento»: selector y Guardar (usa el PATCH de siempre; funciona también con la sesión caída)
   const [moving, setMoving] = useState(false);
   const [catching, setCatching] = useState(false);
@@ -188,6 +207,7 @@ function QrCard({ c, queueName, queues, onPair, onError }: { c: QrChannel; queue
       </div>
       {down ? <Alert>{c.last_error ?? 'La sesión de WhatsApp está caída.'}{c.down_since ? ` Desde ${shortDateTime(c.down_since)}.` : ''} Los mensajes que escribas esperan y salen cuando vuelvas a escanear el QR.</Alert> : null}
       <dl className="grid gap-x-6 gap-y-1 text-[12.5px] sm:grid-cols-2">
+        <div className="flex gap-1.5"><dt className="text-muted">Servidor</dt><dd>{PROVIDER_NAME[c.provider]}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Departamento</dt><dd>{queueName ?? 'sin departamento'}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Último aviso</dt><dd>{c.last_event_at ? shortDateTime(c.last_event_at) : 'ninguno todavía'}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Enviados en 24 h</dt><dd className="font-mono">{c.volume.sent_24h}</dd></div>
@@ -210,6 +230,17 @@ function QrCard({ c, queueName, queues, onPair, onError }: { c: QrChannel; queue
           </div>
         </div>
       ) : null}
+      {switching ? (
+        <div role="group" aria-label={`Cambiar ${c.name} a ${PROVIDER_NAME[other]}`} className="grid gap-2 rounded-xl border border-line bg-surface2 p-3 text-[13px]">
+          <p className="font-semibold">¿Cambiar «{c.name}» a {PROVIDER_NAME[other]}?</p>
+          <p>Los chats, el historial y los responsables se conservan. La conexión queda desconectada hasta que escanees un QR nuevo con el <strong>mismo número</strong>{c.phone ? ` (${c.phone})` : ''}: ten el teléfono a la mano.</p>
+          <p className="text-muted">Mientras tanto, lo que escriba tu equipo espera y sale al reconectar (hasta 24 horas).</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="primary" className={SMALL} loading={m.switchProvider.isPending} onClick={change}>Sí, cambiar a {PROVIDER_NAME[other]}</Button>
+            <Button className={SMALL} disabled={m.switchProvider.isPending} onClick={() => setSwitching(false)}>Cancelar</Button>
+          </div>
+        </div>
+      ) : null}
       {confirm ? (
         <div className="flex flex-wrap items-center gap-2 text-[13px]">
           <span>{confirm === 'remove' ? `¿Borrar «${c.name}»? Se cierra la sesión y se borra la instancia; las conversaciones se conservan.` : `¿Cerrar la sesión de «${c.name}»? El teléfono queda desvinculado.`}</span>
@@ -218,8 +249,9 @@ function QrCard({ c, queueName, queues, onPair, onError }: { c: QrChannel; queue
         </div>
       ) : (
         <div className="flex flex-wrap gap-2">
-          <Button className={SMALL} variant={down || c.state === 'created' ? 'primary' : 'secondary'} aria-label={`${c.state === 'open' ? 'Ver' : 'Vincular'} ${c.name}`} onClick={onPair}>{c.state === 'open' ? 'Ver estado' : 'Vincular con QR'}</Button>
+          <Button className={SMALL} variant={down || c.state === 'created' ? 'primary' : 'secondary'} aria-label={`${c.state === 'open' ? 'Ver' : 'Vincular'} ${c.name}`} onClick={() => onPair(c)}>{c.state === 'open' ? 'Ver estado' : 'Vincular con QR'}</Button>
           {c.state !== 'created' ? <Button className={SMALL} aria-label={`Recuperar mensajes de ${c.name}`} onClick={() => setCatching(true)}>Recuperar mensajes</Button> : null}
+          {providers.includes(other) ? <Button className={SMALL} aria-label={`Cambiar ${c.name} a ${PROVIDER_NAME[other]}`} onClick={() => setSwitching(true)}>Cambiar a {PROVIDER_NAME[other]}</Button> : null}
           <Button className={SMALL} aria-label={`Cambiar departamento de ${c.name}`} onClick={() => { setTarget(c.queue_id ?? ''); setMoving(true); }}>Cambiar departamento</Button>
           {c.state === 'open' ? <Button className={SMALL} aria-label={`Cerrar sesión de ${c.name}`} onClick={() => setConfirm('disconnect')}>Cerrar sesión</Button> : null}
           <Button className={SMALL} aria-label={`Borrar ${c.name}`} onClick={() => setConfirm('remove')}>Borrar</Button>
@@ -252,7 +284,7 @@ export function QrSection() {
       {q.isSuccess && !q.data.available ? <Alert kind="info">WhatsApp por QR no está disponible: el administrador de la plataforma debe configurar Evolution o WAHA en Proveedores.</Alert> : null}
       {error ? <Alert>{error}</Alert> : null}
       {q.isSuccess && q.data.available && items.length === 0 ? <p className="text-[13px] text-muted">Aún no hay conexiones por QR.</p> : null}
-      {items.length > 0 ? <ul aria-label="Conexiones por QR" className="grid gap-3">{items.map((c) => <QrCard key={c.id} c={c} queueName={queueName(c.queue_id)} queues={queues.data?.items ?? []} onPair={() => setPairing(c)} onError={setError} />)}</ul> : null}
+      {items.length > 0 ? <ul aria-label="Conexiones por QR" className="grid gap-3">{items.map((c) => <QrCard key={c.id} c={c} queueName={queueName(c.queue_id)} queues={queues.data?.items ?? []} providers={q.data?.available_providers ?? []} onPair={setPairing} onError={setError} />)}</ul> : null}
       {creating && q.isSuccess ? <CreateDialog providers={q.data.available_providers ?? ['evolution']} onClose={() => setCreating(false)} onCreated={(c) => { setCreating(false); setPairing(c); }} /> : null}
       {pairing ? <PairDialog channel={pairing} onClose={() => setPairing(null)} /> : null}
     </section>

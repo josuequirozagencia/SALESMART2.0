@@ -4100,6 +4100,16 @@ Reemplaza la frase de «Desventajas y límites» que dejaba el historial, las fo
 
 **Sin validar contra WAHA real:** la forma del dato del motor para anuncios, los dos avisos nuevos, que guardar la configuración no obligue a escanear de nuevo, la foto de perfil y el historial.
 
+### Enmienda (2026-12-21) — «Cambiar a WAHA» sobre la misma conexión — APROBADA (pedido del responsable); precisiones PROPUESTAS
+
+Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexión donde nacieron: migrar así dejaba sin respuesta las conversaciones abiertas (promesas de pago incluidas). `POST /v1/qr-channels/:id/switch-provider` (`channels.manage`, `{ provider: 'evolution'|'waha' }`) cambia el servidor **de la misma conexión**: conserva chats, historial, responsable, departamento, agente y programados. Sin migraciones.
+
+- Orden: se crea la sesión nueva (si falla, nada cambia y la anterior sigue recibiendo: el token del webhook se prepara y solo se activa después), se anota el cambio (auditado) y se borra la anterior sin depender de que ese servidor responda (`old_session_removed: false` ⇒ la pantalla pide cerrarla en el teléfono).
+- Hay que escanear con el **mismo número**; no se comprueba. Mientras tanto lo saliente espera (hasta 24 h) y lo entrante lo recupera «Recuperar mensajes» al abrirse, sin duplicar (el id del mensaje es el mismo en ambos servidores).
+- Es reversible con la misma ruta mientras Evolution siga configurado. Con todas las conexiones en WAHA, Evolution puede retirarse: las conversaciones viven en Sales Smart.
+- **Pendiente (ADR-90, fase 2):** la restricción `channel_accounts_meta_waba_provider` no admite `waha`; hoy nada escribe esa columna.
+- **Sin validar contra WAHA y Evolution reales:** el cambio de una conexión con historial y lo que WAHA sincroniza al vincular.
+
 ## ADR-92 — WhatsApp por QR sin tope diario ni calentamiento (enmienda a ADR-54 y ADR-72) — APROBADO (2026-12-20, pedido del responsable)
 
 **Decisión.** Se quita el tope diario por conexión QR (20/50/100/250 y 200/350/500/800 con «uso previo»), la casilla «ya tenía uso previo», los avisos de volumen y el tope de campañas del 70 % del cupo del número. Se conservan la pausa mínima de 4 s entre mensajes de una conexión, la pausa mínima de 45 s de las campañas por QR, el «máximo por día» de cada campaña, el tope por asesor, el tope de la empresa por número (1 000 si no fija otro; ahora también por QR), el aviso de riesgo al conectar y al lanzar, y la exclusión de quien pidió la baja o no dio consentimiento. La tarjeta de la conexión muestra cuántos mensajes envió la plataforma en 24 h, sin límite.

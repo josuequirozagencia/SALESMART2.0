@@ -13,6 +13,8 @@ const updateSchema = z
   .refine((b) => Object.keys(b).length > 0, 'No hay nada que cambiar');
 const catchUpSchema = z.strictObject({ hours: z.number().int().min(1).max(CATCH_UP_MAX_HOURS).default(48) });
 type CatchUpDto = z.infer<typeof catchUpSchema>;
+const switchSchema = z.strictObject({ provider: z.enum(['evolution', 'waha']) });
+type SwitchDto = z.infer<typeof switchSchema>;
 type CreateDto = z.infer<typeof createSchema>;
 type UpdateDto = z.infer<typeof updateSchema>;
 
@@ -63,6 +65,14 @@ export class QrController {
   @Header('Cache-Control', 'no-store')
   catchUpNow(@Param('id', idParam) id: string, @Body(new ZodValidationPipe(catchUpSchema)) b: CatchUpDto) {
     return this.catchUp.run(id, b.hours);
+  }
+
+  /** Pasa la conexión a otro servidor de WhatsApp por QR conservando sus chats; queda por escanear (ver `switchProvider`). */
+  @Post(':id/switch-provider')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  switchProvider(@Param('id', idParam) id: string, @Body(new ZodValidationPipe(switchSchema)) b: SwitchDto) {
+    return this.qr.switchProvider(id, b.provider);
   }
 
   @Post(':id/disconnect')
