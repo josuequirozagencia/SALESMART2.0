@@ -9,6 +9,6 @@ export { QrConnectionsService, MAX_QR_CHANNELS, type QrChannelView, type QrList 
 export { QR_SESSION, QR_SESSION_ADAPTERS, QrSessionError, isRetryableQr, type QrSessionProvider, type QrCredentials, type QrErrorCode, type QrProviderName, type QrSent, type QrSentTarget } from './qr-session.port';
 export { FakeQrSession, FAKE_QR_KEY } from './qr-session.fake';
 export { EvolutionProvider } from './evolution.provider';
-export { dailyLimit, sendGate, warmupDay, MIN_GAP_MS } from './qr-limits';
+export { sendGate, MIN_GAP_MS } from './qr-limits';
 export { AdBackfillJob } from './ad-backfill.job';
 export { AdBackfillService, AD_BACKFILL_BATCH, type AdBackfillResult } from './ad-backfill.service';

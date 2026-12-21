@@ -7,7 +7,6 @@ import { writeAudit } from '../audit';
 import { ContactsService, type ContactFilters, type DateContext } from '../contacts';
 import { CustomValuesService, type CustomValues } from '../custom-fields';
 import { OrgDirectoryService, OrgMembersService } from '../organizations';
-import { dailyLimit } from '../qr';
 import { customKeysIn, resolveQuickReply, unknownVariables, variablesIn, type ResolveContext } from '../quick-replies';
 import { renderedText, TemplatesService } from '../templates';
 import { classify, effectiveDailyCap, estimate } from './audience';
@@ -381,11 +380,9 @@ export class CampaignsService {
     let limits: AudiencePreview['limits'] = null;
     let est: AudiencePreview['estimate'] = null;
     if (kind) {
-      const mode = kind === 'qr' ? 'text' : 'template';
-      const qrLimit = kind === 'qr' ? await this.qrWarmupLimit(tx, c.channelId) : 0;
       const advisorCap = a.viewAll ? null : await this.advisorCap(tx, a.userId);
       const minGap = kind === 'qr' ? MIN_GAP_QR_S : MIN_GAP_OFFICIAL_S;
-      const { cap, channelCap } = effectiveDailyCap({ mode, campaignCap: c.dailyCap > 0 ? c.dailyCap : 10000, advisorCap, qrWarmupLimit: qrLimit, officialCap: await this.officialCap(tx) });
+      const { cap, channelCap } = effectiveDailyCap({ campaignCap: c.dailyCap > 0 ? c.dailyCap : 10000, advisorCap, officialCap: await this.officialCap(tx) });
       limits = { channel_kind: kind, daily_cap: cap, channel_cap: channelCap, advisor_cap: advisorCap, min_gap_seconds: minGap };
       est = estimate(out.eligible.length, cap, Math.max(c.gapSeconds, minGap));
     }
@@ -641,7 +638,7 @@ export class CampaignsService {
       const minGap = kind === 'qr' ? MIN_GAP_QR_S : MIN_GAP_OFFICIAL_S;
       if (c.gapSeconds < minGap) errors.push({ path: 'gap_seconds', code: 'gap_too_short', message: `La pausa mínima entre mensajes es de ${minGap} segundos en esta conexión` });
       const advisorCap = a.viewAll ? null : await this.advisorCap(tx, a.userId);
-      const { cap, channelCap } = effectiveDailyCap({ mode: kind === 'qr' ? 'text' : 'template', campaignCap: c.dailyCap, advisorCap, qrWarmupLimit: kind === 'qr' ? await this.qrWarmupLimit(tx, c.channelId) : 0, officialCap: await this.officialCap(tx) });
+      const { cap, channelCap } = effectiveDailyCap({ campaignCap: c.dailyCap, advisorCap, officialCap: await this.officialCap(tx) });
       if (c.dailyCap > cap) errors.push({ path: 'daily_cap', code: 'cap_exceeded', message: `El máximo por día es ${cap}${advisorCap !== null && advisorCap <= channelCap ? ' (el tope que fijó tu administrador)' : ''}` });
     }
     const active = new Set((await this.custom.labels(tx, 'contact')).map((f) => f.key));
@@ -698,12 +695,6 @@ export class CampaignsService {
   private async advisorCap(tx: TenantTx, userId: string): Promise<number | null> {
     const [r] = await tx.select({ cap: campaignAdvisorLimits.dailyCap }).from(campaignAdvisorLimits).where(eq(campaignAdvisorLimits.userId, userId)).limit(1);
     return r?.cap ?? null;
-  }
-
-  /** El cupo diario del calentamiento de la sesión QR (ADR-72 #4); una conexión sin sesión todavía cuenta como recién conectada. */
-  private async qrWarmupLimit(tx: TenantTx, channelId: string): Promise<number> {
-    const [q] = await tx.select({ first: qrAccounts.firstConnectedAt, waived: qrAccounts.warmupWaived }).from(qrAccounts).where(eq(qrAccounts.channelAccountId, channelId)).limit(1);
-    return dailyLimit(q?.first ?? null, new Date(), q?.waived ?? false);
   }
 
   private async assertDraftRoom(tx: TenantTx, a: CampaignAccess): Promise<void> {

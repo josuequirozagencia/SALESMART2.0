@@ -1,4 +1,4 @@
-// M9.6 — WhatsApp por QR (ADR-54/ADR-31): conexiones, webhook de Evolution, medios, envío con calentamiento y sesión caída, latido. Rutas cubiertas (el registro de endpoints exige que este archivo escriba cada una tal cual):
+// M9.6 — WhatsApp por QR (ADR-54/ADR-31): conexiones, webhook de Evolution, medios, envío con pausa mínima y sesión caída, latido. Rutas cubiertas (el registro de endpoints exige que este archivo escriba cada una tal cual):
 //   GET /v1/qr-channels
 //   POST /v1/qr-channels
 //   GET /v1/qr-channels/:id
@@ -76,7 +76,7 @@ async function login(email: string): Promise<string> {
 }
 const inOrg = <R,>(org: string, fn: () => Promise<R>): Promise<R> => TenantContext.run({ organizationId: org, userId: org === ORG_A ? IDS.alice : IDS.bob }, fn);
 
-interface View { id: string; provider: string; is_official: boolean; name: string; state: string; phone: string | null; profile_name: string | null; down_since: string | null; warmup: { day: number; daily_limit: number }; last_error: string | null }
+interface View { id: string; provider: string; is_official: boolean; name: string; state: string; phone: string | null; profile_name: string | null; down_since: string | null; last_error: string | null }
 const mk = async (token: string, name = 'Chip de ventas'): Promise<View> => {
   const r = await call('POST', '/qr-channels', token, { name });
   expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
@@ -160,7 +160,7 @@ describe('conexiones por QR', () => {
 
   it('crea la conexión: canal NO oficial, instancia aleatoria en Evolution con su webhook; el token solo existe como hash y nada secreto vuelve al navegador', async () => {
     const v = await mk(T.alice);
-    expect(v).toMatchObject({ provider: 'evolution', is_official: false, name: 'Chip de ventas', state: 'connecting', phone: null, warmup: { day: 1, daily_limit: 20 } });
+    expect(v).toMatchObject({ provider: 'evolution', is_official: false, name: 'Chip de ventas', state: 'connecting', phone: null });
     const inst = await instanceOf(v.id);
     expect(inst).toMatch(/^ss-[0-9a-f]{24}$/);
     expect(inst).not.toMatch(/barber|norte/i);
@@ -199,14 +199,14 @@ describe('conexiones por QR', () => {
     expect((await call('POST', '/qr-channels', T.alice, { name: 'De más' })).status).toBe(409);
   });
 
-  it('pide un QR (con imagen) y, cuando el teléfono lo escanea, el estado pasa a «open» con el teléfono, el perfil y el calentamiento', async () => {
+  it('pide un QR (con imagen) y, cuando el teléfono lo escanea, el estado pasa a «open» con el teléfono y el perfil', async () => {
     const v = await mk(T.alice);
     const qr = await json<{ qr: string | null; state: string; expires_in: number }>(await call('POST', `/qr-channels/${v.id}/qr`, T.alice));
     expect(qr).toMatchObject({ state: 'connecting', expires_in: 30 });
     expect(qr.qr).toMatch(/^data:image\/png;base64,/);
     await open(v.id); // Evolution avisa por el webhook
     const got = await json<View>(await call('GET', `/qr-channels/${v.id}`, T.alice));
-    expect(got).toMatchObject({ state: 'open', phone: '+593990000001', profile_name: 'Negocio', down_since: null, warmup: { day: 1, daily_limit: 20 } });
+    expect(got).toMatchObject({ state: 'open', phone: '+593990000001', profile_name: 'Negocio', down_since: null });
     expect(await json(await call('POST', `/qr-channels/${v.id}/qr`, T.alice))).toMatchObject({ qr: null, state: 'open' });
     expect((await admin.query(`SELECT source, new_value FROM audit_logs WHERE field = 'qr_session' AND entity_id = $1`, [v.id])).rows).toEqual([{ source: 'automation', new_value: 'open' }]);
   });
@@ -446,51 +446,21 @@ describe('envío por la sesión', () => {
     expect(await qrRow(v.id)).toMatchObject({ state: 'closed' });
   });
 
-  it('calentamiento: el límite del día (20 el primer día) y la pausa mínima entre mensajes hacen esperar al siguiente, sin gastar intentos', async () => {
+  it('no hay tope diario: un chip recién conectado envía en frío aunque ya hayan salido 300 hoy; solo la pausa mínima hace esperar, sin gastar intentos', async () => {
     const { v, conv } = await ready();
-    // un envío «en frío»: el cliente no escribió en las últimas 24 h (contestar a quien escribió primero no se frena con el límite del día)
+    // un envío «en frío»: el cliente no escribió en las últimas 24 h
     await admin.query(`UPDATE conversations SET last_inbound_at = now() - interval '3 days' WHERE id = $1`, [conv]);
-    for (let i = 0; i < 20; i++) await admin.query(`INSERT INTO messages(id, organization_id, conversation_id, channel_account_id, direction, sender_type, kind, body, status, sent_at, external_id) VALUES (gen_random_uuid(), $1, $2, $3, 'out', 'human', 'text', 'previo', 'sent', now() - interval '2 hours', $4)`, [ORG_A, conv, v.id, `PREV${i}`]);
-    const id = await queueOut(conv, v.id, 'El número 21');
-    expect(await dispatch(id)).toEqual({ outcome: 'retry', code: 'rate_limited' });
-    expect(await msg(id)).toMatchObject({ status: 'queued', attempts: 0 });
-    expect(fake().sent).toHaveLength(0);
-    // pasados 3 días (calentamiento: 50 por día) ya cabe
-    await admin.query(`UPDATE qr_accounts SET first_connected_at = now() - interval '3 days' WHERE channel_account_id = $1`, [v.id]);
-    await admin.query(`UPDATE messages SET sent_at = now() - interval '5 hours' WHERE body = 'previo'`);
-    expect(await dispatch(id, new Date(Date.now() + 2 * HOUR))).toEqual({ outcome: 'sent' });
+    for (let i = 0; i < 300; i++) await admin.query(`INSERT INTO messages(id, organization_id, conversation_id, channel_account_id, direction, sender_type, kind, body, status, sent_at, external_id) VALUES (gen_random_uuid(), $1, $2, $3, 'out', 'human', 'text', 'previo', 'sent', now() - interval '2 hours', $4)`, [ORG_A, conv, v.id, `PREV${i}`]);
+    const id = await queueOut(conv, v.id, 'El número 301');
+    expect(await dispatch(id)).toEqual({ outcome: 'sent' });
     // pausa mínima: otro mensaje justo después espera unos segundos
     const next = await queueOut(conv, v.id, 'Enseguida');
-    const gap = await dispatch(next, new Date());
-    expect(gap).toEqual({ outcome: 'retry', code: 'rate_limited' });
-    expect(await dispatch(next, new Date(Date.now() + 10_000))).toEqual({ outcome: 'sent' });
-  });
-
-  it('respuestas al cliente que escribió en las últimas 24 h NO se frenan con el límite del día (solo con la pausa mínima); la campaña y el contacto en frío sí, y lo escrito desde el TELÉFONO no cuenta (v19)', async () => {
-    const { v, conv } = await ready();
-    const prev = (i: number, origin: string | null) =>
-      admin.query(`INSERT INTO messages(id, organization_id, conversation_id, channel_account_id, direction, sender_type, kind, body, status, sent_at, external_id, meta) VALUES (gen_random_uuid(), $1, $2, $3, 'out', 'human', 'text', 'previo', 'sent', now() - interval '2 hours', $4, $5::jsonb)`, [ORG_A, conv, v.id, `GATE${i}-${origin ?? 'p'}`, origin ? JSON.stringify({ origin }) : '{}']);
-    // 20 envíos de la PLATAFORMA en las últimas 24 h = el límite del primer día
-    for (let i = 0; i < 20; i++) await prev(i, null);
-    // 1) con el cliente escribiendo hace poco, la respuesta sale aunque ya se llegó al límite
-    const reply = await queueOut(conv, v.id, 'respuesta al cliente');
-    expect(await dispatch(reply)).toEqual({ outcome: 'sent' });
-    // 2) pero la pausa mínima sigue: otra enseguida espera unos segundos
-    const next = await queueOut(conv, v.id, 'otra enseguida');
     expect(await dispatch(next, new Date())).toEqual({ outcome: 'retry', code: 'rate_limited' });
+    expect(await msg(next)).toMatchObject({ status: 'queued', attempts: 0 });
     expect(await dispatch(next, new Date(Date.now() + 10_000))).toEqual({ outcome: 'sent' });
-    // 3) una campaña NO es respuesta: sigue frenada por el límite
-    const camp = await queueOut(conv, v.id, 'campaña');
-    await admin.query(`UPDATE messages SET sender_type = 'campaign' WHERE id = $1`, [camp]);
-    expect(await dispatch(camp, new Date(Date.now() + 20_000))).toEqual({ outcome: 'retry', code: 'rate_limited' });
-    await admin.query(`UPDATE messages SET status = 'failed', next_attempt_at = NULL WHERE id = $1`, [camp]); // fuera de la cola (un mensaje no sale antes que otro anterior suyo en cola)
-    // 4) si el cliente no escribe desde hace más de 24 h es un envío en frío: también frenado
-    await admin.query(`UPDATE conversations SET last_inbound_at = now() - interval '3 days' WHERE id = $1`, [conv]);
-    const cold = await queueOut(conv, v.id, 'en frío');
-    expect(await dispatch(cold, new Date(Date.now() + 30_000))).toEqual({ outcome: 'retry', code: 'rate_limited' });
   });
 
-  it('lo escrito desde el teléfono no cuenta para el límite del día ni para la pausa mínima: 200 mensajes del teléfono no frenan un envío en frío (v19)', async () => {
+  it('lo escrito desde el teléfono no cuenta para la pausa mínima: 200 mensajes del teléfono recién escritos no frenan un envío de la plataforma (v19)', async () => {
     const { v, conv } = await ready();
     await admin.query(`UPDATE conversations SET last_inbound_at = now() - interval '3 days' WHERE id = $1`, [conv]);
     for (let i = 0; i < 200; i++) {
@@ -1064,25 +1034,22 @@ describe('teléfonos que Evolution entrega en algunos registros (withKnownPhones
   });
 });
 
-describe('aviso de volumen por conexión QR (v19, sin bloquear)', () => {
-  it('la lista y el detalle dicen cuántos mensajes envió la plataforma en 24 h y si pasan del límite del día (ok / cerca 80 % / por encima); lo escrito desde el teléfono no cuenta', async () => {
+describe('volumen enviado por conexión QR (informativo, sin tope)', () => {
+  it('la lista y el detalle dicen cuántos mensajes envió la plataforma en 24 h; lo escrito desde el teléfono no cuenta', async () => {
     const v = await mk(T.alice);
     await open(v.id);
-    const conv = (await admin.query(`SELECT 1`)).rows; void conv;
-    const cv = await json<{ items: Array<{ id: string; volume: { sent_24h: number; limit: number; level: string } }> }>(await call('GET', '/qr-channels', T.alice));
-    expect(cv.items.find((i) => i.id === v.id)?.volume).toEqual({ sent_24h: 0, limit: 20, level: 'ok' });
-    const insert = (n: number, origin: string | null) =>
-      admin.query(`INSERT INTO messages(id, organization_id, conversation_id, channel_account_id, direction, sender_type, kind, body, status, sent_at, external_id, meta) SELECT gen_random_uuid(), $1, c.id, $2, 'out', 'human', 'text', 'x', 'sent', now() - interval '1 hour', $3 || g::text, $4::jsonb FROM generate_series(1, $5) g CROSS JOIN LATERAL (SELECT id FROM conversations WHERE channel_account_id = $2 LIMIT 1) c`, [ORG_A, v.id, `VOL-${origin ?? 'p'}-${randomBytes(4).toString('hex')}-`, origin ? JSON.stringify({ origin }) : '{}', n]);
-    // no hay conversación todavía: se crea una con un cliente
+    type V = { volume: { sent_24h: number } };
+    const listed = async () => (await json<{ items: Array<V & { id: string }> }>(await call('GET', '/qr-channels', T.alice))).items.find((i) => i.id === v.id)?.volume;
+    expect(await listed()).toEqual({ sent_24h: 0 });
+    // hace falta una conversación: la abre un cliente
     await post(v.id, upsert(await instanceOf(v.id), 'VOL-IN-0000000001', { conversation: 'hola' }));
     await runEvents();
-    await insert(17, null); // 17 de 20 → cerca del límite
+    const insert = (n: number, origin: string | null) =>
+      admin.query(`INSERT INTO messages(id, organization_id, conversation_id, channel_account_id, direction, sender_type, kind, body, status, sent_at, external_id, meta) SELECT gen_random_uuid(), $1, c.id, $2, 'out', 'human', 'text', 'x', 'sent', now() - interval '1 hour', $3 || g::text, $4::jsonb FROM generate_series(1, $5) g CROSS JOIN LATERAL (SELECT id FROM conversations WHERE channel_account_id = $2 LIMIT 1) c`, [ORG_A, v.id, `VOL-${origin ?? 'p'}-${randomBytes(4).toString('hex')}-`, origin ? JSON.stringify({ origin }) : '{}', n]);
+    await insert(27, null);
     await insert(50, 'device'); // del teléfono: no cuenta
-    const near = await json<{ items: Array<{ id: string; volume: { sent_24h: number; limit: number; level: string } }> }>(await call('GET', '/qr-channels', T.alice));
-    expect(near.items.find((i) => i.id === v.id)?.volume).toEqual({ sent_24h: 17, limit: 20, level: 'near' });
-    await insert(10, null); // 27 → por encima
-    const one = await json<{ volume: { sent_24h: number; level: string } }>(await call('GET', `/qr-channels/${v.id}`, T.alice));
-    expect(one.volume).toMatchObject({ sent_24h: 27, level: 'over' });
+    expect(await listed()).toEqual({ sent_24h: 27 });
+    expect((await json<V>(await call('GET', `/qr-channels/${v.id}`, T.alice))).volume).toEqual({ sent_24h: 27 });
     // a otra empresa no le sale nada de esta conexión
     expect((await call('GET', `/qr-channels/${v.id}`, T.bob)).status).toBe(404);
   });

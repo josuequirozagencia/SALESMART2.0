@@ -5,10 +5,8 @@ import { ConflictError, NotFoundError } from '../../errors';
 import { writeAudit } from '../audit';
 import { CustomValuesService, type CustomValues } from '../custom-fields';
 import { OutreachService } from '../outreach';
-import { dailyLimit } from '../qr';
 import { customKeysIn, resolveQuickReply, type ResolveContext } from '../quick-replies';
 import { TemplatesService } from '../templates';
-import { qrChannelCap } from './audience';
 import { MIN_GAP_QR_S, OFFICIAL_DAILY_CAP } from './campaigns.dto';
 import { pickVariant } from './variants';
 
@@ -32,7 +30,7 @@ export const PAUSING_ERRORS: Readonly<Record<string, string>> = {
   template_unavailable: 'La plantilla ya no está disponible en Meta. Sincroniza las plantillas y crea la campaña de nuevo. La campaña quedó pausada.',
   // Por WhatsApp QR (v17 · 17.4)
   qr_session_down: 'La sesión de WhatsApp por QR se cayó: vuelve a escanear el QR en Configuración › Conexiones y reanuda la campaña.',
-  qr_limit: 'El número por QR llegó a su límite diario (se está calentando): la campaña quedó pausada, reanúdala mañana.',
+  qr_limit: 'Por WhatsApp QR no se pudo enviar a tiempo. La campaña quedó pausada: reanúdala.',
   qr_not_configured: 'WhatsApp por QR no está configurado en la plataforma. La campaña quedó pausada.',
   not_found: 'La sesión de WhatsApp por QR ya no existe: vuelve a crear la conexión. La campaña quedó pausada.',
   not_configured: 'El servidor de WhatsApp por QR rechazó la clave de la plataforma: avisa al administrador de la plataforma. La campaña quedó pausada.',
@@ -137,11 +135,9 @@ export class CampaignSenderService {
     if (c.nextSendAt && c.nextSendAt.getTime() > now.getTime()) return 0;
 
     // La conexión (y la plantilla, por WhatsApp oficial), una vez por pasada: si no están, se pausa con el motivo (no se descartan destinatarios por un problema que no es suyo)
-    let qrFirstConnectedAt: Date | null = null;
-    let qrWarmupWaived = false;
     if (isText) {
       const [q] = await tx
-        .select({ state: qrAccounts.state, first: qrAccounts.firstConnectedAt, waived: qrAccounts.warmupWaived })
+        .select({ state: qrAccounts.state })
         .from(channelAccounts)
         .innerJoin(qrAccounts, and(eq(qrAccounts.organizationId, channelAccounts.organizationId), eq(qrAccounts.channelAccountId, channelAccounts.id)))
         .where(and(eq(channelAccounts.id, c.channelAccountId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), inArray(channelAccounts.provider, ['evolution', 'waha'])))
@@ -149,8 +145,6 @@ export class CampaignSenderService {
       if (!q) return this.pauseNow(tx, c, CONNECTION_DOWN, now);
       // Sesión caída: la campaña espera con aviso; el mensaje NUNCA se reenvía por otra vía ni gasta intentos
       if (q.state !== 'open') return this.pauseNow(tx, c, QR_SESSION_DOWN, now);
-      qrFirstConnectedAt = q.first;
-      qrWarmupWaived = q.waived;
     } else {
       const [ch] = await tx
         .select({ id: channelAccounts.id })
@@ -179,8 +173,8 @@ export class CampaignSenderService {
     const capped =
       (await sent24(eq(campaigns.id, c.id))) >= c.dailyCap ||
       (advisor !== undefined && (await sent24(eq(campaigns.createdBy, c.createdBy))) >= advisor.cap) ||
-      // El tope de la conexión: por WhatsApp oficial, el de la empresa; por QR, el 70 % del cupo del calentamiento de HOY (el resto queda para las conversaciones normales, que comparten el cupo)
-      (await sent24(eq(campaigns.channelAccountId, c.channelAccountId))) >= (isText ? qrChannelCap(dailyLimit(qrFirstConnectedAt, now, qrWarmupWaived)) : await this.officialCap(tx));
+      // El tope de la empresa por número (el mismo por WhatsApp oficial y por QR)
+      (await sent24(eq(campaigns.channelAccountId, c.channelAccountId))) >= (await this.officialCap(tx));
     if (capped) {
       await tx.update(campaigns).set({ nextSendAt: new Date(now.getTime() + CAP_RECHECK_MS), updatedAt: now }).where(eq(campaigns.id, c.id));
       return 0;

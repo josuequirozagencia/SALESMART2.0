@@ -4087,3 +4087,18 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 **Impacto.** Migración `0191` amplía el proveedor aceptado en `channel_accounts`; no crea tablas y mantiene RLS existente. Las credenciales se leen solo en servidor mediante `PlatformCredentialsReader`. El webhook usa la ruta opaca ya existente; los medios se descargan con clave y límite de tamaño, restringidos al mismo origen configurado. La elección del adaptador se valida en el endpoint autenticado de conexiones.
 
 **Validación pendiente.** Guardar credenciales WAHA en «Proveedores», desplegar la aplicación en un entorno de piloto, escanear un número de prueba y verificar entrada, envío de texto y medios, reconexión, webhook y borrado antes de mover clientes reales. La incorporación de código no despliega ni migra Railway por sí sola.
+
+## ADR-92 — WhatsApp por QR sin tope diario ni calentamiento (enmienda a ADR-54 y ADR-72) — APROBADO (2026-12-20, pedido del responsable)
+
+**Decisión.** Se quita el tope diario por conexión QR (20/50/100/250 y 200/350/500/800 con «uso previo»), la casilla «ya tenía uso previo», los avisos de volumen y el tope de campañas del 70 % del cupo del número. Se conservan la pausa mínima de 4 s entre mensajes de una conexión, la pausa mínima de 45 s de las campañas por QR, el «máximo por día» de cada campaña, el tope por asesor, el tope de la empresa por número (1 000 si no fija otro; ahora también por QR), el aviso de riesgo al conectar y al lanzar, y la exclusión de quien pidió la baja o no dio consentimiento. La tarjeta de la conexión muestra cuántos mensajes envió la plataforma en 24 h, sin límite.
+
+**Alternativas.** Contar solo los envíos a quien no había escrito (se construyó y se descartó: seguía frenando las campañas); un tope configurable por conexión.
+
+**Ventajas.** Las respuestas, los seguimientos y las campañas no se quedan en cola por el volumen del día.
+
+**Desventajas.** Nada frena a un número nuevo que envía mucho de golpe: WhatsApp puede bloquearlo de forma permanente.
+
+**Motivo.** El tope afectaba las campañas y el cliente que conecta por QR acepta el riesgo de bloqueo.
+
+**Impacto.** Sin migración: `qr_accounts.warmup_waived` y `warmup_waived_at` quedan sin uso. La API de conexiones QR deja de devolver `warmup` y `volume.limit|level`. Al publicar, lo que esté en cola por el tope sale en su próximo reintento (antes de una hora). Las campañas ya guardadas conservan su «máximo por día».
+

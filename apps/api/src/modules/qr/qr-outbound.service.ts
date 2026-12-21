@@ -30,7 +30,7 @@ const ERROR_TEXT: Readonly<Record<string, string>> = {
   attachment_data: 'Faltan los datos del archivo: súbelo de nuevo e inténtalo',
   storage_unavailable: 'No pudimos leer el archivo del almacenamiento: inténtalo de nuevo en unos minutos',
   qr_session_down: 'La sesión de WhatsApp por QR estuvo caída más de 24 horas: vuelve a escanear el QR y envía el mensaje otra vez',
-  qr_limit: 'No se pudo enviar dentro del límite diario de la conexión por QR (se está calentando el número): inténtalo mañana',
+  qr_limit: 'No se pudo enviar a tiempo por la conexión por QR: vuelve a enviarlo',
   qr_not_configured: 'WhatsApp por QR no está configurado en la plataforma',
   unavailable: 'No pudimos entregarlo a WhatsApp tras varios intentos. Inténtalo de nuevo en unos minutos',
   rate_limited: 'WhatsApp limitó los envíos de este número tras varios intentos. Inténtalo de nuevo en unos minutos',
@@ -60,7 +60,7 @@ interface Plan {
  * nunca se registra el texto, el teléfono ni la clave—. Aquí la pausa mínima hace esperar mensajes que no han fallado, así que un TEXTO anterior que está por salir retiene a los siguientes (el cliente
  * los lee en orden); un archivo, un mensaje que ya falló o uno que espera horas no retienen a nadie. Además, tres diferencias propias del canal no oficial:
  *  1. **Sesión caída**: el mensaje NO falla ni gasta intentos; espera (cada minuto) a que se vuelva a escanear el QR, y solo pasadas 24 h se da por fallido. Nunca se reenvía por otra vía.
- *  2. **Calentamiento y pausa mínima** entre mensajes ({@link sendGate}): lo que excede el límite del día espera.
+ *  2. **Pausa mínima** entre mensajes ({@link sendGate}). No hay tope diario (ADR-54, enmienda del 2026-12-20).
  *  3. Sin plantillas ni stickers; los archivos salen en base64 por Evolution.
  */
 @Injectable()
@@ -122,7 +122,7 @@ export class QrOutboundService {
     });
   }
 
-  /** El mensaje espera (sesión caída, límite del día, plataforma sin configurar): NO gasta intentos; solo pasadas 24 h se da por fallido. */
+  /** El mensaje espera (sesión caída, plataforma sin configurar): NO gasta intentos; solo pasadas 24 h se da por fallido. */
   private async defer(plan: Plan, now: Date, code: string, afterMs: number): Promise<QrDispatch> {
     if (now.getTime() - plan.sentAt.getTime() > MAX_WAIT_MS) return this.fail(plan.messageId, code === 'session_down' ? 'qr_session_down' : code === 'qr_not_configured' ? 'qr_not_configured' : 'qr_limit');
     await this.db.withTenant((tx) =>
@@ -168,15 +168,12 @@ export class QrOutboundService {
       const [ctx] = await tx
         .select({
           peerId: conversations.peerId,
-          inWindow: sql<boolean>`coalesce(${conversations.lastInboundAt} > ${new Date(now.getTime() - 24 * 60 * 60_000).toISOString()}::timestamptz, false)`,
           contactId: conversations.contactId,
           status: channelAccounts.status,
           deletedAt: channelAccounts.deletedAt,
           instance: qrAccounts.instanceName,
           provider: channelAccounts.provider,
           state: qrAccounts.state,
-          firstConnectedAt: qrAccounts.firstConnectedAt,
-          warmupWaived: qrAccounts.warmupWaived,
         })
         .from(conversations)
         .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, conversations.organizationId), eq(channelAccounts.id, conversations.channelAccountId)))
@@ -227,18 +224,16 @@ export class QrOutboundService {
       }
       // La sesión debe estar abierta; si no, el mensaje ESPERA (no falla, no gasta intentos)
       if (ctx.state !== 'open') return waitLocal('session_down', SESSION_RETRY_MS);
-      // Calentamiento y pausa mínima: cuántos mensajes salieron ya por esta sesión en las últimas 24 h y cuándo fue el último
-      const since = new Date(now.getTime() - 24 * 60 * 60_000);
+      // Pausa mínima: cuándo salió lo último por esta sesión (lo escrito desde el TELÉFONO no cuenta: no pasó por la plataforma)
+      const since = new Date(now.getTime() - 60_000);
       // V26 · 26.0: cuenta la hora del ENVÍO real, no la de escritura (varios mensajes creados a la vez saldrían sin pausa)
       const out = sql`coalesce(${messages.dispatchedAt}, ${messages.sentAt})`;
       const [stat] = await tx
-        .select({ n: sql<number>`count(*)::int`, last: sql<Date | null>`max(${out})` })
+        .select({ last: sql<Date | null>`max(${out})` })
         .from(messages)
         .where(and(eq(messages.channelAccountId, m.channelAccountId), eq(messages.direction, 'out'), inArray(messages.status, ['sent', 'delivered', 'read']), sql`${out} > ${since.toISOString()}::timestamptz`, sql`${messages.id} <> ${m.id}`, sql`coalesce(${messages.meta}->>'origin', '') <> 'device'`));
-      // Lo escrito desde el TELÉFONO no se cuenta (no pasó por la plataforma ni es envío automático). Una respuesta a un cliente que escribió en las últimas 24 h no se frena con el límite del día (la campaña no cuenta como respuesta)
-      const replyInWindow = m.senderType !== 'campaign' && ctx.inWindow;
-      const gate = sendGate({ sentLast24h: stat?.n ?? 0, lastSentAt: stat?.last ? new Date(stat.last) : null, firstConnectedAt: ctx.firstConnectedAt, now, replyInWindow, warmupWaived: ctx.warmupWaived });
-      if (!gate.ok) return waitLocal(gate.reason === 'daily' ? 'rate_limited' : 'rate_limited', Math.max(gate.retryAt.getTime() - now.getTime(), 1_000));
+      const gate = sendGate({ lastSentAt: stat?.last ? new Date(stat.last) : null, now });
+      if (!gate.ok) return waitLocal('rate_limited', Math.max(gate.retryAt.getTime() - now.getTime(), 1_000));
       return { kind: 'plan' as const, plan: { messageId: m.id, attempts: m.attempts, instance: ctx.instance, provider: ctx.provider as QrProviderName, to, text: m.body ?? '', sentAt: m.sentAt, attachment, replyTo } };
     });
   }

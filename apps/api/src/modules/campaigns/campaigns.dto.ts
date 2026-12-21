@@ -5,10 +5,8 @@ import { contactFiltersSchema } from '../contacts';
 /** Pausa mínima entre mensajes (s): 45 por QR (ADR-72 #4) y 5 por WhatsApp oficial (el prototipo). */
 export const MIN_GAP_QR_S = 45;
 export const MIN_GAP_OFFICIAL_S = 5;
-/** Tope diario por empresa de WhatsApp oficial (PROVISIONAL, ADR-72 #5: el de verdad —por empresa— se guarda y aplica en 17.3). */
+/** Tope diario de campañas por número, si la empresa no fijó el suyo (ADR-72 #5). Rige por WhatsApp oficial y por QR. */
 export const OFFICIAL_DAILY_CAP = 1000;
-/** La campaña por QR usa como máximo este porcentaje del cupo diario del calentamiento (ADR-72 #4; PROVISIONAL). */
-export const QR_CAMPAIGN_SHARE = 0.7;
 /** Más contactos que esto en una sola campaña es un 400 (PROVISIONAL). */
 export const MAX_AUDIENCE = 5000;
 export const MAX_EXCLUDED = 5000;

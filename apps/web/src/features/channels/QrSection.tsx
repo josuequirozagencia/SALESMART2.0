@@ -24,7 +24,7 @@ export const QR_STATE: Record<QrState, { kind: PillKind; label: string }> = {
 export function RiskNotice() {
   return (
     <Alert kind="info">
-      <b>Canal no oficial.</b> WhatsApp por QR no usa la API oficial de Meta: WhatsApp puede <b>bloquear el número</b> si envía mucho o de golpe. Usa un número que puedas perder, déjalo <b>calentar</b> (pocos mensajes los primeros días) y no lo uses para envíos masivos. Si la sesión se cae, los mensajes esperan y salen al volver a escanear el QR.
+      <b>Canal no oficial.</b> WhatsApp por QR no usa la API oficial de Meta: WhatsApp puede <b>bloquear el número</b> si envía mucho, de golpe o a personas que no le escribieron. Sales Smart no pone un tope diario: el volumen lo decides tú. Usa un número que puedas perder. Si la sesión se cae, los mensajes esperan y salen al volver a escanear el QR.
     </Alert>
   );
 }
@@ -103,7 +103,6 @@ function CreateDialog({ onClose, onCreated, providers }: { onClose: () => void; 
   const [provider, setProvider] = useState<'evolution' | 'waha'>(providers.includes('waha') ? 'waha' : 'evolution');
   const [queue, setQueue] = useState('');
   const [ack, setAck] = useState(false);
-  const [priorUse, setPriorUse] = useState(false);
   const [error, setError] = useState<string>();
   const submit = (e: FormEvent): void => {
     e.preventDefault();
@@ -111,7 +110,7 @@ function CreateDialog({ onClose, onCreated, providers }: { onClose: () => void; 
     if (!ack) return setError('Confirma que entiendes el riesgo de un canal no oficial.');
     setError(undefined);
     m.create.mutate(
-      { name: name.trim(), ...(provider === 'waha' ? { provider } : {}), queue_id: queue === '' ? null : queue, prior_use_risk_accepted: priorUse },
+      { name: name.trim(), ...(provider === 'waha' ? { provider } : {}), queue_id: queue === '' ? null : queue },
       { onSuccess: onCreated, onError: (e2) => setError(friendlyError(e2, 'No pudimos crear la conexión.')) },
     );
   };
@@ -130,10 +129,6 @@ function CreateDialog({ onClose, onCreated, providers }: { onClose: () => void; 
           )}
         </Field>
         <label className="inline-flex items-start gap-2 text-[13.5px] font-semibold"><input type="checkbox" className="mt-1" checked={ack} onChange={(e) => setAck(e.target.checked)} />Entiendo que es un canal no oficial y que WhatsApp podría bloquear el número.</label>
-        <label className="inline-flex items-start gap-2 text-[13.5px] font-semibold">
-          <input type="checkbox" className="mt-1" checked={priorUse} onChange={(e) => setPriorUse(e.target.checked)} />
-          Este chip ya tiene tiempo de uso previo (no es un número nuevo). Empezar en 200 mensajes al día en vez de 20, y crecer más rápido — acepto que esto aumenta el riesgo de bloqueo del número.
-        </label>
         {error ? <Alert>{error}</Alert> : null}
         <div className="flex justify-end gap-2"><Button type="button" onClick={onClose}>Cancelar</Button><Button type="submit" variant="primary" loading={m.create.isPending}>Crear y mostrar el QR</Button></div>
       </form>
@@ -191,17 +186,11 @@ function QrCard({ c, queueName, queues, onPair, onError }: { c: QrChannel; queue
         </div>
         <Pill kind={pill.kind}>{pill.label}</Pill>
       </div>
-      {c.volume.level === 'over' ? (
-        <Alert>{`Advertencia: este número envió ${c.volume.sent_24h} mensajes en las últimas 24 h, más que el límite de calentamiento de hoy (${c.volume.limit}). WhatsApp puede bloquear números que envían muchos mensajes en poco tiempo. Las respuestas a clientes siguen saliendo; revisa las campañas y el volumen del equipo.`}</Alert>
-      ) : c.volume.level === 'near' ? (
-        <Alert kind="info">{`Atención: este número va en ${c.volume.sent_24h} de ${c.volume.limit} mensajes del día (calentamiento). Si sigue subiendo, WhatsApp puede bloquearlo.`}</Alert>
-      ) : null}
       {down ? <Alert>{c.last_error ?? 'La sesión de WhatsApp está caída.'}{c.down_since ? ` Desde ${shortDateTime(c.down_since)}.` : ''} Los mensajes que escribas esperan y salen cuando vuelvas a escanear el QR.</Alert> : null}
       <dl className="grid gap-x-6 gap-y-1 text-[12.5px] sm:grid-cols-2">
         <div className="flex gap-1.5"><dt className="text-muted">Departamento</dt><dd>{queueName ?? 'sin departamento'}</dd></div>
         <div className="flex gap-1.5"><dt className="text-muted">Último aviso</dt><dd>{c.last_event_at ? shortDateTime(c.last_event_at) : 'ninguno todavía'}</dd></div>
-        <div className="flex gap-1.5"><dt className="text-muted">Volumen 24 h</dt><dd className="font-mono">{c.volume.sent_24h} de {c.volume.limit}</dd></div>
-        <div className="flex gap-1.5"><dt className="text-muted">Calentamiento</dt><dd>{c.warmup.waived ? `Día ${c.warmup.day} (chip con uso previo): hasta ${c.warmup.daily_limit} mensajes al día` : `Día ${c.warmup.day}: hasta ${c.warmup.daily_limit} mensajes al día`}</dd></div>
+        <div className="flex gap-1.5"><dt className="text-muted">Enviados en 24 h</dt><dd className="font-mono">{c.volume.sent_24h}</dd></div>
       {c.provider === 'evolution' && c.catch_up ? <div className="flex gap-1.5"><dt className="text-muted">Última revisión de mensajes</dt><dd>{shortDateTime(c.catch_up.at)}{c.catch_up.error ? ' · con error' : c.catch_up.recovered > 0 ? ` · recuperó ${c.catch_up.recovered}` : ' · al día'}</dd></div> : null}
       </dl>
       {catching && c.provider === 'evolution' ? <CatchUpPanel c={c} onClose={() => setCatching(false)} onError={onError} /> : null}
@@ -240,7 +229,7 @@ function QrCard({ c, queueName, queues, onPair, onError }: { c: QrChannel; queue
   );
 }
 
-/** Configuración › Conexiones › «WhatsApp por QR» (M9.6, ADR-54/ADR-31): conexiones NO oficiales por QR, con su estado de sesión, calentamiento y aviso de riesgo. */
+/** Configuración › Conexiones › «WhatsApp por QR» (M9.6, ADR-54/ADR-31): conexiones NO oficiales por QR, con su estado de sesión y aviso de riesgo. */
 export function QrSection() {
   const q = useQrChannels();
   const queues = useQueues();
@@ -254,7 +243,7 @@ export function QrSection() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="grid gap-1">
           <h2 className="text-[18px] font-bold">WhatsApp por QR <span className="ml-1 rounded-full border border-warn bg-warn-soft px-2 py-0.5 text-[11px] font-semibold text-warn">No oficial</span></h2>
-          <p className="max-w-[680px] text-[13px] text-muted">Vincula un número escaneando un código QR, sin la API de Meta. Útil para números pequeños o de prueba; tiene riesgo de bloqueo y límites de envío.</p>
+          <p className="max-w-[680px] text-[13px] text-muted">Vincula un número escaneando un código QR, sin la API de Meta. Útil para números pequeños o de prueba; tiene riesgo de bloqueo.</p>
         </div>
         {q.isSuccess ? <Button disabled={!q.data.available || items.length >= q.data.limits.max_channels} onClick={() => setCreating(true)}>Conectar por QR</Button> : null}
       </div>

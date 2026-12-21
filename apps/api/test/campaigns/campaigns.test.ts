@@ -238,7 +238,7 @@ describe('crear borradores', () => {
     expect(JSON.stringify(rows)).not.toContain('promo secreta');
   });
 
-  it('reglas: modo y conexión coinciden, pausa mínima (45 s en QR, 5 s oficial), tope diario de la conexión (el 70 % del calentamiento en QR), variables permitidas y datos de la plantilla', async () => {
+  it('reglas: modo y conexión coinciden, pausa mínima (45 s en QR, 5 s oficial), tope diario de la empresa por número (también en QR), variables permitidas y datos de la plantilla', async () => {
     const bad = async (over: Record<string, unknown>, base: 'text' | 'tpl', path: string, expected: string) => {
       const r = await create(T.alice, base === 'text' ? textBody(over) : tplBody(over));
       expect(r.status, `${path}`).toBe(400);
@@ -250,8 +250,7 @@ describe('crear borradores', () => {
     await bad({ gap_seconds: 44 }, 'text', 'gap_seconds', 'gap_too_short');
     expect((await create(T.alice, tplBody({ gap_seconds: 4 }))).status).toBe(400); // por debajo de los 5 s mínimos
     await bad({ gap_seconds: 5, daily_cap: 1001 }, 'tpl', 'daily_cap', 'cap_exceeded');
-    // chip de 10 días de calentamiento = 250 al día; la campaña puede usar el 70 % = 175
-    await bad({ daily_cap: 176 }, 'text', 'daily_cap', 'cap_exceeded');
+    await bad({ daily_cap: 1001 }, 'text', 'daily_cap', 'cap_exceeded'); // por QR rige el mismo tope de la empresa: no hay calentamiento
     await bad({ body: 'Hola {{telefono}}' }, 'text', 'body', 'unknown_variable'); // variable de las respuestas rápidas que no aplica a campañas
     await bad({ body: 'Hola {{contact.no_existe}}' }, 'text', 'body', 'unknown_variable');
     await bad({ template_params: { 'body:1': '{{primer_nombre}}' } }, 'tpl', 'template_params.body:2', 'required');
@@ -431,11 +430,11 @@ describe('vista previa de la audiencia', () => {
     expect(pt.warnings).toContain('official_marketing_cost');
   });
 
-  it('límites y duración: el tope efectivo es el mínimo entre la campaña, el del asesor y el de la conexión (QR: 70 % del cupo del calentamiento); «se enviará en N días»; avisos de riesgo', async () => {
+  it('límites y duración: el tope efectivo es el mínimo entre la campaña, el del asesor y el de la empresa por número (también en QR); «se enviará en N días»; avisos de riesgo', async () => {
     for (let i = 0; i < 5; i += 1) await mkContact({ owner: IDS.carol });
     const qr = await mk(T.carol, textBody({ channel_id: qrCarol, daily_cap: 175, gap_seconds: 60 }));
     let p = await preview(T.carol, qr.id);
-    expect(p.limits).toMatchObject({ channel_kind: 'qr', daily_cap: 175, channel_cap: 175, advisor_cap: null, min_gap_seconds: 45 });
+    expect(p.limits).toMatchObject({ channel_kind: 'qr', daily_cap: 175, channel_cap: 1000, advisor_cap: null, min_gap_seconds: 45 });
     expect(p.estimate).toEqual({ days: 1, first_day_minutes: 5 });
     expect(p.warnings).toContain('qr_unofficial_risk');
     // el administrador le fija un tope de 2 al día: la vista previa lo aplica y dice que tardará 3 días
@@ -943,12 +942,13 @@ describe('envío por WhatsApp QR (17.4)', () => {
     expect(await dbCamp(c.id)).toMatchObject({ status: 'paused', status_reason: expect.stringContaining('se cayó') });
   });
 
-  it('una campaña por QR nunca usa más del 70 % del cupo del calentamiento del día (el resto queda para las conversaciones): entre dos campañas en el mismo chip, 14 de 20', async () => {
-    await admin.query(`UPDATE qr_accounts SET first_connected_at = now() WHERE channel_account_id = $1`, [qrAdmin]); // chip recién conectado: 20 al día → 14 para campañas
+  it('una campaña por QR no tiene calentamiento: aun en un chip recién conectado la frena solo el tope de la empresa por número, sumando sus campañas (14 de las 20 pedidas)', async () => {
+    await admin.query(`UPDATE qr_accounts SET first_connected_at = now() WHERE channel_account_id = $1`, [qrAdmin]); // chip recién conectado
+    await ok(await call('PUT', '/campaigns/settings', T.alice, { official_daily_cap: 14 }));
     for (let i = 1; i <= 12; i += 1) await mkContact({ owner: IDS.alice, name: `Contacto ${String(i).padStart(2, '0')}` });
     const a = await mk(T.alice, textBody({ name: 'Primera', gap_seconds: 45, daily_cap: 10 }));
     const b = await mk(T.alice, textBody({ name: 'Segunda', gap_seconds: 45, daily_cap: 10 }));
-    expect((await create(T.alice, textBody({ name: 'Pasada de tope', daily_cap: 15 }))).status).toBe(400); // ni siquiera se puede pedir más de 14
+    expect((await create(T.alice, textBody({ name: 'Pasada de tope', daily_cap: 15 }))).status).toBe(400); // ni siquiera se puede pedir más que el tope de la empresa
     await ok(await launchQr(T.alice, a.id, { accept_qr_risk: true }), 201);
     await ok(await launchQr(T.alice, b.id, { accept_qr_risk: true }), 201);
     for (let i = 1; i <= 40; i += 1) {
@@ -957,7 +957,7 @@ describe('envío por WhatsApp QR (17.4)', () => {
     }
     const na = (await messagesOf(a.id)).length;
     const nb = (await messagesOf(b.id)).length;
-    expect(na + nb).toBe(14); // el 70 % de 20
+    expect(na + nb).toBe(14); // el tope de la empresa por número
     expect(Math.max(na, nb)).toBeLessThanOrEqual(10); // y cada una, su propio tope
     expect(sender()).toBeTruthy();
   });
