@@ -1020,6 +1020,8 @@ export interface ChatMessage {
   edited?: { at: string; hidden: boolean } | null;
   /** Se eliminó para todos (WhatsApp por QR): cuándo. Aquí se conserva, marcado. */
   deleted_at?: string | null;
+  /** El cliente lo borró «para todos» en su WhatsApp: el contenido sigue a la vista. */
+  client_deleted_at?: string | null;
   /** Hasta cuándo puede quien consulta editarlo o eliminarlo en WhatsApp; null si no puede. */
   edit_until?: string | null;
   delete_until?: string | null;

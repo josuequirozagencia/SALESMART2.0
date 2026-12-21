@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { channelAccounts, Database, messages, qrAccounts } from '../../db';
-import { ConflictError, NotFoundError } from '../../errors';
+import { NotFoundError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
@@ -9,7 +9,7 @@ import { adThumbnailOf, errorLabel, lidFromJid, parseEvolutionWebhook, phoneFrom
 import { adInfoOf } from '../ad-referrals';
 import { AdCreativesService } from '../ads';
 import { QrConnectionsService } from './qr-connections.service';
-import { QR_SESSION, QrSessionError, type QrSessionProvider } from './qr-session.port';
+import { QrSessionError, type QrProviderName } from './qr-session.port';
 
 /** Tope de registros 1:1 que se leen de Evolution por sentido en una pasada (v19 B3): acota memoria y tiempo; si hay más, se avisa. Evolution guarda también acuses, reacciones y mensajes de protocolo, que ocupan cupo sin ser mensajes: con Jakilu 1 000 dejó fuera lo de más de 31 h. */
 export const CATCH_UP_MAX_RECORDS = 4_000;
@@ -62,7 +62,7 @@ export function withKnownPhones(records: ReadonlyArray<Record<string, unknown>>)
 }
 
 /**
- * «Ponerse al día» de una sesión de WhatsApp por QR (v19 B3, ADR-54/ADR-50). Los avisos de Evolution pueden perderse (el spike lo comprobó: no hay reintentos) y una sesión que se vuelve a vincular puede
+ * «Ponerse al día» de una sesión de WhatsApp por QR (v19 B3, ADR-54/ADR-50; con WAHA, ADR-91: no mira antes de la primera conexión, porque WAHA sincroniza el historial del teléfono). Los avisos del servidor pueden perderse (el spike lo comprobó: no hay reintentos) y una sesión que se vuelve a vincular puede
  * traer de golpe lo que WhatsApp tenía pendiente. Esta pieza LEE lo que Evolution guardó en el periodo, descarta lo que la plataforma ya tiene (por `(canal, id del mensaje)`) y pone el resto en la misma cola de
  * avisos que usa el webhook: así entra por el mismo camino y las mismas reglas (contacto, conversación, adjuntos, idempotencia). Lo recuperado se marca como histórico: no avisa al celular de nadie, no dispara
  * automatizaciones ni cronómetros. Los archivos no se recuperan (Evolution no los entrega en esta lectura): el mensaje queda con su tipo. Solo lectura sobre Evolution. Corre bajo el contexto de una empresa.
@@ -74,7 +74,6 @@ export class QrCatchUpService {
 
   constructor(
     @Inject(Database) private readonly db: Database,
-    @Inject(QR_SESSION) private readonly provider: QrSessionProvider,
     @Inject(QrConnectionsService) private readonly connections: QrConnectionsService,
     @Inject(WebhookEventsService) private readonly events: WebhookEventsService,
     @Inject(AdCreativesService) private readonly ads: AdCreativesService,
@@ -93,8 +92,8 @@ export class QrCatchUpService {
       return await this.pass(channelAccountId, since, Math.ceil((now.getTime() - since.getTime()) / 3_600_000), now, false);
     } catch (e) {
       const label = e instanceof QrSessionError ? e.code : errorLabel(e);
-      await this.db.withTenant((tx) => tx.update(qrAccounts).set({ lastCatchUpAt: now, lastCatchUpError: `No se pudo leer de Evolution (${label})` }).where(eq(qrAccounts.channelAccountId, channelAccountId)));
-      this.log.warn({ channel_id: channelAccountId, err: label }, 'ponerse al día: no se pudo leer los mensajes de Evolution');
+      await this.db.withTenant((tx) => tx.update(qrAccounts).set({ lastCatchUpAt: now, lastCatchUpError: `No se pudo leer del servidor de WhatsApp por QR (${label})` }).where(eq(qrAccounts.channelAccountId, channelAccountId)));
+      this.log.warn({ channel_id: channelAccountId, err: label }, 'ponerse al día: no se pudo leer los mensajes del servidor de WhatsApp por QR');
       return null;
     }
   }
@@ -102,18 +101,20 @@ export class QrCatchUpService {
   private async pass(channelAccountId: string, since: Date, hours: number, now: Date, rethrow: boolean): Promise<CatchUpResult> {
     const [row] = await this.db.withTenant((tx) =>
       tx
-        .select({ instance: qrAccounts.instanceName, provider: channelAccounts.provider })
+        .select({ instance: qrAccounts.instanceName, provider: channelAccounts.provider, firstConnectedAt: qrAccounts.firstConnectedAt })
         .from(qrAccounts)
         .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, qrAccounts.organizationId), eq(channelAccounts.id, qrAccounts.channelAccountId)))
         .where(and(eq(qrAccounts.channelAccountId, channelAccountId), isNull(channelAccounts.deletedAt))),
     );
     if (!row) throw new NotFoundError();
-    if (row.provider !== 'evolution') throw new ConflictError('QR_CATCH_UP_UNSUPPORTED', 'La recuperación de mensajes todavía no está disponible para WAHA');
+    const providerName = row.provider as QrProviderName;
     const organizationId = TenantContext.current().organizationId;
-    const creds = await this.connections.mustCredentials();
+    const creds = await this.connections.mustCredentials(providerName);
+    // WAHA trae el historial del teléfono: sin este suelo, una conexión recién escaneada importaría chats de antes (y repetiría lo que ya está en la conexión anterior)
+    const sinceMs = providerName === 'waha' ? Math.max(since.getTime(), (row.firstConnectedAt ?? now).getTime()) : since.getTime();
     let recent;
     try {
-      recent = await this.provider.listRecentMessages(creds, row.instance, { sinceMs: since.getTime(), maxRecords: this.maxRecords });
+      recent = await this.connections.adapter(providerName).listRecentMessages(creds, row.instance, { sinceMs, maxRecords: this.maxRecords });
     } catch (e) {
       if (rethrow) throw this.connections.translate(e);
       throw e;
@@ -156,7 +157,7 @@ export class QrCatchUpService {
         .set({ lastCatchUpAt: now, lastCatchUpFound: result.found, lastCatchUpRecovered: result.recovered, lastCatchUpTruncated: result.truncated, lastCatchUpError: null })
         .where(eq(qrAccounts.channelAccountId, channelAccountId)),
     );
-    if (recovered > 0) this.log.info({ channel_id: channelAccountId, found: result.found, recovered, truncated: result.truncated }, 'ponerse al día: mensajes recuperados de Evolution');
+    if (recovered > 0) this.log.info({ channel_id: channelAccountId, found: result.found, recovered, truncated: result.truncated }, 'ponerse al día: mensajes recuperados');
     return result;
   }
 }

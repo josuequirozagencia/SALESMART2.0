@@ -1,8 +1,12 @@
 import type { EvolutionConnectionState } from '../channels';
 import { wahaBareId, wahaFullId } from './waha-id';
+import { wahaMessageData } from './waha-webhook';
 import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider, type QrSent, type QrSentTarget } from './qr-session.port';
 
 const TIMEOUT_MS = 20_000;
+const HISTORY_PAGE = 200;
+/** Los avisos que se piden a cada sesión: las correcciones y los borrados del cliente llegan en los suyos. */
+export const WAHA_EVENTS = ['message', 'message.any', 'message.ack', 'message.reaction', 'message.edited', 'message.revoked', 'session.status', 'presence.update'] as const;
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const str = (v: unknown): string | null => typeof v === 'string' && v !== '' ? v : null;
 
@@ -38,8 +42,7 @@ export class WahaProvider implements QrSessionProvider {
   }
 
   async createInstance(c: QrCredentials, input: { instance: string; webhookUrl: string }): Promise<void> {
-    // `presence.update` (v34, indicador de escribiendo): solo las conexiones creadas desde aquí en adelante lo piden; una ya existente necesita recrearse para recibirlo
-    await this.call(c, 'POST', '/api/sessions', { name: input.instance, config: { webhooks: [{ url: input.webhookUrl, events: ['message', 'message.any', 'message.ack', 'message.reaction', 'session.status', 'presence.update'] }] } });
+    await this.call(c, 'POST', '/api/sessions', { name: input.instance, config: { webhooks: [{ url: input.webhookUrl, events: [...WAHA_EVENTS] }] } });
     await this.call(c, 'POST', `/api/sessions/${encodeURIComponent(input.instance)}/start`, {});
   }
 
@@ -67,7 +70,32 @@ export class WahaProvider implements QrSessionProvider {
     catch (e) { if (!(e instanceof QrSessionError) || e.code !== 'not_found') throw e; }
   }
 
-  fetchProfilePicture(_c: QrCredentials, _instance: string, _phone: string): Promise<string | null> { return Promise.resolve(null); }
+  /**
+   * Las sesiones creadas antes de que se pidiera un aviso nuevo no lo tienen: se añade a su propio webhook, sin tocar la dirección (lleva el token, que aquí solo se guarda como huella). WAHA reinicia la sesión al
+   * guardar (sin volver a escanear). Devuelve si cambió algo.
+   */
+  async syncEvents(c: QrCredentials, instance: string): Promise<boolean> {
+    const path = `/api/sessions/${encodeURIComponent(instance)}`;
+    const j = await this.call(c, 'GET', path);
+    const config = isObj(j) && isObj(j['config']) ? j['config'] : null;
+    const hooks = config && Array.isArray(config['webhooks']) ? (config['webhooks'] as unknown[]) : [];
+    const ours = hooks.filter(isObj).find((h) => {
+      const url = str(h['url']);
+      return url !== null && url.includes('/v1/integrations/qr/webhook/') && !url.includes('***');
+    });
+    if (!config || !ours) return false;
+    const events = Array.isArray(ours['events']) ? ours['events'].filter((e): e is string => typeof e === 'string') : [];
+    const missing = WAHA_EVENTS.filter((e) => !events.includes(e));
+    if (events.includes('*') || missing.length === 0) return false;
+    await this.call(c, 'PUT', path, { config: { ...config, webhooks: hooks.map((h) => (h === ours ? { ...ours, events: [...events, ...missing] } : h)) } });
+    return true;
+  }
+
+  async fetchProfilePicture(c: QrCredentials, instance: string, phone: string): Promise<string | null> {
+    const q = new URLSearchParams({ contactId: this.chatId(phone), session: instance });
+    const j = await this.call(c, 'GET', `/api/contacts/profile-picture?${q.toString()}`);
+    return isObj(j) ? str(j['profilePictureURL']) ?? str(j['url']) : null;
+  }
 
   async downloadMedia(c: QrCredentials, url: string, maxBytes: number): Promise<{ base64: string; mimeType: string } | null> {
     let parsed: URL;
@@ -102,8 +130,25 @@ export class WahaProvider implements QrSessionProvider {
     return { base64: Buffer.concat(chunks.map((chunk) => Buffer.from(chunk))).toString('base64'), mimeType: contentType };
   }
 
-  listRecentMessages(_c: QrCredentials, _instance: string, _input: { sinceMs: number; maxRecords: number }): Promise<QrRecentMessages> {
-    throw new QrSessionError('unsupported', 'La recuperación automática de mensajes todavía no está disponible para WAHA');
+  /** Lo que WAHA guardó desde `sinceMs`, de todos los chats, del más nuevo al más viejo, sin descargar archivos (el mensaje queda con su tipo). Los grupos y lo demás los descarta quien llama. */
+  async listRecentMessages(c: QrCredentials, instance: string, input: { sinceMs: number; maxRecords: number }): Promise<QrRecentMessages> {
+    const records: Array<Record<string, unknown>> = [];
+    let read = 0;
+    let truncated = false;
+    for (let offset = 0; !truncated; offset += HISTORY_PAGE) {
+      const q = new URLSearchParams({ limit: String(HISTORY_PAGE), offset: String(offset), sortOrder: 'desc', downloadMedia: 'false', 'filter.timestamp.gte': String(Math.floor(input.sinceMs / 1000)) });
+      const page = await this.call(c, 'GET', `/api/${encodeURIComponent(instance)}/chats/all/messages?${q.toString()}`);
+      if (!Array.isArray(page)) throw new QrSessionError('rejected', 'El servidor de WhatsApp por QR no devolvió el historial');
+      for (const item of page) {
+        if (read >= input.maxRecords) break;
+        read += 1;
+        const data = isObj(item) ? wahaMessageData(item) : null;
+        if (data) records.push(data);
+      }
+      if (page.length < HISTORY_PAGE) { truncated = read < offset + page.length; break; }
+      truncated = read >= input.maxRecords;
+    }
+    return { records, truncated };
   }
 
   private chatId(to: string): string { return `${to}@c.us`; }

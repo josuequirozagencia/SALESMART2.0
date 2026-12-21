@@ -136,6 +136,13 @@ const bubble = (text: string): HTMLElement => within(li(text)).getByText(text).c
 const chevron = (text: string): HTMLElement => within(li(text)).getByRole('button', { name: 'Opciones del mensaje' });
 const items = (): string[] => within(screen.getByRole('menu', { name: 'Opciones del mensaje' })).getAllByRole('menuitem').map((x) => x.textContent ?? '');
 
+describe('borrado por el cliente', () => {
+  it('el mensaje conserva su texto y avisa que el cliente lo eliminó', async () => {
+    await openThread({ items: [msg({ client_deleted_at: ago(MIN) })] });
+    expect(li('¿Atienden mañana?')).toHaveTextContent('El cliente eliminó este mensaje');
+  });
+});
+
 describe('abrir y cerrar', () => {
   it('la flechita abre el menú; Esc lo cierra y devuelve el foco; los botones ☺ y ↩ siguen ahí', async () => {
     await openThread();

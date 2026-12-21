@@ -87,6 +87,8 @@ export interface QrSessionProvider {
   logout(credentials: QrCredentials, instance: string): Promise<void>;
   /** Borra la instancia en Evolution. Una instancia que ya no existe NO es un error. */
   deleteInstance(credentials: QrCredentials, instance: string): Promise<void>;
+  /** Pide a una sesión ya creada los avisos que se añadieron después; devuelve si cambió algo (la sesión se reinicia sin volver a escanear). Solo WAHA. */
+  syncEvents?(credentials: QrCredentials, instance: string): Promise<boolean>;
   /** La dirección de la foto de perfil de un número (dígitos, sin «+»), o null si no tiene foto o su privacidad no la deja ver. Falla igual que el resto (sesión caída, clave…). */
   fetchProfilePicture(credentials: QrCredentials, instance: string, phone: string): Promise<string | null>;
   /**

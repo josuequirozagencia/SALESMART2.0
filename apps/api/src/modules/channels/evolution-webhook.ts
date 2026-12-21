@@ -179,7 +179,7 @@ const at = (o: Record<string, unknown>, ...path: string[]): unknown => path.redu
 
 /** Una corrección de un mensaje anterior, antes de saber de quién es (eso lo da la clave del aviso). */
 interface EditContent {
-  readonly edit: { readonly targetId: string; readonly text: string | null };
+  readonly edit: { readonly targetId: string; readonly text: string | null; readonly deleted?: true };
 }
 type Classified = Content | 'reaction' | 'ignore' | EditContent;
 
@@ -206,6 +206,8 @@ function noticeOf(id: string, message: Record<string, unknown>): Classified | nu
     const targetId = str(at(protocol, 'key', 'id'));
     const edited = isObj(protocol['editedMessage']) ? protocol['editedMessage'] : null;
     if (type === PROTOCOL_EDIT && targetId && edited) return { edit: { targetId, text: editedText(edited) } };
+    // El cliente borró para todos un mensaje suyo (el borrado NUESTRO se ignora antes, en `upsert`): no es un mensaje nuevo, se marca el original
+    if (targetId && isRevoke(message)) return { edit: { targetId, text: null, deleted: true } };
   }
   const secret = isObj(message['secretEncryptedMessage']) ? message['secretEncryptedMessage'] : null;
   if (secret && num(secret['secretEncType']) === SECRET_EDIT) {
@@ -323,7 +325,7 @@ export function adReferralOf(data: Record<string, unknown>, message: Record<stri
     return typeof v === 'string' && v !== '' ? stripNul(v).replace(/\p{Cc}/gu, ' ').trim().slice(0, n) || null : null;
   };
   const app = s('sourceApp', 20)?.toLowerCase() ?? null;
-  const ref: NormalizedReferral = { sourceId: s('sourceId', 100), sourceType: 'ad', sourceUrl: s('sourceUrl', 1000), headline: s('title', 300), body: s('body', 500), thumbnailUrl: null, ctwaClid: s('ctwaClid', 500), platform: app === 'facebook' || app === 'instagram' ? app : null };
+  const ref: NormalizedReferral = { sourceId: s('sourceId', 100), sourceType: 'ad', sourceUrl: s('sourceUrl', 1000), headline: s('title', 300), body: s('body', 500), thumbnailUrl: s('fallbackThumbnailUrl', 1000), ctwaClid: s('ctwaClid', 500), platform: app === 'facebook' || app === 'instagram' ? app : null };
   return ref.ctwaClid !== null || ref.sourceId !== null ? ref : null;
 }
 
@@ -352,7 +354,7 @@ function upsert(instance: string, data: Record<string, unknown>, now: Date): Omi
   if (content === 'ignore') return { ...EMPTY, ignored: 1, ignoredReason: 'unsupported' };
   if ('edit' in content) {
     const alt = str(key['remoteJidAlt']);
-    const edit: NormalizedEdit = { targetExternalId: content.edit.targetId, text: content.edit.text, fromMe, chatIds: alt ? [remote, alt] : [remote], at: toDate(data['messageTimestamp'], now) };
+    const edit: NormalizedEdit = { targetExternalId: content.edit.targetId, text: content.edit.text, fromMe, chatIds: alt ? [remote, alt] : [remote], at: toDate(data['messageTimestamp'], now), ...(content.edit.deleted ? { deleted: true } : {}) };
     return { ...EMPTY, events: [{ event: { phoneNumberId: instance, messages: [], statuses: [], reactions: [], edits: [edit] }, raw: redactEvolutionPayload(data) }] };
   }
   // El teléfono sale del identificador de teléfono; si solo hay un `@lid`, se usa la variante `remoteJidAlt` que Evolution da en los chats 1:1

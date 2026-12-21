@@ -127,6 +127,8 @@ export interface NormalizedEdit {
   /** Identificadores del chat (el que informa el proveedor y su variante): la corrección de un cliente solo vale en su propio chat. */
   readonly chatIds: readonly string[];
   readonly at: Date;
+  /** El autor lo borró «para todos»: el mensaje se conserva tal cual y solo se marca. */
+  readonly deleted?: boolean;
 }
 
 /** Todo lo que un proveedor avisó de UN número en un mismo aviso. */

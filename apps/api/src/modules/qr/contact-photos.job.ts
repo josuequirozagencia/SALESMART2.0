@@ -8,7 +8,7 @@ import { sniff, StorageError, StorageGateway } from '../attachments';
 import { QrRoutesService } from '../organizations';
 import { PHOTO_DOWNLOADER, type PhotoDownloader } from './photo-downloader';
 import { QrConnectionsService } from './qr-connections.service';
-import { QR_SESSION, QrSessionError, type QrSessionProvider } from './qr-session.port';
+import { QrSessionError, type QrCredentials, type QrProviderName } from './qr-session.port';
 
 /** Contactos que se atienden por vuelta (cada empresa, cada minuto): la foto es un adorno, no debe cargar a Evolution. */
 export const CONTACT_PHOTOS_BATCH = 5;
@@ -32,7 +32,6 @@ export class ContactPhotosJob implements ScheduledJob {
     @Inject(Database) private readonly db: Database,
     @Inject(QrRoutesService) private readonly routes: QrRoutesService,
     @Inject(QrConnectionsService) private readonly connections: QrConnectionsService,
-    @Inject(QR_SESSION) private readonly provider: QrSessionProvider,
     @Inject(StorageGateway) private readonly storage: StorageGateway,
     @Inject(PHOTO_DOWNLOADER) private readonly downloader: PhotoDownloader,
   ) {}
@@ -46,27 +45,31 @@ export class ContactPhotosJob implements ScheduledJob {
   }
 
   private async org(organizationId: string, now: Date): Promise<number> {
-    const creds = await this.connections.credentials();
-    if (!creds) return 0;
     const before = new Date(now.getTime() - CONTACT_PHOTOS_RECHECK_MS);
     const rows = await this.db.withTenant(async (tx) => {
       const res = await tx.execute(sql`
-        SELECT DISTINCT ON (c.id) c.id AS contact_id, p.e164 AS phone, q.instance_name AS instance
+        SELECT DISTINCT ON (c.id) c.id AS contact_id, p.e164 AS phone, q.instance_name AS instance, ch.provider
           FROM contacts c
           JOIN conversations v ON v.contact_id = c.id AND v.organization_id = c.organization_id
           JOIN qr_accounts q ON q.channel_account_id = v.channel_account_id AND q.organization_id = v.organization_id AND q.state = 'open'
-          JOIN channel_accounts ch ON ch.id = q.channel_account_id AND ch.organization_id = q.organization_id AND ch.deleted_at IS NULL AND ch.status = 'active' AND ch.provider = 'evolution'
+          JOIN channel_accounts ch ON ch.id = q.channel_account_id AND ch.organization_id = q.organization_id AND ch.deleted_at IS NULL AND ch.status = 'active' AND ch.provider IN ('evolution', 'waha')
           JOIN contact_phones p ON p.contact_id = c.id AND p.organization_id = c.organization_id AND p.deleted_at IS NULL
          WHERE c.deleted_at IS NULL AND c.photo_key IS NULL AND (c.photo_checked_at IS NULL OR c.photo_checked_at < ${before})
          ORDER BY c.id, p.is_primary DESC
          LIMIT ${CONTACT_PHOTOS_BATCH}`);
-      return res.rows as Array<{ contact_id: string; phone: string; instance: string }>;
+      return res.rows as Array<{ contact_id: string; phone: string; instance: string; provider: QrProviderName }>;
     });
     let n = 0;
+    // Cada conexión usa su propio servidor y sus propias credenciales; si uno falla, se deja ese y sigue el otro
+    const creds = new Map<QrProviderName, QrCredentials | null>();
+    const down = new Set<QrProviderName>();
     for (const r of rows) {
+      if (!creds.has(r.provider)) creds.set(r.provider, await this.connections.credentials(r.provider));
+      const c = creds.get(r.provider);
+      if (!c || down.has(r.provider)) continue;
       let url: string | null;
       try {
-        url = await this.provider.fetchProfilePicture(creds, r.instance, r.phone.replace(/^\+/, ''));
+        url = await this.connections.adapter(r.provider).fetchProfilePicture(c, r.instance, r.phone.replace(/^\+/, ''));
       } catch (e) {
         if (e instanceof QrSessionError) {
           if (e.code === 'not_found') {
@@ -74,7 +77,8 @@ export class ContactPhotosJob implements ScheduledJob {
             n += 1;
             continue;
           }
-          return n; // sesión caída, servidor sin respuesta, límite o clave: se intenta en la siguiente vuelta
+          down.add(r.provider); // sesión caída, servidor sin respuesta, límite o clave: se intenta en la siguiente vuelta
+          continue;
         }
         throw e;
       }

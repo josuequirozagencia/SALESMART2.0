@@ -61,6 +61,7 @@ export function MessageInfoDialog({ m, c, onClose }: { m: ChatMessage; c: Conver
         {m.forwarded ? <Row label="Reenviado">Desde otra conversación</Row> : null}
         {edited && m.edited ? <Row label={edited}>{when(m.edited.at)}</Row> : null}
         {m.deleted_at ? <Row label="Eliminado para todos">{when(m.deleted_at)}</Row> : null}
+        {m.client_deleted_at ? <Row label="Eliminado por el cliente">{when(m.client_deleted_at)}</Row> : null}
         {m.reaction ? <Row label="Reacción del cliente">{m.reaction}</Row> : null}
         {m.my_reaction ? <Row label="Tu reacción">{m.my_reaction}</Row> : null}
         {m.text ? <Row label="Texto"><span className="block max-h-48 select-text overflow-y-auto whitespace-pre-wrap">{m.text}</span></Row> : null}

@@ -75,6 +75,46 @@ describe('WahaProvider', () => {
     expect(bodies[1]).toMatchObject({ file: { mimetype: 'audio/mp4' }, convert: true });
   });
 
+  it('pide la foto de perfil del contacto', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ profilePictureURL: 'https://pps.whatsapp.net/a.jpg' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(new WahaProvider().fetchProfilePicture(credentials, 'ss-demo', '593939900348')).resolves.toBe('https://pps.whatsapp.net/a.jpg');
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('https://waha.example.test/api/contacts/profile-picture?contactId=593939900348%40c.us&session=ss-demo');
+  });
+
+  it('lee el historial de todos los chats por páginas, sin descargar archivos, y avisa si quedó más del tope', async () => {
+    const msg = (i: number) => ({ id: `false_593939900348@c.us_M${i}`, from: '593939900348@c.us', fromMe: false, body: `hola ${i}`, timestamp: 1797604475 + i });
+    const page = (from: number, n: number) => new Response(JSON.stringify(Array.from({ length: n }, (_, i) => msg(from + i))), { status: 200 });
+    const fetchMock = vi.fn().mockResolvedValueOnce(page(0, 200)).mockResolvedValueOnce(page(200, 3));
+    vi.stubGlobal('fetch', fetchMock);
+    const all = await new WahaProvider().listRecentMessages(credentials, 'ss-demo', { sinceMs: 1_797_604_000_000, maxRecords: 1000 });
+    expect(all).toMatchObject({ truncated: false });
+    expect(all.records).toHaveLength(203);
+    expect(all.records[0]).toMatchObject({ key: { id: 'M0', remoteJid: '593939900348@s.whatsapp.net', fromMe: false }, message: { conversation: 'hola 0' } });
+    const url = new URL(String(fetchMock.mock.calls[1]?.[0]));
+    expect(url.pathname).toBe('/api/ss-demo/chats/all/messages');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ limit: '200', offset: '200', sortOrder: 'desc', downloadMedia: 'false', 'filter.timestamp.gte': '1797604000' });
+    fetchMock.mockReset().mockResolvedValueOnce(page(0, 200));
+    const cut = await new WahaProvider().listRecentMessages(credentials, 'ss-demo', { sinceMs: 0, maxRecords: 150 });
+    expect(cut.truncated).toBe(true);
+    expect(cut.records).toHaveLength(150);
+  });
+
+  it('añade a una sesión ya creada los avisos que le faltan, sin cambiar la dirección; si ya los tiene no la toca', async () => {
+    const hook = { url: 'https://app.example.test/v1/integrations/qr/webhook/r1?token=t', events: ['message', 'message.any', 'message.ack', 'message.reaction', 'session.status'] };
+    const session = (events: string[]) => new Response(JSON.stringify({ name: 'ss-demo', config: { webhooks: [{ ...hook, events }] } }), { status: 200 });
+    const fetchMock = vi.fn().mockResolvedValueOnce(session(hook.events)).mockResolvedValueOnce(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(new WahaProvider().syncEvents(credentials, 'ss-demo')).resolves.toBe(true);
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('PUT');
+    const body = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as { config: { webhooks: Array<{ url: string; events: string[] }> } };
+    expect(body.config.webhooks[0]?.url).toBe(hook.url);
+    expect(body.config.webhooks[0]?.events).toEqual(expect.arrayContaining(['message.edited', 'message.revoked', 'presence.update']));
+    fetchMock.mockReset().mockResolvedValueOnce(session(body.config.webhooks[0]!.events));
+    await expect(new WahaProvider().syncEvents(credentials, 'ss-demo')).resolves.toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('limita el tamaño de medios descargados', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array(20), { status: 200, headers: { 'content-type': 'image/jpeg' } }));
     vi.stubGlobal('fetch', fetchMock);
