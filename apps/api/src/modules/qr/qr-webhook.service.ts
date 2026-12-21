@@ -13,7 +13,7 @@ import { AdCreativesService } from '../ads';
 import { RealtimeService } from '../realtime';
 import { QrConnectionsService } from './qr-connections.service';
 import { parsePresenceWebhook } from './qr-presence';
-import { parseWahaWebhook } from './waha-webhook';
+import { parseWahaWebhook, type ParsedWaha } from './waha-webhook';
 
 /**
  * Entrada de los avisos de Evolution (M9.6, ADR-54/ADR-31). PÚBLICA: la credencial es el identificador opaco de la dirección + el token (que solo existe como hash). Un identificador o token
@@ -92,7 +92,7 @@ export class QrWebhookService {
     }
     if (parsed.events.length === 0) return false;
     const sourceEvent = String((body as Record<string, unknown>)['event']);
-    const event = channel.provider === 'waha' ? (sourceEvent === 'session.status' ? 'connection.update' : sourceEvent === 'message.ack' ? 'messages.update' : sourceEvent === 'message' || sourceEvent === 'message.any' || sourceEvent === 'message.reaction' ? 'messages.upsert' : sourceEvent) : sourceEvent;
+    const event = channel.provider === 'waha' ? (sourceEvent === 'session.status' ? 'connection.update' : sourceEvent === 'message.ack' ? 'messages.update' : ['message', 'message.any', 'message.reaction', 'message.edited', 'message.revoked'].includes(sourceEvent) ? 'messages.upsert' : sourceEvent) : sourceEvent;
     // Los archivos que traía el aviso: a una clave temporal del almacenamiento (el adjunto del mensaje los toma de ahí)
     const media_keys: Record<string, string> = {};
     for (const [messageId, b64] of parsed.inlineMedia) {
@@ -101,8 +101,8 @@ export class QrWebhookService {
       if (key) media_keys[messageId] = key;
     }
     // El anuncio de Meta que trae el mensaje (v20): se recuerda con su miniatura UNA vez; el aviso se guarda sin los bytes de la miniatura (la redacción los quita)
-    const data = channel.provider === 'waha' ? null : typeof (body as Record<string, unknown>)['data'] === 'object' && (body as Record<string, unknown>)['data'] !== null ? ((body as Record<string, unknown>)['data'] as Record<string, unknown>) : null;
-    const thumb = data ? adThumbnailOf(data) : null;
+    const data = typeof (body as Record<string, unknown>)['data'] === 'object' && (body as Record<string, unknown>)['data'] !== null ? ((body as Record<string, unknown>)['data'] as Record<string, unknown>) : null;
+    const thumb = 'adThumbnail' in parsed ? (parsed as ParsedWaha).adThumbnail : data ? adThumbnailOf(data) : null;
     for (const m of parsed.events.flatMap((e) => e.event.messages)) {
       const ad = adInfoOf(m.referral);
       if (ad) await this.ads.remember(ad, thumb && thumb.sourceId === ad.sourceId ? { bytes: thumb.bytes, mime: thumb.mime } : null, organizationId).catch(() => undefined);

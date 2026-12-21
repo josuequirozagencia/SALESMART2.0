@@ -97,6 +97,54 @@ describe('parseWahaWebhook', () => {
     expect(parsed.events[0]?.event.statuses[0]?.externalId).toBe('3EB0AA15');
   });
 
+  const INFO = { Chat: '88640357179513@lid', SenderAlt: '593939900348@s.whatsapp.net' };
+  const inbound = (extra: Record<string, unknown>, engine: Record<string, unknown> = {}, now?: Date) =>
+    parseWahaWebhook({ event: 'message', session: 's', payload: { id: 'false_88640357179513@lid_3EB0AA40', from: '88640357179513@lid', fromMe: false, body: 'Quiero información', timestamp: 1797604475, ...extra, _data: { Info: INFO, ...engine } } }, now);
+
+  it('lee el anuncio de Meta del dato del motor (GOWS escribe sourceID y sourceURL), con su miniatura', () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString('base64');
+    const parsed = inbound({}, { Message: { extendedTextMessage: { text: 'Quiero información', contextInfo: { externalAdReply: { sourceID: '120210000000001', sourceURL: 'https://fb.me/x', title: 'Curso', body: 'Inscríbete', ctwaClid: 'clid-123', sourceApp: 'instagram', thumbnail: jpeg } } } } });
+    expect(parsed.events[0]?.event.messages[0]?.referral).toMatchObject({ sourceId: '120210000000001', sourceUrl: 'https://fb.me/x', headline: 'Curso', body: 'Inscríbete', ctwaClid: 'clid-123', platform: 'instagram', thumbnailUrl: null });
+    expect(parsed.adThumbnail).toMatchObject({ sourceId: '120210000000001', mime: 'image/jpeg' });
+    expect(JSON.stringify(parsed.events[0]?.raw)).not.toContain(jpeg);
+  });
+
+  it('el anuncio envuelto (mensaje temporal) también se lee; sin bytes de miniatura queda su dirección', () => {
+    const parsed = inbound({}, { Message: { ephemeralMessage: { message: { extendedTextMessage: { text: 'hola', contextInfo: { externalAdReply: { sourceId: '9', ctwaClid: 'c', thumbnailURL: 'https://scontent.fbcdn.net/a.jpg' } } } } } } });
+    expect(parsed.events[0]?.event.messages[0]?.referral).toMatchObject({ sourceId: '9', ctwaClid: 'c', thumbnailUrl: 'https://scontent.fbcdn.net/a.jpg' });
+    expect(parsed.adThumbnail).toBeNull();
+  });
+
+  it('una respuesta que cita trae el mensaje citado', () => {
+    const parsed = inbound({ replyTo: { id: '3EB0AA01' } });
+    expect(parsed.events[0]?.event.messages[0]).toMatchObject({ text: 'Quiero información', replyToExternalId: '3EB0AA01' });
+  });
+
+  it('message.edited corrige el original en el chat del cliente, no es un mensaje nuevo', () => {
+    const parsed = parseWahaWebhook({ event: 'message.edited', session: 's', payload: { id: 'false_88640357179513@lid_3EB0EDIT', from: '88640357179513@lid', fromMe: false, body: 'Texto corregido', editedMessageId: '3EB0AA40', timestamp: 1797604500, _data: { Info: INFO } } });
+    expect(parsed.events[0]?.event.messages).toHaveLength(0);
+    expect(parsed.events[0]?.event.edits?.[0]).toMatchObject({ targetExternalId: '3EB0AA40', text: 'Texto corregido', fromMe: false });
+    expect(parsed.events[0]?.event.edits?.[0]?.chatIds).toContain('88640357179513@lid');
+    expect(parsed.events[0]?.event.edits?.[0]?.deleted).toBeUndefined();
+  });
+
+  it('message.revoked del cliente marca el original como borrado; el de la propia línea se ignora', () => {
+    const revoked = (fromMe: boolean) => parseWahaWebhook({ event: 'message.revoked', session: 's', payload: { revokedMessageId: '3EB0AA40', before: null, after: { id: `${fromMe}_88640357179513@lid_3EB0DEL`, from: '88640357179513@lid', fromMe, timestamp: 1797604500 }, _data: { Info: INFO } } });
+    expect(revoked(false).events[0]?.event.edits?.[0]).toMatchObject({ targetExternalId: '3EB0AA40', deleted: true, fromMe: false, text: null });
+    expect(revoked(true).events).toHaveLength(0);
+  });
+
+  it('un aviso de protocolo que llega como mensaje no crea un mensaje nuevo', () => {
+    const parsed = inbound({ body: 'Texto corregido' }, { Message: { protocolMessage: { type: 14 } } });
+    expect(parsed.events).toHaveLength(0);
+    expect(parsed.ignoredReason).toBe('unsupported');
+  });
+
+  it('un archivo que WAHA no entrega (historial) conserva su tipo según el dato del motor', () => {
+    const parsed = inbound({ body: '', hasMedia: true, media: null }, { Message: { documentMessage: { mimetype: 'application/pdf', fileName: 'oferta.pdf' } } });
+    expect(parsed.events[0]?.event.messages[0]).toMatchObject({ kind: 'document', media: { mimeType: 'application/pdf', filename: 'oferta.pdf' } });
+  });
+
   it('un audio escuchado (ack 4) cuenta como leído', () => {
     const parsed = parseWahaWebhook({ event: 'message.ack', session: 's', payload: { id: 'true_88640357179513@lid_3EB0AA30', ack: 4 } });
     expect(parsed.events[0]?.event.statuses[0]).toMatchObject({ externalId: '3EB0AA30', state: 'read' });

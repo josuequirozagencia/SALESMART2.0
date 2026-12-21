@@ -2,7 +2,10 @@ import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 import { channelAccounts, Database, qrAccounts } from '../../db';
 import type { ScheduledJob } from '../../jobs/scheduled-job';
+import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
+import { APP_LOGGER } from '../../tokens';
+import { errorLabel } from '../channels';
 import { QrRoutesService } from '../organizations';
 import { QrConnectionsService } from './qr-connections.service';
 import { QrSessionError } from './qr-session.port';
@@ -16,11 +19,14 @@ import { QrSessionError } from './qr-session.port';
 export class QrHeartbeatJob implements ScheduledJob {
   readonly name = 'qr-heartbeat';
   readonly intervalMs = 60_000;
+  /** Sesiones cuyos avisos ya se revisaron desde que arrancó el proceso (una vez basta, y así nunca se reinicia una sesión en cada latido). */
+  private readonly synced = new Set<string>();
 
   constructor(
     @Inject(Database) private readonly db: Database,
     @Inject(QrRoutesService) private readonly routes: QrRoutesService,
     @Inject(QrConnectionsService) private readonly connections: QrConnectionsService,
+    @Inject(APP_LOGGER) private readonly log: AppLogger,
   ) {}
 
   async run(now: Date): Promise<number> {
@@ -45,7 +51,13 @@ export class QrHeartbeatJob implements ScheduledJob {
         if (s.provider !== 'evolution' && s.provider !== 'waha') continue;
         const creds = await this.connections.credentials(s.provider);
         if (!creds) continue;
-        const state = await this.connections.adapter(s.provider).state(creds, s.instance);
+        const adapter = this.connections.adapter(s.provider);
+        const state = await adapter.state(creds, s.instance);
+        if (state === 'open' && adapter.syncEvents && !this.synced.has(s.instance)) {
+          this.synced.add(s.instance);
+          // Mejor esfuerzo: un fallo aquí no dice nada del estado de la sesión
+          await adapter.syncEvents(creds, s.instance).catch((e: unknown) => this.log.warn({ channel_id: s.id, err: errorLabel(e) }, 'no se pudieron actualizar los avisos de la sesión de WhatsApp por QR'));
+        }
         await this.db.withTenant(async (tx) => {
           await this.connections.applyState(tx, s.id, { state, reason: null, phone: null, profileName: null }, now);
           await tx.update(qrAccounts).set({ lastHeartbeatAt: now }).where(eq(qrAccounts.channelAccountId, s.id));

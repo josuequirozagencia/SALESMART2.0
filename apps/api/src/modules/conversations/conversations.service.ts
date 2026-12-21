@@ -390,6 +390,14 @@ export class ConversationsService {
     if ((row.direction === 'out') !== e.fromMe) return 'unchanged';
     if (!e.fromMe && !e.chatIds.includes(String(row.meta['wa_id']))) return 'unchanged';
 
+    // El cliente lo borró: la empresa conserva lo que recibió y solo ve el aviso (una vez)
+    if (e.deleted) {
+      if (e.fromMe || row.meta['client_deleted']) return 'unchanged';
+      await tx.update(messages).set({ meta: sql`${messages.meta} || ${JSON.stringify({ client_deleted: { at: e.at.toISOString() } })}::jsonb` }).where(eq(messages.id, row.id));
+      this.realtime?.touchHere(row.conversationId, { message: { id: row.id, kind: 'updated' } });
+      return 'updated';
+    }
+
     const raw = row.meta['edited'];
     const prev = typeof raw === 'object' && raw !== null ? (raw as { at?: unknown; hidden?: unknown; previous?: unknown; by?: unknown }) : null;
     // Lo editado desde Sales Smart (ADR-84): el aviso de esa misma edición, cifrado o con el mismo texto, no tiene nada que añadir

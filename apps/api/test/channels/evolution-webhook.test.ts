@@ -353,7 +353,9 @@ describe('avisos internos de WhatsApp, copias, correcciones y tipos explicados (
   });
 
   it('lista cerrada: otra señal, un borrado o un aviso interno que venga con contenido se siguen mostrando como no compatibles', () => {
-    expect(first('UNK-0000000000000001', { protocolMessage: { type: 0, key: { id: 'A' } } }).kind).toBe('unsupported');
+    // El borrado de un mensaje por el cliente marca el original (no es un mensaje nuevo)
+    const borrado = parse('DEL-0000000000000001', { protocolMessage: { type: 0, key: { id: 'A' } } });
+    expect(borrado.events[0]!.event).toMatchObject({ messages: [], edits: [{ targetExternalId: 'A', deleted: true, fromMe: false, text: null }] });
     expect(first('UNK-0000000000000002', { protocolMessage: { type: 5 } }).kind).toBe('unsupported');
     expect(first('UNK-0000000000000003', { algoNuevoMessage: {} }).kind).toBe('unsupported');
     expect(first('UNK-0000000000000004', { albumMessage: {}, algoNuevoMessage: {} }).kind).toBe('unsupported');

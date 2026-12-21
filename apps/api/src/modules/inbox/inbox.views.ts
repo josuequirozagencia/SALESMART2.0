@@ -80,6 +80,8 @@ export interface MessageView {
   edited: { at: string; hidden: boolean } | null;
   /** «Eliminar para todos» (WhatsApp por QR, ADR-84): cuándo. La fila y su texto se conservan; null si no se eliminó. */
   deleted_at: string | null;
+  /** El cliente lo borró «para todos» en su WhatsApp: el contenido sigue aquí. */
+  client_deleted_at: string | null;
   /** Hasta cuándo puede quien consulta editarlo o eliminarlo en WhatsApp; null si no puede. Solo lo trae el hilo. */
   edit_until: string | null;
   delete_until: string | null;
@@ -199,7 +201,7 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
 type MessageRow = typeof messages.$inferSelect;
 
 /** `wa_id`, el código del último error de envío y la hora de la reacción son de uso interno: no se muestran (la reacción se muestra aparte). */
-const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited', 'send_retry', 'forwarded', 'forward_key', 'forward_hash', 'remote_jid', 'deleted']);
+const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited', 'send_retry', 'forwarded', 'forward_key', 'forward_hash', 'remote_jid', 'deleted', 'client_deleted']);
 
 /** La marca de «editado»: solo cuándo y si el texto nuevo está a la vista (el texto anterior es interno). */
 function editedOf(meta: Record<string, unknown>): MessageView['edited'] {
@@ -209,8 +211,8 @@ function editedOf(meta: Record<string, unknown>): MessageView['edited'] {
   return typeof o['at'] === 'string' ? { at: o['at'], hidden: o['hidden'] === true } : null;
 }
 
-const deletedAtOf = (meta: Record<string, unknown>): string | null => {
-  const d = meta['deleted'] as { at?: unknown } | undefined;
+const stampAt = (meta: Record<string, unknown>, key: 'deleted' | 'client_deleted'): string | null => {
+  const d = meta[key] as { at?: unknown } | undefined;
   return typeof d?.at === 'string' ? d.at : null;
 };
 
@@ -253,7 +255,8 @@ export function messageView(m: MessageRow, author: { id: string; name: string } 
     reaction: typeof m.meta['reaction'] === 'string' ? m.meta['reaction'] : null,
     my_reaction: typeof m.meta['my_reaction'] === 'string' ? m.meta['my_reaction'] : null,
     edited: editedOf(m.meta),
-    deleted_at: deletedAtOf(m.meta),
+    deleted_at: stampAt(m.meta, 'deleted'),
+    client_deleted_at: stampAt(m.meta, 'client_deleted'),
     edit_until: null,
     delete_until: null,
     pending_change: null,

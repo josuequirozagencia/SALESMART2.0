@@ -4088,6 +4088,18 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 **Validación pendiente.** Guardar credenciales WAHA en «Proveedores», desplegar la aplicación en un entorno de piloto, escanear un número de prueba y verificar entrada, envío de texto y medios, reconexión, webhook y borrado antes de mover clientes reales. La incorporación de código no despliega ni migra Railway por sí sola.
 
+### Enmienda (2026-12-21) — WAHA: anuncios, ediciones y borrados del cliente, fotos y «Recuperar mensajes» — APROBADA (pedido del responsable); precisiones PROPUESTAS
+
+Reemplaza la frase de «Desventajas y límites» que dejaba el historial, las fotos de perfil y los avisos accesorios solo en Evolution. Sin migraciones ni rutas nuevas.
+
+- **Anuncios.** El `externalAdReply` se lee del dato del motor (`_data`, sin documentar) sin distinguir mayúsculas y sigue la regla de V20 (ADR-55): sin `ctwaClid` no hay atribución; la miniatura se guarda una vez por anuncio. Las respuestas que citan llegan con el mensaje citado.
+- **Correcciones y borrados del cliente.** `message.edited` corrige el original; `message.revoked` lo marca (`meta.client_deleted`). **El contenido se conserva a la vista** con el aviso «El cliente eliminó este mensaje»: la empresa no pierde lo que ya recibió. Vale también para Evolution, donde antes aparecía como un mensaje «no compatible».
+- **Avisos en sesiones ya creadas.** El latido pide una vez por proceso los avisos que falten (`syncEvents`, `PUT /api/sessions/{sesión}` sin cambiar la dirección del webhook). WAHA reinicia la sesión al guardar. Si la dirección llegara oculta, no se toca.
+- **Fotos de perfil.** La misma tarea y las mismas reglas de descarga (solo dominios de WhatsApp).
+- **«Recuperar mensajes».** `GET /api/{sesión}/chats/all/messages` por páginas y sin descargar archivos, por el mismo camino que Evolution (no duplica; histórico, sin avisos ni reglas). **Nunca mira antes de la primera conexión de la sesión**: WAHA sincroniza el historial del teléfono y traerlo importaría chats antiguos.
+
+**Sin validar contra WAHA real:** la forma del dato del motor para anuncios, los dos avisos nuevos, que guardar la configuración no obligue a escanear de nuevo, la foto de perfil y el historial.
+
 ## ADR-92 — WhatsApp por QR sin tope diario ni calentamiento (enmienda a ADR-54 y ADR-72) — APROBADO (2026-12-20, pedido del responsable)
 
 **Decisión.** Se quita el tope diario por conexión QR (20/50/100/250 y 200/350/500/800 con «uso previo»), la casilla «ya tenía uso previo», los avisos de volumen y el tope de campañas del 70 % del cupo del número. Se conservan la pausa mínima de 4 s entre mensajes de una conexión, la pausa mínima de 45 s de las campañas por QR, el «máximo por día» de cada campaña, el tope por asesor, el tope de la empresa por número (1 000 si no fija otro; ahora también por QR), el aviso de riesgo al conectar y al lanzar, y la exclusión de quien pidió la baja o no dio consentimiento. La tarjeta de la conexión muestra cuántos mensajes envió la plataforma en 24 h, sin límite.

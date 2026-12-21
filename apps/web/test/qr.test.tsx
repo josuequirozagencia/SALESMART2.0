@@ -194,6 +194,17 @@ describe('Configuración › Conexiones › WhatsApp por QR', () => {
   });
 });
 
+describe('«Recuperar mensajes» con WAHA', () => {
+  it('también se ofrece, muestra la última revisión y dice desde cuándo mira', async () => {
+    mockApi(server(world({ items: [chan({ provider: 'waha', catch_up: { at: AT, found: 2, recovered: 1, truncated: false, error: null } })] })));
+    renderApp('/settings/connections');
+    const s = await section();
+    expect(await s.findByText(/· recuperó 1/)).toBeInTheDocument();
+    await userEvent.click(s.getByRole('button', { name: 'Recuperar mensajes de Chip de ventas' }));
+    expect(within(s.getByRole('group', { name: 'Recuperar mensajes de Chip de ventas' })).getByText(/desde la primera vez que se conectó este número/)).toBeInTheDocument();
+  });
+});
+
 describe('volumen en la conexión QR (sin tope)', () => {
   it('muestra cuántos envió en 24 h, sin límite, sin advertencias y sin casilla de «uso previo» al crear', async () => {
     mockApi(server(world({ items: [chan({ volume: { sent_24h: 1250 } })] })));

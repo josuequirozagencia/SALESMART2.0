@@ -844,7 +844,7 @@ describe('ponerse al día con Evolution (v19 B3)', () => {
     // Evolution ya no tiene la instancia: la tarea no lanza y anota el motivo
     fake().instances.delete(i1);
     expect(await job.run(new Date(now.getTime() + 10 * 60_000))).toBe(0);
-    expect((await qrRow(open1.id))['last_catch_up_error']).toMatch(/No se pudo leer de Evolution/);
+    expect((await qrRow(open1.id))['last_catch_up_error']).toMatch(/No se pudo leer del servidor de WhatsApp por QR/);
   });
 });
 
@@ -1433,6 +1433,23 @@ describe('avisos internos y correcciones de mensajes por QR', () => {
     expect((await row('ED-IN-000000000001')).body).toBe('Soy d gu');
     expect((await row('ED-IN-000000000001')).meta['edited']).toBeUndefined();
     expect(await countOf('messages')).toBe(1);
+  });
+
+  it('el cliente borra un mensaje suyo: se conserva el texto y solo se marca; otro chat u otra empresa no marcan nada', async () => {
+    const { v, inst, conv } = await withMessage();
+    const revoke = (target: string) => ({ protocolMessage: { type: 0, key: { id: target } } });
+    await post(v.id, later(upsert(inst, 'ED-DEL-00000000001', revoke('ED-IN-000000000001'), '593990000009'), 5));
+    const b = await mk(T.bob, 'Chip B');
+    await post(b.id, later(upsert(await instanceOf(b.id), 'ED-DEL-00000000002', revoke('ED-IN-000000000001')), 6));
+    await runEvents();
+    await runEvents(ORG_B);
+    expect((await row('ED-IN-000000000001')).meta['client_deleted']).toBeUndefined();
+    await post(v.id, later(upsert(inst, 'ED-DEL-00000000003', revoke('ED-IN-000000000001')), 7));
+    await runEvents();
+    expect(await row('ED-IN-000000000001')).toMatchObject({ body: 'Soy d gu', meta: { client_deleted: { at: expect.any(String) } } });
+    expect(await countOf('messages')).toBe(1);
+    const items = (await json<{ items: Array<{ text: string | null; client_deleted_at: string | null; deleted_at: string | null }> }>(await call('GET', `/conversations/${conv}/messages`, T.alice))).items;
+    expect(items[0]).toMatchObject({ text: 'Soy d gu', deleted_at: null, client_deleted_at: expect.any(String) });
   });
 
   it('la corrección que llega antes que su mensaje espera y se aplica; la de un mensaje que nunca llega se da por terminada', async () => {
