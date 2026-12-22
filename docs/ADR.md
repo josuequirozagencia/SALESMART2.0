@@ -4134,6 +4134,8 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 
 **Alcance.** Solo conexiones QR; la de WhatsApp oficial, Zernio y GoHighLevel conservan su baja actual (el mismo riesgo existe allí: pendiente). Sin migraciones. **Sin validar** contra WAHA real: la forma de `me` está tomada de su documentación y de las pruebas con un servidor simulado.
 
+**Corrección del 2026-12-22 (QR vencido en WAHA):** si el QR no se escaneaba a tiempo (6 códigos, unos 2,5 minutos) WAHA dejaba la sesión en `FAILED` y «Generar otro QR» respondía «Tuvimos un problema». Ahora `WahaProvider.requestQr` reinicia la sesión (`/restart`) antes de pedir el código y, si sigue fallida, cierra la vinculación y la arranca de cero; espera hasta unos 10 s a que ofrezca el código. Visto en producción al pasar un número de Jakilu a WAHA; **sin validar** el reinicio contra WAHA real.
+
 ## ADR-92 — WhatsApp por QR sin tope diario ni calentamiento (enmienda a ADR-54 y ADR-72) — APROBADO (2026-12-20, pedido del responsable)
 
 **Decisión.** Se quita el tope diario por conexión QR (20/50/100/250 y 200/350/500/800 con «uso previo»), la casilla «ya tenía uso previo», los avisos de volumen y el tope de campañas del 70 % del cupo del número. Se conservan la pausa mínima de 4 s entre mensajes de una conexión, la pausa mínima de 45 s de las campañas por QR, el «máximo por día» de cada campaña, el tope por asesor, el tope de la empresa por número (1 000 si no fija otro; ahora también por QR), el aviso de riesgo al conectar y al lanzar, y la exclusión de quien pidió la baja o no dio consentimiento. La tarjeta de la conexión muestra cuántos mensajes envió la plataforma en 24 h, sin límite.
