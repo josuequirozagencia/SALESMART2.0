@@ -1,12 +1,14 @@
 import { sql } from 'drizzle-orm';
-import { boolean, check, foreignKey, index, integer, smallint, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, foreignKey, index, integer, jsonb, smallint, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
 import { agents } from './ai-agents';
 import { automations } from './automations';
+import { channelAccounts } from './channels';
 import { contacts } from './crm';
 import { conversations } from './conversations';
 import { tenantTable } from './helpers';
 import { users } from './identity';
+import { messageTemplates } from './templates';
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
@@ -61,6 +63,30 @@ export const agentFollowUpSteps = tenantTable(
     check('agent_follow_up_steps_mode_valid', sql`${t['mode']!} IN ('ai', 'fixed_text', 'none')`),
     check('agent_follow_up_steps_text_valid', sql`(${t['mode']!} = 'fixed_text' AND ${t['fixedText']!} IS NOT NULL AND length(btrim(${t['fixedText']!})) BETWEEN 1 AND 1000) OR (${t['mode']!} <> 'fixed_text' AND ${t['fixedText']!} IS NULL)`),
     check('agent_follow_up_steps_does_something', sql`${t['mode']!} <> 'none' OR ${t['startAutomationId']!} IS NOT NULL`),
+  ],
+);
+
+/**
+ * La plantilla aprobada de respaldo de un paso (ADR-94): sale cuando el paso cae fuera de la ventana de 24 h de WhatsApp. Las plantillas son de UNA conexión, así que hay a lo sumo una por paso y conexión.
+ * Se reemplaza entera al guardar la secuencia (por eso lleva DELETE, como los pasos). `params` son los valores de sus variables, con `{{primer_nombre}}`, `{{nombre}}` y `{{mi_nombre}}` si se quiere.
+ */
+export const agentFollowUpStepTemplates = tenantTable(
+  'agent_follow_up_step_templates',
+  {
+    id: uuid('id').primaryKey().$defaultFn(uuidv7),
+    followUpId: uuid('follow_up_id').notNull(),
+    stepPosition: smallint('step_position').notNull(),
+    channelAccountId: uuid('channel_account_id').notNull(),
+    templateId: uuid('template_id').notNull(),
+    params: jsonb('params').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+    createdAt: ts('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({ name: 'agent_follow_up_step_templates_follow_up_fk', columns: [t['organizationId']!, t['followUpId']!], foreignColumns: [agentFollowUps.organizationId, agentFollowUps.id] }),
+    foreignKey({ name: 'agent_follow_up_step_templates_channel_fk', columns: [t['organizationId']!, t['channelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
+    foreignKey({ name: 'agent_follow_up_step_templates_template_fk', columns: [t['organizationId']!, t['templateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
+    uniqueIndex('agent_follow_up_step_templates_slot_uq').on(t['organizationId']!, t['followUpId']!, t['stepPosition']!, t['channelAccountId']!),
+    check('agent_follow_up_step_templates_position_valid', sql`${t['stepPosition']!} BETWEEN 1 AND 5`),
   ],
 );
 

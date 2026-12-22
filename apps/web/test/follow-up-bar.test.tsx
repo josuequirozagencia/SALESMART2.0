@@ -128,6 +128,14 @@ describe('Inbox · barra de seguimiento con IA', () => {
     expect(await screen.findByText('Seguimiento con IA · Paso 1 de 3')).toBeInTheDocument();
   });
 
+  it('la confirmación dice qué plantilla saldrá en un paso fuera de las 24 h (ADR-94)', async () => {
+    const w: World = { panel: panel({ preview: [{ position: 1, mode: 'ai', delay_minutes: 1470, estimated_at: ahead(25 * HOUR), outside_window: true, template: 'retomar' }] }), conv: conv(), posts: [] };
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    await userEvent.click(within(await screen.findByRole('region', { name: 'Seguimiento con IA' })).getByRole('button', { name: 'Activar seguimiento con IA' }));
+    expect(await screen.findByRole('dialog', { name: 'Activar seguimiento con IA' })).toHaveTextContent('Cae fuera de las 24 h de WhatsApp: saldrá la plantilla «retomar».');
+  });
+
   it('si el servidor rechaza la activación, el motivo se ve dentro de la ventana y no se cierra', async () => {
     const w: World = { panel: panel(), conv: conv(), posts: [] };
     mockApi(server(w, { 'POST /conversations/c1/follow-up': () => err(409, 'FOLLOW_UP_CLIENT_REPLIED', 'El cliente ya respondió: no hay nada que seguir.') }));

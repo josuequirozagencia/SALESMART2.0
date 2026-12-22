@@ -913,7 +913,7 @@ export interface FollowUpPanel {
   can: { activate: boolean; pause: boolean; resume: boolean; cancel: boolean };
   /** Por qué no se puede activar (null si se puede o si ya hay una cadena viva). */
   block: { code: string; message: string } | null;
-  preview: Array<{ position: number; mode: string; delay_minutes: number; estimated_at: string; outside_window: boolean }>;
+  preview: Array<{ position: number; mode: string; delay_minutes: number; estimated_at: string; outside_window: boolean; template?: string | null }>;
 }
 
 /** La marca del seguimiento con IA en la lista del Inbox (ADR-87): la cadena vigente de la conversación. */

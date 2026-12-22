@@ -47,7 +47,7 @@ let channelB = '';
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE agent_follow_up_chains, agent_follow_up_runs, agent_follow_up_steps, agent_follow_ups, automations, ai_conversation_state, agent_test_runs, agent_channels, agent_documents, agents, document_chunks, knowledge_documents, messages, conversations, contact_phones, contacts, channel_accounts, ai_holds, ai_ledger, ai_wallets, ai_org_pricing, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE agent_follow_up_step_templates, message_templates, agent_follow_up_chains, agent_follow_up_runs, agent_follow_up_steps, agent_follow_ups, automations, ai_conversation_state, agent_test_runs, agent_channels, agent_documents, agents, document_chunks, knowledge_documents, messages, conversations, contact_phones, contacts, channel_accounts, ai_holds, ai_ledger, ai_wallets, ai_org_pricing, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
   await admin.query(`UPDATE ai_pricing SET usd_per_credit = 0.01, global_margin_pct = 100`);
   await admin.query(`UPDATE ai_model_prices SET usd_per_1m_input = 0.02, usd_per_1m_output = 0 WHERE model = 'text-embedding-3-small'`);
   await admin.query(`UPDATE ai_model_prices SET usd_per_1m_input = 0.15, usd_per_1m_output = 0.60 WHERE model = 'gpt-4o-mini'`);
@@ -212,8 +212,8 @@ describe('configuración de los seguimientos (GET y PUT)', () => {
     const v = await json<Cfg>(r);
     expect(v.enabled).toBe(true);
     expect(v.steps).toEqual([
-      { position: 1, delay_minutes: 5, mode: 'ai', fixed_text: null, start_automation_id: null, files: [] },
-      { position: 2, delay_minutes: 60, mode: 'fixed_text', fixed_text: 'Hola {{primer_nombre}}, soy {{mi_nombre}}. ¿Sigues interesado?', start_automation_id: null, files: [] },
+      { position: 1, delay_minutes: 5, mode: 'ai', fixed_text: null, start_automation_id: null, files: [], templates: [] },
+      { position: 2, delay_minutes: 60, mode: 'fixed_text', fixed_text: 'Hola {{primer_nombre}}, soy {{mi_nombre}}. ¿Sigues interesado?', start_automation_id: null, files: [], templates: [] },
     ]);
     // reemplazar: queda solo lo nuevo
     const v2 = await json<Cfg>(await put(agent, { enabled: false, steps: [{ delay_minutes: 15, mode: 'ai' }] }));
@@ -707,5 +707,159 @@ describe('el envío de los pasos con archivos (v15)', () => {
     await followTick(new Date(Date.now() + 10 * MINUTE));
     expect((await runs()).map((r) => [r['status'], r['reason']])).toEqual([[ 'cancelled', 'human_intervened']]);
     expect(await filesOfConv(conv)).toEqual([]);
+  });
+});
+
+// ADR-94: plantilla aprobada de respaldo cuando el paso cae fuera de la ventana de 24 h
+describe('plantillas de respaldo en los pasos (ADR-94)', () => {
+  async function mkTemplate(channel: string, over: { org?: string; name?: string; status?: string; sendable?: boolean; body?: string; keys?: string[] } = {}): Promise<string> {
+    const org = over.org ?? ORG_A;
+    const body = over.body ?? 'Hola {{1}}, ¿seguimos con tu inscripción?';
+    const keys = over.keys ?? ['1'];
+    const components = { header: null, body: { text: body, examples: {} }, footer: null, buttons: [], unsupported: [] };
+    const variables = keys.map((k) => ({ id: `body:${k}`, part: 'body', key: k, buttonIndex: null, example: null }));
+    const r = await admin.query(
+      `INSERT INTO message_templates(id, organization_id, channel_account_id, external_id, name, language, category, status, parameter_format, components, body_text, variables, sendable, synced_at)
+       VALUES (gen_random_uuid(), $1, $2, $3, $4, 'es', 'marketing', $5, 'positional', $6, $7, $8, $9, now()) RETURNING id`,
+      [org, channel, `ext-${over.name ?? 'retomar'}-${channel.slice(0, 6)}`, over.name ?? 'retomar', over.status ?? 'approved', JSON.stringify(components), body, JSON.stringify(variables), over.sendable ?? true],
+    );
+    return r.rows[0].id as string;
+  }
+  const withTemplate = (channel: string, template: string, over: Record<string, unknown> = {}) => ({ channel_id: channel, template_id: template, params: { 'body:1': '{{primer_nombre}}' }, ...over });
+  const closeWindow = (conv: string) => admin.query(`UPDATE conversations SET last_inbound_at = now() - interval '25 hours' WHERE id = $1`, [conv]);
+  const templateMsgs = async (conv: string) => (await messagesOf(conv)).filter((m) => m['kind'] === 'template');
+  const statuses = async () => (await runs()).map((x) => [x['step_position'], x['status'], x['reason']]);
+  const soon = () => new Date(Date.now() + 6 * MINUTE);
+  interface TplView { template_channels: Array<{ id: string; via: string; templates: Array<{ id: string; name: string }> }>; steps: Array<{ templates: Array<{ channel_id: string; template_id: string; name: string; available: boolean; params: Record<string, string> }> }> }
+
+  it('GET ofrece las plantillas aprobadas de las conexiones del agente; PUT las guarda y la auditoría no lleva sus datos', async () => {
+    const agent = await liveAgent();
+    const tpl = await mkTemplate(channelA);
+    await mkTemplate(channelA, { name: 'en_revision', status: 'pending', sendable: false });
+    await mkTemplate(channelB, { org: ORG_B, name: 'de_b' });
+    const before = await json<TplView>(await getCfg(agent));
+    expect(before.template_channels).toMatchObject([{ id: channelA, via: 'official', templates: [{ id: tpl, name: 'retomar' }] }]);
+    expect(before.template_channels[0]!.templates).toHaveLength(1);
+    const r = await put(agent, { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(channelA, tpl, { params: { 'body:1': 'Secreto de {{primer_nombre}}' } })] }] });
+    expect(r.status).toBe(200);
+    expect((await json<TplView>(r)).steps[0]!.templates).toMatchObject([{ channel_id: channelA, template_id: tpl, name: 'retomar', available: true, params: { 'body:1': 'Secreto de {{primer_nombre}}' } }]);
+    const audit = (await admin.query(`SELECT new_value FROM audit_logs WHERE field = 'follow_ups'`)).rows as Row[];
+    expect(JSON.stringify(audit)).toContain(tpl);
+    expect(JSON.stringify(audit)).not.toContain('Secreto de');
+    // guardar sin plantillas las quita
+    expect((await json<TplView>(await put(agent, { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai' }] }))).steps[0]!.templates).toEqual([]);
+  });
+
+  it('el servidor rechaza plantillas ajenas, no aprobadas, sin datos o con variables no permitidas (A↔B incluido)', async () => {
+    const agent = await liveAgent();
+    const tpl = await mkTemplate(channelA);
+    const pending = await mkTemplate(channelA, { name: 'en_revision', status: 'pending', sendable: false });
+    const ofB = await mkTemplate(channelB, { org: ORG_B, name: 'de_b' });
+    const step = (templates: unknown[], mode = 'ai') => ({ enabled: true, steps: [{ delay_minutes: 5, mode, templates, ...(mode === 'none' ? { start_automation_id: '00000000-0000-4000-8000-000000000001' } : {}) }] });
+    const bad: Array<[string, unknown]> = [
+      ['conexión de otra empresa', step([withTemplate(channelB, ofB)])],
+      ['plantilla de otra empresa', step([withTemplate(channelA, ofB)])],
+      ['plantilla sin aprobar', step([withTemplate(channelA, pending)])],
+      ['falta un dato', step([withTemplate(channelA, tpl, { params: {} })])],
+      ['dato de más', step([withTemplate(channelA, tpl, { params: { 'body:1': 'Ana', 'body:2': 'x' } })])],
+      ['variable no permitida', step([withTemplate(channelA, tpl, { params: { 'body:1': '{{telefono}}' } })])],
+      ['dos para la misma conexión', step([withTemplate(channelA, tpl), withTemplate(channelA, tpl)])],
+      ['en un paso sin mensaje', step([withTemplate(channelA, tpl)], 'none')],
+    ];
+    for (const [name, body] of bad) expect((await put(agent, body)).status, name).toBe(400);
+    expect((await admin.query('SELECT 1 FROM agent_follow_up_step_templates')).rowCount).toBe(0);
+  });
+
+  it('fuera de las 24 h sale la plantilla (sin llamar a la IA ni gastar créditos) y queda anotado; dentro de la ventana sale el mensaje de siempre', async () => {
+    const tpl = await mkTemplate(channelA);
+    const cfg = { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(channelA, tpl)] }, { delay_minutes: 60, mode: 'ai', templates: [withTemplate(channelA, tpl)] }] };
+    const { agent, conv } = await armed({ cfg });
+    // paso 1 dentro de la ventana: lo escribe la IA
+    expect(await followTick(soon())).toBe(1);
+    expect(await templateMsgs(conv)).toEqual([]);
+    expect((await outMsgs(conv)).map((m) => m['sender_type'])).toEqual(['ai', 'ai']);
+    // paso 2 ya fuera de la ventana
+    await closeWindow(conv);
+    const calls = ai.calls.length;
+    const spent = (await ledger()).filter((l) => l['kind'] === 'follow_up').length;
+    expect(await followTick(new Date(Date.now() + 70 * MINUTE))).toBe(1);
+    const sent = await templateMsgs(conv);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ sender_type: 'automation', status: 'queued', body: 'Hola Cliente, ¿seguimos con tu inscripción?' });
+    expect(sent[0]!['meta']).toMatchObject({ agent_id: agent, follow_up: 2, template: { id: tpl, name: 'retomar', language: 'es', send: [{ type: 'body', parameters: [{ text: 'Cliente' }] }] } });
+    expect(ai.calls.length).toBe(calls);
+    expect((await ledger()).filter((l) => l['kind'] === 'follow_up')).toHaveLength(spent);
+    expect((await messagesOf(conv)).some((m) => m['kind'] === 'note' && String(m['body']).includes('con la plantilla «retomar»'))).toBe(true);
+    expect((await statuses()).map((s) => s.slice(0, 2))).toEqual([[1, 'sent'], [2, 'sent']]);
+  });
+
+  it('un paso sin plantilla se omite, pero la cadena sigue si un paso posterior la tiene', async () => {
+    const tpl = await mkTemplate(channelA);
+    const { conv } = await armed({ cfg: { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai' }, { delay_minutes: 60, mode: 'ai', templates: [withTemplate(channelA, tpl)] }] } });
+    await closeWindow(conv);
+    expect(await followTick(soon())).toBe(1);
+    expect(await statuses()).toEqual([[1, 'skipped', 'window_closed'], [2, 'pending', null]]);
+    expect(await followTick(new Date(Date.now() + 80 * MINUTE))).toBe(1);
+    expect(await templateMsgs(conv)).toHaveLength(1);
+  });
+
+  it('sin plantilla por delante, la ventana cerrada termina la cadena como antes', async () => {
+    const tpl = await mkTemplate(channelA);
+    const { conv } = await armed({ cfg: { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(channelA, tpl)] }, { delay_minutes: 60, mode: 'ai' }, { delay_minutes: 60, mode: 'ai' }] } });
+    await closeWindow(conv);
+    expect(await followTick(soon())).toBe(1);
+    expect(await followTick(new Date(Date.now() + 80 * MINUTE))).toBe(1);
+    expect(await statuses()).toEqual([[1, 'sent', null], [2, 'skipped', 'window_closed']]);
+    expect(await templateMsgs(conv)).toHaveLength(1);
+    expect((await admin.query('SELECT status, ended_reason FROM agent_follow_up_chains WHERE is_current')).rows[0]).toMatchObject({ status: 'cancelled', ended_reason: 'window_closed' });
+  });
+
+  it('si Meta pausa o quita la plantilla después de guardar, el paso se omite con su motivo y la configuración lo avisa', async () => {
+    const tpl = await mkTemplate(channelA);
+    const { agent, conv } = await armed({ cfg: { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(channelA, tpl)] }] } });
+    await admin.query(`UPDATE message_templates SET status = 'paused', sendable = false WHERE id = $1`, [tpl]);
+    await closeWindow(conv);
+    expect(await followTick(soon())).toBe(1);
+    expect(await statuses()).toEqual([[1, 'skipped', 'template_unavailable']]);
+    expect(await templateMsgs(conv)).toEqual([]);
+    expect((await json<TplView>(await getCfg(agent))).steps[0]!.templates).toMatchObject([{ template_id: tpl, available: false }]);
+  });
+
+  it('por WhatsApp vía Zernio también sale la plantilla; Messenger no la admite', async () => {
+    const zn = async (platform: string) => (await admin.query(`INSERT INTO channel_accounts(id, organization_id, provider, name, settings) VALUES (gen_random_uuid(), $1, 'zernio', $2, $3) RETURNING id`, [ORG_A, `Zernio ${platform}`, JSON.stringify({ platform })])).rows[0].id as string;
+    const whatsapp = await zn('whatsapp');
+    const messenger = await zn('facebook');
+    const tpl = await mkTemplate(whatsapp, { name: 'por_zernio' });
+    const agent = await liveAgent({ channel: whatsapp });
+    expect((await call('PUT', `/agents/${agent}/channels`, T.alice, { channel_ids: [whatsapp, messenger] })).status).toBe(200);
+    const view = await json<TplView>(await getCfg(agent));
+    expect(view.template_channels.map((c) => [c.id, c.via])).toEqual([[whatsapp, 'zernio']]);
+    expect((await put(agent, { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(messenger, tpl)] }] })).status).toBe(400);
+    expect((await put(agent, { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(whatsapp, tpl)] }] })).status).toBe(200);
+    const c = await mkConv();
+    await admin.query('UPDATE conversations SET channel_account_id = $2 WHERE id = $1', [c.id, whatsapp]);
+    await inbound(c.id, '¿Hay cupos?');
+    await admin.query('UPDATE messages SET channel_account_id = $2 WHERE conversation_id = $1', [c.id, whatsapp]);
+    expect(await tick()).toBe(1);
+    await closeWindow(c.id);
+    expect(await followTick(soon())).toBe(1);
+    expect((await templateMsgs(c.id)).map((m) => m['channel_account_id'])).toEqual([whatsapp]);
+  });
+
+  it('a mano: con la ventana cerrada solo se puede activar si algún paso tiene plantilla, y la confirmación dice cuál sale', async () => {
+    const agent = await liveAgent();
+    const tpl = await mkTemplate(channelA);
+    const c = await mkConv({ status: 'working', owner: IDS.alice });
+    await inbound(c.id, 'Hola', { at: new Date(Date.now() - 26 * 60 * MINUTE) });
+    await humanReply(c.id);
+    await closeWindow(c.id);
+    const panel = async () => json<{ can: { activate: boolean }; block: { code: string } | null; preview: Array<{ position: number; outside_window: boolean; template: string | null }> }>(await call('GET', `/conversations/${c.id}/follow-up`, T.alice));
+    expect((await put(agent, { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai' }] })).status).toBe(200);
+    expect(await panel()).toMatchObject({ can: { activate: false }, block: { code: 'window_closed' } });
+    expect((await put(agent, { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(channelA, tpl)] }] })).status).toBe(200);
+    expect(await panel()).toMatchObject({ can: { activate: true }, block: null, preview: [{ position: 1, outside_window: true, template: 'retomar' }] });
+    expect((await call('POST', `/conversations/${c.id}/follow-up`, T.alice)).status).toBeLessThan(300);
+    expect(await followTick(soon())).toBe(1);
+    expect(await templateMsgs(c.id)).toHaveLength(1);
   });
 });
