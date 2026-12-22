@@ -43,6 +43,7 @@ export class FakeQrSession implements QrSessionProvider {
     this.sent.length = 0;
     this.changes.length = 0;
     this.pictures.clear();
+    this.identities.clear();
     this.stored.clear();
     this.presences.length = 0;
     this.failures = [];
@@ -51,6 +52,17 @@ export class FakeQrSession implements QrSessionProvider {
   /** El próximo envío (o edición o eliminación) falla con este código. */
   failNext(code: QrErrorCode): void {
     this.failures.push(new QrSessionError(code, 'Fallo simulado'));
+  }
+
+  /** Número y perfil que «WAHA» diría tener la sesión (para probar que el latido los aprende). */
+  readonly identities = new Map<string, { phone: string | null; profileName: string | null }>();
+  identity(c: QrCredentials, instance: string): Promise<{ phone: string | null; profileName: string | null } | null> {
+    try {
+      this.check(c);
+      return Promise.resolve(this.identities.get(instance) ?? null);
+    } catch (e) {
+      return Promise.reject(e);
+    }
   }
 
   setState(instance: string, state: EvolutionConnectionState): void {

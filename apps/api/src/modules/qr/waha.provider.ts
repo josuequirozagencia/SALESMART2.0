@@ -1,6 +1,6 @@
 import type { EvolutionConnectionState } from '../channels';
 import { wahaBareId, wahaFullId } from './waha-id';
-import { wahaMessageData } from './waha-webhook';
+import { wahaMeOf, wahaMessageData } from './waha-webhook';
 import { QrSessionError, type QrCodeResult, type QrCredentials, type QrQuoted, type QrRecentMessages, type QrSendMedia, type QrSessionProvider, type QrSent, type QrSentTarget } from './qr-session.port';
 
 const TIMEOUT_MS = 20_000;
@@ -61,6 +61,13 @@ export class WahaProvider implements QrSessionProvider {
     const j = await this.call(c, 'GET', `/api/sessions/${encodeURIComponent(instance)}`);
     const raw = isObj(j) ? str(j['status'])?.toUpperCase() : null;
     return raw === 'WORKING' ? 'open' : raw === 'STARTING' || raw === 'SCAN_QR_CODE' ? 'connecting' : 'closed';
+  }
+
+  /** Qué número y perfil tiene la sesión (WAHA los da en `me`). La sesión aún sin vincular no los tiene: null. */
+  async identity(c: QrCredentials, instance: string): Promise<{ phone: string | null; profileName: string | null } | null> {
+    const j = await this.call(c, 'GET', `/api/sessions/${encodeURIComponent(instance)}`);
+    const me = isObj(j) ? wahaMeOf(j['me']) : null;
+    return me && (me.phone || me.profileName) ? me : null;
   }
 
   async logout(c: QrCredentials, instance: string): Promise<void> {

@@ -4110,6 +4110,21 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 - **Pendiente (ADR-90, fase 2):** la restricción `channel_accounts_meta_waba_provider` no admite `waha`; hoy nada escribe esa columna.
 - **Sin validar contra WAHA y Evolution reales:** el cambio de una conexión con historial y lo que WAHA sincroniza al vincular.
 
+### Enmienda (2026-12-22) — El teléfono de WAHA y los chats al borrar una conexión QR — APROBADA (pedido del responsable); precisiones PROPUESTAS
+
+**Qué pasó.** Al pasar a WAHA la empresa ACADEMIA SICP, el 2026-12-21, se borraron las conexiones viejas de Evolution (ESBOR y SICP) y se crearon otras de WAHA: eso aún no tenía el botón «Cambiar a WAHA». Los 304 chats abiertos quedaron colgados de conexiones borradas (la bandeja decía «la conexión está desactivada o desconectada» y no dejaba responder). Se pasaron a mano a las conexiones nuevas (un cambio puntual en la base, con copia de lo movido). Además, las conexiones de WAHA no guardaban su número de teléfono.
+
+**Decisión.**
+1. **Teléfono de WAHA.** El número y el nombre del perfil salen de `me` (`{ id: '593…@c.us', pushName }`), que WAHA trae en el sobre del aviso `session.status` (antes se leía solo dentro del `payload`, donde no está) y en `GET /api/sessions/{sesión}`. El latido, una vez por pasada y solo si la sesión está abierta y aún no tiene número, se lo pregunta al servidor (`QrSessionProvider.identity`, opcional; Evolution no lo necesita: lo trae en su aviso). Un `me` que solo trae el `@lid` no inventa un teléfono.
+2. **Borrar una conexión con chats abiertos ya no los deja huérfanos.** `DELETE /v1/qr-channels/:id` responde `409 CHATS_WOULD_BE_ORPHANED` si hay chats abiertos y no se elige nada. Se elige con `?move_to=<otra conexión por QR de la empresa>` (pasa los chats y sus mensajes) o `?abandon_chats=true` (se borra sin pasarlos, a sabiendas); las dos juntas, o `move_to` igual a la propia conexión, dan 409; una conexión de destino de otra empresa, borrada o inexistente, 404 uniforme. Todo ocurre en la misma transacción que la baja, después de cerrar la sesión y cortar el webhook; si el servidor de QR no responde no se toca nada.
+3. **Qué se queda sin pasar.** Un chat abierto cuyo contacto ya tiene otro abierto en la conexión de destino (solo puede haber uno por contacto y conexión) y un chat con un mensaje cuyo identificador ya existe allá (la recuperación de WAHA y la de Evolution usan el mismo). Se cuentan en `moved.left_behind` y la pantalla lo dice. No se fusionan chats.
+4. **Auditoría.** `conversations_moved` en la conexión de destino (de dónde vienen y cuántos chats y mensajes) y la baja de siempre.
+5. **Pantalla.** La lista trae `chats: { open, total }` por conexión. Borrar una con chats abiertos muestra cuántos son, el selector «Pasar los chats a» (otras conexiones por QR) y «Borrar sin pasar los chats»; sin otra conexión, solo la segunda opción y cómo conservarlos.
+
+**Alternativas.** (a) Borrar sin más y avisar: es lo que causó el problema. (b) Impedir borrar con chats abiertos: obliga a cerrar cientos de chats a mano. (c) Fusionar los chats que chocan: reescribe historial y referencias (ventas, citas, seguimientos); se descartó por riesgo.
+
+**Alcance.** Solo conexiones QR; la de WhatsApp oficial, Zernio y GoHighLevel conservan su baja actual (el mismo riesgo existe allí: pendiente). Sin migraciones. **Sin validar** contra WAHA real: la forma de `me` está tomada de su documentación y de las pruebas con un servidor simulado.
+
 ## ADR-92 — WhatsApp por QR sin tope diario ni calentamiento (enmienda a ADR-54 y ADR-72) — APROBADO (2026-12-20, pedido del responsable)
 
 **Decisión.** Se quita el tope diario por conexión QR (20/50/100/250 y 200/350/500/800 con «uso previo»), la casilla «ya tenía uso previo», los avisos de volumen y el tope de campañas del 70 % del cupo del número. Se conservan la pausa mínima de 4 s entre mensajes de una conexión, la pausa mínima de 45 s de las campañas por QR, el «máximo por día» de cada campaña, el tope por asesor, el tope de la empresa por número (1 000 si no fija otro; ahora también por QR), el aviso de riesgo al conectar y al lanzar, y la exclusión de quien pidió la baja o no dio consentimiento. La tarjeta de la conexión muestra cuántos mensajes envió la plataforma en 24 h, sin límite.

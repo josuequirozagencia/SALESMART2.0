@@ -32,6 +32,19 @@ describe('WahaProvider', () => {
     expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-Api-Key': credentials.apiKey });
   });
 
+  it('lee el número y el perfil de la sesión abierta; sin `me` o con un @lid no inventa nada', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'ss-demo', status: 'WORKING', me: { id: '593999999999@c.us', pushName: 'Negocio' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'ss-demo', status: 'SCAN_QR_CODE' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'ss-demo', status: 'WORKING', me: { id: '88640357179513@lid' } }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const waha = new WahaProvider();
+    await expect(waha.identity(credentials, 'ss-demo')).resolves.toEqual({ phone: '+593999999999', profileName: 'Negocio' });
+    await expect(waha.identity(credentials, 'ss-demo')).resolves.toBeNull();
+    await expect(waha.identity(credentials, 'ss-demo')).resolves.toBeNull();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('https://waha.example.test/api/sessions/ss-demo');
+  });
+
   it('no descarga archivos de otros dominios', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

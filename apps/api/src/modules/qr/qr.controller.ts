@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Patch, Post, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../../http';
 import { RequirePermission } from '../../rbac';
@@ -15,6 +15,8 @@ const catchUpSchema = z.strictObject({ hours: z.number().int().min(1).max(CATCH_
 type CatchUpDto = z.infer<typeof catchUpSchema>;
 const switchSchema = z.strictObject({ provider: z.enum(['evolution', 'waha']) });
 type SwitchDto = z.infer<typeof switchSchema>;
+const removeQuery = z.strictObject({ move_to: z.uuid().optional(), abandon_chats: z.enum(['true']).optional() });
+type RemoveQuery = z.infer<typeof removeQuery>;
 type CreateDto = z.infer<typeof createSchema>;
 type UpdateDto = z.infer<typeof updateSchema>;
 
@@ -90,7 +92,7 @@ export class QrController {
 
   @Delete(':id')
   @Header('Cache-Control', 'no-store')
-  remove(@Param('id', idParam) id: string) {
-    return this.qr.remove(id);
+  remove(@Param('id', idParam) id: string, @Query(new ZodValidationPipe(removeQuery)) q: RemoveQuery) {
+    return this.qr.remove(id, { moveTo: q.move_to, abandonChats: q.abandon_chats === 'true' });
   }
 }

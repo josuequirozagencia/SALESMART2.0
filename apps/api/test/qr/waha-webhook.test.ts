@@ -1,6 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { parseWahaWebhook } from '../../src/modules/qr/waha-webhook';
 
+describe('parseWahaWebhook · el número de la sesión', () => {
+  const status = (extra: Record<string, unknown>, st = 'WORKING') => parseWahaWebhook({ event: 'session.status', session: 'ss-demo', payload: { name: 'ss-demo', status: st, ...(extra['payload'] as object | undefined) }, ...Object.fromEntries(Object.entries(extra).filter(([k]) => k !== 'payload')) });
+
+  it('toma el teléfono y el nombre de `me` del sobre del aviso', () => {
+    expect(status({ me: { id: '593999999999@c.us', pushName: 'Negocio' } }).connection).toMatchObject({ state: 'open', phone: '+593999999999', profileName: 'Negocio' });
+  });
+
+  it('también de `me` dentro del payload, y con el sufijo de dispositivo', () => {
+    expect(status({ payload: { me: { id: '593999999999:12@c.us' } } }).connection).toMatchObject({ state: 'open', phone: '+593999999999' });
+  });
+
+  it('un `me` que solo trae el código @lid, o ninguno, no inventa un teléfono', () => {
+    expect(status({ me: { id: '88640357179513@lid', pushName: 'X' } }).connection).toMatchObject({ state: 'open', phone: null });
+    expect(status({}).connection).toMatchObject({ state: 'open', phone: null });
+    expect(status({ me: { id: '593999999999@c.us' } }, 'STARTING').connection).toMatchObject({ state: 'connecting' });
+  });
+});
+
 describe('parseWahaWebhook', () => {
   it('resuelve el teléfono real de NOWEB cuando el chat llega solo por @lid (_data.key.remoteJidAlt)', () => {
     const body = {
