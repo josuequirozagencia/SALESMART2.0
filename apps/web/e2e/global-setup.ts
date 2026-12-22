@@ -78,6 +78,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     CAPTCHA_PROVIDER: 'fake',
     // Solo E2E: WhatsApp de mentira (acepta el token «fake-valid-token»); en producción la configuración rechaza el fake
     WHATSAPP_PROVIDER: 'fake',
+    // Solo E2E: API de Conversiones de mentira (acepta cualquier token y «entrega» un dataset de mensajes)
+    CAPI_PROVIDER: 'fake',
     // Solo E2E: almacenamiento de mentira (en memoria), para la biblioteca y los adjuntos de las respuestas rápidas
     STORAGE_PROVIDER: 'fake',
     // Solo E2E: WhatsApp por QR de mentira (la URL y la clave de Evolution se guardan en Proveedores desde la prueba)

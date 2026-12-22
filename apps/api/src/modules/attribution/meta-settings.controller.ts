@@ -1,14 +1,70 @@
-import { Body, Controller, Get, Header, HttpCode, Inject, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../../http';
 import { RequirePermission } from '../../rbac';
+import { assignDepartmentSchema, connectionMessagingSchema, createBranchSchema, updateBranchSchema, type AssignDepartmentDto, type ConnectionMessagingDto, type CreateBranchDto, type UpdateBranchDto } from './meta-branches.dto';
+import { MetaBranchesService } from './meta-branches.service';
 import { eventsQuerySchema, messagingDatasetSchema, saveSettingsSchema, type EventsQuery, type MessagingDatasetDto, type SaveSettingsDto } from './meta-settings.dto';
 import { MetaSettingsService } from './meta-settings.service';
 
 /** Conexión de la empresa con la API de Conversiones de Meta y panel de eventos (M6.4, ADR-45/51). Solo quien administra integraciones; `no-store`: son credenciales y datos de clientes. */
 @Controller('meta')
 export class MetaSettingsController {
-  constructor(@Inject(MetaSettingsService) private readonly meta: MetaSettingsService) {}
+  constructor(
+    @Inject(MetaSettingsService) private readonly meta: MetaSettingsService,
+    @Inject(MetaBranchesService) private readonly branches: MetaBranchesService,
+  ) {}
+
+  /** Sucursales, departamentos y números con su mensajería: todo lo que pinta la pantalla (ADR-90). */
+  @RequirePermission('integrations.manage')
+  @Get('branches')
+  @Header('Cache-Control', 'no-store')
+  listBranches() {
+    return this.branches.view();
+  }
+
+  @RequirePermission('integrations.manage')
+  @Post('branches')
+  @Header('Cache-Control', 'no-store')
+  createBranch(@Body(new ZodValidationPipe(createBranchSchema)) b: CreateBranchDto) {
+    return this.branches.create(b);
+  }
+
+  @RequirePermission('integrations.manage')
+  @Patch('branches/:id')
+  @Header('Cache-Control', 'no-store')
+  updateBranch(@Param('id', new ZodValidationPipe(z.uuid())) id: string, @Body(new ZodValidationPipe(updateBranchSchema)) b: UpdateBranchDto) {
+    return this.branches.update(id, b);
+  }
+
+  @RequirePermission('integrations.manage')
+  @Post('branches/:id/test')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  testBranch(@Param('id', new ZodValidationPipe(z.uuid())) id: string) {
+    return this.branches.test(id);
+  }
+
+  @RequirePermission('integrations.manage')
+  @Put('departments/:id/branch')
+  @Header('Cache-Control', 'no-store')
+  assignDepartment(@Param('id', new ZodValidationPipe(z.uuid())) id: string, @Body(new ZodValidationPipe(assignDepartmentSchema)) b: AssignDepartmentDto) {
+    return this.branches.assignDepartment(id, b.branch_id);
+  }
+
+  @RequirePermission('integrations.manage')
+  @Put('connections/:id')
+  @Header('Cache-Control', 'no-store')
+  setMessaging(@Param('id', new ZodValidationPipe(z.uuid())) id: string, @Body(new ZodValidationPipe(connectionMessagingSchema)) b: ConnectionMessagingDto) {
+    return this.branches.setMessaging(id, b);
+  }
+
+  @RequirePermission('integrations.manage')
+  @Delete('connections/:id')
+  @Header('Cache-Control', 'no-store')
+  clearMessaging(@Param('id', new ZodValidationPipe(z.uuid())) id: string) {
+    return this.branches.clearMessaging(id);
+  }
 
   @RequirePermission('integrations.manage')
   @Get('settings')

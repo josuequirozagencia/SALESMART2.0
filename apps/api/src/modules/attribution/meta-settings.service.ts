@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, count, desc, eq, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { AppConfig } from '../../config';
-import { contacts, Database, metaBranches, metaEvents, metaSettings, type TenantTx } from '../../db';
+import { channelAccounts, contacts, Database, metaBranches, metaEvents, metaSettings, queues, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ServiceUnavailableError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { APP_CONFIG } from '../../tokens';
@@ -12,6 +12,7 @@ import type { EventsQuery, SaveSettingsDto } from './meta-settings.dto';
 
 export const DEFAULT_GRACE_MINUTES = 30;
 const aadOf = (organizationId: string): string => `meta/${organizationId}`;
+const branchAad = (organizationId: string, branchId: string): string => `meta/${organizationId}/${branchId}`;
 
 /** Nombre de la sucursal que la migración 0190 crea para cada empresa con la configuración de hoy. */
 export const DEFAULT_BRANCH_NAME = 'Por omisión';
@@ -72,6 +73,11 @@ export interface MetaEventView {
   created_at: string;
   /** ¿Se puede reintentar desde el panel? Solo los fallidos y los bloqueados que aún no cumplen 7 días (Meta rechaza más viejos). */
   can_retry: boolean;
+  /** A dónde va: el pixel (lo elige el departamento) o la mensajería del número (ADR-90). */
+  target: 'pixel' | 'messaging';
+  department: { id: string; name: string } | null;
+  branch: { id: string; name: string } | null;
+  connection: { id: string; name: string } | null;
 }
 
 /** Meta no acepta eventos de hace más de 7 días. */
@@ -139,6 +145,22 @@ export class MetaSettingsService {
       if (e instanceof VaultOpenError) return null;
       throw e;
     }
+  }
+
+  /** El token de una sucursal que no es la por omisión (la por omisión usa el de la empresa). `null` = no tiene o no se puede abrir. Nunca se registra. */
+  openBranch(b: { organizationId: string; id: string; credentialsSealed: string | null; legacyAad: boolean }): string | null {
+    if (!b.credentialsSealed || !this.vault) return null;
+    try {
+      return this.vault.open(b.credentialsSealed, b.legacyAad ? aadOf(b.organizationId) : branchAad(b.organizationId, b.id))['access_token'] ?? null;
+    } catch (e) {
+      if (e instanceof VaultOpenError) return null;
+      throw e;
+    }
+  }
+
+  /** Cifra el token de una sucursal, atado a su empresa y a ella. */
+  sealBranch(organizationId: string, branchId: string, token: string): { sealed: string; keyVersion: number } {
+    return this.vault!.seal({ access_token: token }, branchAad(organizationId, branchId));
   }
 
   // ------------------------------------------------------------------ guardar y comprobar
@@ -285,7 +307,7 @@ export class MetaSettingsService {
       const cur = this.decodeCursor(q.cursor);
       if (cur) conds.push(or(lt(metaEvents.createdAt, cur.at), and(eq(metaEvents.createdAt, cur.at), lt(metaEvents.id, cur.id)))!);
       const rows = await tx
-        .select({ id: metaEvents.id, eventId: metaEvents.eventId, type: metaEvents.type, status: metaEvents.status, attempts: metaEvents.attempts, contactId: metaEvents.contactId, sendAfter: metaEvents.sendAfter, sentAt: metaEvents.sentAt, lastError: metaEvents.lastError, createdAt: metaEvents.createdAt })
+        .select({ id: metaEvents.id, eventId: metaEvents.eventId, type: metaEvents.type, status: metaEvents.status, attempts: metaEvents.attempts, contactId: metaEvents.contactId, sendAfter: metaEvents.sendAfter, sentAt: metaEvents.sentAt, lastError: metaEvents.lastError, createdAt: metaEvents.createdAt, queueId: metaEvents.queueId, branchId: metaEvents.branchId, channelId: metaEvents.channelAccountId, actionSource: sql<string | null>`${metaEvents.payload}->>'action_source'` })
         .from(metaEvents)
         .where(conds.length ? and(...conds) : undefined)
         .orderBy(desc(metaEvents.createdAt), desc(metaEvents.id))
@@ -295,6 +317,15 @@ export class MetaSettingsService {
       const names = new Map<string, string>();
       const ids = [...new Set(page.map((e) => e.contactId))];
       if (ids.length > 0) for (const c of await tx.select({ id: contacts.id, name: contacts.name }).from(contacts).where(inArray(contacts.id, ids))) names.set(c.id, c.name);
+      // Departamento, sucursal y número de cada evento (se anotan al crearlo o al intentar enviarlo)
+      const named = async (ids: Array<string | null>, table: typeof queues | typeof metaBranches | typeof channelAccounts): Promise<Map<string, { id: string; name: string }>> => {
+        const wanted = [...new Set(ids.filter((x): x is string => !!x))];
+        const found = wanted.length ? await tx.select({ id: table.id, name: table.name }).from(table).where(inArray(table.id, wanted)) : [];
+        return new Map(found.map((r) => [r.id, r]));
+      };
+      const departments = await named(page.map((e) => e.queueId), queues);
+      const branches = await named(page.map((e) => e.branchId), metaBranches);
+      const connections = await named(page.map((e) => e.channelId), channelAccounts);
       const now = Date.now();
       const items = page.map((e): MetaEventView => ({
         id: e.id,
@@ -308,6 +339,10 @@ export class MetaSettingsService {
         last_error: e.lastError,
         created_at: e.createdAt.toISOString(),
         can_retry: (e.status === 'failed' || e.status === 'blocked') && now - e.createdAt.getTime() <= MAX_AGE_MS,
+        target: e.actionSource === 'business_messaging' ? 'messaging' : 'pixel',
+        department: (e.queueId && departments.get(e.queueId)) || null,
+        branch: (e.branchId && branches.get(e.branchId)) || null,
+        connection: (e.channelId && connections.get(e.channelId)) || null,
       }));
       const last = page.at(-1);
       return { items, next_cursor: rows.length > limit && last ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url') : null };
@@ -331,7 +366,7 @@ export class MetaSettingsService {
     return this.db.withTenant(async (tx) => {
       const [e] = await tx.select().from(metaEvents).where(eq(metaEvents.id, id)).limit(1);
       if (!e) throw new NotFoundError();
-      return { id: e.id, event_id: e.eventId, type: e.type, status: e.status, attempts: e.attempts, contact: null, send_after: e.sendAfter.toISOString(), sent_at: e.sentAt?.toISOString() ?? null, last_error: e.lastError, created_at: e.createdAt.toISOString(), can_retry: false };
+      return { id: e.id, event_id: e.eventId, type: e.type, status: e.status, attempts: e.attempts, contact: null, send_after: e.sendAfter.toISOString(), sent_at: e.sentAt?.toISOString() ?? null, last_error: e.lastError, created_at: e.createdAt.toISOString(), can_retry: false, target: e.payload['action_source'] === 'business_messaging' ? 'messaging' : 'pixel', department: null, branch: null, connection: null };
     });
   }
 

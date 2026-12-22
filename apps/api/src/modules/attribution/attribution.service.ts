@@ -20,7 +20,11 @@ const sha256 = (v: string): string => createHash('sha256').update(v).digest('hex
 export const phoneHash = (e164: string): string => sha256(e164.replace(/\D/g, ''));
 
 /** Un clic a registrar: lo mismo que el punto de entrada, pero el teléfono puede faltar (WhatsApp por QR con un contacto que solo trae su código `@lid`). */
-export type ClickInput = Omit<CtwaWebhookDto, 'phone'> & { phone: string | null };
+export type ClickInput = Omit<CtwaWebhookDto, 'phone'> & {
+  phone: string | null;
+  /** Conexión nuestra por la que entró el clic (ADR-90): decide a qué cuenta de WhatsApp Business se manda. La pone el servidor; el punto de entrada externo no la conoce. */
+  channel_account_id?: string | null;
+};
 
 export interface RecordResult {
   contactCreated: boolean;
@@ -81,10 +85,11 @@ export class AttributionService {
         adset: input.adset_name ?? null,
         ad: input.ad_name ?? null,
         adId: input.ad_id ?? null,
+        channelAccountId: input.channel_account_id ?? null,
         at,
       });
       // El historial lleva TODOS los clics (aunque uno viejo no cambie el último toque); es idempotente por el clic
-      await this.touches.record(tx, id, { kind: 'ad_click', at, source: input.source, campaign: input.campaign_name, adset: input.adset_name, ad: input.ad_name, adId: input.ad_id, ctwaClid: input.ctwa_cl_id, headline: input.headline, thumbnailUrl: input.thumbnail_url, sourceUrl: input.source_url, originRef: input.ctwa_cl_id });
+      await this.touches.record(tx, id, { kind: 'ad_click', at, source: input.source, campaign: input.campaign_name, adset: input.adset_name, ad: input.ad_name, adId: input.ad_id, ctwaClid: input.ctwa_cl_id, headline: input.headline, thumbnailUrl: input.thumbnail_url, sourceUrl: input.source_url, originRef: input.ctwa_cl_id, channelAccountId: input.channel_account_id });
       if (touch.duplicate) return { contactCreated: created, duplicate: true };
       // Ni el Lead hacia Meta ni la etiqueta `Lead` salen solos (decisión del responsable, 2026-11-23): el clic queda en el contacto y el historial; el asesor coloca `Lead` a mano (`LeadMarkService`)
       return { contactCreated: created, duplicate: false };
@@ -96,7 +101,7 @@ export class AttributionService {
    * Pixel de la página usa para deduplicar (lo manda el visitante; si no, uno propio). Los datos del usuario van con huella SHA-256 (teléfono, correo); `fbc`, `fbp`, la IP y el navegador van
    * como los pide Meta (sin huella) y solo si el visitante los trajo. Se envía sin ventana de gracia; sin credenciales de Meta el evento espera pendiente. Idempotente por `event_id`.
    */
-  async onFormLead(tx: TenantTx, lead: { contactId: string; eventId: string; phone: string; email: string | null; fbc: string | null; fbp: string | null; ip: string | null; userAgent: string | null; sourceUrl: string | null; formName: string; utm?: Record<string, string> }, now = new Date()): Promise<void> {
+  async onFormLead(tx: TenantTx, lead: { contactId: string; eventId: string; phone: string; email: string | null; fbc: string | null; fbp: string | null; ip: string | null; userAgent: string | null; sourceUrl: string | null; formName: string; queueId?: string | null; utm?: Record<string, string> }, now = new Date()): Promise<void> {
     const userData: Record<string, unknown> = { ph: [phoneHash(lead.phone)] };
     if (lead.email) userData['em'] = [sha256(lead.email.trim().toLowerCase())];
     if (lead.fbc) userData['fbc'] = lead.fbc;
@@ -109,6 +114,7 @@ export class AttributionService {
         eventId: lead.eventId,
         type: 'Lead',
         contactId: lead.contactId,
+        queueId: lead.queueId ?? null,
         sendAfter: now,
         payload: {
           event_name: 'Lead',
@@ -132,7 +138,7 @@ export class AttributionService {
    * cancelable mientras esté pendiente. Si el contacto no llegó por un anuncio de Meta no hay a quién atribuir: queda `skipped` (con el motivo).
    * Dentro de la transacción del que llama (la venta). Idempotente por venta.
    */
-  async onSaleTagSet(tx: TenantTx, sale: { contactId: string; saleId: string; amount: number; currency: string; graceMs?: number }, now = new Date()): Promise<{ eventId: string; status: 'pending' | 'skipped' }> {
+  async onSaleTagSet(tx: TenantTx, sale: { contactId: string; saleId: string; amount: number; currency: string; queueId?: string | null; graceMs?: number }, now = new Date()): Promise<{ eventId: string; status: 'pending' | 'skipped' }> {
     // La ventana de gracia la define cada empresa (Configuración › Meta); sin configurar, la de por omisión
     const grace = sale.graceMs ?? (await this.settings.graceMs(tx)) ?? DEFAULT_GRACE_MS;
     if (!Number.isFinite(grace) || grace < 0 || grace > MAX_GRACE_MS) throw new ValidationError([{ path: 'graceMs', code: 'invalid', message: 'La ventana de gracia debe estar entre 0 y 24 horas' }]);
@@ -148,6 +154,7 @@ export class AttributionService {
         eventId,
         type: 'Purchase',
         contactId: sale.contactId,
+        queueId: sale.queueId ?? null,
         status,
         sendAfter: attributable ? new Date(now.getTime() + grace) : now,
         lastError: attributable ? null : 'El contacto no llegó por un anuncio de Meta: no hay a quién atribuir la compra',
@@ -169,7 +176,7 @@ export class AttributionService {
    * Se agenda una cita (M6.3, ADR-18): el sistema pone la etiqueta `Cita agendada` y se encola el evento `Schedule` por la CITA (no por la etapa del pipeline), sin ventana de
    * gracia. Sin clic de anuncio no hay a quién atribuir: queda `skipped`. Dentro de la transacción de quien llama; idempotente por cita.
    */
-  async onAppointmentCreated(tx: TenantTx, appt: { contactId: string; appointmentId: string; startsAt: Date }, now = new Date()): Promise<{ eventId: string; status: 'pending' | 'skipped' }> {
+  async onAppointmentCreated(tx: TenantTx, appt: { contactId: string; appointmentId: string; startsAt: Date; queueId?: string | null }, now = new Date()): Promise<{ eventId: string; status: 'pending' | 'skipped' }> {
     await this.tags.apply(tx, appt.contactId, 'appointment');
     const who = await this.contacts.channelIdentity(tx, appt.contactId);
     const eventId = `schedule:${appt.appointmentId}`;
@@ -181,6 +188,7 @@ export class AttributionService {
         eventId,
         type: 'Schedule',
         contactId: appt.contactId,
+        queueId: appt.queueId ?? null,
         status,
         sendAfter: now,
         lastError: attributable ? null : 'El contacto no llegó por un anuncio de Meta: no hay a quién atribuir la cita',

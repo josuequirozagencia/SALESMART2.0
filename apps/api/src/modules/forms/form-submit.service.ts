@@ -196,6 +196,7 @@ export class FormSubmitService {
         userAgent: meta.userAgent ? oneLine(meta.userAgent, 300) : null,
         sourceUrl: cleanUrl(body.source_url),
         formName: form.name,
+        queueId: form.queueId,
         utm: cleanUtm(body.utm),
       },
       now,

@@ -349,7 +349,7 @@ export class SalesService {
     await writeAudit(tx, { entityType: AUDIT, entityId: s.id, newValue: { amount: s.amount, currency, product_id: product.id, quantity: s.quantity, seller_id: s.sellerId, down_payment: down }, source: 'manual' });
 
     // Efectos de la venta (F14): etiqueta Venta + Purchase a Meta por el TOTAL, oportunidad ganada y SLA detenido
-    await this.attribution.onSaleTagSet(tx, { contactId: s.contactId, saleId: s.id, amount: Number(s.amount), currency }, now);
+    await this.attribution.onSaleTagSet(tx, { contactId: s.contactId, saleId: s.id, amount: Number(s.amount), currency, queueId: s.queueId }, now);
     const oppId = await this.opportunities.markWon(tx, s.contactId, scope.userId);
     if (oppId) await tx.update(sales).set({ opportunityId: oppId }).where(eq(sales.id, s.id));
     if (c) await this.sla.stopOpen(tx, c.id, 'sale', now);

@@ -73,6 +73,8 @@ export interface TouchInput {
   adset: string | null;
   ad: string | null;
   adId?: string | null;
+  /** Conexión por la que entró el clic (ADR-90). */
+  channelAccountId?: string | null;
   at: Date;
 }
 interface Extras {
@@ -640,7 +642,7 @@ export class ContactsService {
     const firstSet = row.firstTouchAt === null;
     if (firstSet) Object.assign(set, { firstTouchAt: t.at, firstTouchSource: t.source, firstTouchCampaign: t.campaign, firstTouchAdset: t.adset, firstTouchAd: t.ad, firstTouchAdId: t.adId ?? null });
     const lastUpdated = row.lastTouchAt === null || t.at.getTime() >= row.lastTouchAt.getTime();
-    if (lastUpdated) Object.assign(set, { ...(t.ctwaClId !== null ? { ctwaClId: t.ctwaClId } : {}), lastTouchAt: t.at, lastTouchSource: t.source, lastTouchCampaign: t.campaign, lastTouchAdset: t.adset, lastTouchAd: t.ad, lastTouchAdId: t.adId ?? null });
+    if (lastUpdated) Object.assign(set, { ...(t.ctwaClId !== null ? { ctwaClId: t.ctwaClId, ctwaChannelAccountId: t.channelAccountId ?? null } : {}), lastTouchAt: t.at, lastTouchSource: t.source, lastTouchCampaign: t.campaign, lastTouchAdset: t.adset, lastTouchAd: t.ad, lastTouchAdId: t.adId ?? null });
     if (Object.keys(set).length > 0) {
       set.updatedAt = new Date();
       await tx.update(contacts).set(set).where(eq(contacts.id, id));

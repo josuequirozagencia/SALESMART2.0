@@ -99,11 +99,11 @@ export class ConversationsService {
     await this.rememberAdThumbnail(m);
     // WhatsApp por QR puede traer el clic de un contacto que WhatsApp identifica solo con su código `@lid` (sin teléfono): el clic se guarda igual (v20, ADR-55)
     if (clid) {
-      await this.attribution.recordIn(tx, this.clickOf(m, clid), m.sentAt, contact);
+      await this.attribution.recordIn(tx, this.clickOf(m, clid, channelAccountId), m.sentAt, contact);
     } else if (m.social && m.referral) {
-      await this.recordSocialAd(tx, contact.id, m, sourceOf(m));
+      await this.recordSocialAd(tx, contact.id, m, sourceOf(m), channelAccountId);
     } else if (contact.created) {
-      await this.touches.record(tx, contact.id, { kind: 'message_in', at: m.sentAt, source: sourceOf(m), originRef: m.externalId });
+      await this.touches.record(tx, contact.id, { kind: 'message_in', at: m.sentAt, source: sourceOf(m), originRef: m.externalId, channelAccountId });
     }
     const conv = await this.openConversation(tx, contact.id, channelAccountId, m.fromRaw, opts?.audit ?? 'meta');
     const inserted = await tx
@@ -171,10 +171,10 @@ export class ConversationsService {
    * El anuncio de donde llega alguien por Messenger o Instagram (ADR-82): entra por el mismo camino que los demás (primer y último toque, historial) pero sin id de clic, así que no hay con qué
    * informarlo todavía a Meta. El titular es el que ve el cliente; el nombre del anuncio no viene aquí.
    */
-  private async recordSocialAd(tx: TenantTx, contactId: string, m: NormalizedMessage, source: string): Promise<void> {
+  private async recordSocialAd(tx: TenantTx, contactId: string, m: NormalizedMessage, source: string, channelAccountId: string): Promise<void> {
     const r = m.referral!;
     await this.contacts.applyTouch(tx, contactId, { ctwaClId: null, source, campaign: null, adset: null, ad: null, adId: r.sourceId, at: m.sentAt });
-    await this.touches.record(tx, contactId, { kind: 'ad_click', at: m.sentAt, source, adId: r.sourceId, headline: r.headline, thumbnailUrl: r.thumbnailUrl, sourceUrl: r.sourceUrl, originRef: m.externalId });
+    await this.touches.record(tx, contactId, { kind: 'ad_click', at: m.sentAt, source, adId: r.sourceId, headline: r.headline, thumbnailUrl: r.thumbnailUrl, sourceUrl: r.sourceUrl, originRef: m.externalId, channelAccountId });
   }
 
   /**
@@ -190,8 +190,8 @@ export class ConversationsService {
   }
 
   /** El clic de anuncio que trae un mensaje, como lo registra la atribución (el mismo para el mensaje que llega y para la recuperación de avisos guardados, v20). */
-  private clickOf(m: NormalizedMessage, clid: string): ClickInput {
-    return { phone: m.from, ctwa_cl_id: clid, ...(m.referral?.platform ? { placement: m.referral.platform } : {}), source: 'meta_ctwa', ad_id: m.referral?.sourceId ?? undefined, headline: m.referral?.headline ?? undefined, thumbnail_url: m.referral?.thumbnailUrl ?? undefined, source_url: m.referral?.sourceUrl ?? undefined, occurred_at: m.sentAt.toISOString() };
+  private clickOf(m: NormalizedMessage, clid: string, channelAccountId: string): ClickInput {
+    return { phone: m.from, channel_account_id: channelAccountId, ctwa_cl_id: clid, ...(m.referral?.platform ? { placement: m.referral.platform } : {}), source: 'meta_ctwa', ad_id: m.referral?.sourceId ?? undefined, headline: m.referral?.headline ?? undefined, thumbnail_url: m.referral?.thumbnailUrl ?? undefined, source_url: m.referral?.sourceUrl ?? undefined, occurred_at: m.sentAt.toISOString() };
   }
 
   /**
@@ -208,7 +208,7 @@ export class ConversationsService {
       .where(and(eq(messages.channelAccountId, channelAccountId), eq(messages.externalId, m.externalId), eq(messages.direction, 'in')))
       .limit(1);
     if (!row) return 'no_message';
-    await this.attribution.recordIn(tx, this.clickOf(m, clid), m.sentAt, { id: row.contactId, created: false });
+    await this.attribution.recordIn(tx, this.clickOf(m, clid, channelAccountId), m.sentAt, { id: row.contactId, created: false });
     return 'applied';
   }
 

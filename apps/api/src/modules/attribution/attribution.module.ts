@@ -15,6 +15,7 @@ import { FakeCapiProvider } from './capi.fake';
 import { LeadMarkController } from './lead-mark.controller';
 import { LeadMarkService } from './lead-mark.service';
 import { CAPI_PROVIDER, NoCapiProvider, type CapiProvider } from './capi.ports';
+import { MetaBranchesService } from './meta-branches.service';
 import { MetaCapiProvider } from './meta-capi.provider';
 import { MetaSettingsController } from './meta-settings.controller';
 import { MetaSettingsService } from './meta-settings.service';
@@ -43,6 +44,7 @@ export class AttributionModule {
         AdNamesService,
         AdNamesJob,
         MetaSettingsService,
+        MetaBranchesService,
         opts.capi
           ? { provide: CAPI_PROVIDER, useValue: opts.capi }
           : { provide: CAPI_PROVIDER, useFactory: (cfg: AppConfig): CapiProvider => (cfg.channels.capiProvider === 'meta' ? new MetaCapiProvider() : cfg.channels.capiProvider === 'fake' ? new FakeCapiProvider() : new NoCapiProvider()), inject: [APP_CONFIG] },

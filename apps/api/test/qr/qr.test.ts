@@ -1249,6 +1249,9 @@ describe('clics de anuncio por WhatsApp QR (v20 · ADR-55)', () => {
     const [c] = await contact();
     expect(c).toMatchObject({ channel: 'instagram', ctwa_cl_id: 'CLID-PRUEBA-0001', first_touch_ad_id: '120210000000000001', last_touch_ad_id: '120210000000000001', first_touch_source: 'meta_ctwa' });
     expect(c!['first_touch_ad']).toBeNull(); // el titular NO es el nombre del anuncio (v20): vive en el historial y en el anuncio, no en el nombre
+    // ADR-90: queda anotada la conexión por la que entró el clic; decide a qué cuenta de WhatsApp Business se mandan sus eventos
+    const route = (await admin.query(`SELECT c.ctwa_channel_account_id AS contact, t.channel_account_id AS touch FROM contacts c JOIN contact_touch_events t ON t.contact_id = c.id WHERE c.id = $1`, [c!['id']])).rows[0];
+    expect(route).toEqual({ contact: v.id, touch: v.id });
     const touches = (await admin.query(`SELECT kind, ad_id, ctwa_clid, headline, source_url FROM contact_touch_events WHERE contact_id = $1`, [c!['id']])).rows;
     expect(touches).toEqual([{ kind: 'ad_click', ad_id: '120210000000000001', ctwa_clid: 'CLID-PRUEBA-0001', headline: 'Cupos abiertos', source_url: 'https://fb.me/ejemplo' }]);
     expect(await metaEvents()).toHaveLength(0);

@@ -8,6 +8,7 @@ import { Pill, type PillKind } from '../../ui/Pill';
 import { SettingsNav } from '../app/SettingsNav';
 import { useCalendarConnection } from '../calendar/useCalendar';
 import { useGhlConnection } from '../ghl/useGhl';
+import { NumberMessaging } from '../meta/NumberMessaging';
 import { useMetaSettings } from '../meta/useMeta';
 import { useQueues } from '../queues/useQueues';
 import { ChannelDialog } from './ChannelDialog';
@@ -197,6 +198,8 @@ export function ConnectionsPage() {
           </section>
 
           <ConnectionHealth />
+
+          {showMeta ? <NumberMessaging /> : null}
 
           {showQr ? <div id="whatsapp-qr"><QrSection /></div> : null}
         </>
