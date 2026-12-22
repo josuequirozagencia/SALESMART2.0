@@ -4056,7 +4056,7 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 **Fuera de alcance.** Cambiar el total de una venta ya registrada (sigue por solicitud de corrección) y límites de descuento por porcentaje.
 
-## ADR-90 — Pixel y mensajería de Meta por sucursal (enmienda a ADR-51 M6.4 y a ADR-55 entregas 5 y 6) — APROBADO (2026-12-17; Fase 1 aplicada en producción con la `0190`; Fases 2 y 3 construidas el 2026-12-22, migración `0192` PENDIENTE del OK del responsable)
+## ADR-90 — Pixel y mensajería de Meta por sucursal (enmienda a ADR-51 M6.4 y a ADR-55 entregas 5 y 6) — APROBADO (2026-12-17; Fase 1 aplicada en producción con la `0190`; Fases 2 y 3 construidas el 2026-12-22, migración `0192` aplicada en producción el 2026-12-22)
 
 **Pedido.** Una empresa con varias sucursales (p. ej. SICP: chip «SICP» en el norte y chip «ESBOR» en el sur, en una sola empresa y con el mismo equipo de ventas) quiere que la venta, el Lead, el pago iniciado y la cita se atribuyan al anuncio, conjunto y campaña de CADA sucursal, cada una con su pixel y su dataset de mensajería. Hoy `meta_settings` admite un solo pixel, una sola WABA y un solo dataset de mensajería por empresa. Las empresas con un solo pixel y una sola WABA deben seguir igual sin que nadie toque nada.
 
