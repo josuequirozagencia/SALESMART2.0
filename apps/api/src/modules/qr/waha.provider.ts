@@ -16,6 +16,9 @@ const str = (v: unknown): string | null => typeof v === 'string' && v !== '' ? v
 export class WahaProvider implements QrSessionProvider {
   readonly name = 'waha' as const;
 
+  /** `pollMs`/`polls`: cuánto se espera a que una sesión recién reiniciada ofrezca su QR (solo las pruebas lo cambian). */
+  constructor(private readonly pollMs = 1000, private readonly polls = 10) {}
+
   private async call(c: QrCredentials, method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown): Promise<unknown> {
     let res: Response;
     try {
@@ -49,17 +52,51 @@ export class WahaProvider implements QrSessionProvider {
   }
 
   async requestQr(c: QrCredentials, instance: string): Promise<QrCodeResult> {
-    const state = await this.state(c, instance);
-    if (state === 'open') return { base64: null, state };
-    const j = await this.call(c, 'GET', `/api/${encodeURIComponent(instance)}/auth/qr?format=image`);
+    let status = await this.rawStatus(c, instance);
+    // Si el QR no se escanea a tiempo (6 códigos, unos 2,5 minutos) WAHA deja la sesión en FAILED y ya no da más: hay que reiniciarla
+    if (status === 'FAILED' || status === 'STOPPED') {
+      await this.call(c, 'POST', `/api/sessions/${encodeURIComponent(instance)}/restart`, {});
+      status = await this.settle(c, instance);
+      if (status === 'FAILED') {
+        // El reinicio no bastó: se borra la vinculación vieja y se arranca de cero (lo que recomienda WAHA)
+        await this.logout(c, instance).catch(() => undefined);
+        await this.call(c, 'POST', `/api/sessions/${encodeURIComponent(instance)}/start`, {});
+        status = await this.settle(c, instance);
+      }
+    } else if (status === 'STARTING') status = await this.settle(c, instance);
+    if (status === 'WORKING') return { base64: null, state: 'open' };
+    if (status !== 'SCAN_QR_CODE') return { base64: null, state: 'connecting' };
+    let j: unknown;
+    try {
+      j = await this.call(c, 'GET', `/api/${encodeURIComponent(instance)}/auth/qr?format=image`);
+    } catch (e) {
+      // El código venció entre mirar el estado y pedirlo: sin código por ahora, sin error
+      if (e instanceof QrSessionError && (e.code === 'rejected' || e.code === 'session_down')) return { base64: null, state: 'connecting' };
+      throw e;
+    }
     const data = isObj(j) ? str(j['data']) : null;
     const mime = isObj(j) ? str(j['mimetype']) ?? 'image/png' : 'image/png';
     return { base64: data ? (data.startsWith('data:') ? data : `data:${mime};base64,${data}`) : null, state: 'connecting' };
   }
 
-  async state(c: QrCredentials, instance: string): Promise<EvolutionConnectionState> {
+  private async rawStatus(c: QrCredentials, instance: string): Promise<string | null> {
     const j = await this.call(c, 'GET', `/api/sessions/${encodeURIComponent(instance)}`);
-    const raw = isObj(j) ? str(j['status'])?.toUpperCase() : null;
+    return (isObj(j) ? str(j['status'])?.toUpperCase() : null) ?? null;
+  }
+
+  /** Espera a que una sesión que está arrancando llegue a un estado con el que se pueda hacer algo. */
+  private async settle(c: QrCredentials, instance: string): Promise<string | null> {
+    let status: string | null = null;
+    for (let i = 0; i < this.polls; i++) {
+      await new Promise((resolve) => setTimeout(resolve, this.pollMs));
+      status = await this.rawStatus(c, instance);
+      if (status !== 'STARTING' && status !== 'STOPPED') break;
+    }
+    return status;
+  }
+
+  async state(c: QrCredentials, instance: string): Promise<EvolutionConnectionState> {
+    const raw = await this.rawStatus(c, instance);
     return raw === 'WORKING' ? 'open' : raw === 'STARTING' || raw === 'SCAN_QR_CODE' ? 'connecting' : 'closed';
   }
 

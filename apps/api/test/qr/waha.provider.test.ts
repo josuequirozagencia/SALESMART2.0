@@ -135,6 +135,44 @@ describe('WahaProvider', () => {
     expect(decodeURIComponent(String(fetchMock.mock.calls[0]?.[0]))).toBe('https://waha.example.test/api/ss-demo/chats/593939900348@c.us/messages/true_593939900348@c.us_3EB0AA');
   });
 
+  /** Un WAHA de mentira: la sesión va por los estados dados (el último se repite) y anota lo que se le pide. */
+  const sessionWith = (statuses: string[]) => {
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string, init?: { method?: string }) => {
+      const path = String(url).replace(credentials.baseUrl, '');
+      calls.push(`${init?.method ?? 'GET'} ${path}`);
+      if (path.includes('/auth/qr')) return new Response(JSON.stringify({ mimetype: 'image/png', data: 'AAAA' }), { status: 200 });
+      if (init?.method === 'POST') return new Response(null, { status: 201 });
+      return new Response(JSON.stringify({ name: 'ss-demo', status: statuses.length > 1 ? statuses.shift() : statuses[0] }), { status: 200 });
+    }));
+    return calls;
+  };
+  const posts = (calls: string[]) => calls.filter((c) => c.startsWith('POST'));
+
+  it('con el QR vencido (sesión FAILED) reinicia la sesión y entrega un código nuevo', async () => {
+    const calls = sessionWith(['FAILED', 'STARTING', 'SCAN_QR_CODE']);
+    await expect(new WahaProvider(0, 5).requestQr(credentials, 'ss-demo')).resolves.toEqual({ base64: 'data:image/png;base64,AAAA', state: 'connecting' });
+    expect(posts(calls)).toEqual(['POST /api/sessions/ss-demo/restart']);
+  });
+
+  it('si reiniciar no basta, borra la vinculación vieja y arranca de cero', async () => {
+    const calls = sessionWith(['FAILED', 'FAILED', 'SCAN_QR_CODE']);
+    await expect(new WahaProvider(0, 5).requestQr(credentials, 'ss-demo')).resolves.toMatchObject({ state: 'connecting', base64: 'data:image/png;base64,AAAA' });
+    expect(posts(calls)).toEqual(['POST /api/sessions/ss-demo/restart', 'POST /api/sessions/ss-demo/logout', 'POST /api/sessions/ss-demo/start']);
+  });
+
+  it('no reinicia una sesión que espera el escaneo ni una abierta, y si no llega a ofrecer código responde sin error', async () => {
+    let calls = sessionWith(['SCAN_QR_CODE']);
+    await new WahaProvider(0, 3).requestQr(credentials, 'ss-demo');
+    expect(posts(calls)).toEqual([]);
+    calls = sessionWith(['WORKING']);
+    await expect(new WahaProvider(0, 3).requestQr(credentials, 'ss-demo')).resolves.toEqual({ base64: null, state: 'open' });
+    expect(posts(calls)).toEqual([]);
+    calls = sessionWith(['STARTING']);
+    await expect(new WahaProvider(0, 3).requestQr(credentials, 'ss-demo')).resolves.toEqual({ base64: null, state: 'connecting' });
+    expect(calls.some((c) => c.includes('/auth/qr'))).toBe(false);
+  });
+
   it('limita el tamaño de medios descargados', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(new Uint8Array(20), { status: 200, headers: { 'content-type': 'image/jpeg' } }));
     vi.stubGlobal('fetch', fetchMock);
