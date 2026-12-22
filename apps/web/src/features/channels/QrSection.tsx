@@ -169,9 +169,24 @@ export const MOVE_NOTICE = 'Las conversaciones nuevas de este número irán al d
 
 const PROVIDER_NAME = { evolution: 'Evolution', waha: 'WAHA' } as const;
 
-function QrCard({ c, queueName, queues, providers, onPair, onError }: { c: QrChannel; queueName: string | null; queues: ReadonlyArray<{ id: string; name: string }>; providers: ReadonlyArray<'evolution' | 'waha'>; onPair: (c: QrChannel) => void; onError: (m: string | undefined) => void }) {
+function QrCard({ c, others, queueName, queues, providers, onPair, onError, onNotice }: { c: QrChannel; others: ReadonlyArray<QrChannel>; queueName: string | null; queues: ReadonlyArray<{ id: string; name: string }>; providers: ReadonlyArray<'evolution' | 'waha'>; onPair: (c: QrChannel) => void; onError: (m: string | undefined) => void; onNotice: (m: string | undefined) => void }) {
   const m = useQrMutations();
   const [confirm, setConfirm] = useState<'disconnect' | 'remove' | null>(null);
+  // Borrar una conexión con chats abiertos: hay que elegir a dónde pasarlos o confirmar que quedan sin poder responderse
+  const [moveTo, setMoveTo] = useState('');
+  const openChats = c.chats?.open ?? 0;
+  const dropIt = (opts: { moveTo?: string; abandonChats?: boolean }): void => {
+    onError(undefined);
+    onNotice(undefined);
+    const destination = others.find((o) => o.id === opts.moveTo);
+    m.remove.mutate({ id: c.id, ...opts }, {
+      onSuccess: (r) => {
+        setConfirm(null);
+        if (r.moved) onNotice(`Pasamos ${r.moved.conversations} chat${r.moved.conversations === 1 ? '' : 's'} a «${destination?.name ?? 'la otra conexión'}».${r.moved.left_behind > 0 ? ` ${r.moved.left_behind} se quedaron en «${c.name}», que ya no existe: ese contacto ya tenía un chat abierto en la conexión de destino, o un mensaje repetido.` : ''}`);
+      },
+      onError: (e) => { setConfirm(null); onError(friendlyError(e, 'No pudimos borrar la conexión.')); },
+    });
+  };
   // Cambiar de servidor sin crear otra conexión: solo si la plataforma tiene configurado el otro
   const [switching, setSwitching] = useState(false);
   const other = c.provider === 'waha' ? 'evolution' : 'waha';
@@ -241,10 +256,30 @@ function QrCard({ c, queueName, queues, providers, onPair, onError }: { c: QrCha
           </div>
         </div>
       ) : null}
-      {confirm ? (
+      {confirm === 'remove' && openChats > 0 ? (
+        <div role="group" aria-label={`Borrar ${c.name}`} className="grid gap-2 rounded-xl border border-line bg-surface2 p-3 text-[13px]">
+          <p className="font-semibold">«{c.name}» tiene {openChats} chat{openChats === 1 ? '' : 's'} abierto{openChats === 1 ? '' : 's'}.</p>
+          <p>Si la borras sin pasarlos a otra conexión, esos chats <strong>ya no se podrán responder</strong> (su historial se conserva). Lo recomendable es pasarlos a una conexión por QR con el <strong>mismo número</strong>.</p>
+          {others.length > 0 ? (
+            <label className="grid gap-1 font-semibold">
+              Pasar los chats a
+              <select className={selectCls} value={moveTo} onChange={(e) => setMoveTo(e.target.value)}>
+                <option value="">Elige una conexión</option>
+                {others.map((o) => <option key={o.id} value={o.id}>{o.name}{o.phone ? ` · ${o.phone}` : ''}</option>)}
+              </select>
+            </label>
+          ) : <p className="text-muted">No tienes otra conexión por QR a la que pasarlos. Para conservarlos, crea y vincula primero la nueva y vuelve aquí.</p>}
+          {others.length > 0 ? <p className="text-muted">Un contacto que ya tenga un chat abierto en la conexión de destino conserva el suyo allí y el de aquí se queda sin pasar.</p> : null}
+          <div className="flex flex-wrap gap-2">
+            {others.length > 0 ? <Button variant="primary" className={SMALL} loading={m.remove.isPending} disabled={moveTo === ''} onClick={() => dropIt({ moveTo })}>Pasar los chats y borrar</Button> : null}
+            <Button variant="danger" className={SMALL} loading={m.remove.isPending} onClick={() => dropIt({ abandonChats: true })}>Borrar sin pasar los chats</Button>
+            <Button className={SMALL} disabled={m.remove.isPending} onClick={() => { setConfirm(null); setMoveTo(''); }}>Cancelar</Button>
+          </div>
+        </div>
+      ) : confirm ? (
         <div className="flex flex-wrap items-center gap-2 text-[13px]">
           <span>{confirm === 'remove' ? `¿Borrar «${c.name}»? Se cierra la sesión y se borra la instancia; las conversaciones se conservan.` : `¿Cerrar la sesión de «${c.name}»? El teléfono queda desvinculado.`}</span>
-          <Button variant="danger" className={SMALL} loading={m.remove.isPending || m.disconnect.isPending} onClick={() => { onError(undefined); (confirm === 'remove' ? m.remove : m.disconnect).mutate(c.id, { onSuccess: () => setConfirm(null), onError: fail('No pudimos completar la acción.') }); }}>Sí</Button>
+          <Button variant="danger" className={SMALL} loading={m.remove.isPending || m.disconnect.isPending} onClick={() => { onError(undefined); onNotice(undefined); if (confirm === 'remove') m.remove.mutate({ id: c.id }, { onSuccess: () => setConfirm(null), onError: fail('No pudimos completar la acción.') }); else m.disconnect.mutate(c.id, { onSuccess: () => setConfirm(null), onError: fail('No pudimos completar la acción.') }); }}>Sí</Button>
           <Button className={SMALL} onClick={() => setConfirm(null)}>No</Button>
         </div>
       ) : (
@@ -269,6 +304,7 @@ export function QrSection() {
   const [creating, setCreating] = useState(false);
   const [pairing, setPairing] = useState<QrChannel | null>(null);
   const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
   const items = q.data?.items ?? [];
   return (
     <section aria-label="WhatsApp por QR" className="grid gap-3 border-t border-line pt-4">
@@ -283,8 +319,9 @@ export function QrSection() {
       {q.isError ? <Alert>{friendlyError(q.error, 'Solo el administrador de la empresa puede ver y cambiar las conexiones.')}</Alert> : null}
       {q.isSuccess && !q.data.available ? <Alert kind="info">WhatsApp por QR no está disponible: el administrador de la plataforma debe configurar Evolution o WAHA en Proveedores.</Alert> : null}
       {error ? <Alert>{error}</Alert> : null}
+      {notice ? <Alert kind="info">{notice}</Alert> : null}
       {q.isSuccess && q.data.available && items.length === 0 ? <p className="text-[13px] text-muted">Aún no hay conexiones por QR.</p> : null}
-      {items.length > 0 ? <ul aria-label="Conexiones por QR" className="grid gap-3">{items.map((c) => <QrCard key={c.id} c={c} queueName={queueName(c.queue_id)} queues={queues.data?.items ?? []} providers={q.data?.available_providers ?? []} onPair={setPairing} onError={setError} />)}</ul> : null}
+      {items.length > 0 ? <ul aria-label="Conexiones por QR" className="grid gap-3">{items.map((c) => <QrCard key={c.id} c={c} others={items.filter((o) => o.id !== c.id)} queueName={queueName(c.queue_id)} queues={queues.data?.items ?? []} providers={q.data?.available_providers ?? []} onPair={setPairing} onNotice={setNotice} onError={setError} />)}</ul> : null}
       {creating && q.isSuccess ? <CreateDialog providers={q.data.available_providers ?? ['evolution']} onClose={() => setCreating(false)} onCreated={(c) => { setCreating(false); setPairing(c); }} /> : null}
       {pairing ? <PairDialog channel={pairing} onClose={() => setPairing(null)} /> : null}
     </section>

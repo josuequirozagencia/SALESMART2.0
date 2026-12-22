@@ -12,7 +12,7 @@ const chan = (over: Partial<QrChannel> = {}): QrChannel => ({
   down_since: null, last_error: null, volume: { sent_24h: 0 }, catch_up: null, created_at: AT, ...over,
 });
 
-interface World { items: QrChannel[]; available: boolean; providers?: Array<'evolution' | 'waha'>; calls: Record<string, Call[]>; qr: string | null; stateAfterQr: QrState | null }
+interface World { removeReply?: unknown; items: QrChannel[]; available: boolean; providers?: Array<'evolution' | 'waha'>; calls: Record<string, Call[]>; qr: string | null; stateAfterQr: QrState | null }
 const world = (over: Partial<World> = {}): World => ({ items: [], available: true, calls: {}, qr: 'data:image/png;base64,QRQR', stateAfterQr: null, ...over });
 const rec = (w: World, k: string, c: Call): void => { (w.calls[k] ??= []).push(c); };
 
@@ -46,8 +46,8 @@ function server(w: World): Record<string, Handler> {
     }),
     'POST /qr-channels/qc1/catch-up': guard('catchup', () => ({ body: { found: 12, recovered: 5, existing: 7, truncated: false, hours: 168 } })),
     'DELETE /qr-channels/qc1': guard('remove', () => {
-      w.items = [];
-      return { body: { id: 'qc1', deleted: true } };
+      w.items = w.items.filter((i) => i.id !== 'qc1');
+      return { body: w.removeReply ?? { id: 'qc1', deleted: true } };
     }),
   };
 }
@@ -149,6 +149,52 @@ describe('Configuración › Conexiones › WhatsApp por QR', () => {
     await userEvent.click(s.getByRole('button', { name: 'Sí' }));
     await waitFor(() => expect(w.calls['remove']).toHaveLength(1));
     expect(await s.findByText('Aún no hay conexiones por QR.')).toBeInTheDocument();
+  });
+
+  it('borrar una conexión con chats abiertos obliga a elegir: pasarlos a otra conexión (y dice cuántos pasaron) o borrar sin pasarlos', async () => {
+    const w = world({ items: [chan({ chats: { open: 3, total: 5 } }), chan({ id: 'qc2', name: 'Chip nuevo', phone: '+593990000009' })], removeReply: { id: 'qc1', deleted: true, moved: { conversations: 2, messages: 14, left_behind: 1 } } });
+    mockApi(server(w));
+    renderApp('/settings/connections');
+    const s = await section();
+    await userEvent.click(await s.findByRole('button', { name: 'Borrar Chip de ventas' }));
+    const g = within(s.getByRole('group', { name: 'Borrar Chip de ventas' }));
+    expect(g.getByText(/tiene 3 chats abiertos/)).toBeInTheDocument();
+    expect(g.getByText(/ya no se podrán responder/)).toBeInTheDocument();
+    expect(g.getByRole('button', { name: 'Pasar los chats y borrar' })).toBeDisabled();
+    await userEvent.selectOptions(g.getByLabelText('Pasar los chats a'), 'qc2');
+    await userEvent.click(g.getByRole('button', { name: 'Pasar los chats y borrar' }));
+    await waitFor(() => expect(w.calls['remove']).toHaveLength(1));
+    expect(w.calls['remove']![0]!.query.get('move_to')).toBe('qc2');
+    expect(await s.findByText(/Pasamos 2 chats a «Chip nuevo»\. 1 se quedaron en «Chip de ventas»/)).toBeInTheDocument();
+    expect(s.queryByRole('group', { name: 'Borrar Chip de ventas' })).toBeNull();
+  });
+
+  it('borrar sin pasar los chats lo manda como decisión explícita; sin otra conexión solo ofrece eso y explica cómo conservarlos', async () => {
+    const w = world({ items: [chan({ chats: { open: 1, total: 1 } })] });
+    mockApi(server(w));
+    renderApp('/settings/connections');
+    const s = await section();
+    await userEvent.click(await s.findByRole('button', { name: 'Borrar Chip de ventas' }));
+    const g = within(s.getByRole('group', { name: 'Borrar Chip de ventas' }));
+    expect(g.getByText(/tiene 1 chat abierto\./)).toBeInTheDocument();
+    expect(g.queryByRole('button', { name: 'Pasar los chats y borrar' })).toBeNull();
+    expect(g.getByText(/No tienes otra conexión por QR/)).toBeInTheDocument();
+    await userEvent.click(g.getByRole('button', { name: 'Borrar sin pasar los chats' }));
+    await waitFor(() => expect(w.calls['remove']).toHaveLength(1));
+    expect(w.calls['remove']![0]!.query.get('abandon_chats')).toBe('true');
+    expect(w.calls['remove']![0]!.query.get('move_to')).toBeNull();
+  });
+
+  it('una conexión sin chats abiertos se borra con la confirmación sencilla de siempre', async () => {
+    const w = world({ items: [chan({ chats: { open: 0, total: 4 } })] });
+    mockApi(server(w));
+    renderApp('/settings/connections');
+    const s = await section();
+    await userEvent.click(await s.findByRole('button', { name: 'Borrar Chip de ventas' }));
+    expect(s.queryByRole('group', { name: 'Borrar Chip de ventas' })).toBeNull();
+    await userEvent.click(s.getByRole('button', { name: 'Sí' }));
+    await waitFor(() => expect(w.calls['remove']).toHaveLength(1));
+    expect(w.calls['remove']![0]!.query.toString()).toBe('');
   });
 
   it('«Cambiar departamento»: elegir uno, ver el aviso de lo que de verdad pasa y guardar; también con la sesión caída', async () => {

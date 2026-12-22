@@ -1,4 +1,4 @@
-import { adThumbnailOf, parseEvolutionWebhook, type ParsedEvolution } from '../channels';
+import { adThumbnailOf, parseEvolutionWebhook, phoneFromJid, type ParsedEvolution } from '../channels';
 import { wahaBareId } from './waha-id';
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -138,6 +138,13 @@ export function wahaMessageData(payload: Record<string, unknown>): Record<string
   };
 }
 
+/** Quién es la sesión: WAHA la nombra `me` (`{ id: '593…@c.us', pushName }`), en el sobre del aviso o en la respuesta de la sesión. Sin un teléfono reconocible, null (el `@lid` no es un número). */
+export function wahaMeOf(me: unknown): { phone: string | null; profileName: string | null } {
+  const m = obj(me);
+  const jid = normalizedAltJid(str(m?.['id']) ?? str(m?.['jid']));
+  return { phone: jid ? phoneFromJid(jid) : null, profileName: str(m?.['pushName']) };
+}
+
 export type ParsedWaha = ParsedEvolution & { readonly adThumbnail: ReturnType<typeof adThumbnailOf> };
 
 /** Adapta el sobre público de WAHA a los tipos normalizados ya cubiertos por el lector QR. No guarda el sobre original ni datos de configuración del proveedor. */
@@ -154,7 +161,8 @@ export function parseWahaWebhook(body: unknown, now = new Date()): ParsedWaha {
   if (event === 'session.status') {
     const status = str(payload['status'])?.toUpperCase();
     const state = status === 'WORKING' ? 'open' : status === 'STARTING' || status === 'SCAN_QR_CODE' ? 'connecting' : 'close';
-    return plain(parseEvolutionWebhook({ instance, event: 'connection.update', data: { state, statusReason: null, wuid: payload['me'] } }, now));
+    const me = wahaMeOf(body['me'] ?? payload['me']);
+    return plain(parseEvolutionWebhook({ instance, event: 'connection.update', data: { state, statusReason: null, wuid: me.phone ? `${me.phone.slice(1)}@s.whatsapp.net` : null, profileName: me.profileName } }, now));
   }
 
   if (event === 'message.ack') {

@@ -83,6 +83,8 @@ export interface QrSessionProvider {
   requestQr(credentials: QrCredentials, instance: string): Promise<QrCodeResult>;
   /** El estado de la sesión AHORA (el latido lo usa porque los avisos pueden perderse). */
   state(credentials: QrCredentials, instance: string): Promise<EvolutionConnectionState>;
+  /** El teléfono y el nombre de perfil de la sesión abierta, para cuando ningún aviso los trajo (el latido lo pregunta una vez). Solo WAHA; Evolution los da en su aviso de conexión. */
+  identity?(credentials: QrCredentials, instance: string): Promise<{ phone: string | null; profileName: string | null } | null>;
   /** Cierra la sesión de WhatsApp de la instancia (el teléfono queda desvinculado). */
   logout(credentials: QrCredentials, instance: string): Promise<void>;
   /** Borra la instancia en Evolution. Una instancia que ya no existe NO es un error. */

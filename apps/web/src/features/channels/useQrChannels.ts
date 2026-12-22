@@ -20,6 +20,8 @@ export interface QrChannel {
   last_error: string | null;
   /** Volumen enviado por la plataforma en 24 h frente al límite del día (es un aviso; no bloquea). */
   volume: { sent_24h: number };
+  /** Chats que cuelgan de esta conexión (ausente en una API anterior). Los abiertos dejan de poder responderse si se borra sin pasarlos a otra. */
+  chats?: { open: number; total: number };
   /** La última «puesta al día» con Evolution (v19 B3), o null si nunca corrió. */
   catch_up: { at: string; found: number; recovered: number; truncated: boolean; error: string | null } | null;
   created_at: string;
@@ -67,6 +69,12 @@ export function useQrMutations() {
     update: useMutation({ mutationFn: ({ id, patch }: { id: string; patch: { name?: string; queue_id?: string | null } }) => api<QrChannel>(`/qr-channels/${id}`, { method: 'PATCH', body: patch }), onSettled: done }),
     switchProvider: useMutation({ mutationFn: ({ id, provider }: { id: string; provider: 'evolution' | 'waha' }) => api<QrChannel & { old_session_removed: boolean }>(`/qr-channels/${id}/switch-provider`, { method: 'POST', body: { provider } }), onSuccess: (_r, { id }) => qc.removeQueries({ queryKey: ['qr-channel', id] }), onSettled: done }),
     catchUp: useMutation({ mutationFn: ({ id, hours }: { id: string; hours: number }) => api<CatchUpResult>(`/qr-channels/${id}/catch-up`, { method: 'POST', body: { hours } }), onSettled: done }),
-    remove: useMutation({ mutationFn: (id: string) => api<{ id: string; deleted: true }>(`/qr-channels/${id}`, { method: 'DELETE' }), onSettled: done }),
+    remove: useMutation({
+      mutationFn: ({ id, moveTo, abandonChats }: { id: string; moveTo?: string; abandonChats?: boolean }) => {
+        const qs = moveTo ? `?move_to=${moveTo}` : abandonChats ? '?abandon_chats=true' : '';
+        return api<{ id: string; deleted: true; moved?: { conversations: number; messages: number; left_behind: number } }>(`/qr-channels/${id}${qs}`, { method: 'DELETE' });
+      },
+      onSettled: done,
+    }),
   };
 }

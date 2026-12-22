@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { uuidv7 } from '@sales-smart/shared';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 import type { AppConfig } from '../../config';
-import { channelAccounts, Database, messages, qrAccounts, qrConnectionEvents, type TenantTx } from '../../db';
+import { channelAccounts, conversations, Database, messages, qrAccounts, qrConnectionEvents, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ServiceUnavailableError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { APP_CONFIG, APP_LOGGER } from '../../tokens';
@@ -37,6 +37,8 @@ export interface QrChannelView {
   last_error: string | null;
   /** Cuánto envió la plataforma por esta sesión en las últimas 24 h (sin lo escrito desde el teléfono). Es solo informativo: no hay tope. */
   volume: { sent_24h: number };
+  /** Chats que cuelgan de esta conexión (sin los eliminados): los abiertos son los que dejarían de poder responderse si se borra sin moverlos. */
+  chats: { open: number; total: number };
   /** La última «puesta al día» (v19 B3), o null si nunca corrió. Solo cifras y el motivo del fallo: nada de clientes. */
   catch_up: { at: string; found: number; recovered: number; truncated: boolean; error: string | null } | null;
   created_at: string;
@@ -107,8 +109,9 @@ export class QrConnectionsService {
     const rows = await this.db.withTenant((tx) => this.rows(tx));
     const now = new Date();
     const sent = await this.db.withTenant((tx) => this.sentLast24h(tx, rows.map((r) => r.a.id)));
+    const chats = await this.db.withTenant((tx) => this.chatCounts(tx, rows.map((r) => r.a.id)));
     const availableProviders = (await Promise.all((['evolution', 'waha'] as const).map(async (provider) => (await this.credentials(provider)) ? provider : null))).filter((p): p is QrProviderName => p !== null);
-    return { items: rows.map((r) => this.view(r, now, sent.get(r.a.id) ?? 0)), available: availableProviders.length > 0, available_providers: availableProviders, limits: { max_channels: MAX_QR_CHANNELS } };
+    return { items: rows.map((r) => this.view(r, now, sent.get(r.a.id) ?? 0, chats.get(r.a.id))), available: availableProviders.length > 0, available_providers: availableProviders, limits: { max_channels: MAX_QR_CHANNELS } };
   }
 
   async create(input: { name: string; provider?: QrProviderName; queue_id?: string | null }): Promise<QrChannelView> {
@@ -150,7 +153,8 @@ export class QrConnectionsService {
   async get(id: string): Promise<QrChannelView> {
     const r = await this.db.withTenant((tx) => this.mustGet(tx, id));
     const sent = await this.db.withTenant((tx) => this.sentLast24h(tx, [id]));
-    return this.view(r, new Date(), sent.get(id) ?? 0);
+    const chats = await this.db.withTenant((tx) => this.chatCounts(tx, [id]));
+    return this.view(r, new Date(), sent.get(id) ?? 0, chats.get(id));
   }
 
   /** El estado de la sesión AHORA, consultado a Evolution (la pantalla lo pide cada pocos segundos mientras se escanea el QR). */
@@ -274,9 +278,22 @@ export class QrConnectionsService {
     return this.get(id);
   }
 
-  /** Borra la conexión: cierra la sesión, borra la instancia de Evolution, corta el webhook y la marca como borrada. Las conversaciones se conservan. */
-  async remove(id: string): Promise<{ id: string; deleted: true }> {
-    const r = await this.db.withTenant((tx) => this.mustGet(tx, id));
+  /**
+   * Borra la conexión: cierra la sesión, borra la instancia, corta el webhook y la marca como borrada. Los chats abiertos de una conexión borrada ya no se pueden responder, así que si tiene alguno hay
+   * que elegir: pasarlos a otra conexión por QR de la empresa (`moveTo`) o confirmar que se quedan sin poder responderse (`abandonChats`); sin ninguna de las dos, 409 y no se toca nada.
+   */
+  async remove(id: string, opts: { moveTo?: string | undefined; abandonChats?: boolean | undefined } = {}): Promise<{ id: string; deleted: true; moved?: { conversations: number; messages: number; left_behind: number } }> {
+    if (opts.moveTo && opts.abandonChats) throw new ConflictError('CHATS_CHOICE', 'Elige una sola opción: mover los chats a otra conexión o dejarlos sin poder responderse');
+    if (opts.moveTo === id) throw new ConflictError('MOVE_TO_SAME', 'Elige otra conexión para los chats: no puede ser la misma que vas a borrar');
+    const r = await this.db.withTenant(async (tx) => {
+      const row = await this.mustGet(tx, id);
+      if (opts.moveTo) await this.mustGet(tx, opts.moveTo); // otra empresa, borrada o que no es por QR: 404 uniforme
+      else if (!opts.abandonChats) {
+        const open = (await this.chatCounts(tx, [id])).get(id)?.open ?? 0;
+        if (open > 0) throw new ConflictError('CHATS_WOULD_BE_ORPHANED', `Esta conexión tiene ${open} chat${open === 1 ? '' : 's'} abierto${open === 1 ? '' : 's'}. Si la borras sin moverlos, no podrás responderlos. Elige a qué conexión pasarlos o confirma que quedarán sin poder responderse`);
+      }
+      return row;
+    });
     const providerName = r.a.provider as QrProviderName;
     const provider = this.adapter(providerName);
     const creds = await this.credentials(providerName);
@@ -289,12 +306,20 @@ export class QrConnectionsService {
       }
     }
     await this.routes.revoke(id);
-    await this.db.withTenant(async (tx) => {
+    const moved = await this.db.withTenant(async (tx) => {
+      await this.mustGet(tx, id, true); // otra petición que la borre a la vez espera aquí
+      let result: { conversations: number; messages: number; left_behind: number } | undefined;
+      if (opts.moveTo) {
+        await this.mustGet(tx, opts.moveTo, true);
+        result = await this.moveChats(tx, id, opts.moveTo);
+        await writeAudit(tx, { entityType: AUDIT, entityId: opts.moveTo, field: 'conversations_moved', oldValue: { from_channel: id }, newValue: result, source: 'manual' });
+      }
       await tx.update(channelAccounts).set({ deletedAt: new Date(), status: 'disabled', updatedAt: new Date() }).where(eq(channelAccounts.id, id));
       await releaseAgentLinks(tx, id); // el agente deja de usar esta conexión en la misma transacción (V29)
       await writeAudit(tx, { entityType: AUDIT, entityId: id, oldValue: { name: r.a.name, provider: providerName }, newValue: null, source: 'manual' });
+      return result;
     });
-    return { id, deleted: true };
+    return { id, deleted: true, ...(moved ? { moved } : {}) };
   }
 
   // ------------------------------------------------------------------ estado de la sesión (lo usan el webhook y el latido)
@@ -358,6 +383,51 @@ export class QrConnectionsService {
     if (!(await this.queueRules.queueExists(tx, id))) throw new NotFoundError();
   }
 
+  /** Cuántos chats cuelgan de cada conexión (los eliminados no cuentan). */
+  private async chatCounts(tx: TenantTx, channelIds: string[]): Promise<Map<string, { open: number; total: number }>> {
+    const out = new Map<string, { open: number; total: number }>();
+    if (channelIds.length === 0) return out;
+    const rows = await tx
+      .select({ channel: conversations.channelAccountId, total: sql<number>`count(*)::int`, open: sql<number>`(count(*) FILTER (WHERE ${conversations.status} <> 'closed'))::int` })
+      .from(conversations)
+      .where(and(inArray(conversations.channelAccountId, channelIds), isNull(conversations.deletedAt)))
+      .groupBy(conversations.channelAccountId);
+    for (const r of rows) out.set(r.channel, { open: r.open, total: r.total });
+    return out;
+  }
+
+  /**
+   * Pasa los chats de una conexión a otra (la misma empresa, ambas por QR) con sus mensajes, dentro de la transacción de quien llama. Se quedan donde están los que no se pueden mover sin
+   * chocar: un contacto que ya tiene un chat ABIERTO en la conexión de destino (solo puede haber uno por contacto y conexión) o un mensaje cuyo identificador ya existe allá. Devuelve lo movido
+   * y cuántos chats quedaron.
+   */
+  private async moveChats(tx: TenantTx, from: string, to: string): Promise<{ conversations: number; messages: number; left_behind: number }> {
+    const mine = await tx.select({ id: conversations.id, contactId: conversations.contactId, status: conversations.status }).from(conversations).where(and(eq(conversations.channelAccountId, from), isNull(conversations.deletedAt)));
+    if (mine.length === 0) return { conversations: 0, messages: 0, left_behind: 0 };
+    const openThere = new Set((await tx.select({ contactId: conversations.contactId }).from(conversations).where(and(eq(conversations.channelAccountId, to), isNull(conversations.deletedAt), ne(conversations.status, 'closed')))).map((r) => r.contactId));
+    const candidates = mine.filter((c) => !(c.status !== 'closed' && openThere.has(c.contactId)));
+    // Mensajes cuyo identificador ya existe en la conexión de destino (la recuperación de mensajes de WAHA y la de Evolution usan el mismo)
+    const clash = new Set<string>();
+    const CHUNK = 2000;
+    for (let i = 0; i < candidates.length; i += CHUNK) {
+      const ids = candidates.slice(i, i + CHUNK).map((c) => c.id);
+      const rows = await tx
+        .select({ conversationId: messages.conversationId })
+        .from(messages)
+        .where(and(eq(messages.channelAccountId, from), inArray(messages.conversationId, ids), isNotNull(messages.externalId), inArray(messages.externalId, tx.select({ e: messages.externalId }).from(messages).where(and(eq(messages.channelAccountId, to), isNotNull(messages.externalId))))));
+      for (const r of rows) clash.add(r.conversationId);
+    }
+    const movable = candidates.filter((c) => !clash.has(c.id)).map((c) => c.id);
+    let movedMessages = 0;
+    for (let i = 0; i < movable.length; i += CHUNK) {
+      const ids = movable.slice(i, i + CHUNK);
+      await tx.update(conversations).set({ channelAccountId: to }).where(and(inArray(conversations.id, ids), eq(conversations.channelAccountId, from)));
+      const m = await tx.update(messages).set({ channelAccountId: to }).where(and(inArray(messages.conversationId, ids), eq(messages.channelAccountId, from))).returning({ id: messages.id });
+      movedMessages += m.length;
+    }
+    return { conversations: movable.length, messages: movedMessages, left_behind: mine.length - movable.length };
+  }
+
   /** Mensajes que la plataforma envió por cada conexión en las últimas 24 h (lo escrito desde el teléfono no cuenta: no pasó por la plataforma). */
   private async sentLast24h(tx: TenantTx, channelIds: string[]): Promise<Map<string, number>> {
     const out = new Map<string, number>();
@@ -372,7 +442,7 @@ export class QrConnectionsService {
     return out;
   }
 
-  private view(r: Row, now: Date, sent24h = 0): QrChannelView {
+  private view(r: Row, now: Date, sent24h = 0, chats = { open: 0, total: 0 }): QrChannelView {
     return {
       id: r.a.id,
       provider: r.a.provider as QrProviderName,
@@ -387,6 +457,7 @@ export class QrConnectionsService {
       down_since: iso(r.q.downSince),
       last_error: r.q.lastError,
       volume: { sent_24h: sent24h },
+      chats,
       catch_up: r.q.lastCatchUpAt ? { at: r.q.lastCatchUpAt.toISOString(), found: r.q.lastCatchUpFound ?? 0, recovered: r.q.lastCatchUpRecovered ?? 0, truncated: r.q.lastCatchUpTruncated ?? false, error: r.q.lastCatchUpError } : null,
       created_at: r.a.createdAt.toISOString(),
     };

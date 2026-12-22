@@ -234,7 +234,8 @@ describe('conexiones por QR', () => {
     expect(await json(await call('POST', `/qr-channels/${v.id}/disconnect`, T.alice))).toMatchObject({ state: 'logged_out' });
     expect(fake().instances.get(inst)!.state).toBe('logged_out');
     expect(await json(await call('PATCH', `/qr-channels/${v.id}`, T.alice, { name: 'Renombrado' }))).toMatchObject({ name: 'Renombrado' });
-    expect(await json(await call('DELETE', `/qr-channels/${v.id}`, T.alice))).toEqual({ id: v.id, deleted: true });
+    expect((await call('DELETE', `/qr-channels/${v.id}`, T.alice)).status).toBe(409); // tiene un chat abierto: hay que elegir qué pasa con él
+    expect(await json(await call('DELETE', `/qr-channels/${v.id}?abandon_chats=true`, T.alice))).toEqual({ id: v.id, deleted: true });
     expect(fake().instances.has(inst)).toBe(false);
     expect((await json<{ items: View[] }>(await call('GET', '/qr-channels', T.alice))).items).toEqual([]);
     expect((await call('GET', `/qr-channels/${v.id}`, T.alice)).status).toBe(404);
@@ -401,6 +402,95 @@ describe('cambiar de Evolution a WAHA conservando la conexión', () => {
     expect((await change(v.id, 'waha')).status).toBe(503);
     vi.restoreAllMocks();
     expect((await change(v.id, 'waha', T.bob)).status).toBe(404);
+  });
+});
+
+describe('borrar una conexión que tiene chats', () => {
+  const PHONES = { x: '593990000002', y: '593990000003', z: '593990000004' };
+  /** «Vieja» con tres chats abiertos y «Nueva» donde Y ya tiene uno abierto; Z tiene un chat cerrado en la vieja cuyo mensaje también existe en la nueva. */
+  async function setup(): Promise<{ a: View; b: View; instA: string; instB: string }> {
+    const a = await mk(T.alice, 'Vieja');
+    await open(a.id);
+    const b = await mk(T.alice, 'Nueva');
+    await open(b.id);
+    const instA = await instanceOf(a.id);
+    const instB = await instanceOf(b.id);
+    await post(a.id, upsert(instA, 'OLD-IN-000000000001', { conversation: 'Le pago el viernes' }, PHONES.x));
+    await post(a.id, upsert(instA, 'OLD-IN-000000000002', { conversation: 'Sigo esperando' }, PHONES.x));
+    await post(a.id, upsert(instA, 'OLD-IN-000000000003', { conversation: 'Hola desde la vieja' }, PHONES.y));
+    await post(a.id, upsert(instA, 'OLD-IN-000000000004', { conversation: 'Mensaje repetido' }, PHONES.z));
+    await runEvents();
+    await admin.query(`UPDATE conversations SET status = 'closed' WHERE channel_account_id = $1 AND peer_id LIKE $2`, [a.id, `${PHONES.z}%`]);
+    await post(b.id, upsert(instB, 'NEW-IN-000000000001', { conversation: 'Hola desde la nueva' }, PHONES.y));
+    await post(b.id, upsert(instB, 'OLD-IN-000000000004', { conversation: 'Mensaje repetido' }, PHONES.z));
+    await runEvents();
+    return { a, b, instA, instB };
+  }
+  const del = (id: string, qs = '', token = T.alice) => call('DELETE', `/qr-channels/${id}${qs}`, token);
+  const onChannel = async (id: string) => (await admin.query(`SELECT count(*)::int AS n FROM conversations WHERE channel_account_id = $1`, [id])).rows[0].n as number;
+
+  it('sin elegir qué hacer con los chats abiertos responde 409 y no toca nada; la lista dice cuántos son', async () => {
+    const { a, instA } = await setup();
+    const r = await del(a.id);
+    expect(r.status).toBe(409);
+    expect(JSON.stringify(await r.json())).toContain('CHATS_WOULD_BE_ORPHANED');
+    expect(fake().instances.has(instA)).toBe(true);
+    expect((await call('GET', `/qr-channels/${a.id}`, T.alice)).status).toBe(200);
+    expect((await post(a.id, upsert(instA, 'OLD-IN-000000000009', { conversation: 'sigue entrando' }, PHONES.x))).status).toBe(200);
+    const list = (await json<{ items: Array<View & { chats: { open: number; total: number } }> }>(await call('GET', '/qr-channels', T.alice))).items;
+    expect(list.find((x) => x.id === a.id)!.chats).toEqual({ open: 2, total: 3 });
+    expect(list.find((x) => x.id === a.id)!.chats.open).toBe(2);
+  });
+
+  it('opciones inválidas: las dos a la vez, la misma conexión, una de otra empresa o inexistente', async () => {
+    const { a, b } = await setup();
+    const otra = await mk(T.bob, 'De B');
+    expect((await del(a.id, `?move_to=${b.id}&abandon_chats=true`)).status).toBe(409);
+    expect((await del(a.id, `?move_to=${a.id}`)).status).toBe(409);
+    expect((await del(a.id, `?move_to=${otra.id}`)).status).toBe(404);
+    expect((await del(a.id, '?move_to=00000000-0000-4000-8000-00000000dead')).status).toBe(404);
+    expect((await del(a.id, '?move_to=no-es-uuid')).status).toBe(400);
+    expect((await del(a.id, '?otra=1')).status).toBe(400);
+    expect((await call('GET', `/qr-channels/${a.id}`, T.alice)).status).toBe(200);
+    expect(await onChannel(a.id)).toBe(3);
+  });
+
+  it('mover: pasa a la otra conexión los chats con sus mensajes, deja los que chocarían, borra la conexión y lo audita; desde la nueva se puede responder', async () => {
+    const { a, b, instA, instB } = await setup();
+    const convX = (await admin.query(`SELECT id FROM conversations WHERE channel_account_id = $1 AND peer_id LIKE $2`, [a.id, `${PHONES.x}%`])).rows[0].id as string;
+    const r = await del(a.id, `?move_to=${b.id}`);
+    expect(r.status, JSON.stringify(await r.clone().json())).toBe(200);
+    expect(await json(r)).toEqual({ id: a.id, deleted: true, moved: { conversations: 1, messages: 2, left_behind: 2 } });
+    expect(fake().instances.has(instA)).toBe(false);
+    expect((await call('GET', `/qr-channels/${a.id}`, T.alice)).status).toBe(404);
+    // X pasó a la nueva con sus dos mensajes; Y (ya tenía uno abierto allá) y Z (mensaje repetido) quedaron
+    expect((await admin.query(`SELECT channel_account_id FROM conversations WHERE id = $1`, [convX])).rows[0].channel_account_id).toBe(b.id);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1 AND channel_account_id = $2`, [convX, b.id])).rows[0].n).toBe(2);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM messages WHERE conversation_id = $1`, [convX])).rows[0].n).toBe(2);
+    expect(await onChannel(a.id)).toBe(2);
+    // en la nueva: X (movido), Y (el suyo de siempre) y Z (el de allá, abierto: el de la vieja estaba cerrado)
+    expect((await admin.query(`SELECT count(*)::int AS n FROM conversations WHERE channel_account_id = $1 AND status <> 'closed'`, [b.id])).rows[0].n).toBe(3);
+    const audit = (await admin.query(`SELECT entity_id, old_value, new_value FROM audit_logs WHERE field = 'conversations_moved'`)).rows;
+    expect(audit).toEqual([{ entity_id: b.id, old_value: { from_channel: a.id }, new_value: { conversations: 1, messages: 2, left_behind: 2 } }]);
+    // desde la conexión nueva ya se le puede responder al chat que se movió
+    const out = await queueOut(convX, b.id, 'Perfecto, quedamos así');
+    expect(await dispatch(out)).toEqual({ outcome: 'sent' });
+    expect(fake().sent.at(-1)).toMatchObject({ instance: instB, to: PHONES.x });
+  });
+
+  it('abandonar: se borra sin mover y los chats se conservan en la conexión borrada; solo la lista de la empresa propia', async () => {
+    const { a, b } = await setup();
+    expect(await json(await del(a.id, '?abandon_chats=true'))).toEqual({ id: a.id, deleted: true });
+    expect(await onChannel(a.id)).toBe(3);
+    expect(await onChannel(b.id)).toBe(2);
+    expect((await json<{ items: View[] }>(await call('GET', '/qr-channels', T.bob))).items).toEqual([]);
+  });
+
+  it('una conexión sin chats abiertos se borra sin pedir nada; otra empresa no puede mover ni borrar (404)', async () => {
+    const solo = await mk(T.alice, 'Sin chats');
+    expect((await del(solo.id, '', T.bob)).status).toBe(404);
+    expect((await del(solo.id, '?move_to=00000000-0000-4000-8000-00000000dead', T.bob)).status).toBe(404);
+    expect(await json(await del(solo.id))).toEqual({ id: solo.id, deleted: true });
   });
 });
 
@@ -628,6 +718,23 @@ describe('latido de la sesión', () => {
     fake().instances.delete(await instanceOf(v.id));
     await beat();
     expect(await qrRow(v.id)).toMatchObject({ state: 'closed' });
+  });
+
+  it('una sesión abierta sin número guardado lo aprende del servidor (WAHA no lo trae en su aviso); con número ya guardado no se pregunta', async () => {
+    const v = await mk(T.alice, 'Sin número');
+    const inst = await instanceOf(v.id);
+    fake().setState(inst, 'open');
+    fake().identities.set(inst, { phone: '+593990000009', profileName: 'Línea de ventas' });
+    await beat();
+    expect(await qrRow(v.id)).toMatchObject({ state: 'open', phone_e164: '+593990000009', profile_name: 'Línea de ventas' });
+    const spy = vi.spyOn(fake(), 'identity');
+    await beat();
+    expect(spy).not.toHaveBeenCalled();
+    // una conexión sin identidad conocida sigue sin número y no falla
+    const w = await mk(T.alice, 'Sin identidad');
+    fake().setState(await instanceOf(w.id), 'open');
+    await beat();
+    expect(await qrRow(w.id)).toMatchObject({ state: 'open', phone_e164: null });
   });
 
   it('solo mira las conexiones vinculadas y activas (una sin vincular o borrada no se consulta)', async () => {

@@ -40,7 +40,7 @@ export class QrHeartbeatJob implements ScheduledJob {
   private async org(now: Date): Promise<number> {
     const sessions = await this.db.withTenant((tx) =>
       tx
-        .select({ id: qrAccounts.channelAccountId, instance: qrAccounts.instanceName, provider: channelAccounts.provider })
+        .select({ id: qrAccounts.channelAccountId, instance: qrAccounts.instanceName, provider: channelAccounts.provider, phone: qrAccounts.phoneE164 })
         .from(qrAccounts)
         .innerJoin(channelAccounts, and(eq(channelAccounts.organizationId, qrAccounts.organizationId), eq(channelAccounts.id, qrAccounts.channelAccountId)))
         .where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), ne(qrAccounts.state, 'created'))),
@@ -58,8 +58,10 @@ export class QrHeartbeatJob implements ScheduledJob {
           // Mejor esfuerzo: un fallo aquí no dice nada del estado de la sesión
           await adapter.syncEvents(creds, s.instance).catch((e: unknown) => this.log.warn({ channel_id: s.id, err: errorLabel(e) }, 'no se pudieron actualizar los avisos de la sesión de WhatsApp por QR'));
         }
+        // La sesión abierta sin número guardado (WAHA no lo trajo en su aviso): se le pregunta una vez por latido hasta saberlo. Mejor esfuerzo
+        const who = state === 'open' && !s.phone && adapter.identity ? await adapter.identity(creds, s.instance).catch(() => null) : null;
         await this.db.withTenant(async (tx) => {
-          await this.connections.applyState(tx, s.id, { state, reason: null, phone: null, profileName: null }, now);
+          await this.connections.applyState(tx, s.id, { state, reason: null, phone: who?.phone ?? null, profileName: who?.profileName ?? null }, now);
           await tx.update(qrAccounts).set({ lastHeartbeatAt: now }).where(eq(qrAccounts.channelAccountId, s.id));
         });
         n += 1;
