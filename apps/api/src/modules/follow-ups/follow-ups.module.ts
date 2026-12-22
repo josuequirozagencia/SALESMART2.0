@@ -9,6 +9,7 @@ import { PlatformModule } from '../platform';
 import { PushModule } from '../push';
 import { RealtimeModule } from '../realtime';
 import { SlaModule } from '../sla';
+import { TemplatesModule } from '../templates';
 import { FollowUpAnalyticsController } from './follow-up-analytics.controller';
 import { FollowUpAnalyticsService } from './follow-up-analytics.service';
 import { FollowUpRunnerService } from './follow-up-runner.service';
@@ -23,7 +24,7 @@ import { FollowUpsService } from './follow-ups.service';
  * anuncia que respondió (`AgentReplyBus`); este módulo se registra al arrancar y arma los pasos.
  */
 @Module({
-  imports: [AiModule, AttachmentsModule, AutomationsModule, EventsModule, NotificationsModule, OrganizationsModule, PlatformModule, PushModule, RealtimeModule, SlaModule],
+  imports: [AiModule, AttachmentsModule, AutomationsModule, EventsModule, NotificationsModule, OrganizationsModule, PlatformModule, PushModule, RealtimeModule, SlaModule, TemplatesModule],
   controllers: [FollowUpsController, FollowUpStateController, FollowUpAnalyticsController],
   providers: [FollowUpsService, FollowUpAnalyticsService, FollowUpRunnerService, FollowUpStateService, FollowUpsJob],
   exports: [FollowUpsJob, FollowUpStateService],

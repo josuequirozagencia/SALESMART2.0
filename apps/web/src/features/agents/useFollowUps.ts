@@ -23,6 +23,22 @@ export interface FollowUpStep {
   fixed_text: string | null;
   start_automation_id: string | null;
   files: FollowUpFile[];
+  templates?: Array<StepTemplate & { name: string; language: string; category: string; available: boolean }>;
+}
+
+/** La plantilla aprobada de un paso para una conexión (ADR-94). `params`: los valores de sus variables. */
+export interface StepTemplate {
+  channel_id: string;
+  template_id: string;
+  params: Record<string, string>;
+}
+
+/** Una conexión del agente donde una plantilla salva las 24 h, con las plantillas que se pueden usar. */
+export interface TemplateChannel {
+  id: string;
+  name: string;
+  via: 'official' | 'zernio';
+  templates: Array<{ id: string; name: string; language: string; category: string; body_text: string; variables: Array<{ id: string; part: string; key: string; example: string | null }> }>;
 }
 
 export interface FollowUps {
@@ -37,7 +53,8 @@ export interface FollowUps {
   files_storage: { files: number; bytes: number; available: boolean; limits: { max_per_step: number; max_mb: Record<FollowUpFile['kind'], number> } };
   /** Qué tipos de conexión atiende el agente: oficial (ventana de 24 h), QR (sin ventana) y GoHighLevel (solo texto). */
   channels: { official: boolean; qr: boolean; ghl: boolean };
-  /** Variables que puede llevar un texto fijo. */
+  template_channels?: TemplateChannel[];
+  /** Variables que puede llevar un texto fijo (y los datos de una plantilla). */
   variables: string[];
   /** Automatizaciones activas que un paso puede iniciar. */
   automations: Array<{ id: string; name: string }>;
@@ -49,7 +66,7 @@ export interface FollowUps {
 export interface FollowUpsInput {
   enabled: boolean;
   auto_start: boolean;
-  steps: Array<{ delay_minutes: number; mode: FollowUpMode; fixed_text?: string | null; start_automation_id?: string | null; file_ids?: string[] }>;
+  steps: Array<{ delay_minutes: number; mode: FollowUpMode; fixed_text?: string | null; start_automation_id?: string | null; file_ids?: string[]; templates?: StepTemplate[] }>;
 }
 
 /** Sube un archivo para un paso (cuerpo crudo con su tipo y nombre). El servidor lo revisa por su contenido real, tamaño y antivirus; los errores llegan en español. */
@@ -127,4 +144,5 @@ export const REASON_LABEL: Record<string, string> = {
   empty_reply: 'la IA devolvió un mensaje vacío',
   attachment_unavailable: 'faltaba un archivo del paso',
   attachment_infected: 'el antivirus bloqueó un archivo del paso',
+  template_unavailable: 'la plantilla ya no estaba disponible',
 };

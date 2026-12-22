@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { friendlyError } from '../../lib/errors';
+import { friendlyDetailError, friendlyError } from '../../lib/errors';
 import { Alert, Button, Field, Spinner } from '../../ui/controls';
 import { ApiError } from '../../lib/api';
-import { REASON_LABEL, useFollowUpFilePreview, useFollowUps, useRemoveFollowUpFile, useSaveFollowUps, useUploadFollowUpFile, type FollowUpFile, type FollowUpMode, type FollowUps } from './useFollowUps';
+import { REASON_LABEL, useFollowUpFilePreview, useFollowUps, useRemoveFollowUpFile, useSaveFollowUps, useUploadFollowUpFile, type FollowUpFile, type FollowUpMode, type FollowUps, type StepTemplate, type TemplateChannel } from './useFollowUps';
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
 const areaCls = 'min-h-[80px] w-full rounded-[10px] border border-line bg-surface px-3 py-2.5 text-[14px] font-normal text-fg';
@@ -16,7 +16,7 @@ type Unit = 'minutes' | 'hours' | 'days';
 const UNIT_MIN: Record<Unit, number> = { minutes: 1, hours: 60, days: 1440 };
 const UNIT_LABEL: Record<Unit, string> = { minutes: 'minutos', hours: 'horas', days: 'días' };
 
-interface Draft { amount: string; unit: Unit; mode: FollowUpMode; text: string; automation: string; files: FollowUpFile[] }
+interface Draft { amount: string; unit: Unit; mode: FollowUpMode; text: string; automation: string; files: FollowUpFile[]; templates: StepTemplate[] }
 
 const WINDOW_MINUTES = 24 * 60;
 const WINDOW_NOTICE = 'Después de 24 h por WhatsApp oficial solo puedes enviar una plantilla: este paso cae fuera de la ventana, así que no puede llevar archivos.';
@@ -54,11 +54,15 @@ function split(minutes: number): { amount: string; unit: Unit } {
   return { amount: String(minutes), unit: 'minutes' };
 }
 
-const fromServer = (d: FollowUps): Draft[] => d.steps.map((s) => ({ ...split(s.delay_minutes), mode: s.mode, text: s.fixed_text ?? '', automation: s.start_automation_id ?? '', files: s.files }));
+const fromServer = (d: FollowUps): Draft[] => {
+  // Una plantilla de una conexión que el agente ya no atiende no se puede volver a guardar: se deja fuera
+  const linked = new Set((d.template_channels ?? []).map((c) => c.id));
+  return d.steps.map((s) => ({ ...split(s.delay_minutes), mode: s.mode, text: s.fixed_text ?? '', automation: s.start_automation_id ?? '', files: s.files, templates: (s.templates ?? []).filter((t) => linked.has(t.channel_id)).map((t) => ({ channel_id: t.channel_id, template_id: t.template_id, params: t.params })) }));
+};
 const minutesOf = (d: Draft): number => Math.round(Number(d.amount) * UNIT_MIN[d.unit]);
 
 /** Revisa lo que el servidor también revisa (la pantalla es solo ayuda). Devuelve el primer problema o `undefined`. */
-function problem(steps: Draft[], channels: FollowUps['channels']): string | undefined {
+function problem(steps: Draft[], channels: FollowUps['channels'], templateChannels: TemplateChannel[]): string | undefined {
   const acc = cumulative(steps);
   for (const [i, s] of steps.entries()) {
     const n = i + 1;
@@ -66,12 +70,83 @@ function problem(steps: Draft[], channels: FollowUps['channels']): string | unde
     if (!Number.isFinite(m) || m < MIN_MINUTES || m > MAX_MINUTES) return `Paso ${n}: la espera debe ir de 5 minutos a 7 días.`;
     if (s.mode === 'fixed_text' && s.text.trim() === '') return `Paso ${n}: escribe el texto del mensaje o deja que lo escriba la IA.`;
     if (s.mode === 'none' && s.automation === '') return `Paso ${n}: elige la automatización que se iniciará o cambia a enviar un mensaje.`;
+    for (const t of s.mode === 'none' ? [] : s.templates) {
+      const found = templateChannels.find((c) => c.id === t.channel_id)?.templates.find((x) => x.id === t.template_id);
+      if (found && found.variables.some((v) => !(t.params[v.id] ?? '').trim())) return `Paso ${n}: completa los datos de la plantilla «${found.name}».`;
+    }
     if (s.mode === 'fixed_text' && s.files.length > 0) {
       if (channels.ghl) return `Paso ${n}: ${GHL_NOTICE}`;
       if (channels.official && acc[i]! >= WINDOW_MINUTES) return `Paso ${n}: ${WINDOW_NOTICE}`;
     }
   }
   return undefined;
+}
+
+const CATEGORY_NAME: Record<string, string> = { marketing: 'marketing', utility: 'utilidad', authentication: 'autenticación', other: 'otra' };
+
+/** Lo que se pone de entrada en un dato cuyo nombre ya dice qué es. */
+const prefill = (key: string): string => (key === 'nombre' || key === 'primer_nombre' || key === 'mi_nombre' ? `{{${key}}}` : '');
+
+/** La plantilla de un paso para cuando ya pasaron las 24 h (ADR-94): una por conexión que la admita. */
+function StepTemplates({ data, step, minutesUntil, number, onChange }: { data: FollowUps; step: Draft; minutesUntil: number; number: number; onChange: (templates: StepTemplate[]) => void }) {
+  const [open, setOpen] = useState(false);
+  const channels = data.template_channels ?? [];
+  if (channels.length === 0) return null;
+  const outside = minutesUntil >= WINDOW_MINUTES;
+  if (!outside && !open && step.templates.length === 0) {
+    return (
+      <div>
+        <Button className="!px-3 !py-1 !text-[12px]" aria-label={`Agregar plantilla al paso ${number}`} onClick={() => setOpen(true)}>Agregar plantilla por si pasan las 24 h</Button>
+      </div>
+    );
+  }
+  const missing = channels.filter((c) => !step.templates.some((t) => t.channel_id === c.id));
+  const set = (channelId: string, next: StepTemplate | null): void => onChange([...step.templates.filter((t) => t.channel_id !== channelId), ...(next ? [next] : [])]);
+  const saved = data.steps.flatMap((s) => s.templates ?? []); // por id, no por posición: al quitar un paso las posiciones se corren
+  return (
+    <section aria-label={`Plantilla del paso ${number}`} className="grid gap-2 rounded-lg border border-line p-2.5">
+      <h4 className="text-[13px] font-bold">Si ya pasaron 24 horas</h4>
+      <p className="text-[12px] text-muted">Dentro de las 24 h sale el mensaje de arriba. Después, WhatsApp solo admite una plantilla aprobada. Meta cobra cada plantilla de marketing.</p>
+      {outside && missing.length > 0 ? <Alert kind="info">{`Este paso cae fuera de las 24 h de WhatsApp: sin plantilla no se enviará por ${missing.map((c) => c.name).join(', ')}.`}</Alert> : null}
+      {channels.map((c) => {
+        const chosen = step.templates.find((t) => t.channel_id === c.id);
+        const template = c.templates.find((t) => t.id === chosen?.template_id);
+        const gone = chosen && !template ? (saved.find((t) => t.template_id === chosen.template_id)?.name ?? 'La plantilla elegida') : null;
+        return (
+          <div key={c.id} className="grid gap-2">
+            <Field label={`Plantilla para ${c.name}`} {...(c.templates.length === 0 ? { hint: 'No hay plantillas aprobadas sin archivo en esta conexión. Créalas en Configuración › Plantillas.' } : {})}>
+              {(f) => (
+                <select
+                  {...f}
+                  className={selectCls}
+                  value={chosen?.template_id ?? ''}
+                  onChange={(e) => {
+                    const t = c.templates.find((x) => x.id === e.target.value);
+                    set(c.id, t ? { channel_id: c.id, template_id: t.id, params: Object.fromEntries(t.variables.map((v) => [v.id, prefill(v.key)])) } : null);
+                  }}
+                >
+                  <option value="">Ninguna</option>
+                  {gone ? <option value={chosen!.template_id}>{`${gone} — ya no está disponible`}</option> : null}
+                  {c.templates.map((t) => <option key={t.id} value={t.id}>{`${t.name} · ${t.language} · ${CATEGORY_NAME[t.category] ?? t.category}`}</option>)}
+                </select>
+              )}
+            </Field>
+            {gone ? <Alert>{`«${gone}» ya no se puede enviar: elige otra o quítala.`}</Alert> : null}
+            {template ? (
+              <>
+                <p className="whitespace-pre-wrap rounded-lg bg-surface2 p-2 text-[12.5px]">{template.body_text}</p>
+                {template.variables.map((v) => (
+                  <Field key={v.id} label={`Dato {{${v.key}}} · ${c.name}`} hint={`Puedes usar ${data.variables.map((x) => `{{${x}}}`).join(', ')}.`}>
+                    {(f) => <input {...f} className={inputCls} maxLength={500} value={chosen!.params[v.id] ?? ''} placeholder={v.example ?? ''} onChange={(e) => set(c.id, { ...chosen!, params: { ...chosen!.params, [v.id]: e.target.value } })} />}
+                  </Field>
+                ))}
+              </>
+            ) : null}
+          </div>
+        );
+      })}
+    </section>
+  );
 }
 
 /** Resumen de los últimos 7 días: cuántos salieron, quedaron pendientes, se cancelaron u omitieron, y por qué. */
@@ -172,28 +247,28 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
   const [error, setError] = useState<string>();
   const [ok, setOk] = useState(false);
   const patch = (i: number, p: Partial<Draft>): void => { setOk(false); setSteps((cur) => cur.map((s, j) => (j === i ? { ...s, ...p } : s))); };
-  const add = (): void => { setOk(false); setSteps((cur) => [...cur, { amount: cur.length === 0 ? '30' : '1', unit: cur.length === 0 ? 'minutes' : 'days', mode: 'ai', text: '', automation: '', files: [] }]); };
+  const add = (): void => { setOk(false); setSteps((cur) => [...cur, { amount: cur.length === 0 ? '30' : '1', unit: cur.length === 0 ? 'minutes' : 'days', mode: 'ai', text: '', automation: '', files: [], templates: [] }]); };
   const remove = (i: number): void => { setOk(false); setSteps((cur) => cur.filter((_, j) => j !== i)); };
   const submit = async (): Promise<void> => {
     setOk(false);
-    const bad = enabled ? problem(steps, data.channels) : undefined;
+    const bad = enabled ? problem(steps, data.channels, data.template_channels ?? []) : undefined;
     if (bad) { setError(bad); return; }
     setError(undefined);
     try {
       await save.mutateAsync({
         enabled,
         auto_start: !manualOnly,
-        steps: steps.map((s) => ({ delay_minutes: minutesOf(s), mode: s.mode, fixed_text: s.mode === 'fixed_text' ? s.text.trim() : null, start_automation_id: s.automation || null, ...(s.mode === 'fixed_text' && s.files.length > 0 ? { file_ids: s.files.map((f) => f.id) } : {}) })),
+        steps: steps.map((s) => ({ delay_minutes: minutesOf(s), mode: s.mode, fixed_text: s.mode === 'fixed_text' ? s.text.trim() : null, start_automation_id: s.automation || null, ...(s.mode === 'fixed_text' && s.files.length > 0 ? { file_ids: s.files.map((f) => f.id) } : {}), ...(s.mode !== 'none' && s.templates.length > 0 ? { templates: s.templates } : {}) })),
       });
       setOk(true);
     } catch (e) {
-      setError(friendlyError(e, 'No pudimos guardar los seguimientos.'));
+      setError(friendlyDetailError(e, 'No pudimos guardar los seguimientos.'));
     }
   };
   return (
     <div className="grid gap-4">
       <p className="text-[13px] text-muted">
-        Cuando el agente contesta y el cliente deja de responder, puede retomar la conversación solo. Se cancela en cuanto el cliente escribe, una persona interviene o se pausa al agente; respeta el horario del departamento y las 24 horas de WhatsApp oficial.
+        Cuando el agente contesta y el cliente deja de responder, puede retomar la conversación solo. Se cancela en cuanto el cliente escribe, una persona interviene o se pausa al agente; respeta el horario del departamento y las 24 horas de WhatsApp (pasadas, solo puede salir una plantilla aprobada).
       </p>
       <label className="flex items-start gap-2 text-[13.5px] font-semibold">
         <input type="checkbox" role="switch" checked={enabled} onChange={(e) => { setOk(false); setEnabled(e.target.checked); }} className="mt-1" />
@@ -222,7 +297,7 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
             </div>
             <Field label="Qué hace">
               {(f) => (
-                <select {...f} className={selectCls} value={s.mode} onChange={(e) => patch(i, { mode: e.target.value as FollowUpMode, ...(e.target.value !== 'fixed_text' ? { files: [] } : {}) })}>
+                <select {...f} className={selectCls} value={s.mode} onChange={(e) => patch(i, { mode: e.target.value as FollowUpMode, ...(e.target.value !== 'fixed_text' ? { files: [] } : {}), ...(e.target.value === 'none' ? { templates: [] } : {}) })}>
                   <option value="ai">La IA escribe el mensaje</option>
                   <option value="fixed_text">Enviar un texto fijo</option>
                   <option value="none">Solo iniciar una automatización</option>
@@ -235,6 +310,7 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
               </Field>
             ) : null}
             {s.mode === 'fixed_text' ? <StepFiles agentId={agentId} data={data} step={s} minutesUntil={cumulative(steps)[i]!} number={i + 1} onChange={(files) => patch(i, { files })} /> : null}
+            {s.mode !== 'none' ? <StepTemplates data={data} step={s} minutesUntil={cumulative(steps)[i]!} number={i + 1} onChange={(templates) => patch(i, { templates })} /> : null}
             <Field label={s.mode === 'none' ? 'Automatización que se inicia' : 'Además, iniciar una automatización (opcional)'}>
               {(f) => (
                 <select {...f} className={selectCls} value={s.automation} onChange={(e) => patch(i, { automation: e.target.value })}>

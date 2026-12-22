@@ -32,7 +32,7 @@ function ActivateBody({ p, pending, error, onConfirm, onClose }: { p: FollowUpPa
           <li key={s.position} className="flex flex-wrap items-baseline justify-between gap-x-3 rounded-lg border border-line px-3 py-2">
             <span><b>Paso {s.position}</b> · {modeLabel(s.mode)}</span>
             <span className="text-muted">{shortDateTime(s.estimated_at)}</span>
-            {s.outside_window ? <span className="w-full text-[12px] text-warn">Cae fuera de la ventana de 24 h de WhatsApp: se omitirá.</span> : null}
+            {s.outside_window ? <span className="w-full text-[12px] text-warn">{s.template ? `Cae fuera de las 24 h de WhatsApp: saldrá la plantilla «${s.template}».` : 'Cae fuera de la ventana de 24 h de WhatsApp: se omitirá.'}</span> : null}
           </li>
         ))}
       </ol>

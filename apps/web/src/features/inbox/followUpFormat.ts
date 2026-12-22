@@ -26,6 +26,7 @@ const ENDED: Record<string, string> = {
   step_removed: 'se quitó el paso de la secuencia',
   superseded: 'empezó otro seguimiento',
   window_closed: 'se cerró la ventana de 24 h de WhatsApp',
+  template_unavailable: 'la plantilla ya no estaba disponible',
   no_credits: 'la empresa se quedó sin créditos de IA',
   daily_limit: 'se llegó al límite diario de seguimientos',
   channel_unavailable: 'la conexión dejó de estar activa',

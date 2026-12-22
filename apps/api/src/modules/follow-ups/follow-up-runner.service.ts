@@ -7,6 +7,7 @@ import {
   agentFollowUpRuns,
   agentFollowUps,
   agentFollowUpSteps,
+  agentFollowUpStepTemplates,
   agents,
   aiConversationState,
   automations,
@@ -31,12 +32,14 @@ import { AiLimitsService } from '../platform';
 import { resolveQuickReply } from '../quick-replies';
 import { RealtimeService } from '../realtime';
 import { isOpenAt, nextOpenAt, SlaService } from '../sla';
+import { renderedText, TemplatesService } from '../templates';
 import {
   cancelReason,
   dueAt,
   ENDS_CHAIN,
   FILE_UNASSIGNED_TTL_MS,
   LEASE_MS,
+  outsideWindow,
   planParts,
   RETRY_MS,
   RUN_BATCH,
@@ -93,6 +96,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     @Inject(AiLimitsService) private readonly limits: AiLimitsService,
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
     @Inject(FollowUpStateService) private readonly state: FollowUpStateService,
+    @Inject(TemplatesService) private readonly templates: TemplatesService,
   ) {}
 
   onModuleInit(): void {
@@ -234,17 +238,27 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       }
       const step = l.step!;
       const sendsMessage = step.mode !== 'none';
+      // ADR-94: fuera de la ventana de 24 h sale la plantilla aprobada del paso para esta conexión; sin ella, se omite
+      let fallback: { templateId: string; params: Record<string, string> } | null = null;
       if (sendsMessage) {
         if (l.channel.status !== 'active') return { kind: 'skip' as const, reason: 'channel_unavailable' as SkipReason };
-        if (!windowOf(l.conv.lastInboundAt, now, l.channel.provider).open) return { kind: 'skip' as const, reason: 'window_closed' as SkipReason };
+        if (!windowOf(l.conv.lastInboundAt, now, l.channel.provider).open) {
+          const chosen = await tx
+            .select({ position: agentFollowUpStepTemplates.stepPosition, templateId: agentFollowUpStepTemplates.templateId, params: agentFollowUpStepTemplates.params })
+            .from(agentFollowUpStepTemplates)
+            .where(and(eq(agentFollowUpStepTemplates.followUpId, step.followUpId), eq(agentFollowUpStepTemplates.channelAccountId, l.conv.channelAccountId)));
+          const plan = outsideWindow(step.position, chosen.map((c) => c.position));
+          if (!plan.send) return { kind: 'skip' as const, reason: 'window_closed' as SkipReason, endsChain: plan.endsChain };
+          fallback = chosen.find((c) => c.position === step.position)!;
+        }
         const [sent] = await tx.select({ n: sql<number>`count(*)::int` }).from(agentFollowUpRuns).where(and(eq(agentFollowUpRuns.status, 'sent'), gt(agentFollowUpRuns.processedAt, new Date(now.getTime() - 24 * 3_600_000))));
         if ((sent?.n ?? 0) >= dailyMax) return { kind: 'skip' as const, reason: 'daily_limit' as SkipReason };
       }
       // v15: los archivos del paso (solo los pasos de texto fijo los llevan). GoHighLevel es de solo texto: ese paso no puede salir
-      const stepFiles = step.mode === 'fixed_text' ? await tx.select().from(agentFollowUpFiles).where(and(eq(agentFollowUpFiles.followUpId, step.followUpId), eq(agentFollowUpFiles.stepPosition, step.position), eq(agentFollowUpFiles.state, 'ready'))).orderBy(asc(agentFollowUpFiles.sortOrder)) : [];
+      const stepFiles = step.mode === 'fixed_text' && !fallback ? await tx.select().from(agentFollowUpFiles).where(and(eq(agentFollowUpFiles.followUpId, step.followUpId), eq(agentFollowUpFiles.stepPosition, step.position), eq(agentFollowUpFiles.state, 'ready'))).orderBy(asc(agentFollowUpFiles.sortOrder)) : [];
       if (stepFiles.length > 0 && l.channel.provider === 'ghl') return { kind: 'skip' as const, reason: 'channel_unavailable' as SkipReason };
       let history: Array<{ role: 'user' | 'assistant'; text: string }> = [];
-      if (step.mode === 'ai') {
+      if (step.mode === 'ai' && !fallback) {
         const recent = await tx
           .select({ direction: messages.direction, kind: messages.kind, body: messages.body, status: messages.status })
           .from(messages)
@@ -256,19 +270,28 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
           .filter((m) => m.kind === 'text' && m.body && (m.direction === 'in' || m.status !== 'failed'))
           .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), text: m.body!.slice(0, 1500) }));
       }
-      return { kind: 'go' as const, step, contactName: l.contactName, agentName: l.agentName, agentId: l.run.agentId, contactId: l.conv.contactId, history, stepFiles };
+      return { kind: 'go' as const, fallback, step, contactName: l.contactName, agentName: l.agentName, agentId: l.run.agentId, contactId: l.conv.contactId, history, stepFiles };
     });
     if (a.kind === 'gone') return 'skipped';
     if (a.kind === 'cancel') return this.finishRun(id, 'cancelled', a.reason, now);
-    if (a.kind === 'skip') return this.finishRun(id, 'skipped', a.reason, now, ENDS_CHAIN.has(a.reason));
+    if (a.kind === 'skip') return this.finishRun(id, 'skipped', a.reason, now, a.endsChain ?? ENDS_CHAIN.has(a.reason));
     if (a.kind === 'postpone') {
       await this.db.withTenant((tx) => tx.update(agentFollowUpRuns).set({ dueAt: a.at, processingStartedAt: null, updatedAt: now }).where(eq(agentFollowUpRuns.id, id)));
       return 'postponed';
     }
 
-    // B) el texto
+    // B) el texto (o los valores de la plantilla: entonces no se llama a la IA ni se gastan créditos)
     let text: string | null = null;
-    if (a.step.mode === 'fixed_text') {
+    let templateValues: Record<string, string> | null = null;
+    if (a.fallback) {
+      templateValues = {};
+      for (const [key, raw] of Object.entries(a.fallback.params)) {
+        const r = resolveQuickReply(raw, { contactName: a.contactName, contactPhone: null, agentName: a.agentName, orgName: '', custom: {} });
+        const value = r.text.replace(/\s+/g, ' ').trim();
+        if (r.missing.length > 0 || value === '') return this.finishRun(id, 'skipped', 'missing_variable', now, false);
+        templateValues[key] = value;
+      }
+    } else if (a.step.mode === 'fixed_text') {
       const r = resolveQuickReply(a.step.fixedText ?? '', { contactName: a.contactName, contactPhone: null, agentName: a.agentName, orgName: '', custom: {} });
       if (r.missing.length > 0 || r.text.trim() === '') return this.finishRun(id, 'skipped', 'missing_variable', now, false);
       text = r.text.trim();
@@ -337,7 +360,27 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       }
       const step = l.step!;
       let messageId: string | null = null;
-      if (copies.length > 0 && text !== null) {
+      let templateName: string | null = null;
+      if (a.fallback) {
+        // La plantilla se arma AQUÍ, con lo que Meta tiene aprobado ahora: pudo pausarse o borrarse después de elegirla
+        let built: { name: string; body: string; meta: Record<string, unknown> };
+        try {
+          const row = await this.templates.getSendable(tx, l.conv.channelAccountId, a.fallback.templateId);
+          const p = this.templates.prepare(row, templateValues!);
+          built = { name: row.name, body: renderedText(p.rendered), meta: { template: { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send } } };
+        } catch (e) {
+          if (!(e instanceof AppError)) throw e;
+          await this.resolve(tx, l, 'skipped', 'template_unavailable', now, false);
+          return 'skipped' as const;
+        }
+        templateName = built.name;
+        const [m] = await tx
+          .insert(messages)
+          .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: 'template', body: built.body, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now, meta: { ...built.meta, agent_id: l.run.agentId, follow_up: step.position } })
+          .returning({ id: messages.id });
+        messageId = m!.id;
+        await tx.update(conversations).set({ lastMessageAt: sql`GREATEST(COALESCE(${conversations.lastMessageAt}, ${now}::timestamptz), ${now}::timestamptz)`, updatedAt: now }).where(eq(conversations.id, l.conv.id));
+      } else if (copies.length > 0 && text !== null) {
         // Texto y archivos, EN ORDEN y uno por mensaje (el texto de pie del primero si lleva pie; si no, antes). Mensajes automáticos: no cuentan como respuesta humana
         const parts = planParts(text, copies.map((c) => ({ id: c.id, kind: c.file.kind as 'image' | 'video' | 'audio' | 'document' })));
         for (const [i, part] of parts.entries()) {
@@ -369,9 +412,9 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       }
       let automationNote = '';
       if (step.startAutomationId) automationNote = await this.startAutomation(tx, l, step.startAutomationId, id);
-      const note = `Seguimiento ${step.position} enviado por el agente ${l.agentName}${text === null ? ' (sin mensaje)' : ''}${copies.length > 0 ? ` con ${copies.length} ${copies.length === 1 ? 'archivo' : 'archivos'}` : ''}${automationNote}`;
+      const note = `Seguimiento ${step.position} enviado por el agente ${l.agentName}${templateName !== null ? ` con la plantilla «${templateName}» (pasaron las 24 h)` : text === null ? ' (sin mensaje)' : ''}${copies.length > 0 ? ` con ${copies.length} ${copies.length === 1 ? 'archivo' : 'archivos'}` : ''}${automationNote}`;
       await tx.insert(messages).values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: note.slice(0, 2000), status: 'internal', sentAt: now });
-      await writeAudit(tx, { entityType: 'conversation', entityId: l.conv.id, field: 'ai_follow_up', oldValue: null, newValue: { step: step.position, mode: step.mode, automation: step.startAutomationId, files: copies.map((c) => ({ kind: c.file.kind, size_bytes: c.file.sizeBytes })) }, source: 'ai' }); // solo tipo y tamaño: nunca el contenido
+      await writeAudit(tx, { entityType: 'conversation', entityId: l.conv.id, field: 'ai_follow_up', oldValue: null, newValue: { step: step.position, mode: step.mode, template: templateName, automation: step.startAutomationId, files: copies.map((c) => ({ kind: c.file.kind, size_bytes: c.file.sizeBytes })) }, source: 'ai' }); // solo tipo y tamaño: nunca el contenido
       await this.resolve(tx, l, 'sent', null, now, false);
       this.realtime.touchHere(l.conv.id, messageId ? { message: { id: messageId, kind: 'created' } } : {});
       return 'sent' as const;

@@ -4166,3 +4166,21 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 
 **Impacto.** Sin migración. Puerto `QrSessionProvider.setPresence` opcional (el fake y los dos proveedores reales lo implementan). `RealtimeService.recipientsOf` ahora abre su propio `TenantContext` solo si no hay uno activo de la misma empresa (evita el mismo `InvalidContextError` de «contexto ya activo» que ya se corrigió una vez para el webhook de QR). **Sin validar** contra Evolution y WAHA reales (forma exacta de `presence.update` y del cuerpo de `sendPresence`).
 
+## ADR-94 — Plantilla aprobada en los pasos del seguimiento (enmienda a ADR-68 y ADR-87) — APROBADO el alcance (2026-12-22, «construye las plantillas en los seguimientos»); precisiones PROPUESTAS
+
+**Contexto.** Los seguimientos solo mandaban texto: fuera de la ventana de 24 h de WhatsApp el paso se omitía (`window_closed`) y la cadena terminaba. En producción, en 30 días, una empresa con WhatsApp vía Zernio perdió 386 segundos pasos (todos) porque su secuencia espera 24 h entre el paso 1 y el 2.
+
+**Decisión.** Cada paso que envía un mensaje puede llevar **una plantilla aprobada por conexión** (WhatsApp oficial y WhatsApp vía Zernio). Dentro de las 24 h sale lo de siempre (IA o texto fijo); fuera, sale la plantilla de la conexión de esa conversación. No es un modo nuevo de paso: es el respaldo del mismo paso.
+
+**Precisiones (PROPUESTAS).**
+- La plantilla **no llama a la IA ni gasta créditos**. Sale como `sender_type = automation` (no es respuesta humana), con la nota interna y la auditoría de siempre, y cuenta para el tope diario.
+- Los datos de la plantilla admiten solo `{{primer_nombre}}`, `{{nombre}}` y `{{mi_nombre}}` (además de texto fijo). Si falta el dato, el paso se omite (`missing_variable`).
+- Se revisa **al enviar** que siga aprobada y sin borrar; si no, el paso se omite con el motivo nuevo `template_unavailable` y la configuración lo avisa.
+- Un paso sin plantilla fuera de la ventana se omite como antes, pero **la cadena ya no termina si un paso posterior tiene plantilla** para esa conexión.
+- Activar a mano con la ventana cerrada se permite si algún paso tiene plantilla; la confirmación dice cuál saldrá.
+- Sin plantillas con archivo en el encabezado y sin archivos del paso cuando sale la plantilla. Messenger, Instagram y GoHighLevel no tienen plantillas; por QR no hay ventana.
+- El servidor valida al guardar: conexión del agente, plantilla de esa conexión y enviable, valores según las reglas de Meta.
+
+**Alternativas.** (a) Un modo «plantilla» de paso que siempre la mande: cobra marketing también dentro de la ventana, donde el texto es gratis. (b) Elegir la plantilla por nombre en todas las conexiones: las plantillas son de una cuenta y sus variables pueden diferir. (c) Un motor aparte: duplicaría cancelaciones, horario y topes.
+
+**Impacto.** Migración `0193`: tabla `agent_follow_up_step_templates` (RLS forzada; `app_rw` con SELECT, INSERT y DELETE, como los pasos, porque se reemplaza entera). Meta cobra cada plantilla de marketing. **Sin validar** un seguimiento real con plantilla por Meta ni por Zernio (el envío manual de plantillas por Zernio sí funciona en producción). Las automatizaciones siguen sin enviar plantillas por Zernio (entrega siguiente).

@@ -1,15 +1,17 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { uuidv7 } from '@sales-smart/shared';
-import { agentChannels, agentFollowUpFiles, agentFollowUpRuns, agentFollowUps, agentFollowUpSteps, automations, channelAccounts, Database } from '../../db';
+import { agentChannels, agentFollowUpFiles, agentFollowUpRuns, agentFollowUps, agentFollowUpSteps, agentFollowUpStepTemplates, automations, channelAccounts, Database, messageTemplates } from '../../db';
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { AgentsService } from '../ai';
 import { writeAudit } from '../audit';
 import { AttachmentsService, baseMime, MAX_BYTES, outboundKind } from '../attachments';
+import { networkOf } from '../conversations';
 import { variablesIn } from '../quick-replies';
-import { cumulativeMinutes, disallowedVariables, FILES_GHL_MESSAGE, FILES_OUTSIDE_WINDOW_MESSAGE, FOLLOW_UP_VARIABLES, insideOfficialWindow, MAX_FILES_PER_STEP, SCENARIO } from './follow-up-rules';
-import type { FollowUpFileView, FollowUpsView, SetFollowUpsDto } from './follow-ups.dto';
+import { TemplatesService } from '../templates';
+import { cumulativeMinutes, disallowedVariables, FILES_GHL_MESSAGE, FILES_OUTSIDE_WINDOW_MESSAGE, FOLLOW_UP_VARIABLES, insideOfficialWindow, MAX_FILES_PER_STEP, SCENARIO, supportsStepTemplate } from './follow-up-rules';
+import type { FollowUpFileView, FollowUpStepTemplateView, FollowUpsView, FollowUpTemplateChannel, SetFollowUpsDto } from './follow-ups.dto';
 
 type Tx = Parameters<Parameters<Database['withTenant']>[0]>[0];
 
@@ -33,6 +35,7 @@ export class FollowUpsService {
     @Inject(Database) private readonly db: Database,
     @Inject(AgentsService) private readonly agents: AgentsService,
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
+    @Inject(TemplatesService) private readonly templates: TemplatesService,
   ) {}
 
   async get(agentId: string): Promise<FollowUpsView> {
@@ -60,15 +63,18 @@ export class FollowUpsService {
         .returning({ id: agentFollowUps.id });
       const followUpId = row!.id;
       const assignments = await this.validateFiles(tx, agentId, followUpId, input);
+      const stepTemplates = await this.validateTemplates(tx, agentId, input);
+      await tx.delete(agentFollowUpStepTemplates).where(eq(agentFollowUpStepTemplates.followUpId, followUpId));
       await tx.delete(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, followUpId));
       if (input.steps.length > 0) {
         await tx.insert(agentFollowUpSteps).values(
           input.steps.map((s, i) => ({ followUpId, position: i + 1, delayMinutes: s.delay_minutes, mode: s.mode, fixedText: s.mode === 'fixed_text' ? (s.fixed_text ?? null) : null, startAutomationId: s.start_automation_id ?? null })),
         );
       }
+      if (stepTemplates.length > 0) await tx.insert(agentFollowUpStepTemplates).values(stepTemplates.map((t) => ({ followUpId, ...t })));
       await this.applyAssignments(tx, followUpId, assignments);
       const after = await this.view(tx, agentId, storageOk);
-      const shape = (v: FollowUpsView) => ({ enabled: v.enabled, auto_start: v.auto_start, steps: v.steps.map((s) => ({ delay_minutes: s.delay_minutes, mode: s.mode, has_text: s.fixed_text !== null, automation: s.start_automation_id, files: s.files.map((f) => `${f.kind}:${f.size_bytes}`) })) });
+      const shape = (v: FollowUpsView) => ({ enabled: v.enabled, auto_start: v.auto_start, steps: v.steps.map((s) => ({ delay_minutes: s.delay_minutes, mode: s.mode, has_text: s.fixed_text !== null, automation: s.start_automation_id, files: s.files.map((f) => `${f.kind}:${f.size_bytes}`), templates: s.templates.map((t) => `${t.channel_id}:${t.template_id}`).sort() })) });
       if (JSON.stringify(shape(before)) !== JSON.stringify(shape(after))) await writeAudit(tx, { entityType: 'agent', entityId: agentId, field: 'follow_ups', oldValue: shape(before), newValue: shape(after), source: 'manual' }); // el texto y el contenido no van a la auditoría
       return after;
     });
@@ -197,6 +203,78 @@ export class FollowUpsService {
     if (dropped.length > 0) await tx.update(agentFollowUpFiles).set({ state: 'expired', updatedAt: now }).where(inArray(agentFollowUpFiles.id, dropped));
   }
 
+  /**
+   * Valida las plantillas de respaldo (ADR-94): la conexión es del agente y admite plantillas, la plantilla es de ESA conexión y hoy se puede enviar, sus valores cumplen las reglas de Meta y solo
+   * usan las variables de un seguimiento. Lo que falle dice en qué paso.
+   */
+  private async validateTemplates(tx: Tx, agentId: string, input: SetFollowUpsDto): Promise<Array<{ stepPosition: number; channelAccountId: string; templateId: string; params: Record<string, string> }>> {
+    const out: Array<{ stepPosition: number; channelAccountId: string; templateId: string; params: Record<string, string> }> = [];
+    if (!input.steps.some((s) => (s.templates?.length ?? 0) > 0)) return out;
+    const eligible = new Set((await this.templateChannelRows(tx, agentId)).map((c) => c.id));
+    for (const [i, s] of input.steps.entries()) {
+      for (const t of s.templates ?? []) {
+        const path = `steps.${i}.templates`;
+        const bad = (code: string, message: string): ValidationError => new ValidationError([{ path, code, message: `Paso ${i + 1}: ${message}` }]);
+        if (!eligible.has(t.channel_id)) throw bad('channel_without_templates', 'esa conexión no es del agente o no admite plantillas');
+        try {
+          const row = await this.templates.getSendable(tx, t.channel_id, t.template_id);
+          this.templates.prepare(row, { ...t.params });
+        } catch (e) {
+          if (e instanceof NotFoundError) throw bad('template_not_found', 'esa plantilla ya no existe en la conexión');
+          if (e instanceof ConflictError) throw bad('template_not_available', e.message);
+          if (e instanceof ValidationError) throw bad('template_params', 'completa los datos de la plantilla (sin saltos de línea)');
+          throw e;
+        }
+        const unknown = disallowedVariables(Object.values(t.params).flatMap((v) => variablesIn(v)));
+        if (unknown.length > 0) throw bad('variable_not_allowed', `variables no permitidas: ${unknown.map((b) => `{{${b}}}`).join(', ')}`);
+        out.push({ stepPosition: i + 1, channelAccountId: t.channel_id, templateId: t.template_id, params: t.params });
+      }
+    }
+    return out;
+  }
+
+  /** Las conexiones vivas del agente donde una plantilla salva la ventana de 24 h. */
+  private async templateChannelRows(tx: Tx, agentId: string): Promise<Array<{ id: string; name: string; via: 'official' | 'zernio' }>> {
+    const rows = await tx
+      .select({ id: channelAccounts.id, name: channelAccounts.name, provider: channelAccounts.provider, settings: channelAccounts.settings })
+      .from(agentChannels)
+      .innerJoin(channelAccounts, and(eq(channelAccounts.id, agentChannels.channelId), eq(channelAccounts.organizationId, agentChannels.organizationId)))
+      .where(and(eq(agentChannels.agentId, agentId), isNull(channelAccounts.deletedAt)))
+      .orderBy(asc(channelAccounts.name));
+    return rows.filter((r) => supportsStepTemplate(r.provider, networkOf(r.provider, r.settings))).map((r) => ({ id: r.id, name: r.name, via: r.provider === 'meta_cloud' ? ('official' as const) : ('zernio' as const) }));
+  }
+
+  private async templateChannels(tx: Tx, agentId: string): Promise<FollowUpTemplateChannel[]> {
+    const channels = await this.templateChannelRows(tx, agentId);
+    if (channels.length === 0) return [];
+    const rows = await tx
+      .select({ id: messageTemplates.id, channelId: messageTemplates.channelAccountId, name: messageTemplates.name, language: messageTemplates.language, category: messageTemplates.category, bodyText: messageTemplates.bodyText, variables: messageTemplates.variables })
+      .from(messageTemplates)
+      .where(and(inArray(messageTemplates.channelAccountId, channels.map((c) => c.id)), eq(messageTemplates.sendable, true), isNull(messageTemplates.deletedAt)))
+      .orderBy(asc(messageTemplates.name), asc(messageTemplates.language));
+    return channels.map((c) => ({
+      ...c,
+      templates: rows.filter((r) => r.channelId === c.id).map((r) => ({
+        id: r.id,
+        name: r.name,
+        language: r.language,
+        category: r.category,
+        body_text: r.bodyText,
+        variables: (r.variables as Array<{ id: string; part: string; key: string; example?: string | null }>).map((v) => ({ id: v.id, part: v.part, key: v.key, example: v.example ?? null })),
+      })),
+    }));
+  }
+
+  /** Lo guardado en cada paso, con el nombre de la plantilla y si hoy se puede enviar. */
+  private async stepTemplates(tx: Tx, followUpId: string): Promise<Array<FollowUpStepTemplateView & { position: number }>> {
+    const rows = await tx
+      .select({ position: agentFollowUpStepTemplates.stepPosition, channelId: agentFollowUpStepTemplates.channelAccountId, templateId: agentFollowUpStepTemplates.templateId, params: agentFollowUpStepTemplates.params, name: messageTemplates.name, language: messageTemplates.language, category: messageTemplates.category, sendable: messageTemplates.sendable, deletedAt: messageTemplates.deletedAt })
+      .from(agentFollowUpStepTemplates)
+      .innerJoin(messageTemplates, and(eq(messageTemplates.id, agentFollowUpStepTemplates.templateId), eq(messageTemplates.organizationId, agentFollowUpStepTemplates.organizationId)))
+      .where(eq(agentFollowUpStepTemplates.followUpId, followUpId));
+    return rows.map((r) => ({ position: r.position, channel_id: r.channelId, template_id: r.templateId, name: r.name, language: r.language, category: r.category, params: r.params, available: r.sendable && r.deletedAt === null }));
+  }
+
   /** Los tipos de conexión que atiende el agente: oficial (con ventana de 24 h), QR (sin ventana) y GoHighLevel (solo texto). */
   private async channelsOf(tx: Tx, agentId: string): Promise<{ official: boolean; qr: boolean; ghl: boolean }> {
     const rows = await tx
@@ -234,6 +312,7 @@ export class FollowUpsService {
       if (r.reason) summary.reasons[r.reason] = (summary.reasons[r.reason] ?? 0) + r.n;
     }
     const channels = await this.channelsOf(tx, agentId);
+    const chosen = fu ? await this.stepTemplates(tx, fu.id) : [];
     return {
       scenario: SCENARIO,
       enabled: fu?.enabled ?? false,
@@ -245,10 +324,12 @@ export class FollowUpsService {
         fixed_text: s.fixedText,
         start_automation_id: s.startAutomationId,
         files: fileRows.filter((f) => f.stepPosition === s.position).map(fileView),
+        templates: chosen.filter((t) => t.position === s.position).map(({ position: _position, ...t }) => t),
       })),
       loose_files: fileRows.filter((f) => f.stepPosition === null).map(fileView),
       files_storage: { files: fileRows.length, bytes: fileRows.reduce((n, f) => n + f.sizeBytes, 0), available: storageOk, limits: { max_per_step: MAX_FILES_PER_STEP, max_mb: { image: MAX_BYTES.image / 1048576, video: MAX_BYTES.video / 1048576, audio: MAX_BYTES.audio / 1048576, document: MAX_BYTES.document / 1048576 } } },
       channels,
+      template_channels: await this.templateChannels(tx, agentId),
       variables: [...FOLLOW_UP_VARIABLES],
       automations: autos,
       summary,

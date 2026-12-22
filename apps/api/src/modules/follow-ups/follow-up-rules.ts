@@ -31,7 +31,7 @@ export type CancelReason =
   | 'superseded';
 
 /** Por qué un paso que sí hacía falta no pudo salir. */
-export type SkipReason = 'window_closed' | 'no_credits' | 'missing_variable' | 'automation_unavailable' | 'daily_limit' | 'channel_unavailable' | 'ai_unavailable' | 'empty_reply' | 'attachment_unavailable' | 'attachment_infected';
+export type SkipReason = 'window_closed' | 'no_credits' | 'missing_variable' | 'automation_unavailable' | 'daily_limit' | 'channel_unavailable' | 'ai_unavailable' | 'empty_reply' | 'attachment_unavailable' | 'attachment_infected' | 'template_unavailable';
 
 /** Estos motivos terminan la cadena: los pasos que faltan tampoco podrían salir (la ventana de WhatsApp no se reabre sola, no hay créditos, el canal no sirve o se llegó al tope del día). */
 export const ENDS_CHAIN: ReadonlySet<SkipReason> = new Set<SkipReason>(['window_closed', 'no_credits', 'channel_unavailable', 'daily_limit', 'attachment_unavailable', 'attachment_infected']);
@@ -79,6 +79,22 @@ export function cancelReason(run: RunFacts, s: Snapshot): CancelReason | null {
 export function shouldStartChain(i: { lastInboundAt: Date | null; existingChainInboundAts: readonly Date[] }): boolean {
   if (!i.lastInboundAt) return false;
   return !i.existingChainInboundAts.some((d) => d.getTime() === i.lastInboundAt!.getTime());
+}
+
+// ---------------------------------------------------------------------------------------------- plantillas de respaldo (ADR-94)
+
+/** Las conexiones cuya ventana de 24 h se salva con una plantilla aprobada: WhatsApp oficial y WhatsApp por el puente de Zernio. */
+export function supportsStepTemplate(provider: string, network: string | null): boolean {
+  return provider === 'meta_cloud' || (provider === 'zernio' && network === 'whatsapp');
+}
+
+/**
+ * Qué hacer cuando a un paso con mensaje le toca fuera de la ventana: con plantilla propia para esta conexión, sale la plantilla; sin ella se omite y la cadena solo sigue si algún paso POSTERIOR tiene
+ * plantilla (sin ventana y sin plantillas por delante, ya no podría salir nada).
+ */
+export function outsideWindow(position: number, positionsWithTemplate: readonly number[]): { send: boolean; endsChain: boolean } {
+  const send = positionsWithTemplate.includes(position);
+  return { send, endsChain: !send && !positionsWithTemplate.some((p) => p > position) };
 }
 
 /** La hora de un paso: `ancla + retraso`; si cae fuera del horario, al próximo instante abierto (`next` lo calcula el calendario de la cola; `null` = no hay). */

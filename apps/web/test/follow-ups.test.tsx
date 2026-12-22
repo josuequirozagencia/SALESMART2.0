@@ -282,3 +282,44 @@ describe('Agente · archivos de un paso de texto fijo (v15)', () => {
     expect(d.queryByRole('checkbox', { name: /Solo a mano/ })).not.toBeInTheDocument();
   });
 });
+
+describe('Plantilla por si pasan las 24 h (ADR-94)', () => {
+  const CHANNEL = { id: 'ch1', name: 'WhatsApp ventas', via: 'zernio' as const, templates: [{ id: 't1', name: 'retomar', language: 'es', category: 'marketing', body_text: 'Hola {{1}}, ¿seguimos?', variables: [{ id: 'body:1', part: 'body', key: '1', example: 'Ana' }] }] };
+  const step = (over: Partial<FollowUps['steps'][number]> = {}) => ({ position: 1, delay_minutes: 1470, mode: 'ai' as const, fixed_text: null, start_automation_id: null, files: [], templates: [], ...over });
+
+  it('un paso fuera de las 24 h avisa; elegir la plantilla y completar su dato lo guarda', async () => {
+    const w: World = { fu: FU({ enabled: true, steps: [step()], template_channels: [CHANNEL] }), puts: [] };
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await openTab();
+    expect(await d.findByText('Este paso cae fuera de las 24 h de WhatsApp: sin plantilla no se enviará por WhatsApp ventas.')).toBeInTheDocument();
+    await userEvent.selectOptions(d.getByLabelText('Plantilla para WhatsApp ventas'), 't1');
+    expect(d.getByText('Hola {{1}}, ¿seguimos?')).toBeInTheDocument();
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    expect(await d.findByText('Paso 1: completa los datos de la plantilla «retomar».')).toBeInTheDocument();
+    expect(w.puts).toHaveLength(0);
+    await userEvent.click(d.getByLabelText('Dato {{1}} · WhatsApp ventas'));
+    await userEvent.paste('{{primer_nombre}}');
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.puts[0]!.body).toMatchObject({ steps: [{ templates: [{ channel_id: 'ch1', template_id: 't1', params: { 'body:1': '{{primer_nombre}}' } }] }] }));
+  });
+
+  it('dentro de las 24 h la sección está plegada; sin conexiones que admitan plantillas no aparece', async () => {
+    const w: World = { fu: FU({ enabled: true, steps: [step({ delay_minutes: 30 })], template_channels: [CHANNEL] }), puts: [] };
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await openTab();
+    await userEvent.click(await d.findByRole('button', { name: 'Agregar plantilla al paso 1' }));
+    expect(d.getByLabelText('Plantilla para WhatsApp ventas')).toBeInTheDocument();
+    expect(d.queryByText(/sin plantilla no se enviará/)).not.toBeInTheDocument();
+  });
+
+  it('una plantilla guardada que Meta ya no deja usar se avisa', async () => {
+    const saved = { channel_id: 'ch1', template_id: 'vieja', params: {}, name: 'promo_vieja', language: 'es', category: 'marketing', available: false };
+    const w: World = { fu: FU({ enabled: true, steps: [step({ templates: [saved] })], template_channels: [CHANNEL] }), puts: [] };
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await openTab();
+    expect(await d.findByText('«promo_vieja» ya no se puede enviar: elige otra o quítala.')).toBeInTheDocument();
+  });
+});

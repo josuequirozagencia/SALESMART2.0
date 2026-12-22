@@ -5,11 +5,13 @@ import {
   agentFollowUpRuns,
   agentFollowUps,
   agentFollowUpSteps,
+  agentFollowUpStepTemplates,
   agents,
   contacts,
   conversations,
   Database,
   messages,
+  messageTemplates,
   type TenantTx,
 } from '../../db';
 import { ConflictError, ForbiddenError } from '../../errors';
@@ -71,7 +73,7 @@ export interface FollowUpPanel {
   /** Por qué no se puede activar (null si se puede o si ya hay una cadena viva). */
   block: { code: BlockReason; message: string } | null;
   /** Lo que pasaría si se activa ahora: cada paso con su hora estimada (con el horario del departamento) y si caería fuera de la ventana de 24 h. */
-  preview: Array<{ position: number; mode: string; delay_minutes: number; estimated_at: string; outside_window: boolean }>;
+  preview: Array<{ position: number; mode: string; delay_minutes: number; estimated_at: string; outside_window: boolean; /** ADR-94: la plantilla que saldría por esta conexión si cae fuera de las 24 h. */ template: string | null }>;
 }
 
 export interface StartChainInput {
@@ -167,6 +169,15 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
     const agentRow = agentId ? (await tx.select({ id: agents.id, name: agents.name, active: agents.active, deletedAt: agents.deletedAt }).from(agents).where(eq(agents.id, agentId)).limit(1))[0] : undefined;
     const cfg = agentId ? (await tx.select().from(agentFollowUps).where(and(eq(agentFollowUps.agentId, agentId), eq(agentFollowUps.scenario, SCENARIO))).limit(1))[0] : undefined;
     const cfgSteps = cfg ? await tx.select({ position: agentFollowUpSteps.position, delay: agentFollowUpSteps.delayMinutes, mode: agentFollowUpSteps.mode }).from(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, cfg.id)).orderBy(asc(agentFollowUpSteps.position)) : [];
+    // ADR-94: las plantillas de respaldo de los pasos para ESTA conexión; con alguna, la ventana cerrada ya no impide activar
+    const fallbacks = cfg
+      ? await tx
+          .select({ position: agentFollowUpStepTemplates.stepPosition, name: messageTemplates.name })
+          .from(agentFollowUpStepTemplates)
+          .innerJoin(messageTemplates, and(eq(messageTemplates.id, agentFollowUpStepTemplates.templateId), eq(messageTemplates.organizationId, agentFollowUpStepTemplates.organizationId)))
+          .where(and(eq(agentFollowUpStepTemplates.followUpId, cfg.id), eq(agentFollowUpStepTemplates.channelAccountId, c.channelAccountId), eq(messageTemplates.sendable, true), isNull(messageTemplates.deletedAt)))
+      : [];
+    const templateOf = new Map(fallbacks.map((f) => [f.position, f.name]));
     const [contact] = await tx.select({ consent: contacts.consent }).from(contacts).where(eq(contacts.id, c.contactId)).limit(1);
     const [last] = await tx.select({ direction: messages.direction, sentAt: messages.sentAt }).from(messages).where(and(eq(messages.conversationId, c.id), MESSAGE_OPEN)).orderBy(desc(messages.sentAt), desc(messages.id)).limit(1);
     const window = windowOf(c.lastInboundAt, now, channel.provider, channel.network);
@@ -180,7 +191,7 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
       liveChain: live,
       lastMessage: last ? (last.direction === 'in' ? 'in' : 'out') : null,
       channel: { provider: channel.provider, status: channel.state },
-      windowOpen: window.open,
+      windowOpen: window.open || templateOf.size > 0,
       hasCredits: i.available,
     });
     // Estimación de cada paso (horario del departamento aplicado) para la confirmación; solo tiene sentido si se puede activar
@@ -191,7 +202,7 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
       const raw = new Date(now.getTime() + cumulative * 60_000);
       const at = isOpenAt(cal, raw) ? raw : (nextOpenAt(cal, raw) ?? raw);
       const outside = hasWindow(channel.provider) && (!c.lastInboundAt || at.getTime() >= c.lastInboundAt.getTime() + 24 * 3_600_000);
-      return { position: s.position, mode: s.mode, delay_minutes: s.delay, estimated_at: at.toISOString(), outside_window: outside };
+      return { position: s.position, mode: s.mode, delay_minutes: s.delay, estimated_at: at.toISOString(), outside_window: outside, template: s.mode === 'none' ? null : (templateOf.get(s.position) ?? null) };
     });
     return {
       chain: chain ? chainView(chain) : null,

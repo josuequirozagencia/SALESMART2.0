@@ -1352,6 +1352,13 @@
       "when": 1800700000000,
       "tag": "0192_sucursales_envio",
       "breakpoints": true
+    },
+    {
+      "idx": 193,
+      "version": "7",
+      "when": 1800800000000,
+      "tag": "0193_seguimientos_plantillas",
+      "breakpoints": true
     }
   ]
 }

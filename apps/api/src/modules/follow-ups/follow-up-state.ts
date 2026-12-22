@@ -92,7 +92,7 @@ export const BLOCK_MESSAGE: Record<BlockReason, string> = {
   no_messages: 'Todavía no hay un mensaje tuyo o del agente al que el cliente deba responder.',
   channel_unavailable: 'La conexión no está activa.',
   channel_unsupported: 'Este canal no admite el seguimiento automático.',
-  window_closed: 'En WhatsApp oficial solo se puede enviar texto dentro de las 24 h desde el último mensaje del cliente. Si el cliente nunca escribió, hace falta una plantilla.',
+  window_closed: 'En WhatsApp oficial solo se puede enviar texto dentro de las 24 h desde el último mensaje del cliente. Fuera de ese plazo, o si el cliente nunca escribió, agrega una plantilla a los pasos en Agentes IA › Seguimiento.',
   no_credits: 'No hay créditos de IA disponibles.',
 };
 
