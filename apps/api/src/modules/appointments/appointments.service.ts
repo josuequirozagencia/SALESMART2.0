@@ -422,7 +422,7 @@ export class AppointmentsService implements OnModuleInit {
     if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, field: 'forced', newValue: forced, source });
 
     // Efectos de agendar (F13): etiqueta + Schedule a Meta por la CITA, y la oportunidad pasa a la etapa de cita
-    await this.attribution.onAppointmentCreated(tx, { contactId: appt.contactId, appointmentId: appt.id, startsAt }, now);
+    await this.attribution.onAppointmentCreated(tx, { contactId: appt.contactId, appointmentId: appt.id, startsAt, queueId: f.queueId }, now);
     const oppId = await this.opportunities.moveToAppointmentStage(tx, appt.contactId, userId);
     if (oppId) await tx.update(appointments).set({ opportunityId: oppId }).where(eq(appointments.id, appt.id));
     await this.calendar?.markDirty(tx, appt.id, appt.calendarSync);

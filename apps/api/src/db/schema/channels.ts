@@ -59,7 +59,7 @@ export const channelAccounts = tenantTable(
     foreignKey({ name: 'channel_accounts_meta_branch_fk', columns: [t['organizationId']!, t['metaBranchId']!], foreignColumns: [metaBranches.organizationId, metaBranches.id] }),
     check('channel_accounts_meta_waba_shape', sql`${t['metaWabaId']!} IS NULL OR ${t['metaWabaId']!} ~ '^[0-9]{5,30}$'`),
     // La WABA a mano es solo para conexiones que no la traen (QR, Zernio): la oficial vive en whatsapp_accounts y no se duplica
-    check('channel_accounts_meta_waba_provider', sql`${t['metaWabaId']!} IS NULL OR ${t['provider']!} IN ('evolution', 'zernio')`),
+    check('channel_accounts_meta_waba_provider', sql`${t['metaWabaId']!} IS NULL OR ${t['provider']!} IN ('evolution', 'waha', 'zernio')`),
     check('channel_accounts_meta_messaging_shape', sql`${t['metaMessagingDatasetId']!} IS NULL OR ${t['metaMessagingDatasetId']!} ~ '^[0-9]{5,30}$'`),
     check('channel_accounts_meta_error_len', sql`${t['metaMessagingError']!} IS NULL OR length(${t['metaMessagingError']!}) <= 300`),
     foreignKey({ name: 'channel_accounts_queue_fk', columns: [t['organizationId']!, t['queueId']!], foreignColumns: [queues.organizationId, queues.id] }),

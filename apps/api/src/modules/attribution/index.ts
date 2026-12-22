@@ -8,4 +8,6 @@ export { AdNamesService, AD_NAMES_BATCH } from './ad-names.service';
 export { FakeCapiProvider } from './capi.fake';
 export { CAPI_PROVIDER, CapiSendError, NoCapiProvider, type AdNames, type CapiCredentials, type CapiEvent, type CapiEventType, type CapiProvider } from './capi.ports';
 export { MetaCapiProvider, GRAPH_VERSION } from './meta-capi.provider';
+export { MetaBranchesService, MAX_BRANCHES, type BranchesView, type BranchView, type ConnectionMessagingView, type BranchTestResult } from './meta-branches.service';
+export { effectiveBranch, resolveMessaging, firstUsableChannel, type BranchRef, type MessagingRef, type MessagingTarget } from './meta-routing';
 export { MetaSettingsService, DEFAULT_GRACE_MINUTES, type MetaSettingsView, type MetaEventView } from './meta-settings.service';

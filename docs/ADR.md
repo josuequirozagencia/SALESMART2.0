@@ -4056,7 +4056,7 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 
 **Fuera de alcance.** Cambiar el total de una venta ya registrada (sigue por solicitud de corrección) y límites de descuento por porcentaje.
 
-## ADR-90 — Pixel y mensajería de Meta por sucursal (enmienda a ADR-51 M6.4 y a ADR-55 entregas 5 y 6) — APROBADO (2026-12-17; Fase 1 construida, migración `0190` PENDIENTE de aplicar con el OK del responsable)
+## ADR-90 — Pixel y mensajería de Meta por sucursal (enmienda a ADR-51 M6.4 y a ADR-55 entregas 5 y 6) — APROBADO (2026-12-17; Fase 1 aplicada en producción con la `0190`; Fases 2 y 3 construidas el 2026-12-22, migración `0192` PENDIENTE del OK del responsable)
 
 **Pedido.** Una empresa con varias sucursales (p. ej. SICP: chip «SICP» en el norte y chip «ESBOR» en el sur, en una sola empresa y con el mismo equipo de ventas) quiere que la venta, el Lead, el pago iniciado y la cita se atribuyan al anuncio, conjunto y campaña de CADA sucursal, cada una con su pixel y su dataset de mensajería. Hoy `meta_settings` admite un solo pixel, una sola WABA y un solo dataset de mensajería por empresa. Las empresas con un solo pixel y una sola WABA deben seguir igual sin que nadie toque nada.
 
@@ -4071,6 +4071,15 @@ Sigue sin validar: qué avisos genera cada una, chats `@lid`, eliminar archivos,
 **Migración de datos (`0190`).** Cada empresa con `meta_settings` recibe su sucursal «Por omisión» con el mismo pixel y el **mismo sobre cifrado** (marcado `legacy_aad`: se abre con la llave `meta/<empresa>`; al guardar de nuevo el token desde la pantalla de sucursales se vuelve a cifrar con la llave de la sucursal). Ningún departamento ni conexión queda asignado. Se rellena la conexión de cada clic ya guardado solo cuando se sabe sin adivinar (mensaje entrante del contacto en el mismo instante, o el contacto escribió por una sola conexión); si no, queda vacía. Mientras el envío lea `meta_settings` (hasta la Fase 2), guardar o probar la conexión mantiene la sucursal «Por omisión» igual a ella.
 
 **Fases.** A: informe (hecho). 1: modelo de datos y migración (este cambio). 2: motor de envío por sucursal, resolutores puros `resolvePixelDataset(queue_id)` y `resolveMessagingDataset(channel_account_id)` que fallan por separado, ventana de gracia y reintentos por sucursal, «Pago iniciado». 3: API `GET|POST /v1/meta/branches`, desactivar, `PUT /v1/queues/:id/meta-branch`, asignación por conexión, filtro del panel de eventos y tarjeta por sucursal en la pantalla. Cada fase en su PR y con el OK del responsable.
+
+**Fases 2 y 3 construidas (2026-12-22, en una sola entrega a pedido del responsable, con su captura de la pantalla como diseño). Precisiones PROPUESTAS.**
+1. **El destino se decide al ENVIAR**, no al crear el evento. Mensajería: la conexión del toque con ese `ctwa_clid`; si no sirve, la del último clic del contacto y luego la de su última conversación. Si la conexión tiene cuenta y dataset propios, va a ellos con el token de su sucursal; si no, a la mensajería de la empresa, como antes. Pixel (registros web): la sucursal del departamento; sin asignar o desactivada, la de la empresa. Reglas puras en `attribution/meta-routing.ts`.
+2. **Las credenciales de la sucursal «Por omisión» siguen siendo las de `meta_settings`** (mismo formulario de siempre); la espera del Purchase y el interruptor de envío valen para toda la empresa. No se puede crear una sucursal sin la conexión de la empresa. Hasta 20.
+3. **Un rechazo de credenciales frena solo su destino** (sucursal y dataset): ese evento queda bloqueado y los demás de ese destino esperan sin gastar intentos.
+4. **API** (todas `integrations.manage`): `GET|POST /v1/meta/branches`, `PATCH …/:id`, `POST …/:id/test`, `PUT /v1/meta/departments/:id/branch` y `PUT|DELETE /v1/meta/connections/:id` (se usaron rutas bajo `/meta` en lugar de las propuestas bajo `/queues` y `/channels`). El panel de eventos dice departamento, sucursal, pixel o mensajería y número. La WABA de un número QR se admite también en WAHA (`0192`).
+5. **Web:** Configuración › API de Conversiones con una tarjeta por sucursal y la tabla «Pixel de cada departamento» (solo con dos o más sucursales); la mensajería de cada número se cambia en Conexiones y en la tarjeta solo se ve.
+
+**Sin hacer:** «Pago iniciado» (etiqueta y `InitiateCheckout`, decisión 6). **Sin validar** contra Meta real con varias cuentas y pixels, ni con volumen.
 
 ## ADR-91 — WAHA como segundo adaptador de WhatsApp por QR para una migración gradual — APROBADO (2026-12-17, solicitado por el responsable)
 

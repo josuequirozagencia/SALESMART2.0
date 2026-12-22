@@ -21,6 +21,8 @@ export interface TouchEventInput {
   utm?: Record<string, string> | undefined;
   /** El origen (el `ctwa_clid`, el id del envío del formulario o el del mensaje): hace idempotente el registro. */
   originRef?: string | null | undefined;
+  /** Conexión por la que entró (ADR-90). */
+  channelAccountId?: string | null | undefined;
 }
 
 export interface TouchEventView {
@@ -95,6 +97,7 @@ export class ContactTouchesService {
         sourceUrl: cleanUrl(e.sourceUrl),
         utm: cleanUtm(e.utm),
         originRef: cut(e.originRef, MAX.ref),
+        channelAccountId: e.channelAccountId ?? null,
       })
       .onConflictDoNothing()
       .returning({ id: contactTouchEvents.id });

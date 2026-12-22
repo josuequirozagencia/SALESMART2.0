@@ -72,6 +72,9 @@ export class FakeCapiProvider implements CapiProvider {
     return Promise.resolve({ datasetId: this.messagingDatasets.get(wabaId) ?? '1030123066792188' });
   }
 
+  /** Datasets cuyas credenciales «rechaza Meta»: todo envío a ellos falla (para probar que una sucursal mal configurada no frena a las demás). */
+  readonly rejectedDatasets = new Set<string>();
+
   last(): CapiEvent | undefined {
     return this.sent[this.sent.length - 1];
   }
@@ -79,6 +82,7 @@ export class FakeCapiProvider implements CapiProvider {
   send(event: CapiEvent, credentials: CapiCredentials = { datasetId: 'fake', accessToken: 'fake' }): Promise<void> {
     const fail = this.failures.shift();
     if (fail) return Promise.reject(fail);
+    if (this.rejectedDatasets.has(credentials.datasetId)) return Promise.reject(new CapiSendError('Meta rechazó las credenciales: Invalid OAuth access token', false, true));
     this.sent.push(event);
     this.credentials.push(credentials);
     return Promise.resolve();

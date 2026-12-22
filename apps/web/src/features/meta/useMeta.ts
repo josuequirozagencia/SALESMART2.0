@@ -30,10 +30,56 @@ export interface MetaEvent {
   last_error: string | null;
   created_at: string;
   can_retry: boolean;
+  /** A dónde va (ADR-90): el pixel del departamento o la mensajería del número. */
+  target?: 'pixel' | 'messaging';
+  department?: { id: string; name: string } | null;
+  branch?: { id: string; name: string } | null;
+  connection?: { id: string; name: string } | null;
 }
 export interface MetaEventList { items: MetaEvent[]; next_cursor: string | null }
 export interface SaveMetaInput { dataset_id: string; access_token?: string; waba_id?: string | null; messaging_dataset_id?: string | null; grace_minutes: number; test_event_code: string | null; enabled: boolean }
 export type EventStatusFilter = '' | MetaEvent['status'];
+
+export interface MetaBranch {
+  id: string;
+  name: string;
+  is_default: boolean;
+  status: 'active' | 'inactive';
+  dataset_id: string | null;
+  token_last4: string | null;
+  test_event_code: string | null;
+  last_error: string | null;
+  last_check_at: string | null;
+  departments: number;
+  events: { pending: number; attention: number };
+}
+export interface MetaConnection {
+  id: string;
+  name: string;
+  provider: string;
+  status: string;
+  branch_id: string | null;
+  waba_id: string | null;
+  waba_editable: boolean;
+  messaging_dataset_id: string | null;
+  error: string | null;
+  checked_at: string | null;
+}
+export interface MetaBranches {
+  configured: boolean;
+  available: boolean;
+  branches: MetaBranch[];
+  connections: MetaConnection[];
+  departments: Array<{ id: string; name: string; branch_id: string | null }>;
+}
+export interface BranchTest { ok: boolean; checks: Array<{ label: string; ok: boolean; detail: string | null }> }
+export interface CreateBranchInput { name: string; dataset_id: string; access_token: string; test_event_code: string | null }
+export interface UpdateBranchInput { name?: string; dataset_id?: string; access_token?: string; test_event_code?: string | null; status?: 'active' | 'inactive' }
+export interface ConnectionMessagingInput { branch_id: string | null; waba_id?: string; messaging_dataset_id?: string }
+
+export function useMetaBranches() {
+  return useQuery({ queryKey: ['meta-branches'], retry: false, queryFn: () => api<MetaBranches>('/meta/branches') });
+}
 
 export function useMetaSettings() {
   return useQuery({ queryKey: ['meta-settings'], retry: false, queryFn: () => api<MetaSettings>('/meta/settings') });
@@ -50,7 +96,7 @@ export function useMetaEvents(status: EventStatusFilter, limit: number) {
 
 function useDone() {
   const qc = useQueryClient();
-  return () => Promise.all([qc.invalidateQueries({ queryKey: ['meta-settings'] }), qc.invalidateQueries({ queryKey: ['meta-events'] })]);
+  return () => Promise.all([qc.invalidateQueries({ queryKey: ['meta-settings'] }), qc.invalidateQueries({ queryKey: ['meta-events'] }), qc.invalidateQueries({ queryKey: ['meta-branches'] })]);
 }
 
 export function useSaveMeta() {
@@ -78,4 +124,34 @@ export function useRetryAllMetaEvents() {
 export function useRetryMetaEvent() {
   const done = useDone();
   return useMutation({ mutationFn: (id: string) => api<MetaEvent>(`/meta/events/${id}/retry`, { method: 'POST' }), onSettled: done });
+}
+
+export function useCreateBranch() {
+  const done = useDone();
+  return useMutation({ mutationFn: (input: CreateBranchInput) => api<MetaBranches>('/meta/branches', { method: 'POST', body: input }), onSettled: done });
+}
+
+export function useUpdateBranch() {
+  const done = useDone();
+  return useMutation({ mutationFn: ({ id, input }: { id: string; input: UpdateBranchInput }) => api<MetaBranches>(`/meta/branches/${id}`, { method: 'PATCH', body: input }), onSettled: done });
+}
+
+export function useTestBranch() {
+  const done = useDone();
+  return useMutation({ mutationFn: (id: string) => api<BranchTest>(`/meta/branches/${id}/test`, { method: 'POST' }), onSettled: done });
+}
+
+export function useAssignDepartment() {
+  const done = useDone();
+  return useMutation({ mutationFn: ({ id, branchId }: { id: string; branchId: string | null }) => api<MetaBranches>(`/meta/departments/${id}/branch`, { method: 'PUT', body: { branch_id: branchId } }), onSettled: done });
+}
+
+export function useSetMessaging() {
+  const done = useDone();
+  return useMutation({ mutationFn: ({ id, input }: { id: string; input: ConnectionMessagingInput }) => api<MetaBranches>(`/meta/connections/${id}`, { method: 'PUT', body: input }), onSettled: done });
+}
+
+export function useClearMessaging() {
+  const done = useDone();
+  return useMutation({ mutationFn: (id: string) => api<MetaBranches>(`/meta/connections/${id}`, { method: 'DELETE' }), onSettled: done });
 }

@@ -237,6 +237,14 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/meta/events/:id/retry', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
   { route: 'POST /v1/meta/events/retry-all', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
   { route: 'POST /v1/meta/messaging-dataset', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
+  // Sucursales de la API de Conversiones: pixel por departamento y mensajería por número (ADR-90). Pruebas: test/attribution/meta-routing.test.ts
+  { route: 'GET /v1/meta/branches', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },
+  { route: 'POST /v1/meta/branches', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },
+  { route: 'PATCH /v1/meta/branches/:id', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },
+  { route: 'POST /v1/meta/branches/:id/test', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },
+  { route: 'PUT /v1/meta/departments/:id/branch', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },
+  { route: 'PUT /v1/meta/connections/:id', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },
+  { route: 'DELETE /v1/meta/connections/:id', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },
   // Biblioteca de archivos (V21, ADR-75). Pruebas: test/library/library.test.ts (A↔B, permisos, cuota, antivirus, carpetas)
   { route: 'GET /v1/library', kind: 'tenant', isolationTest: '../../library/library.test.ts' },
   { route: 'GET /v1/library/usage', kind: 'tenant', isolationTest: '../../library/library.test.ts' },

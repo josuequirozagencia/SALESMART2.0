@@ -1,11 +1,14 @@
 import { useState } from 'react';
-import { ApiError } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
 import { shortDateTime } from '../../lib/format';
 import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { Pill, type PillKind } from '../../ui/Pill';
 import { SettingsNav } from '../app/SettingsNav';
-import { useMessagingDataset, useMetaEvents, useMetaSettings, useRetryAllMetaEvents, useRetryMetaEvent, useSaveMeta, useTestMeta, type EventStatusFilter, type MetaEvent, type MetaSettings } from './useMeta';
+import { BranchCard } from './BranchCard';
+import { NewBranchDialog } from './BranchDialog';
+import { DepartmentPixels } from './DepartmentPixels';
+import { metaReason } from './metaText';
+import { useMessagingDataset, useMetaBranches, useMetaEvents, useMetaSettings, useRetryAllMetaEvents, useRetryMetaEvent, useSaveMeta, useTestMeta, type EventStatusFilter, type MetaBranches, type MetaEvent, type MetaSettings } from './useMeta';
 
 const SMALL = '!px-3 !py-1.5 !text-[12.5px]';
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-[9px] text-[13.5px] font-normal text-fg';
@@ -22,11 +25,8 @@ const TYPE_LABEL: Record<MetaEvent['type'], string> = { Lead: 'Lead', Schedule: 
 const GRACE_CHOICES = [0, 15, 30, 60, 120, 360, 720, 1440];
 const graceLabel = (m: number): string => (m === 0 ? 'Al instante' : m < 60 ? `${m} minutos` : m % 60 === 0 ? `${m / 60} ${m === 60 ? 'hora' : 'horas'}` : `${m} minutos`);
 
-/** El motivo que dio Meta (viaja como detalle de la validación) o, si no hay, el aviso genérico. */
-const metaReason = (e: unknown, fallback: string): string => (e instanceof ApiError && e.details[0]?.message ? e.details[0].message : friendlyError(e, fallback));
-
 /** Conexión con la API de Conversiones: dataset, token (se guarda cifrado y nunca se muestra), ventana de gracia del Purchase y código de «Eventos de prueba». */
-function ConnectionForm({ s }: { s: MetaSettings }) {
+function ConnectionForm({ s, embedded = false }: { s: MetaSettings; embedded?: boolean }) {
   const save = useSaveMeta();
   const test = useTestMeta();
   const ensure = useMessagingDataset();
@@ -80,13 +80,13 @@ function ConnectionForm({ s }: { s: MetaSettings }) {
   const wabaOk = /^\d{5,30}$/.test(waba.trim());
 
   return (
-    <section aria-label="Conexión con Meta" className="grid gap-3 rounded-2xl border border-line bg-surface p-4">
+    <section aria-label="Conexión con Meta" className={embedded ? 'grid gap-3' : 'grid gap-3 rounded-2xl border border-line bg-surface p-4'}>
       <div>
-        <b className="text-[15px]">API de Conversiones</b>
-        <p className="text-[12.5px] text-muted">Envía a Meta los Lead, las citas y las compras de tus ventas para medir y optimizar tus anuncios. Usa el dataset (pixel) de tu Events Manager. El token se guarda cifrado y no se vuelve a mostrar.</p>
+        <b className={embedded ? 'text-[13.5px]' : 'text-[15px]'}>{embedded ? 'Pixel de la empresa' : 'API de Conversiones'}</b>
+        <p className="text-[12.5px] text-muted">{embedded ? 'La espera antes de enviar la compra y el interruptor de envío valen para todas las sucursales.' : 'Envía a Meta los Lead, las citas y las compras de tus ventas para medir y optimizar tus anuncios. Usa el dataset (pixel) de tu Events Manager. El token se guarda cifrado y no se vuelve a mostrar.'}</p>
       </div>
       {!s.available ? <Alert>El servidor aún no puede conectarse con Meta (falta el cifrado de credenciales o el envío). Avisa a soporte.</Alert> : null}
-      {s.configured && s.last_error ? <Alert>{s.last_error}. Corrige la conexión y reintenta los eventos bloqueados abajo.</Alert> : null}
+      {!embedded && s.configured && s.last_error ? <Alert>{s.last_error}. Corrige la conexión y reintenta los eventos bloqueados abajo.</Alert> : null}
       {s.configured ? <p className="text-[12.5px] text-muted">Token guardado: <span className="font-mono">••••{s.token_last4}</span>{s.last_check_at ? ` · última comprobación ${shortDateTime(s.last_check_at)}` : ''}</p> : null}
 
       <div className="grid items-start gap-3 sm:grid-cols-2">
@@ -171,6 +171,7 @@ function EventsPanel({ counts }: { counts: Record<string, number> }) {
             <li key={e.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2 text-[13px]">
               <span className="min-w-0">
                 <b>{TYPE_LABEL[e.type]}</b> · {e.contact?.name ?? 'Contacto'} <span className="text-muted">· {shortDateTime(e.created_at)}</span>
+                {e.target ? <span className="block text-[12px] text-muted">{[e.department?.name, e.branch?.name, e.target === 'messaging' ? `Mensajería${e.connection ? ` de ${e.connection.name}` : ''}` : 'Pixel'].filter(Boolean).join(' · ')}</span> : null}
                 {e.last_error ? <span className="block text-[12px] text-crit">{e.last_error}</span> : null}
                 {e.status === 'pending' ? <span className="block text-[12px] text-muted">Sale a partir de {shortDateTime(e.send_after)}{e.attempts > 0 ? ` · ${e.attempts} intento(s)` : ''}</span> : null}
               </span>
@@ -188,15 +189,48 @@ function EventsPanel({ counts }: { counts: Record<string, number> }) {
   );
 }
 
-/** Configuración › Meta (M6.4, ADR-45/51): la conexión de la empresa con la API de Conversiones y el panel de eventos. Solo el administrador de la empresa. */
+/** Las sucursales conectadas (ADR-90): una tarjeta por cada una; la por omisión lleva dentro el formulario de la empresa. */
+function Branches({ data, settings }: { data: MetaBranches; settings: MetaSettings }) {
+  const [adding, setAdding] = useState(false);
+  return (
+    <>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="max-w-[640px]">
+          <h1 className="text-[20px] font-bold">API de Conversiones</h1>
+          <p className="text-[13px] text-muted">Cada sucursal tiene su propio pixel y su propio dataset de mensajería de WhatsApp. El chat sigue centralizado para todo el equipo comercial; solo las señales que le llegan a Meta van separadas por sucursal.</p>
+        </div>
+        <Button variant="primary" disabled={!data.available} onClick={() => setAdding(true)}>+ Agregar sucursal</Button>
+      </div>
+      <section aria-label="Sucursales conectadas" className="grid gap-3">
+        <h2 className="text-[13px] font-bold uppercase tracking-wide text-muted">Sucursales conectadas</h2>
+        <ul className="grid gap-3">
+          {data.branches.map((b) => (
+            <BranchCard key={b.id} branch={b} connections={data.connections} companyDataset={settings.messaging_dataset_id} initiallyOpen={data.branches.length === 1}>
+              {b.is_default ? <ConnectionForm s={settings} embedded /> : undefined}
+            </BranchCard>
+          ))}
+        </ul>
+        <Button variant="link" className="justify-self-center" disabled={!data.available} onClick={() => setAdding(true)}>+ Agregar otra sucursal</Button>
+      </section>
+      <DepartmentPixels data={data} />
+      {adding ? <NewBranchDialog onClose={() => setAdding(false)} /> : null}
+    </>
+  );
+}
+
+/** Configuración › Meta (M6.4, ADR-45/51/90): la conexión de la empresa con la API de Conversiones, sus sucursales y el panel de eventos. Solo el administrador de la empresa. */
 export function MetaPage() {
   const q = useMetaSettings();
+  const branches = useMetaBranches();
+  const data = branches.data;
+  const withBranches = !!data?.configured && (data.branches?.length ?? 0) > 0;
   return (
     <div className="grid gap-4">
       <SettingsNav />
-      {q.isPending ? <div className="grid place-items-center py-10 text-muted"><Spinner label="Cargando" /></div> : null}
+      {q.isPending || branches.isPending ? <div className="grid place-items-center py-10 text-muted"><Spinner label="Cargando" /></div> : null}
       {q.isError ? <Alert>{friendlyError(q.error, 'Solo el administrador de la empresa puede ver y cambiar esto.')} <Button variant="link" onClick={() => void q.refetch()}>Reintentar</Button></Alert> : null}
-      {q.data ? <ConnectionForm s={q.data} /> : null}
+      {/* Antes de configurar el primer pixel (o si no se pudieron leer las sucursales) se ve el formulario de siempre */}
+      {q.data && !branches.isPending ? (withBranches ? <Branches data={data} settings={q.data} /> : <ConnectionForm s={q.data} />) : null}
       {q.data ? <EventsPanel counts={q.data.counts} /> : null}
     </div>
   );
