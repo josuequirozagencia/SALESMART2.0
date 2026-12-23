@@ -104,27 +104,30 @@ export class CapiSenderService {
           await tx.update(metaEvents).set({ ...where, lastError: route.hold, sendAfter: new Date(now.getTime() + MAX_BACKOFF_MS), updatedAt: now }).where(eq(metaEvents.id, ev.id));
           continue;
         }
+        // Con qué se intentó: queda en el evento para poder responder «¿a dónde fue y con qué código?» (2026-12-23)
+        const attempt = { sentDatasetId: route.target.datasetId, sentTestCode: route.target.testEventCode ?? null };
         try {
-          await this.provider.send({ eventId: ev.eventId, type: ev.type as 'Lead' | 'Schedule' | 'Purchase' | 'SaleCanceled', eventTime: new Date(Number(ev.payload['event_time'] ?? 0) * 1000), payload: route.payload }, route.target);
-          await tx.update(metaEvents).set({ ...where, status: 'sent', attempts, sentAt: now, lastError: null, updatedAt: now }).where(eq(metaEvents.id, ev.id));
+          const delivery = await this.provider.send({ eventId: ev.eventId, type: ev.type as 'Lead' | 'Schedule' | 'Purchase' | 'SaleCanceled', eventTime: new Date(Number(ev.payload['event_time'] ?? 0) * 1000), payload: route.payload }, route.target);
+          await tx.update(metaEvents).set({ ...where, ...attempt, metaEventsReceived: delivery.eventsReceived, metaTraceId: delivery.traceId, status: 'sent', attempts, sentAt: now, lastError: null, updatedAt: now }).where(eq(metaEvents.id, ev.id));
           await this.noteResult(tx, route, creds, null, now);
         } catch (e) {
           // El mensaje de un CapiSendError es seguro por contrato; cualquier otro error se reduce a un texto genérico (podría llevar datos sensibles)
           const retryable = e instanceof CapiSendError ? e.retryable : true;
           const message = e instanceof CapiSendError ? e.message.slice(0, 300) : 'Error inesperado al enviar el evento';
+          const tried = { ...attempt, metaEventsReceived: null, metaTraceId: e instanceof CapiSendError ? e.traceId : null };
           if (e instanceof CapiSendError && e.credentials) {
             // Las credenciales no sirven: sin más intentos con ese destino hasta que se corrijan; el evento queda bloqueado (se reintenta desde el panel)
-            await tx.update(metaEvents).set({ ...where, status: 'blocked', attempts, lastError: message, updatedAt: now }).where(eq(metaEvents.id, ev.id));
+            await tx.update(metaEvents).set({ ...where, ...tried, status: 'blocked', attempts, lastError: message, updatedAt: now }).where(eq(metaEvents.id, ev.id));
             await this.noteResult(tx, route, creds, { message, credentials: true }, now);
             if (route.key) rejected.add(route.key);
             continue;
           }
           await this.noteResult(tx, route, creds, { message, credentials: false }, now);
           if (!retryable || attempts >= CAPI_MAX_ATTEMPTS) {
-            await tx.update(metaEvents).set({ ...where, status: 'failed', attempts, lastError: message, updatedAt: now }).where(eq(metaEvents.id, ev.id));
+            await tx.update(metaEvents).set({ ...where, ...tried, status: 'failed', attempts, lastError: message, updatedAt: now }).where(eq(metaEvents.id, ev.id));
           } else {
             const wait = Math.min(2 ** attempts * 60_000, MAX_BACKOFF_MS);
-            await tx.update(metaEvents).set({ ...where, attempts, lastError: message, sendAfter: new Date(now.getTime() + wait), updatedAt: now }).where(eq(metaEvents.id, ev.id));
+            await tx.update(metaEvents).set({ ...where, ...tried, attempts, lastError: message, sendAfter: new Date(now.getTime() + wait), updatedAt: now }).where(eq(metaEvents.id, ev.id));
           }
         }
       }

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { uuidv7 } from '@sales-smart/shared';
-import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, max, sql } from 'drizzle-orm';
 import { channelAccounts, Database, metaBranches, metaEvents, metaSettings, queues, socialAccounts, whatsappAccounts, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ServiceUnavailableError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
@@ -25,6 +25,8 @@ export interface BranchView {
   test_event_code: string | null;
   last_error: string | null;
   last_check_at: string | null;
+  /** Último evento de esta sucursal que Meta confirmó haber recibido. */
+  last_event_at: string | null;
   /** Departamentos cuyo pixel es el de esta sucursal (en la por omisión, también los que no tienen ninguna asignada). */
   departments: number;
   /** Eventos esperando, bloqueados o fallidos de esta sucursal. */
@@ -100,6 +102,7 @@ export class MetaBranchesService {
       const departments = await tx.select({ id: queues.id, name: queues.name, branchId: queues.metaBranchId }).from(queues).where(isNull(queues.deletedAt)).orderBy(asc(sql`lower(${queues.name})`));
       const connections = await this.connections(tx);
       const counts = await tx.select({ branchId: metaEvents.branchId, status: metaEvents.status, n: count() }).from(metaEvents).where(inArray(metaEvents.status, ['pending', 'blocked', 'failed'])).groupBy(metaEvents.branchId, metaEvents.status);
+      const accepted = await tx.select({ branchId: metaEvents.branchId, at: max(metaEvents.sentAt) }).from(metaEvents).where(eq(metaEvents.status, 'sent')).groupBy(metaEvents.branchId);
       const fallback = branches.find((b) => b.isDefault)?.id ?? null;
       return {
         configured: !!company,
@@ -119,6 +122,7 @@ export class MetaBranchesService {
             test_event_code: b.testEventCode,
             last_error: health.lastError,
             last_check_at: health.lastCheckAt?.toISOString() ?? null,
+            last_event_at: accepted.filter((a) => (a.branchId ?? fallback) === b.id && a.at).map((a) => a.at!.toISOString()).sort().at(-1) ?? null,
             departments: departments.filter((d) => effectiveBranch(d.branchId, branches)?.id === b.id).length,
             events: { pending: mine.filter((c) => c.status === 'pending').reduce((a, c) => a + c.n, 0), attention: mine.filter((c) => c.status !== 'pending').reduce((a, c) => a + c.n, 0) },
           };

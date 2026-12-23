@@ -56,6 +56,8 @@ export interface MetaSettingsView {
   enabled: boolean;
   last_error: string | null;
   last_check_at: string | null;
+  /** Último evento que Meta confirmó haber recibido: distinto de «el token puede leer el dataset» (`last_check_at`). */
+  last_event_at: string | null;
   /** Eventos de la empresa por estado (para el aviso de «hay N fallidos»). */
   counts: Record<string, number>;
 }
@@ -78,7 +80,19 @@ export interface MetaEventView {
   department: { id: string; name: string } | null;
   branch: { id: string; name: string } | null;
   connection: { id: string; name: string } | null;
+  /** Lo que se sabe del último intento: dataset, código de prueba y respuesta de Meta. `null` = no se intentó, o se envió antes de guardar estos datos. */
+  delivery: MetaDelivery | null;
 }
+
+export interface MetaDelivery {
+  dataset_id: string;
+  test_code: string | null;
+  events_received: number | null;
+  trace_id: string | null;
+}
+
+const deliveryOf = (e: { sentDatasetId: string | null; sentTestCode: string | null; metaEventsReceived: number | null; metaTraceId: string | null }): MetaDelivery | null =>
+  e.sentDatasetId ? { dataset_id: e.sentDatasetId, test_code: e.sentTestCode, events_received: e.metaEventsReceived, trace_id: e.metaTraceId } : null;
 
 /** Meta no acepta eventos de hace más de 7 días. */
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
@@ -110,6 +124,7 @@ export class MetaSettingsService {
     return this.db.withTenant(async (tx) => {
       const [s] = await tx.select().from(metaSettings).limit(1);
       const rows = await tx.select({ status: metaEvents.status, n: count() }).from(metaEvents).groupBy(metaEvents.status);
+      const [last] = await tx.select({ at: metaEvents.sentAt }).from(metaEvents).where(eq(metaEvents.status, 'sent')).orderBy(desc(metaEvents.sentAt)).limit(1);
       return {
         configured: !!s,
         available: this.available,
@@ -122,6 +137,7 @@ export class MetaSettingsService {
         enabled: s?.enabled ?? false,
         last_error: s?.lastError ?? null,
         last_check_at: s?.lastCheckAt?.toISOString() ?? null,
+        last_event_at: last?.at?.toISOString() ?? null,
         counts: Object.fromEntries(rows.map((r) => [r.status, r.n])),
       };
     });
@@ -307,7 +323,7 @@ export class MetaSettingsService {
       const cur = this.decodeCursor(q.cursor);
       if (cur) conds.push(or(lt(metaEvents.createdAt, cur.at), and(eq(metaEvents.createdAt, cur.at), lt(metaEvents.id, cur.id)))!);
       const rows = await tx
-        .select({ id: metaEvents.id, eventId: metaEvents.eventId, type: metaEvents.type, status: metaEvents.status, attempts: metaEvents.attempts, contactId: metaEvents.contactId, sendAfter: metaEvents.sendAfter, sentAt: metaEvents.sentAt, lastError: metaEvents.lastError, createdAt: metaEvents.createdAt, queueId: metaEvents.queueId, branchId: metaEvents.branchId, channelId: metaEvents.channelAccountId, actionSource: sql<string | null>`${metaEvents.payload}->>'action_source'` })
+        .select({ id: metaEvents.id, eventId: metaEvents.eventId, type: metaEvents.type, status: metaEvents.status, attempts: metaEvents.attempts, contactId: metaEvents.contactId, sendAfter: metaEvents.sendAfter, sentAt: metaEvents.sentAt, lastError: metaEvents.lastError, createdAt: metaEvents.createdAt, queueId: metaEvents.queueId, branchId: metaEvents.branchId, channelId: metaEvents.channelAccountId, sentDatasetId: metaEvents.sentDatasetId, sentTestCode: metaEvents.sentTestCode, metaEventsReceived: metaEvents.metaEventsReceived, metaTraceId: metaEvents.metaTraceId, actionSource: sql<string | null>`${metaEvents.payload}->>'action_source'` })
         .from(metaEvents)
         .where(conds.length ? and(...conds) : undefined)
         .orderBy(desc(metaEvents.createdAt), desc(metaEvents.id))
@@ -343,6 +359,7 @@ export class MetaSettingsService {
         department: (e.queueId && departments.get(e.queueId)) || null,
         branch: (e.branchId && branches.get(e.branchId)) || null,
         connection: (e.channelId && connections.get(e.channelId)) || null,
+        delivery: deliveryOf(e),
       }));
       const last = page.at(-1);
       return { items, next_cursor: rows.length > limit && last ? Buffer.from(`${last.createdAt.toISOString()}|${last.id}`).toString('base64url') : null };
@@ -366,7 +383,7 @@ export class MetaSettingsService {
     return this.db.withTenant(async (tx) => {
       const [e] = await tx.select().from(metaEvents).where(eq(metaEvents.id, id)).limit(1);
       if (!e) throw new NotFoundError();
-      return { id: e.id, event_id: e.eventId, type: e.type, status: e.status, attempts: e.attempts, contact: null, send_after: e.sendAfter.toISOString(), sent_at: e.sentAt?.toISOString() ?? null, last_error: e.lastError, created_at: e.createdAt.toISOString(), can_retry: false, target: e.payload['action_source'] === 'business_messaging' ? 'messaging' : 'pixel', department: null, branch: null, connection: null };
+      return { id: e.id, event_id: e.eventId, type: e.type, status: e.status, attempts: e.attempts, contact: null, send_after: e.sendAfter.toISOString(), sent_at: e.sentAt?.toISOString() ?? null, last_error: e.lastError, created_at: e.createdAt.toISOString(), can_retry: false, target: e.payload['action_source'] === 'business_messaging' ? 'messaging' : 'pixel', department: null, branch: null, connection: null, delivery: deliveryOf(e) };
     });
   }
 

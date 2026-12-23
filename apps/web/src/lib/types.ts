@@ -1050,7 +1050,7 @@ export interface MentionOption {
 /** Un aviso del centro de avisos: menciones en notas (F1, ADR-57) y avisos de tareas (F2, ADR-58). */
 export interface AppNotification {
   id: string;
-  type: 'mention' | 'follow_up_replied' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash';
+  type: 'mention' | 'follow_up_replied' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash' | 'meta_events_stuck';
   created_at: string;
   read_at: string | null;
   /** Null en un aviso de vencimiento o de una tarea que creó el sistema. */

@@ -36,6 +36,7 @@ function textOf(n: AppNotification): string {
     return `Nueva venta: ${s.seller?.name ?? 'Sin vendedor'} · ${new Intl.NumberFormat('es-EC', { style: 'currency', currency: s.currency }).format(Number(s.amount))} · ${s.contact.name}`;
   }
   if (n.type === 'connection_health') return `Conexión «${n.connection?.name ?? 'de WhatsApp'}»: ${CONNECTION_TEXT[n.connection?.reason ?? 'failed']}`;
+  if (n.type === 'meta_events_stuck') return 'Hay eventos para Meta que no están saliendo. Revísalos antes de que cumplan 7 días: después Meta ya no los acepta.';
   if (n.type === 'calendar_reconnect') return 'Google Calendar necesita que lo vuelvas a conectar. Las citas nuevas esperan hasta entonces para salir hacia Google.';
   if (n.type === 'follow_up_replied') return `${n.conversation?.contact.name ?? 'Un contacto'} respondió a tu seguimiento con IA`;
   if (n.type === 'task_assigned') return n.actor ? `${n.actor.name} te asignó la tarea «${n.task?.title ?? 'sin título'}»` : `Se te asignó la tarea «${n.task?.title ?? 'sin título'}»`;
@@ -48,7 +49,7 @@ function textOf(n: AppNotification): string {
 }
 
 /** A dónde lleva un aviso: la conversación de una mención, la cita (se abre en la «Agenda») o la tarea (se abre en «Tareas»). */
-const hrefOf = (n: AppNotification): string => (n.type.startsWith('appointment_') ? `/agenda?appointment=${n.appointment?.id ?? ''}` : n.type === 'mention' || n.type === 'follow_up_replied' ? `/inbox/${n.conversation?.id ?? ''}` : n.type === 'calendar_reconnect' ? '/settings/calendar' : n.type === 'connection_health' ? '/settings/connections' : n.type === 'sale_created' ? '/sales' : `/tasks?task=${n.task?.id ?? ''}`);
+const hrefOf = (n: AppNotification): string => (n.type.startsWith('appointment_') ? `/agenda?appointment=${n.appointment?.id ?? ''}` : n.type === 'mention' || n.type === 'follow_up_replied' ? `/inbox/${n.conversation?.id ?? ''}` : n.type === 'calendar_reconnect' ? '/settings/calendar' : n.type === 'meta_events_stuck' ? '/settings/meta' : n.type === 'connection_health' ? '/settings/connections' : n.type === 'sale_created' ? '/sales' : `/tasks?task=${n.task?.id ?? ''}`);
 
 function Item({ n, canMark, onOpen }: { n: AppNotification; canMark: boolean; onOpen: () => void }) {
   const mark = useMarkNotificationRead();

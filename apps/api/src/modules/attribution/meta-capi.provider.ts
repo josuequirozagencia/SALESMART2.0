@@ -1,5 +1,5 @@
 import { GRAPH_VERSION } from '../../meta/graph-version';
-import { CapiSendError, type AdNames, type CapiCredentials, type CapiEvent, type CapiProvider } from './capi.ports';
+import { CapiSendError, type AdNames, type CapiCredentials, type CapiDelivery, type CapiEvent, type CapiProvider } from './capi.ports';
 
 export { GRAPH_VERSION };
 const DEFAULT_BASE = 'https://graph.facebook.com';
@@ -20,6 +20,7 @@ interface GraphError {
   error_subcode?: unknown;
   error_user_title?: unknown;
   error_user_msg?: unknown;
+  fbtrace_id?: unknown;
 }
 
 /** Códigos de Graph API que significan «credenciales»: token inválido o vencido (190), permiso o acceso denegado (10, 200-299) y recurso inexistente o sin acceso (100/33). */
@@ -43,6 +44,9 @@ async function readError(res: Response): Promise<GraphError> {
 /** Texto de Meta apto para mostrarse: sin saltos de línea, acotado. Meta no devuelve el token en sus mensajes, pero tampoco se confía: se recorta cualquier cosa parecida a uno. */
 const safeText = (v: unknown): string => String(typeof v === 'string' ? v : '').replace(/EAA[A-Za-z0-9]{10,}/g, '[token]').replace(/\s+/g, ' ').trim().slice(0, 200);
 
+/** El `fbtrace_id` solo si tiene la forma de uno: nunca texto libre. */
+const traceOf = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z0-9+/_=-]{1,100}$/.test(v) ? v : null);
+
 /**
  * Adaptador real de la API de Conversiones de Meta (M6.4, ADR-45 #4/#5; F15). Envía UN evento a `POST /{dataset}/events` con el token de la empresa en la cabecera `Authorization`
  * (nunca en la URL). Solo habla con Graph API: sin redirecciones, con tiempo máximo, y el dataset se valida (solo dígitos) antes de armar la dirección. Un fallo de credenciales o
@@ -59,19 +63,24 @@ export class MetaCapiProvider implements CapiProvider {
     this.timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  async send(event: CapiEvent, credentials: CapiCredentials): Promise<void> {
+  async send(event: CapiEvent, credentials: CapiCredentials): Promise<CapiDelivery> {
     const url = this.urlFor(credentials.datasetId, '/events');
     const body: Record<string, unknown> = { data: [event.payload] };
     if (credentials.testEventCode) body['test_event_code'] = credentials.testEventCode;
     const res = await this.call(url, credentials.accessToken, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
     if (!res.ok) throw await this.failure(res);
-    let received: unknown;
+    let answer: { events_received?: unknown; fbtrace_id?: unknown } | null;
     try {
-      received = ((await res.json()) as { events_received?: unknown }).events_received;
+      answer = (await res.json()) as typeof answer;
     } catch {
       throw new CapiSendError('Meta respondió algo que no se entiende', true);
     }
-    if (typeof received === 'number' && received < 1) throw new CapiSendError('Meta no recibió el evento (events_received = 0)', false);
+    const received = answer?.events_received;
+    const traceId = traceOf(answer?.fbtrace_id);
+    // Solo cuenta como enviado si Meta lo confirma. Reintentar es seguro: con el mismo `event_id` Meta no cuenta dos veces.
+    if (typeof received !== 'number') throw new CapiSendError('Meta no confirmó que recibió el evento', true, false, traceId);
+    if (received < 1) throw new CapiSendError('Meta no recibió el evento (events_received = 0)', false, false, traceId);
+    return { eventsReceived: received, traceId };
   }
 
   async verify(credentials: CapiCredentials): Promise<{ name: string | null }> {
@@ -208,9 +217,10 @@ export class MetaCapiProvider implements CapiProvider {
     const title = safeText(g.error_user_title);
     const detail = safeText(g.error_user_msg);
     const sub = typeof g.error_subcode === 'number' ? ` (${g.error_subcode})` : '';
+    const trace = traceOf(g.fbtrace_id);
     const text = [safeText(g.message), [title, detail].filter(Boolean).join('. ') + sub].filter((x) => x !== '' && x !== sub).join(' — ').slice(0, 290);
-    if (isCredentialError(status, g)) return new CapiSendError(`Meta rechazó las credenciales${text ? `: ${text}` : ''}`, false, true);
-    if (status === 429 || status >= 500 || isRateLimit(g)) return new CapiSendError(`Meta no pudo atender el envío ahora${text ? `: ${text}` : ''}`, true);
-    return new CapiSendError(`Meta rechazó el evento${text ? `: ${text}` : ''}`, false);
+    if (isCredentialError(status, g)) return new CapiSendError(`Meta rechazó las credenciales${text ? `: ${text}` : ''}`, false, true, trace);
+    if (status === 429 || status >= 500 || isRateLimit(g)) return new CapiSendError(`Meta no pudo atender el envío ahora${text ? `: ${text}` : ''}`, true, false, trace);
+    return new CapiSendError(`Meta rechazó el evento${text ? `: ${text}` : ''}`, false, false, trace);
   }
 }

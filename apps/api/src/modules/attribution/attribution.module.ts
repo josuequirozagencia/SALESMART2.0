@@ -3,6 +3,7 @@ import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import { ContactsModule } from '../contacts';
 import { OrganizationsModule } from '../organizations';
+import { RealtimeModule } from '../realtime';
 import { TagsModule } from '../tags';
 import { AdNamesJob } from './ad-names.job';
 import { AdNamesService } from './ad-names.service';
@@ -14,6 +15,8 @@ import { CapiSenderService } from './capi-sender.service';
 import { FakeCapiProvider } from './capi.fake';
 import { LeadMarkController } from './lead-mark.controller';
 import { LeadMarkService } from './lead-mark.service';
+import { MetaAlertJob } from './meta-alert.job';
+import { MetaAlertService } from './meta-alert.service';
 import { CAPI_PROVIDER, NoCapiProvider, type CapiProvider } from './capi.ports';
 import { MetaBranchesService } from './meta-branches.service';
 import { MetaCapiProvider } from './meta-capi.provider';
@@ -33,7 +36,7 @@ export class AttributionModule {
     if (!opts.capi && AttributionModule.standard) return AttributionModule.standard;
     const mod: DynamicModule = {
       module: AttributionModule,
-      imports: [ContactsModule, OrganizationsModule, TagsModule],
+      imports: [ContactsModule, OrganizationsModule, RealtimeModule, TagsModule],
       controllers: [AttributionWebhookController, AttributionEndpointController, AdPerformanceController, MetaSettingsController, LeadMarkController],
       providers: [
         AttributionService,
@@ -45,11 +48,13 @@ export class AttributionModule {
         AdNamesJob,
         MetaSettingsService,
         MetaBranchesService,
+        MetaAlertService,
+        MetaAlertJob,
         opts.capi
           ? { provide: CAPI_PROVIDER, useValue: opts.capi }
           : { provide: CAPI_PROVIDER, useFactory: (cfg: AppConfig): CapiProvider => (cfg.channels.capiProvider === 'meta' ? new MetaCapiProvider() : cfg.channels.capiProvider === 'fake' ? new FakeCapiProvider() : new NoCapiProvider()), inject: [APP_CONFIG] },
       ],
-      exports: [AttributionService, CapiSenderService, CapiSenderJob, AdNamesJob, AdNamesService, MetaSettingsService],
+      exports: [AttributionService, CapiSenderService, CapiSenderJob, MetaAlertJob, MetaAlertService, AdNamesJob, AdNamesService, MetaSettingsService],
     };
     if (!opts.capi) AttributionModule.standard = mod;
     return mod;

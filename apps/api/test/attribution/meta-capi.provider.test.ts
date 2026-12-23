@@ -49,7 +49,7 @@ const fail = async (p: Promise<unknown>): Promise<CapiSendError> => {
 describe('MetaCapiProvider · enviar', () => {
   it('manda el evento a POST /{dataset}/events con el token en la cabecera (nunca en la URL) y el cuerpo tal cual', async () => {
     const event = sampleEvent({ payload: { event_name: 'Purchase', event_id: 'purchase:1', user_data: { ctwa_clid: 'abc' }, custom_data: { value: 100, currency: 'USD' } } });
-    await expect(provider().send(event, creds)).resolves.toBeUndefined();
+    await expect(provider().send(event, creds)).resolves.toMatchObject({ eventsReceived: 1 });
     expect(seen).toHaveLength(1);
     expect(seen[0]).toMatchObject({ method: 'POST', url: `/${GRAPH_VERSION}/${creds.datasetId}/events`, auth: `Bearer ${TOKEN}` });
     expect(seen[0]!.url).not.toContain(TOKEN);
@@ -97,6 +97,19 @@ describe('MetaCapiProvider · enviar', () => {
     expect(await fail(provider().send(sampleEvent(), creds))).toMatchObject({ retryable: false });
     reply = (_q, res) => { res.writeHead(200); res.end('<html>'); };
     expect(await fail(provider().send(sampleEvent(), creds))).toMatchObject({ retryable: true });
+  });
+
+  it('solo cuenta como enviado si Meta lo confirma; devuelve su código de seguimiento, también cuando rechaza', async () => {
+    reply = (_q, res) => ok(res, 200, { events_received: 1, fbtrace_id: 'AbC-123' });
+    await expect(provider().send(sampleEvent(), creds)).resolves.toEqual({ eventsReceived: 1, traceId: 'AbC-123' });
+    // Un 200 sin `events_received` no es un envío: se reintenta (con el mismo event_id Meta no duplica)
+    reply = (_q, res) => ok(res, 200, { fbtrace_id: 'x1' });
+    expect(await fail(provider().send(sampleEvent(), creds))).toMatchObject({ retryable: true, traceId: 'x1', message: 'Meta no confirmó que recibió el evento' });
+    reply = (_q, res) => ok(res, 400, { error: { message: 'Invalid parameter', code: 100, fbtrace_id: 'Zz9' } });
+    expect(await fail(provider().send(sampleEvent(), creds))).toMatchObject({ retryable: false, traceId: 'Zz9' });
+    // Lo que no tiene forma de código no se guarda
+    reply = (_q, res) => ok(res, 200, { events_received: 1, fbtrace_id: 'con espacios <script>' });
+    await expect(provider().send(sampleEvent(), creds)).resolves.toEqual({ eventsReceived: 1, traceId: null });
   });
 
   it('no sigue redirecciones (el token no viaja a otro lugar) y corta cuando Meta no responde a tiempo', async () => {

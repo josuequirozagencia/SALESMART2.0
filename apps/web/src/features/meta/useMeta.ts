@@ -16,6 +16,8 @@ export interface MetaSettings {
   enabled: boolean;
   last_error: string | null;
   last_check_at: string | null;
+  /** Último evento que Meta confirmó haber recibido (no es lo mismo que comprobar el token). */
+  last_event_at?: string | null;
   counts: Record<string, number>;
 }
 export interface MetaEvent {
@@ -35,6 +37,8 @@ export interface MetaEvent {
   department?: { id: string; name: string } | null;
   branch?: { id: string; name: string } | null;
   connection?: { id: string; name: string } | null;
+  /** Con qué se hizo el último intento y qué contestó Meta. `null`: no se intentó, o salió antes de guardar estos datos. */
+  delivery?: { dataset_id: string; test_code: string | null; events_received: number | null; trace_id: string | null } | null;
 }
 export interface MetaEventList { items: MetaEvent[]; next_cursor: string | null }
 export interface SaveMetaInput { dataset_id: string; access_token?: string; waba_id?: string | null; messaging_dataset_id?: string | null; grace_minutes: number; test_event_code: string | null; enabled: boolean }
@@ -50,6 +54,7 @@ export interface MetaBranch {
   test_event_code: string | null;
   last_error: string | null;
   last_check_at: string | null;
+  last_event_at?: string | null;
   departments: number;
   events: { pending: number; attention: number };
 }
@@ -154,4 +159,19 @@ export function useSetMessaging() {
 export function useClearMessaging() {
   const done = useDone();
   return useMutation({ mutationFn: (id: string) => api<MetaBranches>(`/meta/connections/${id}`, { method: 'DELETE' }), onSettled: done });
+}
+
+/** «Eventos a Meta sin salir»: ¿quiero recibir el aviso? Es de cada persona y solo lo tiene quien administra las integraciones (a los demás el servidor les responde 403). */
+export function useMetaAlert(enabled: boolean) {
+  return useQuery({ queryKey: ['meta-alert'], retry: false, enabled, queryFn: () => api<{ enabled: boolean }>('/meta/alert') });
+}
+
+export function useSetMetaAlert() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (on: boolean) => api<{ enabled: boolean }>('/meta/alert', { method: 'PUT', body: { enabled: on } }),
+    onSuccess: (r) => qc.setQueryData(['meta-alert'], r),
+    // Al apagarlo se retira el que estuviera sin leer
+    onSettled: () => qc.invalidateQueries({ queryKey: ['notifications'] }),
+  });
 }

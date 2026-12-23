@@ -6,6 +6,8 @@
 //   POST /v1/meta/events/:id/retry
 //   POST /v1/meta/events/retry-all
 //   POST /v1/meta/messaging-dataset
+//   GET /v1/meta/alert
+//   PUT /v1/meta/alert
 import 'reflect-metadata';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
@@ -15,9 +17,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { Database, DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
-import { AdNamesService, AttributionModule, AttributionService, CapiSendError, CapiSenderService, DEFAULT_GRACE_MINUTES, FakeCapiProvider } from '../../src/modules/attribution';
+import { AdNamesService, AttributionModule, AttributionService, CapiSendError, CapiSenderService, DEFAULT_GRACE_MINUTES, FakeCapiProvider, MetaAlertJob, MetaAlertService } from '../../src/modules/attribution';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { ContactsModule } from '../../src/modules/contacts';
+import { NotificationsModule } from '../../src/modules/notifications';
 import { OrganizationsModule } from '../../src/modules/organizations';
 import { Argon2idHasher } from '../../src/security';
 import { TenantContext } from '../../src/tenant';
@@ -30,7 +33,7 @@ class CredFake extends FakeCapiProvider {
 }
 const fake = new CredFake();
 
-@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, AttributionModule.register({ capi: fake }), HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
+@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, NotificationsModule, AttributionModule.register({ capi: fake }), HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
 
 const info = requireDb();
@@ -58,7 +61,7 @@ let T: Record<'alice' | 'carol' | 'bob', string>;
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE meta_settings, meta_branches, meta_events, ad_creatives, conversations, whatsapp_accounts, channel_accounts, contact_tags, tags, contact_phones, contacts, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE notifications, notification_preferences, meta_settings, meta_branches, meta_events, ad_creatives, conversations, whatsapp_accounts, channel_accounts, contact_tags, tags, contact_phones, contacts, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users CASCADE');
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) {
     await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'UTC')`, [id, kind, name]);
   }
@@ -625,5 +628,124 @@ describe('mensajería por WhatsApp: cuenta, dataset de mensajes y envío (v20 ·
     expect([await status(a1.eventId), await status(a2.eventId), await status(old.eventId), await status(b1.eventId)]).toEqual(['pending', 'pending', 'expired', 'failed']);
     expect((await admin.query(`SELECT attempts, last_error FROM meta_events WHERE event_id = $1`, [a1.eventId])).rows[0]).toEqual({ attempts: 0, last_error: null });
     expect(await json(await call('POST', '/meta/events/retry-all', T.alice))).toEqual({ requeued: 0, expired: 0 });
+  });
+});
+
+describe('detalle de cada envío a Meta (2026-12-23)', () => {
+  interface Delivery { dataset_id: string; test_code: string | null; events_received: number | null; trace_id: string | null }
+  const list = async (token: string) => (await events(token)).items as unknown as Array<{ event_id: string; status: string; sent_at: string | null; delivery: Delivery | null }>;
+  const settings = (token: string) => call('GET', '/meta/settings', token).then((r) => json<Settings & { last_event_at: string | null }>(r));
+
+  it('cada evento dice a qué dataset salió, con qué código de prueba y qué contestó Meta; la conexión, cuándo fue el último que Meta aceptó', async () => {
+    expect((await save(T.alice, good({ test_event_code: 'TEST46132' }))).status).toBe(200);
+    expect(await settings(T.alice)).toMatchObject({ last_event_at: null });
+    const sale = await purchase(ORG_A);
+    expect((await list(T.alice))[0]).toMatchObject({ status: 'pending', delivery: null });
+    const at = new Date(NOW.getTime() + DAY);
+    await run(ORG_A, at);
+    const [sent] = await list(T.alice);
+    expect(sent).toMatchObject({ event_id: sale.eventId, status: 'sent', sent_at: at.toISOString(), delivery: { dataset_id: DATASET_A, test_code: 'TEST46132', events_received: 1 } });
+    expect(sent!.delivery!.trace_id).toMatch(/^fake-trace-/);
+    expect(await settings(T.alice)).toMatchObject({ last_event_at: at.toISOString() });
+    const view = await call('GET', '/meta/branches', T.alice).then((r) => json<{ branches: Array<{ is_default: boolean; last_event_at: string | null }> }>(r));
+    expect(view.branches.find((b) => b.is_default)).toMatchObject({ last_event_at: at.toISOString() });
+    // B no ve nada de A
+    expect(await settings(T.bob)).toMatchObject({ last_event_at: null });
+  });
+
+  it('un envío que falla también guarda a dónde se intentó y el código de seguimiento, sin contarlo como aceptado', async () => {
+    expect((await save(T.alice, good())).status).toBe(200);
+    await purchase(ORG_A);
+    fake.failNext(new CapiSendError('Meta rechazó el evento: Invalid parameter', false, false, 'Zz9'));
+    await run(ORG_A, new Date(NOW.getTime() + DAY));
+    expect((await list(T.alice))[0]).toMatchObject({ status: 'failed', delivery: { dataset_id: DATASET_A, test_code: null, events_received: null, trace_id: 'Zz9' } });
+    expect(await settings(T.alice)).toMatchObject({ last_event_at: null });
+  });
+});
+
+describe('aviso de eventos a Meta sin salir (2026-12-23)', () => {
+  const pass = (org: string, now: Date) => inOrg(org, () => app.get(MetaAlertService).alertPass(now));
+  const alerts = async (org: string) => (await admin.query(`SELECT user_id, read_at FROM notifications WHERE organization_id = $1 AND type = 'meta_events_stuck' ORDER BY created_at, id`, [org])).rows as Array<{ user_id: string; read_at: Date | null }>;
+  const bell = async (token: string) => (await call('GET', '/notifications?limit=20', token).then((r) => json<{ items: Array<{ type: string }>; unread: number }>(r)));
+  /** El momento en que el evento se creó de verdad en la base (la prueba avanza el reloj desde ahí). */
+  const later = (ms: number) => new Date(Date.now() + ms);
+  const HOUR = 60 * 60_000;
+
+  async function failed(org: string): Promise<string> {
+    const sale = await purchase(org);
+    await admin.query(`UPDATE meta_events SET status = 'failed', last_error = 'Meta rechazó el evento' WHERE event_id = $1`, [sale.eventId]);
+    return sale.eventId;
+  }
+
+  it('avisa UNA vez al administrador (no al asesor) cuando hay un evento fallido, y retira el aviso cuando se resuelve', async () => {
+    expect((await save(T.alice, good())).status).toBe(200);
+    const eventId = await failed(ORG_A);
+    expect(await pass(ORG_A, later(0))).toBe(1);
+    expect(await alerts(ORG_A)).toEqual([{ user_id: IDS.alice, read_at: null }]);
+    expect((await bell(T.alice)).items.map((n) => n.type)).toContain('meta_events_stuck');
+    expect((await bell(T.carol)).items).toHaveLength(0);
+    // Mientras siga igual no se repite
+    expect(await pass(ORG_A, later(HOUR))).toBe(0);
+    await admin.query(`UPDATE meta_events SET status = 'sent' WHERE event_id = $1`, [eventId]);
+    expect(await pass(ORG_A, later(2 * HOUR))).toBe(0);
+    expect((await alerts(ORG_A))[0]!.read_at).not.toBeNull();
+    expect(await alerts(ORG_B)).toEqual([]);
+  });
+
+  it('aunque lo lea, si sigue sin resolverse se recuerda como mucho una vez al día', async () => {
+    expect((await save(T.alice, good())).status).toBe(200);
+    await failed(ORG_A);
+    expect(await pass(ORG_A, later(0))).toBe(1);
+    await admin.query(`UPDATE notifications SET read_at = now() WHERE type = 'meta_events_stuck'`);
+    expect(await pass(ORG_A, later(HOUR))).toBe(0);
+    expect(await pass(ORG_A, later(25 * HOUR))).toBe(1);
+    expect(await alerts(ORG_A)).toHaveLength(2);
+  });
+
+  it('un pendiente avisa solo si lleva más de un día sin salir; la espera normal y lo que ya cumplió 7 días no', async () => {
+    expect((await save(T.alice, good())).status).toBe(200);
+    await purchase(ORG_A, { now: new Date() });
+    expect(await pass(ORG_A, later(HOUR))).toBe(0);
+    expect(await pass(ORG_A, later(26 * HOUR))).toBe(1);
+    await admin.query(`DELETE FROM notifications`);
+    expect(await pass(ORG_A, later(8 * DAY))).toBe(0);
+  });
+
+  it('sin conexión con Meta, o apagada a propósito, no avisa', async () => {
+    await failed(ORG_A);
+    expect(await pass(ORG_A, later(0))).toBe(0);
+    expect((await save(T.alice, good({ enabled: false }))).status).toBe(200);
+    expect(await pass(ORG_A, later(0))).toBe(0);
+    expect(await alerts(ORG_A)).toEqual([]);
+  });
+
+  it('el interruptor es de cada persona: viene encendido, apagado no llega y quita el que había; solo quien administra lo tiene y B no toca el de A', async () => {
+    expect((await call('GET', '/meta/alert')).status).toBe(401);
+    expect((await call('GET', '/meta/alert', T.carol)).status).toBe(403);
+    expect((await call('PUT', '/meta/alert', T.carol, { enabled: false })).status).toBe(403);
+    expect((await call('PUT', '/meta/alert', T.alice, { enabled: false, user_id: IDS.bob })).status).toBe(400);
+    expect(await json(await call('GET', '/meta/alert', T.alice))).toEqual({ enabled: true });
+
+    expect((await save(T.alice, good())).status).toBe(200);
+    expect((await save(T.bob, good({ dataset_id: DATASET_B, access_token: TOKEN_B }))).status).toBe(200);
+    await failed(ORG_A);
+    await failed(ORG_B);
+    expect(await pass(ORG_A, later(0))).toBe(1);
+    expect(await json(await call('PUT', '/meta/alert', T.alice, { enabled: false }))).toEqual({ enabled: false });
+    expect((await alerts(ORG_A))[0]!.read_at).not.toBeNull();
+    expect(await pass(ORG_A, later(25 * HOUR))).toBe(0);
+    // B sigue con el suyo y con su aviso
+    expect(await json(await call('GET', '/meta/alert', T.bob))).toEqual({ enabled: true });
+    expect(await pass(ORG_B, later(0))).toBe(1);
+    expect(await json(await call('PUT', '/meta/alert', T.alice, { enabled: true }))).toEqual({ enabled: true });
+    expect(await pass(ORG_A, later(25 * HOUR))).toBe(1);
+  });
+
+  it('la tarea recorre las empresas y avisa en cada una', async () => {
+    expect((await save(T.alice, good())).status).toBe(200);
+    expect((await save(T.bob, good({ dataset_id: DATASET_B, access_token: TOKEN_B }))).status).toBe(200);
+    await failed(ORG_A);
+    await failed(ORG_B);
+    expect(await app.get(MetaAlertJob).run(later(0))).toBe(2);
   });
 });

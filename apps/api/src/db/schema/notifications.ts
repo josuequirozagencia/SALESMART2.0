@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, foreignKey, index, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, check, foreignKey, index, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
 import { channelAccounts } from './channels';
 import { conversations, messages } from './conversations';
@@ -65,7 +65,7 @@ export const notifications = tenantTable(
     foreignKey({ name: 'notifications_sale_fk', columns: [t['organizationId']!, t['saleId']!], foreignColumns: [sales.organizationId, sales.id] }),
     foreignKey({ name: 'notifications_appointment_fk', columns: [t['organizationId']!, t['appointmentId']!], foreignColumns: [appointments.organizationId, appointments.id] }),
     foreignKey({ name: 'notifications_task_fk', columns: [t['organizationId']!, t['taskId']!], foreignColumns: [tasks.organizationId, tasks.id] }),
-    check('notifications_type_valid', sql`${t['type']!} IN ('mention', 'task_assigned', 'task_due', 'calendar_reconnect', 'sale_created', 'connection_health', 'appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash', 'follow_up_replied')`),
+    check('notifications_type_valid', sql`${t['type']!} IN ('mention', 'task_assigned', 'task_due', 'calendar_reconnect', 'sale_created', 'connection_health', 'appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash', 'follow_up_replied', 'meta_events_stuck')`),
     // Un aviso de cita lleva su cita y nada más; ningún otro tipo lleva cita
     check('notifications_appointment_shape', sql`(${t['type']!} IN ('appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash') AND ${t['appointmentId']!} IS NOT NULL AND ${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL) OR (${t['type']!} NOT IN ('appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash') AND ${t['appointmentId']!} IS NULL)`),
     // «Cita sin asesor»: un solo aviso por persona y cita, para siempre (D, V28 3.4). Los demás de citas: uno SIN LEER por persona, cita y tipo
@@ -86,6 +86,9 @@ export const notifications = tenantTable(
     check('notifications_mention_shape', sql`${t['type']!} <> 'mention' OR (${t['conversationId']!} IS NOT NULL AND ${t['messageId']!} IS NOT NULL AND ${t['actorId']!} IS NOT NULL)`),
     // Un aviso de tarea lleva su tarea (y ninguna conversación)
     check('notifications_task_shape', sql`${t['type']!} NOT IN ('task_assigned', 'task_due') OR (${t['taskId']!} IS NOT NULL AND ${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL)`),
+    // «Eventos a Meta sin salir» (2026-12-23): no se refiere a nada (el detalle está en el panel de eventos). A lo sumo uno SIN LEER por persona
+    check('notifications_meta_events_shape', sql`${t['type']!} <> 'meta_events_stuck' OR (${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL AND ${t['appointmentId']!} IS NULL AND ${t['actorId']!} IS NULL)`),
+    uniqueIndex('notifications_meta_events_uq').on(t['organizationId']!, t['userId']!).where(sql`${t['type']!} = 'meta_events_stuck' AND ${t['readAt']!} IS NULL`),
     // Un aviso de calendario (v11 67c) no se refiere a nada más: ni conversación, ni nota, ni tarea, ni autor
     check('notifications_calendar_shape', sql`${t['type']!} <> 'calendar_reconnect' OR (${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['actorId']!} IS NULL)`),
     // Una sola alerta de «reconectar» SIN LEER por persona (si sigue roto no se acumulan)
@@ -98,4 +101,19 @@ export const notifications = tenantTable(
     index('notifications_user_idx').on(t['organizationId']!, t['userId']!, t['createdAt']!, t['id']!),
     index('notifications_unread_idx').on(t['organizationId']!, t['userId']!).where(sql`${t['readAt']!} IS NULL`),
   ],
+);
+
+/**
+ * Qué avisos quiere recibir cada persona en cada empresa (2026-12-23). Sin fila: los recibe. Hoy solo el de «eventos a Meta sin salir», que llega a quien administra las integraciones.
+ * TABLA DE NEGOCIO, sin DELETE.
+ */
+export const notificationPreferences = tenantTable(
+  'notification_preferences',
+  {
+    id: uuid('id').primaryKey().$defaultFn(uuidv7),
+    userId: uuid('user_id').notNull().references(() => users.id),
+    metaEventsAlert: boolean('meta_events_alert').notNull().default(true),
+    updatedAt: ts('updated_at').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('notification_preferences_user_uq').on(t['organizationId']!, t['userId']!)],
 );
