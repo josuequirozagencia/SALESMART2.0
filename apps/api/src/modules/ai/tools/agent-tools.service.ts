@@ -9,12 +9,13 @@ import { AiBookingService, formatWhen, type AiAgendaSetting, type AiRefused } fr
 import { writeAudit } from '../../audit';
 import { canAiReplaceName, ContactsService, MAX_AI_NAME_CHANGES, validateContactName } from '../../contacts';
 import { CustomValuesService } from '../../custom-fields';
+import { OpportunitiesService } from '../../opportunities';
 import { AiLimitsService } from '../../platform';
 import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
-import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_NAMES, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type ToolConfig, type ToolName } from './tool-defs';
+import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_MOVE_STAGE, TOOL_NAMES, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type StageTargetItem, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
   readonly agentId: string;
@@ -84,6 +85,7 @@ export class AgentToolsService {
     @Inject(AiLimitsService) private readonly limits: AiLimitsService,
     @Inject(AiBookingService) private readonly booking: AiBookingService,
     @Inject(ContactsService) private readonly contactsSvc: ContactsService,
+    @Inject(OpportunitiesService) private readonly opportunitiesSvc: OpportunitiesService,
   ) {}
 
   /** Qué puede hacer el agente: sus campos permitidos que siguen existiendo y activos, y sus interruptores. */
@@ -91,7 +93,16 @@ export class AgentToolsService {
     const s = await this.agents.runtimeSettings(agentId);
     const fields = s.captureFields.length > 0 ? await this.db.withTenant((tx) => this.custom.contactFields(tx, s.captureFields)) : [];
     const agenda = await this.agendaConfig(s);
-    return { fields, tasksEnabled: s.tasksEnabled, transferEnabled: s.transferEnabled, nameEnabled: s.updateNameEnabled, ...(agenda ? { agenda } : {}) };
+    return { fields, tasksEnabled: s.tasksEnabled, transferEnabled: s.transferEnabled, nameEnabled: s.updateNameEnabled, ...(agenda ? { agenda } : {}), ...(s.pipelineEnabled ? { pipeline: { rules: s.pipelineRules, create: s.pipelineCreate } } : {}) };
+  }
+
+  /** La etapa de ESTE cliente y a dónde puede avanzarlo el agente ahora (ADR-96). Se arma por conversación; sin contacto (simulador) se ofrecen todas las etapas permitidas. */
+  async stageFor(cfg: ToolConfig, contactId: string | null): Promise<ToolConfig> {
+    if (!cfg.pipeline) return cfg;
+    const { rules, create } = cfg.pipeline;
+    const plan = await this.db.withTenant((tx) => this.opportunitiesSvc.aiStagePlan(tx, contactId, rules.map((r) => r.stage_id), create));
+    const targets: StageTargetItem[] = plan.targets.map((t, i) => ({ code: `E${i + 1}`, id: t.stageId, name: t.stageName, pipelineName: t.pipelineName, when: rules.find((r) => r.stage_id === t.stageId)?.when ?? '' }));
+    return { ...cfg, stage: { current: plan.current, targets } };
   }
 
   /**
@@ -138,6 +149,8 @@ export class AgentToolsService {
     if (args === null) return this.finish(ctx, tool, result(tool, 'rejected', 'los argumentos no son válidos'));
     try {
       switch (tool) {
+        case TOOL_MOVE_STAGE:
+          return await this.moveStage(cfg, ctx, args);
         case TOOL_UPDATE_FIELDS:
           return await this.updateFields(cfg, ctx, args);
         case TOOL_UPDATE_NAME:
@@ -161,6 +174,36 @@ export class AgentToolsService {
       this.log.error({ err: e, tool, conversation_id: ctx.conversationId }, 'falló una herramienta del agente de IA'); // sin el contenido de la conversación
       return this.finish(ctx, tool, result(tool, 'error', 'no se pudo completar'));
     }
+  }
+
+  // ------------------------------------------------------------------ etapa de venta (ADR-96)
+
+  private async moveStage(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    const target = cfg.stage?.targets.find((t) => t.code === args['stage']);
+    if (!cfg.pipeline || !target) return this.finish(ctx, TOOL_MOVE_STAGE, result(TOOL_MOVE_STAGE, 'rejected', 'no puedes mover al cliente a esa etapa: usa uno de los códigos de la lista'));
+    const saved = { stage: target.name };
+    if (ctx.dryRun || ctx.contactId === null || ctx.conversationId === null) return result(TOOL_MOVE_STAGE, 'simulated', `movería la oportunidad a «${target.name}»`, { args: saved });
+    const { contactId, conversationId } = ctx;
+    const create = cfg.pipeline.create;
+    return this.db.withTenant(async (tx) => {
+      const [c] = await tx.select({ consent: contacts.consent, ownerId: contacts.ownerId }).from(contacts).where(and(eq(contacts.id, contactId), isNull(contacts.deletedAt))).limit(1);
+      let r: ToolResult;
+      let opportunityId: string | null = null;
+      if (!c) r = result(TOOL_MOVE_STAGE, 'rejected', 'el contacto no está disponible', { args: saved });
+      else if (c.consent === 'revoked') r = result(TOOL_MOVE_STAGE, 'rejected', 'el contacto pidió no recibir mensajes: no se modifica su ficha', { args: saved });
+      else {
+        const [conv] = await tx.select({ ownerId: conversations.ownerId }).from(conversations).where(eq(conversations.id, conversationId)).limit(1);
+        const out = await this.opportunitiesSvc.moveByAi(tx, { contactId, stageId: target.id, create, ownerId: conv?.ownerId ?? c.ownerId ?? null });
+        if (out.status === 'not_allowed') r = result(TOOL_MOVE_STAGE, 'rejected', 'ya no se puede mover a esa etapa (el equipo pudo haberlo movido): sigue la conversación', { args: saved });
+        else {
+          opportunityId = out.opportunityId;
+          const summary = out.status === 'created' ? `creó una oportunidad en «${out.to}»` : `movió la oportunidad de «${out.from}» a «${out.to}»`;
+          r = result(TOOL_MOVE_STAGE, 'done', out.status === 'created' ? `oportunidad creada en «${out.to}»` : `movido a «${out.to}»`, { args: saved, summary });
+        }
+      }
+      await this.record(tx, ctx, conversationId, contactId, r, opportunityId);
+      return r;
+    });
   }
 
   // ------------------------------------------------------------------ campos del contacto

@@ -697,7 +697,7 @@ test('campos personalizados: el administrador define campos, el formulario de co
   await page.getByLabel('Ver archivados (1)').check();
   await page.getByRole('button', { name: 'Restaurar Interés' }).click();
   await expect(page.getByRole('list', { name: 'Campos' }).getByRole('listitem').filter({ hasText: 'Interés' })).toBeVisible();
-  expect((await contacts())[0]!.custom_fields).toMatchObject({ interes: 'Uñas' });
+  await expect.poll(async () => (await contacts())[0]!.custom_fields).toMatchObject({ interes: 'Uñas' });
 
   // Otra empresa no ve los campos ni puede tocarlos
   const fieldsOf = async (headers: Record<string, string>) => ((await (await request.get(`${apiBase}/v1/custom-fields?archived=include`, { headers })).json()) as { items: Array<{ id: string }> }).items;

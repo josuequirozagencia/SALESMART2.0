@@ -30,9 +30,21 @@ export async function nextMail(kind: 'verificación' | 'restablecimiento' | 'inv
 const FAKE_CAPTCHA = 'fake-pass';
 const json = { 'content-type': 'application/json' };
 
+/** Pone a cero los contadores de registro por IP de la base de la batería: todas las pruebas salen de 127.0.0.1 y entre todas pasan del máximo por hora (200, el tope que admite la configuración). */
+async function resetSignupCounters(): Promise<void> {
+  const db = new pg.Client({ connectionString: state().adminDbUrl });
+  await db.connect();
+  try {
+    await db.query("DELETE FROM signup_attempts WHERE key LIKE 's:%' OR key LIKE 'v:%'");
+  } finally {
+    await db.end();
+  }
+}
+
 /** Crea una cuenta verificada por la API (rápido; la UI de registro se prueba aparte). Devuelve su correo. */
 export async function createAccount(request: APIRequestContext, email = uniqueEmail(), password = PASSWORD): Promise<string> {
   const { apiBase } = state();
+  await resetSignupCounters();
   const since = mailMark();
   const r = await request.post(`${apiBase}/v1/auth/signup`, { headers: json, data: { email, password, full_name: 'Ana E2E', phone: '+593984217730', organization_name: 'Empresa E2E', captcha_token: FAKE_CAPTCHA } });
   expect(r.status()).toBe(202);

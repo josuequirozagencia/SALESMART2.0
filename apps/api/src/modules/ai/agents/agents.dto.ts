@@ -38,6 +38,11 @@ export const updateAgentSchema = z
     tasks_enabled: z.boolean(),
     /** El agente puede poner el nombre que el cliente dice (Tres mejoras · Parte 1): nunca pisa lo que escribió una persona. */
     update_name_enabled: z.boolean(),
+    /** El agente conoce la etapa del cliente y puede avanzarlo a las etapas de `pipeline_stages` (ADR-96). */
+    pipeline_enabled: z.boolean(),
+    pipeline_stages: z.array(z.strictObject({ stage_id: z.uuid(), when: z.string().trim().max(200) })).max(20),
+    /** Si el cliente no tiene ninguna oportunidad, crearla en la etapa a la que avanza. */
+    pipeline_create: z.boolean(),
     /** Las personas del equipo pueden pedir un borrador de respuesta en el Inbox (v11 S4). */
     suggestions_enabled: z.boolean(),
     /** El agente lee las imágenes del cliente (v13 S5, ADR-70): se envían al proveedor de IA. Solo con un modelo con visión. */

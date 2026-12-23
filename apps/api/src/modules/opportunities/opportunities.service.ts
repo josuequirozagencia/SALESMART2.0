@@ -72,6 +72,20 @@ const UUID_TEXT = /^[0-9a-f-]{36}$/i;
 const like = (q: string): string => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
 const bad = (path: string, code: string, message: string): ValidationError => new ValidationError([{ path, code, message }]);
 
+/** A qué etapa puede avanzar el agente de IA a un contacto (ADR-96). `create` = todavía no tiene oportunidad: se crearía en esa etapa. */
+export interface AiStageTarget {
+  stageId: string;
+  stageName: string;
+  pipelineId: string;
+  pipelineName: string;
+  create: boolean;
+}
+export interface AiStagePlan {
+  /** La etapa de la oportunidad abierta (o, sin abiertas, la de la última cerrada); null si el contacto no tiene ninguna. */
+  current: { pipelineName: string; stageName: string; status: 'open' | 'won' | 'lost' } | null;
+  targets: AiStageTarget[];
+}
+
 /**
  * Oportunidades (M4.2, ADR-49): un contacto en un pipeline. Con `contacts.view_all` se ven todas; sin él, solo las asignadas a la persona (404 uniforme para
  * las demás). Las reglas de la base las respaldan: una abierta por contacto y pipeline, motivo de pérdida coherente con el estado, historial solo de inserción.
@@ -158,6 +172,72 @@ export class OpportunitiesService {
     await writeAudit(tx, { entityType: AUDIT, entityId: opp.id, field: 'stage_id', oldValue: opp.stageId, newValue: { stage_id: target.id, status: 'open' }, source: 'automation' });
     await this.events?.emit(tx, { type: 'stage_changed', contactId, key: `stage_changed:${opp.id}:${target.id}:${now.getTime()}`, opportunityId: opp.id, pipelineId: opp.pipelineId, fromStageId: opp.stageId, toStageId: target.id, status: 'open' });
     return opp.id;
+  }
+
+  /**
+   * Lo que el agente de IA sabe y puede hacer con la etapa de un contacto (ADR-96). Reglas, las mismas para ofrecer y para ejecutar: solo etapas abiertas y visibles de las que se le permitieron; **solo hacia
+   * adelante** (nunca retrocede ni cierra); se crea una oportunidad solo si `create`, el contacto no tiene ninguna abierta y nunca tuvo una en ese pipeline. Sin contacto (simulador) se ofrecen todas.
+   */
+  async aiStagePlan(tx: TenantTx, contactId: string | null, stageIds: readonly string[], create: boolean): Promise<AiStagePlan> {
+    const allowed =
+      stageIds.length === 0
+        ? []
+        : await tx
+            .select({ stageId: pipelineStages.id, stageName: pipelineStages.name, position: pipelineStages.position, pipelineId: pipelines.id, pipelineName: pipelines.name })
+            .from(pipelineStages)
+            .innerJoin(pipelines, and(eq(pipelines.organizationId, pipelineStages.organizationId), eq(pipelines.id, pipelineStages.pipelineId)))
+            .where(and(inArray(pipelineStages.id, [...stageIds]), eq(pipelineStages.kind, 'open'), eq(pipelineStages.isHidden, false), isNull(pipelineStages.deletedAt), isNull(pipelines.deletedAt)))
+            .orderBy(asc(pipelines.position), asc(pipelineStages.position));
+    const target = (a: (typeof allowed)[number], isNew: boolean): AiStageTarget => ({ stageId: a.stageId, stageName: a.stageName, pipelineId: a.pipelineId, pipelineName: a.pipelineName, create: isNew });
+    if (contactId === null) return { current: null, targets: allowed.map((a) => target(a, false)) };
+    const mine = await tx
+      .select({ pipelineId: opportunities.pipelineId, pipelineName: pipelines.name, stageName: pipelineStages.name, position: pipelineStages.position, status: opportunities.status })
+      .from(opportunities)
+      .innerJoin(pipelines, and(eq(pipelines.organizationId, opportunities.organizationId), eq(pipelines.id, opportunities.pipelineId)))
+      .innerJoin(pipelineStages, and(eq(pipelineStages.organizationId, opportunities.organizationId), eq(pipelineStages.id, opportunities.stageId)))
+      .where(and(eq(opportunities.contactId, contactId), isNull(opportunities.deletedAt)))
+      .orderBy(desc(opportunities.createdAt));
+    const open = mine.filter((o) => o.status === 'open');
+    const shown = open.find((o) => allowed.some((a) => a.pipelineId === o.pipelineId)) ?? open[0] ?? mine[0];
+    const targets: AiStageTarget[] = [];
+    for (const a of allowed) {
+      const cur = open.find((o) => o.pipelineId === a.pipelineId);
+      if (cur) {
+        if (a.position > cur.position) targets.push(target(a, false));
+      } else if (create && open.length === 0 && !mine.some((o) => o.pipelineId === a.pipelineId)) targets.push(target(a, true));
+    }
+    return { current: shown ? { pipelineName: shown.pipelineName, stageName: shown.stageName, status: shown.status as 'open' | 'won' | 'lost' } : null, targets };
+  }
+
+  /**
+   * El agente de IA avanza (o abre) la oportunidad de un contacto (ADR-96), con historial y auditoría de origen `ai` y anunciando el cambio a las automatizaciones. Vuelve a comprobar las reglas de `aiStagePlan`
+   * con la oportunidad bloqueada: lo que se ofreció antes puede haber cambiado. Dentro de la transacción de quien llama.
+   */
+  async moveByAi(tx: TenantTx, input: { contactId: string; stageId: string; create: boolean; ownerId: string | null }): Promise<{ status: 'moved' | 'created'; from: string | null; to: string; opportunityId: string } | { status: 'not_allowed' }> {
+    await tx.select({ id: opportunities.id }).from(opportunities).where(and(eq(opportunities.contactId, input.contactId), isNull(opportunities.deletedAt))).for('update');
+    const plan = await this.aiStagePlan(tx, input.contactId, [input.stageId], input.create);
+    const to = plan.targets[0];
+    if (!to) return { status: 'not_allowed' };
+    const now = new Date();
+    if (to.create) {
+      const [row] = await tx.insert(opportunities).values({ pipelineId: to.pipelineId, stageId: to.stageId, contactId: input.contactId, amount: '0.00', ownerId: input.ownerId, status: 'open', createdBy: null }).returning({ id: opportunities.id });
+      await tx.insert(stageHistory).values({ opportunityId: row!.id, fromStageId: null, toStageId: to.stageId, userId: null, origin: 'ai' });
+      await writeAudit(tx, { entityType: AUDIT, entityId: row!.id, newValue: { contact_id: input.contactId, pipeline_id: to.pipelineId, stage_id: to.stageId, amount: '0.00', owner_id: input.ownerId }, source: 'ai' });
+      await this.events?.emit(tx, { type: 'opportunity_created', contactId: input.contactId, key: `opportunity_created:${row!.id}`, opportunityId: row!.id, pipelineId: to.pipelineId, stageId: to.stageId });
+      return { status: 'created', from: null, to: to.stageName, opportunityId: row!.id };
+    }
+    const [opp] = await tx
+      .select({ id: opportunities.id, stageId: opportunities.stageId, stageName: pipelineStages.name })
+      .from(opportunities)
+      .innerJoin(pipelineStages, and(eq(pipelineStages.organizationId, opportunities.organizationId), eq(pipelineStages.id, opportunities.stageId)))
+      .where(and(eq(opportunities.contactId, input.contactId), eq(opportunities.pipelineId, to.pipelineId), eq(opportunities.status, 'open'), isNull(opportunities.deletedAt)))
+      .limit(1);
+    if (!opp) return { status: 'not_allowed' };
+    await tx.update(opportunities).set({ stageId: to.stageId, stageEnteredAt: now, updatedAt: now }).where(eq(opportunities.id, opp.id));
+    await tx.insert(stageHistory).values({ opportunityId: opp.id, fromStageId: opp.stageId, toStageId: to.stageId, userId: null, origin: 'ai' });
+    await writeAudit(tx, { entityType: AUDIT, entityId: opp.id, field: 'stage_id', oldValue: opp.stageId, newValue: { stage_id: to.stageId, status: 'open' }, source: 'ai' });
+    await this.events?.emit(tx, { type: 'stage_changed', contactId: input.contactId, key: `stage_changed:${opp.id}:${to.stageId}:${now.getTime()}`, opportunityId: opp.id, pipelineId: to.pipelineId, fromStageId: opp.stageId, toStageId: to.stageId, status: 'open' });
+    return { status: 'moved', from: opp.stageName, to: to.stageName, opportunityId: opp.id };
   }
 
   /**

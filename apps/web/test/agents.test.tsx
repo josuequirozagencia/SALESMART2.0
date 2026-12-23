@@ -320,7 +320,7 @@ describe('Agentes IA · Comportamiento', () => {
     await userEvent.click(d.getByLabelText(/Responder a toda hora/));
     await userEvent.click(conns.getByRole('checkbox', { name: 'Atender «WhatsApp Norte»' }));
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
-    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ reply_delay_seconds: 0, split_enabled: true, split_blocks: 4, transfer_enabled: true, transfer_queue_id: 'q1', always_on: false, capture_fields: [], tasks_enabled: false, update_name_enabled: false, suggestions_enabled: false, read_images: false, transcribe_audio: false, audio_fallback_text: null, share_products_enabled: false, share_prices: false, agenda_enabled: false, agenda_mode: 'owner', agenda_id: null }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ reply_delay_seconds: 0, split_enabled: true, split_blocks: 4, transfer_enabled: true, transfer_queue_id: 'q1', always_on: false, capture_fields: [], tasks_enabled: false, update_name_enabled: false, pipeline_enabled: false, pipeline_create: false, pipeline_stages: [], suggestions_enabled: false, read_images: false, transcribe_audio: false, audio_fallback_text: null, share_products_enabled: false, share_prices: false, agenda_enabled: false, agenda_mode: 'owner', agenda_id: null }));
     await waitFor(() => expect(w.calls['channels']![0]!.body).toEqual({ channel_ids: ['c1'] }));
     expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
   });
@@ -423,6 +423,24 @@ describe('Agentes IA · Comportamiento', () => {
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
     await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ capture_fields: ['ciudad'], tasks_enabled: true }));
     expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
+  });
+
+  it('«Etapas de venta» viene apagada; al encenderla se marcan etapas con su «cuándo» y se guarda sin las que ya no existen', async () => {
+    const w = world({ options: { ...OPTIONS, pipelines: [{ id: 'p1', name: 'Ventas', stages: [{ id: 's1', name: 'Contactado' }, { id: 's2', name: 'Calificado' }] }] }, agents: [agent({ pipeline_stages: [{ stage_id: 'borrada', when: 'antes' }] })] });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    const zone = within(d.getByRole('region', { name: 'Etapas de venta' }));
+    const on = zone.getByRole('switch', { name: 'Conoce la etapa del cliente y puede avanzarlo' });
+    expect(on).not.toBeChecked();
+    expect(zone.queryByRole('checkbox', { name: 'Puede avanzar a «Calificado»' })).toBeNull();
+    await userEvent.click(on);
+    await userEvent.click(zone.getByRole('checkbox', { name: 'Puede avanzar a «Calificado»' }));
+    await userEvent.type(zone.getByRole('textbox', { name: 'Cuándo avanzar a «Calificado»' }), 'dice su presupuesto');
+    await userEvent.click(zone.getByRole('checkbox', { name: /Crear la oportunidad/ }));
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ pipeline_enabled: true, pipeline_create: true, pipeline_stages: [{ stage_id: 's2', when: 'dice su presupuesto' }] }));
   });
 
   it('«Actualizar el nombre del contacto» viene apagada, explica su límite y se guarda al encenderla', async () => {
