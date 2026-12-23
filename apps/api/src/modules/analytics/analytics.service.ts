@@ -59,7 +59,8 @@ export interface SummaryView {
 export interface ReportColumn {
   key: string;
   label: string;
-  type: 'text' | 'number' | 'money' | 'date' | 'person' | 'status';
+  /** `duration`: segundos enteros; la pantalla los muestra en horas, minutos y segundos. */
+  type: 'text' | 'number' | 'money' | 'date' | 'person' | 'status' | 'duration';
 }
 export interface ReportView {
   report: ReportName;
@@ -197,7 +198,8 @@ export class AnalyticsService {
     });
     const full = await this.members.hydrate(view);
     const cell = (v: unknown): unknown => (v && typeof v === 'object' && 'name' in v ? (v as { name: string }).name : v);
-    const csv = csvFile([full.columns.map((c) => c.label), ...full.rows.map((r) => full.columns.map((c) => cell(r[c.key])))]);
+    // En el archivo una duración sigue en segundos (se puede ordenar y promediar en la hoja de cálculo) y el encabezado lo dice
+    const csv = csvFile([full.columns.map((c) => (c.type === 'duration' ? `${c.label} (s)` : c.label)), ...full.rows.map((r) => full.columns.map((c) => cell(r[c.key])))]);
     const day = new Date().toISOString().slice(0, 10);
     return { filename: `${q.report}-${day}.csv`, csv, count: full.rows.length };
   }
@@ -449,7 +451,7 @@ export class AnalyticsService {
           title: 'Asesores',
           columns: [
             { key: 'advisor', label: 'Asesor', type: 'person' }, { key: 'leads', label: 'Contactos nuevos', type: 'number' }, { key: 'appointments', label: 'Citas', type: 'number' },
-            { key: 'sales', label: 'Ventas', type: 'number' }, { key: 'revenue', label: 'Ingresos', type: 'money' }, { key: 'avg_response', label: 'Primera respuesta promedio (s)', type: 'number' },
+            { key: 'sales', label: 'Ventas', type: 'number' }, { key: 'revenue', label: 'Ingresos', type: 'money' }, { key: 'avg_response', label: 'Primera respuesta promedio', type: 'duration' },
           ],
           rows,
           totals: { leads: rows.reduce((a, r) => a + r.leads, 0), appointments: rows.reduce((a, r) => a + r.appointments, 0), sales: rows.reduce((a, r) => a + r.sales, 0), revenue: money(rows.reduce((a, r) => a + num(r.revenue), 0)) },

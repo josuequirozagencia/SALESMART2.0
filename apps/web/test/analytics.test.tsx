@@ -231,6 +231,23 @@ describe('Analítica · Escalamiento con más de 50 anuncios', () => {
   });
 });
 
+describe('Asesores', () => {
+  it('muestra la primera respuesta promedio en horas, minutos y segundos', async () => {
+    const advisors: Report = {
+      ...REPORT, report: 'advisors', title: 'Asesores',
+      columns: [{ key: 'advisor', label: 'Asesor', type: 'person' }, { key: 'leads', label: 'Contactos nuevos', type: 'number' }, { key: 'avg_response', label: 'Primera respuesta promedio', type: 'duration' }],
+      rows: [17539, 135414, 124, 6, 3600].map((s, i) => ({ advisor: { id: `u${i}`, name: `Asesor ${i}` }, leads: i, avg_response: s })),
+      totals: { leads: 10 },
+    };
+    mockApi({ ...server(world()), 'GET /analytics/reports/advisors': () => ({ body: advisors }) });
+    renderApp('/analytics');
+    await userEvent.click(await screen.findByRole('tab', { name: 'Asesores' }));
+    const table = await screen.findByRole('table', { name: 'Asesores' });
+    const last = within(table).getAllByRole('row').slice(1, 6).map((r) => within(r).getAllByRole('cell').at(-1)!.textContent);
+    expect(last).toEqual(['4 h 52 min 19 s', '37 h 36 min 54 s', '2 min 4 s', '6 s', '1 h 0 min 0 s']);
+  });
+});
+
 describe('Descargas', () => {
   it('el administrador ve la pestaña con el registro (quién, qué, cuándo) y el interruptor activado', async () => {
     const w = world({ log: [REC(), REC({ id: 'x2', by: { id: 'u1', name: 'Ana Pérez' }, report: 'advisors', scope: 'all', rows: 3 })] });

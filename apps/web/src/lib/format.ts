@@ -26,6 +26,14 @@ export function durationLabel(seconds: number): string {
   return m === 0 ? `${h} h` : `${h} h ${String(m).padStart(2, '0')} min`;
 }
 
+/** «4 h 52 min 19 s», «2 min 4 s», «6 s»: duración exacta en segundos. Las horas no se convierten en días. */
+export function durationHms(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+  if (h > 0) return `${h} h ${m} min ${s} s`;
+  return m > 0 ? `${m} min ${s} s` : `${s} s`;
+}
+
 /** Nivel de acceso de una agencia a un cliente, en palabras del producto. */
 export const ACCESS_LEVEL_LABEL = { read: 'Solo lectura', advisor: 'Asesor', admin: 'Administrador' } as const;
 
