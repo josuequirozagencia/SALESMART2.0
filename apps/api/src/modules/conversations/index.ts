@@ -5,4 +5,4 @@ export { ConversationsService, type IngestOptions, type IngestResult, type Statu
 export { conversationVisibleTo } from './visibility';
 export type { InboundKind, NormalizedSocialSender, NormalizedMedia, NormalizedMessage, NormalizedReferral, DeliveryState, NormalizedStatus, NormalizedReaction, NormalizedEdit, NormalizedIdentityChange, NormalizedInboundEvent } from './normalized';
 export { DEPENDENCY_WAIT_MS, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from './message-dependencies';
-export { allowsHumanAgent, DAY_MS, hasWindow, HUMAN_AGENT_MS, networkOf, sendPolicy, supportsTemplates, windowClosedText, type SendPolicy, type SocialNetwork } from './channel-capabilities';
+export { allowsHumanAgent, DAY_MS, hasWindow, HUMAN_AGENT_MS, networkOf, NEW_SOCIAL_PEER, sendPolicy, supportsTemplates, supportsTemplateSend, windowClosedText, type SendPolicy, type SocialNetwork } from './channel-capabilities';

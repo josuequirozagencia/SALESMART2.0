@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Button, Field, Input } from '../../ui/controls';
 import { useAgendaList, useTypeList } from '../appointments/useAgendas';
 import { useChannels } from '../channels/useChannels';
+import { useTemplateChannels } from '../templates/useTemplates';
 import { AttachmentField } from './AttachmentField';
 import { useOwners } from '../contacts/useContacts';
 import { useCustomFields } from '../custom-fields/useCustomFields';
@@ -22,12 +23,13 @@ export function useRuleOptions() {
   const pipelines = usePipelines().data?.items ?? [];
   const queues = useQueues().data?.items ?? [];
   const channels = useChannels().data?.items ?? [];
+  const templateChannels = (useTemplateChannels().data?.items ?? []).filter((c) => c.connected);
   const people = useOwners(true).data ?? [];
   const rules = useAutomations().data?.items ?? [];
   const allowedHosts = useAutomationSettings().data?.http_allowed_hosts ?? [];
   const appointmentTypes = useTypeList(false).data?.items ?? [];
   const agendas = useAgendaList(false).data?.items ?? [];
-  return { appointmentTypes, agendas, allowedHosts, rules, fields, tags, customTags: tags.filter((t) => !t.is_system), pipelines, queues, channels, official: channels.filter((c) => c.is_official && c.status === 'active'), people };
+  return { appointmentTypes, agendas, allowedHosts, rules, fields, tags, customTags: tags.filter((t) => !t.is_system), pipelines, queues, channels, templateChannels, people };
 }
 type Options = ReturnType<typeof useRuleOptions>;
 
@@ -344,8 +346,8 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
       {a.type === 'send_template' ? (
         <div className="grid gap-2">
           <Select aria-label={aria('conexión')} value={a.channel_id ?? ''} onChange={(v) => onChange({ type: 'send_template', channel_id: v, template_id: '', params: {} })}>
-            <option value="">Elige una conexión de WhatsApp oficial</option>
-            {o.official.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            <option value="">Elige una conexión de WhatsApp (oficial o Zernio)</option>
+            {o.templateChannels.map((c) => <option key={c.id} value={c.id}>{`${c.name}${c.via === 'zernio' ? ' · Zernio' : ''}`}</option>)}
           </Select>
           {a.channel_id ? (
             <Select aria-label={aria('plantilla')} value={a.template_id ?? ''} onChange={pickTemplate}>

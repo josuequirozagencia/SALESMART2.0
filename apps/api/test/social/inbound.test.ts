@@ -14,6 +14,7 @@ import type { AppLogger } from '../../src/logger';
 import { AiModule } from '../../src/modules/ai';
 import { AppointmentsModule } from '../../src/modules/appointments';
 import { AttributionModule } from '../../src/modules/attribution';
+import { AutomationsJob, AutomationsModule } from '../../src/modules/automations';
 import { InboundMediaService, StorageGateway } from '../../src/modules/attachments';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { ChannelsModule } from '../../src/modules/channels';
@@ -31,7 +32,7 @@ import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 import * as real from './whatsapp-real.fixtures';
 
-@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, ChannelsModule, QueuesModule, OpportunitiesModule, AttributionModule.register(), TemplatesModule, InboxModule, AppointmentsModule, AiModule, SocialModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
+@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, ContactsModule, ChannelsModule, QueuesModule, OpportunitiesModule, AttributionModule.register(), TemplatesModule, InboxModule, AppointmentsModule, AiModule, SocialModule, AutomationsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
 
 const info = requireDb();
@@ -999,5 +1000,64 @@ describe('Zernio · WhatsApp con la forma real de los avisos (V30)', () => {
     expect(await state()).toBe('read');
     expect(await count('messages', ORG_A)).toBe(3);
     expect(await count('contacts', ORG_A)).toBe(1);
+  });
+});
+
+describe('Automatizaciones · plantillas por WhatsApp vía Zernio', () => {
+  const PHONE = '593987008888';
+  const runQueue = (): Promise<number> => TenantContext.run({ organizationId: ORG_A }, () => app.get(OutboundDispatcher, { strict: false }).runDue(new Date(Date.now() + 60_000)));
+  const runRules = (): Promise<number> => app.get(AutomationsJob, { strict: false }).run(new Date());
+
+  async function setup(platform: SocialPlatform = 'whatsapp'): Promise<{ a: Linked; template: string }> {
+    await configurePlatform();
+    const a = await link(T.alice, platform);
+    if (platform !== 'whatsapp') return { a, template: randomUUID() };
+    await json(await call('POST', `/channels/${a.channelId}/templates/sync`, T.alice));
+    const template = (await rows<{ id: string }>(`SELECT id FROM message_templates WHERE channel_account_id = $1 AND name = 'bienvenida' AND language = 'es'`, [a.channelId]))[0]!.id;
+    return { a, template };
+  }
+  const rule = (channel: string, template: string) => ({ name: 'Bienvenida', trigger: { type: 'contact_created', filter: {} }, conditions: [], actions: [{ type: 'send_template', channel_id: channel, template_id: template, params: {} }] });
+  const newContact = async (): Promise<void> => {
+    await json(await call('POST', '/contacts', T.alice, { name: 'Marta', phones: [`+${PHONE}`] }), 201);
+  };
+
+  it('la regla abre la conversación en Zernio con la plantilla; la segunda vez escribe a la conversación ya abierta, aunque se haya finalizado', async () => {
+    const { a, template } = await setup();
+    const r = await json<{ id: string }>(await call('POST', '/automations', T.alice, rule(a.channelId, template)), 201);
+    await json(await call('POST', `/automations/${r.id}/activate`, T.alice));
+    await newContact();
+    await runRules();
+    await runQueue();
+    expect(fake.started).toHaveLength(1);
+    expect(fake.started[0]).toMatchObject({ accountId: a.accountId, participantId: PHONE, template: { name: 'bienvenida', language: 'es' } });
+    const conversation = fake.started[0]!.conversationId;
+    const [conv] = await rows<{ id: string; peer_id: string; contact_id: string }>(`SELECT id, peer_id, contact_id FROM conversations`);
+    expect(conv!.peer_id).toBe(conversation);
+    expect(await rows(`SELECT sender_type, kind, status FROM messages WHERE conversation_id = $1 AND direction = 'out' AND status <> 'internal'`, [conv!.id])).toEqual([{ sender_type: 'automation', kind: 'template', status: 'sent' }]);
+
+    await admin.query(`UPDATE conversations SET status = 'closed' WHERE id = $1`, [conv!.id]);
+    await TenantContext.run({ organizationId: ORG_A }, async () => {
+      const [{ AutomationEnqueueService }, { Database }] = await Promise.all([import('../../src/modules/automations/automation-enqueue.service'), import('../../src/db')]);
+      const { automations } = await import('../../src/db');
+      const { eq } = await import('drizzle-orm');
+      await app.get(Database, { strict: false }).withTenant(async (tx) => {
+        const [row] = await tx.select().from(automations).where(eq(automations.id, r.id));
+        await app.get(AutomationEnqueueService, { strict: false }).callRule(tx, row!, conv!.contact_id, null, 'prueba-segunda-vez');
+      });
+    });
+    await runRules();
+    await runQueue();
+    expect(fake.started).toHaveLength(1);
+    expect(fake.sent).toHaveLength(1);
+    expect(fake.sent[0]).toMatchObject({ conversationId: conversation, template: { name: 'bienvenida' } });
+  });
+
+  it('una conexión sin plantillas (Messenger) o de otra empresa no se puede elegir en la regla', async () => {
+    const { a } = await setup('facebook');
+    const r = await call('POST', '/automations', T.alice, rule(a.channelId, randomUUID()));
+    expect(r.status).toBe(400);
+    expect(await r.text()).toContain('no admite plantillas');
+    const theirs = await setup();
+    expect((await call('POST', '/automations', T.bob, rule(theirs.a.channelId, theirs.template))).status).toBe(400);
   });
 });

@@ -4184,3 +4184,19 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 **Alternativas.** (a) Un modo «plantilla» de paso que siempre la mande: cobra marketing también dentro de la ventana, donde el texto es gratis. (b) Elegir la plantilla por nombre en todas las conexiones: las plantillas son de una cuenta y sus variables pueden diferir. (c) Un motor aparte: duplicaría cancelaciones, horario y topes.
 
 **Impacto.** Migración `0193`: tabla `agent_follow_up_step_templates` (RLS forzada; `app_rw` con SELECT, INSERT y DELETE, como los pasos, porque se reemplaza entera). Meta cobra cada plantilla de marketing. **Sin validar** un seguimiento real con plantilla por Meta ni por Zernio (el envío manual de plantillas por Zernio sí funciona en producción). Las automatizaciones siguen sin enviar plantillas por Zernio (entrega siguiente).
+
+## ADR-95 — Las automatizaciones envían plantillas también por WhatsApp vía Zernio (enmienda a ADR-82 82.4a y a ADR-54) — APROBADO el alcance (2026-12-22, «sigamos» sobre el plan presentado); precisiones PROPUESTAS
+
+**Contexto.** La acción «Enviar plantilla» de Automatizaciones solo admitía el WhatsApp oficial. Las empresas que usan WhatsApp vía Zernio no podían automatizar plantillas y las enviaban a mano.
+
+**Decisión.** La acción admite cualquier conexión con plantillas: la oficial y WhatsApp vía Zernio. Regla única `supportsTemplateSend`.
+
+**Precisiones (PROPUESTAS).**
+- Con un chat previo de ese contacto en la conexión (abierto o finalizado) la plantilla va a esa conversación del proveedor; sin chat previo se abre con la plantilla, igual que «Iniciar conversación» (ADR-85).
+- Un resultado dudoso al abrir la conversación no se reintenta solo (regla de ADR-85).
+- Sin archivos en el encabezado, igual que por la conexión oficial.
+- **Siguen solo por la oficial:** campañas masivas, el seguimiento de formularios y los recordatorios y confirmaciones de citas.
+
+**Alternativas.** Abrirlo a la vez en campañas: el envío masivo por Zernio tiene límites y riesgos propios que no se han medido; va aparte.
+
+**Impacto.** Sin migración ni permisos nuevos. Meta cobra cada plantilla de marketing: una regla mal pensada ahora también gasta por Zernio. **Sin validar** contra Zernio real desde una regla (el envío manual y el envío desde un seguimiento usan el mismo camino).

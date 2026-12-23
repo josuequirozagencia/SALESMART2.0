@@ -37,6 +37,7 @@ function server(w: World, me = ME_ADMIN): Record<string, Handler> {
     'GET /queues': () => ({ body: { items: [{ id: 'q1', name: 'Captación' }], limits: { max_queues: 20 } } as never }),
     'GET /channels': () => ({ body: { items: [{ id: 'c1', provider: 'meta_cloud', is_official: true, name: 'WhatsApp Norte', status: 'active' }], vault: { available: true } } as never }),
     'GET /contacts/owners': () => ({ body: { items: [{ id: 'u1', name: 'Ana Pérez', email: 'ana@empresa.test', role: 'client_admin' }, { id: 'u9', name: 'Carolina Vera', email: 'caro@empresa.test', role: 'advisor' }] } }),
+    'GET /whatsapp-templates/channels': () => ({ body: { items: [{ id: 'c1', name: 'WhatsApp Norte', via: 'meta', detail: null, connected: true, synced_at: null, sync_error: null }, { id: 'c2', name: 'WhatsApp Sur', via: 'zernio', detail: null, connected: true, synced_at: null, sync_error: null }, { id: 'c3', name: 'WhatsApp apagado', via: 'zernio', detail: null, connected: false, synced_at: null, sync_error: null }] } }),
     'GET /channels/c1/templates': () => ({ body: { items: [{ id: 'tp1', channel_id: 'c1', name: 'seguimiento', language: 'es', category: 'utility', status: 'approved', parameter_format: 'named', header: null, body: 'Hola {{nombre}}, ¿pudiste revisar la propuesta?', footer: null, buttons: [], variables: [{ id: 'body:nombre', part: 'body', key: 'nombre', buttonIndex: null, example: 'Ana' }], sendable: true, unsupported_reason: null, rejected_reason: null, synced_at: AT }], synced_at: AT, sync_error: null } }),
     'GET /contacts': guard('contacts', () => ({ body: { items: [{ id: 'c1', name: 'Lucía Paredes', email: null, phones: [{ e164: '+593984217730', primary: true }], owner: null, source: 'manual', consent: 'unknown', consent_updated_at: null, custom_fields: {}, tags: [], companies: [] }], next_cursor: null, total: null, access: {} } as never })),
     'GET /automations/settings': () => ({ body: { http_allowed_hosts: w.hosts, limits: { max_hosts: 20 } } }),
@@ -205,6 +206,8 @@ describe('Automatizaciones · editor', () => {
     mockApi(server(w));
     renderApp('/automations/a1');
     await userEvent.selectOptions(await screen.findByLabelText('Acción 1: qué hacer'), 'Enviar una plantilla de WhatsApp');
+    // Aparecen las conexiones oficiales y las de Zernio conectadas; las desconectadas no
+    await waitFor(() => expect(within(screen.getByLabelText('Acción 1: conexión')).getAllByRole('option').map((o) => o.textContent)).toEqual(['Elige una conexión de WhatsApp (oficial o Zernio)', 'WhatsApp Norte', 'WhatsApp Sur · Zernio']));
     await userEvent.selectOptions(screen.getByLabelText('Acción 1: conexión'), 'WhatsApp Norte');
     await userEvent.selectOptions(await screen.findByLabelText('Acción 1: plantilla'), 'seguimiento');
     expect(await screen.findByLabelText('Valor de {{nombre}}')).toHaveValue('{{primer_nombre}}');

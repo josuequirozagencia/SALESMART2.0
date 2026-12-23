@@ -5,7 +5,7 @@ import { ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { AttachmentsService } from '../attachments';
 import { writeAudit } from '../audit';
-import { ConversationsService } from '../conversations';
+import { ConversationsService, NEW_SOCIAL_PEER, networkOf, supportsTemplateSend } from '../conversations';
 import { RealtimeService } from '../realtime';
 import { renderedText, TemplatesService } from '../templates';
 
@@ -59,21 +59,21 @@ export class OutreachService {
   ) {}
 
   /**
-   * Lo que hace falta para enviar la plantilla y no depende de escribir nada: consentimiento, conexión activa de WhatsApp oficial y plantilla enviable con sus valores. Solo lee: lo usan el envío y la
+   * Lo que hace falta para enviar la plantilla y no depende de escribir nada: consentimiento, conexión activa que admita plantillas (WhatsApp oficial o vía Zernio) y plantilla enviable con sus valores. Solo lee: lo usan el envío y la
    * prueba en seco de las automatizaciones (así dicen lo mismo).
    */
-  async checkTemplate(tx: TenantTx, i: Pick<TemplateOutreach, 'contactId' | 'channelId' | 'templateId' | 'params'>): Promise<{ ok: true; ch: { id: string; queueId: string | null }; row: Awaited<ReturnType<TemplatesService['getSendable']>>; prepared: ReturnType<TemplatesService['prepare']> } | { ok: false; reason: 'revoked' | 'channel_unavailable' | 'template_unavailable' }> {
+  async checkTemplate(tx: TenantTx, i: Pick<TemplateOutreach, 'contactId' | 'channelId' | 'templateId' | 'params'>): Promise<{ ok: true; ch: { id: string; queueId: string | null; social: boolean }; row: Awaited<ReturnType<TemplatesService['getSendable']>>; prepared: ReturnType<TemplatesService['prepare']> } | { ok: false; reason: 'revoked' | 'channel_unavailable' | 'template_unavailable' }> {
     const [c] = await tx.select({ consent: contacts.consent }).from(contacts).where(and(eq(contacts.id, i.contactId), isNull(contacts.deletedAt))).limit(1);
     if (!c || c.consent === 'revoked') return { ok: false, reason: 'revoked' };
     const [ch] = await tx
-      .select({ id: channelAccounts.id, queueId: channelAccounts.queueId })
+      .select({ id: channelAccounts.id, queueId: channelAccounts.queueId, provider: channelAccounts.provider, settings: channelAccounts.settings })
       .from(channelAccounts)
-      .where(and(eq(channelAccounts.id, i.channelId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), eq(channelAccounts.provider, 'meta_cloud')))
+      .where(and(eq(channelAccounts.id, i.channelId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active')))
       .limit(1);
-    if (!ch) return { ok: false, reason: 'channel_unavailable' };
+    if (!ch || !supportsTemplateSend(ch.provider, networkOf(ch.provider, ch.settings))) return { ok: false, reason: 'channel_unavailable' };
     try {
       const row = await this.templates.getSendable(tx, i.channelId, i.templateId);
-      return { ok: true, ch, row, prepared: this.templates.prepare(row, { ...i.params }) };
+      return { ok: true, ch: { id: ch.id, queueId: ch.queueId, social: ch.provider === 'zernio' }, row, prepared: this.templates.prepare(row, { ...i.params }) };
     } catch (e) {
       if (e instanceof NotFoundError || e instanceof ConflictError || e instanceof ValidationError) return { ok: false, reason: 'template_unavailable' }; // plantilla borrada, ya no aprobada o con valores que Meta rechazaría
       throw e;
@@ -85,7 +85,7 @@ export class OutreachService {
     const plan = await this.checkTemplate(tx, i);
     if (!plan.ok) return { sent: false, reason: plan.reason };
     const { ch, row, prepared } = plan;
-    const conv = await this.openAndAssign(tx, i, ch.queueId);
+    const conv = await this.openAndAssign(tx, i, ch.queueId, ch.social ? await this.socialPeer(tx, i) : undefined);
     const template = { id: row.id, name: row.name, language: row.language, category: row.category, buttons: prepared.rendered.buttons, send: prepared.send };
     const m = await this.queue(tx, conv.id, i.channelId, 'template', renderedText(prepared.rendered), { template }, i.now, i.senderType ?? 'automation');
     this.realtime.touchHere(conv.id, { ...(conv.created ? { created: true } : {}), message: { id: m, kind: 'created' } });
@@ -112,9 +112,20 @@ export class OutreachService {
     return { sent: true, conversationId: conv.id, messageId: m };
   }
 
+  /** En Zernio se escribe a SU conversación: si ya hubo una con este contacto se reutiliza; si no, queda marcada para abrirla con la plantilla (ADR-85). */
+  private async socialPeer(tx: TenantTx, i: Pick<TemplateOutreach, 'contactId' | 'phone' | 'channelId'>): Promise<string> {
+    const [previous] = await tx
+      .select({ peerId: conversations.peerId })
+      .from(conversations)
+      .where(and(eq(conversations.contactId, i.contactId), eq(conversations.channelAccountId, i.channelId), sql`${conversations.peerId} NOT LIKE ${`${NEW_SOCIAL_PEER}%`}`))
+      .orderBy(desc(conversations.createdAt))
+      .limit(1);
+    return previous?.peerId ?? `${NEW_SOCIAL_PEER}${i.phone.replace(/\D/g, '')}`;
+  }
+
   /** Abre o reutiliza la conversación del contacto y, si es nueva, la deja asignada a su responsable (pendiente de aceptar) o sin asignar. No hay mensaje del cliente: ni cronómetro de respuesta. */
-  private async openAndAssign(tx: TenantTx, i: Pick<TemplateOutreach, 'contactId' | 'phone' | 'channelId' | 'queueId' | 'ownerId' | 'now'>, channelQueueId: string | null): Promise<{ id: string; created: boolean }> {
-    const conv = await this.conversationsSvc.openFor(tx, i.contactId, i.channelId, i.phone.replace(/\D/g, ''), 'api');
+  private async openAndAssign(tx: TenantTx, i: Pick<TemplateOutreach, 'contactId' | 'phone' | 'channelId' | 'queueId' | 'ownerId' | 'now'>, channelQueueId: string | null, peerId?: string): Promise<{ id: string; created: boolean }> {
+    const conv = await this.conversationsSvc.openFor(tx, i.contactId, i.channelId, peerId ?? i.phone.replace(/\D/g, ''), 'api');
     if (conv.created) {
       await tx
         .update(conversations)

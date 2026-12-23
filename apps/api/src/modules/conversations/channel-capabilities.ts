@@ -24,6 +24,12 @@ export const hasWindow = (provider: string): boolean => provider !== 'ghl' && pr
 /** ¿Pueden los envíos AUTOMÁTICOS (recordatorios de citas) usar plantillas? Hoy solo por la conexión oficial; por Zernio las envía una persona desde la Bandeja (82.4a). */
 export const supportsTemplates = (provider: string): boolean => provider === 'meta_cloud';
 
+/** ¿La conexión admite enviar plantillas de WhatsApp? La oficial y WhatsApp vía Zernio. Lo usan las reglas de Automatizaciones; los recordatorios de citas siguen con `supportsTemplates`. */
+export const supportsTemplateSend = (provider: string, network: SocialNetwork | null): boolean => provider === 'meta_cloud' || (provider === 'zernio' && network === 'whatsapp');
+
+/** Marca el identificador de una conversación que aún no existe en el proveedor social: se abre con la primera plantilla (ADR-85). */
+export const NEW_SOCIAL_PEER = 'new:';
+
 export const allowsHumanAgent = (provider: string, network: SocialNetwork | null): boolean => provider === 'zernio' && (network === 'facebook' || network === 'instagram');
 
 /** `free`: cualquier mensaje · `human_agent`: solo porque lo escribió una persona ahora · `closed`: no se puede escribir texto libre. */
