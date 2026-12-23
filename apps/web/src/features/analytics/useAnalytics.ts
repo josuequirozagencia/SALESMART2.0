@@ -22,7 +22,7 @@ export interface Access { export: boolean; manage: boolean }
 export type ReportName = 'sales' | 'appointments' | 'funnel' | 'advisors' | 'winning_ads' | 'follow_ups';
 /** «Escalamiento» (antes «Anuncio ganador»): por fecha de llegada del contacto (cohorte) o por la fecha en que ocurrió la cita o la venta (conversión). */
 export type WinningMode = 'cohort' | 'conversion';
-export interface ReportColumn { key: string; label: string; type: 'text' | 'number' | 'money' | 'date' | 'person' | 'status' }
+export interface ReportColumn { key: string; label: string; type: 'text' | 'number' | 'money' | 'date' | 'person' | 'status' | 'duration' }
 export interface Report {
   report: ReportName;
   title: string;

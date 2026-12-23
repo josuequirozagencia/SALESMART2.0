@@ -313,6 +313,7 @@ describe('reportes', () => {
     await scenario();
     const all = await report(T.alice, 'advisors');
     const row = (name: string) => all.rows.find((x) => (x['advisor'] as { name: string }).name === name)!;
+    expect(all.columns.find((c) => c.key === 'avg_response')).toEqual({ key: 'avg_response', label: 'Primera respuesta promedio', type: 'duration' });
     expect(row('Carolina Vera')).toMatchObject({ leads: 2, appointments: 2, sales: 2, revenue: '150.00', avg_response: 120 });
     expect(row('Eva Mora')).toMatchObject({ leads: 1, appointments: 0, sales: 1, revenue: '200.00', avg_response: 600 });
     expect(all.rows.map((x) => (x['advisor'] as { name: string }).name)).toEqual(['Eva Mora', 'Carolina Vera']); // por ingresos
@@ -329,6 +330,13 @@ describe('reportes', () => {
 
 describe('exportar a CSV', () => {
   const csv = async (token: string, body: Record<string, unknown>) => call('POST', '/analytics/export', token, { from: FROM, to: TO, ...body });
+
+  it('asesores: en el archivo el tiempo de respuesta sigue en segundos y el encabezado lo dice', async () => {
+    await scenario();
+    const lines = (await (await csv(T.alice, { report: 'advisors' })).text()).trim().split('\r\n');
+    expect(lines[0]).toMatch(/,Primera respuesta promedio \(s\)$/);
+    expect(lines.find((l) => l.startsWith('Carolina Vera'))).toMatch(/,120$/);
+  });
 
   it('descarga el mismo reporte con BOM, acentos y nombre de archivo, y deja rastro en la auditoría (quién, cuántas filas, qué periodo)', async () => {
     await scenario();

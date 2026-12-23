@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { saveBlob } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
-import { money, shortDate, shortDateTime } from '../../lib/format';
+import { durationHms, money, shortDate, shortDateTime } from '../../lib/format';
 import { Alert, Button, Spinner } from '../../ui/controls';
 import { exportReport, PERIODS, useAdvisorExport, useExportsLog, usePeriod, useRefreshExports, useReport, useSetAdvisorExport, type Report, type ReportColumn, type ReportName, type WinningMode } from './useAnalytics';
 import { PAGE_TITLE } from '../../ui/PageHeader';
@@ -29,6 +29,7 @@ const MODES: ReadonlyArray<{ value: WinningMode; label: string; hint: string }> 
 function cell(col: ReportColumn, value: unknown, currency: string): string {
   if (value === null || value === undefined || value === '') return '—';
   if (col.type === 'money') return money(String(value), currency);
+  if (col.type === 'duration') return durationHms(Number(value));
   if (col.type === 'person') return typeof value === 'object' && value && 'name' in value ? String((value as { name: string }).name) || '—' : String(value);
   return String(value);
 }
@@ -63,7 +64,7 @@ function AdCell({ name, id, creative }: { name: unknown; id: unknown; creative: 
 function ReportTable({ r }: { r: Report }) {
   const winning = r.report === 'winning_ads';
   const ads = useAdCreatives(winning ? r.rows.map((row) => (typeof row['ad_id'] === 'string' ? row['ad_id'] : null)) : []);
-  const right = (c: ReportColumn): string => (c.type === 'money' || c.type === 'number' ? 'text-right font-mono' : '');
+  const right = (c: ReportColumn): string => (c.type === 'money' || c.type === 'number' || c.type === 'duration' ? 'whitespace-nowrap text-right font-mono' : '');
   return (
     <div className="overflow-x-auto rounded-2xl border border-line bg-surface">
       <table className="w-full min-w-[640px] text-[13px]">
