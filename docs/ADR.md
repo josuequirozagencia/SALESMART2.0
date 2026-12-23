@@ -4200,3 +4200,23 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 **Alternativas.** Abrirlo a la vez en campañas: el envío masivo por Zernio tiene límites y riesgos propios que no se han medido; va aparte.
 
 **Impacto.** Sin migración ni permisos nuevos. Meta cobra cada plantilla de marketing: una regla mal pensada ahora también gasta por Zernio. **Sin validar** contra Zernio real desde una regla (el envío manual y el envío desde un seguimiento usan el mismo camino).
+
+## ADR-96 · El agente de IA conoce la etapa del cliente y puede avanzarla
+
+**Estado:** alcance APROBADO el 2026-12-22 («sigamos con que la IA conozca y mueva la etapa del pipeline»); precisiones PROPUESTAS. Migración `0194`.
+
+**Decisión.** Cada agente tiene, apagada por omisión, la opción de conocer la etapa de la oportunidad del cliente y avanzarlo (`agents.pipeline_enabled`, `pipeline_rules` = hasta 20 etapas con su «cuándo», `pipeline_create`). El modelo ve la etapa actual como información interna y la herramienta `move_opportunity_stage` con códigos (nunca identificadores) solo de las etapas permitidas que sean un avance.
+
+**Reglas** (las aplica el servidor al ofrecer y otra vez al ejecutar, con la oportunidad bloqueada):
+- Solo etapas abiertas y visibles. Nunca «ganada» (tiene su proceso: la venta) ni «perdida».
+- Solo hacia adelante: la IA no retrocede lo que el equipo o ella misma avanzaron.
+- Crear una oportunidad exige la opción, que el cliente no tenga ninguna abierta y que nunca haya tenido una en ese pipeline (un cliente que ya compró o se perdió lo reabre una persona). Queda en 0.00, asignada al responsable de la conversación o del contacto.
+- A quien revocó el consentimiento no se le toca.
+- Historial de etapas y auditoría con origen `ai`, nota interna y registro en `ai_tool_calls`; se anuncian `stage_changed` y `opportunity_created`, así que las automatizaciones por etapa también se disparan.
+- El simulador solo dice qué haría.
+
+**Alternativas.** (a) Que las etapas se muevan con reglas por palabras clave: no entienden la conversación. (b) Dejar mover a cualquier etapa: un error del modelo cerraría o retrocedería oportunidades. (c) Una tabla por agente y etapa: más integridad referencial, a cambio de otra tabla; las etapas borradas u ocultas ya se ignoran al atender.
+
+**Desventajas.** El modelo puede juzgar mal un «cuándo» mal redactado; no hay tope de movimientos por conversación (lo acota que solo avanza). Las instrucciones ocupan tokens en cada turno. Sugerencias y seguimientos no conocen la etapa.
+
+**Sin validar** contra OpenAI real (que el modelo use la herramienta con criterio y no mencione la etapa) ni con datos reales de una empresa.

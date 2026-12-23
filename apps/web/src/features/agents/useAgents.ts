@@ -39,6 +39,10 @@ export interface Agent extends AgentCard {
   tasks_enabled: boolean;
   /** El agente puede poner el nombre que el cliente dice (nunca pisa lo que escribió una persona). */
   update_name_enabled?: boolean;
+  /** ADR-96: el agente conoce la etapa del cliente y puede avanzarlo a estas etapas. */
+  pipeline_enabled?: boolean;
+  pipeline_stages?: Array<{ stage_id: string; when: string }>;
+  pipeline_create?: boolean;
   /** Las personas del equipo pueden pedirle un borrador de respuesta en el Inbox (v11 S4). */
   suggestions_enabled: boolean;
   /** El agente lee las imágenes del cliente (v13 S5, ADR-70). */
@@ -75,6 +79,8 @@ export interface AgentOptions {
   capture_options: Array<{ key: string; name: string; type: string }>;
   /** Productos activos con al menos una foto que el agente podría enviar (V26). */
   shareable_products?: number;
+  /** ADR-96: pipelines con las etapas a las que un agente puede avanzar a un cliente. */
+  pipelines?: Array<{ id: string; name: string; stages: Array<{ id: string; name: string }> }>;
   /** V28 PR 6: las agendas compartidas y los tipos de cita que se pueden elegir (`ai_can_book`: la IA puede agendarlos). */
   agenda?: { agendas: Array<{ id: string; name: string }>; types: Array<{ id: string; name: string; modality: string; ai_can_book: boolean }> };
   documents: Array<{ id: string; name: string; status: string; chunk_count: number; active: boolean }>;
@@ -126,6 +132,9 @@ export type AgentPatch = Partial<{
   capture_fields: string[];
   tasks_enabled: boolean;
   update_name_enabled?: boolean;
+  pipeline_enabled?: boolean;
+  pipeline_stages?: Array<{ stage_id: string; when: string }>;
+  pipeline_create?: boolean;
   suggestions_enabled: boolean;
   read_images: boolean;
   transcribe_audio: boolean;

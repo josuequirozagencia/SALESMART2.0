@@ -239,6 +239,14 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const [capture, setCapture] = useState<string[]>(a.capture_fields ?? []);
   const [tasks, setTasks] = useState(a.tasks_enabled ?? false);
   const [updateName, setUpdateName] = useState(a.update_name_enabled ?? false);
+  // ADR-96: etapas de venta
+  const [stagesOn, setStagesOn] = useState(a.pipeline_enabled ?? false);
+  const [rules, setRules] = useState<Array<{ stage_id: string; when: string }>>(a.pipeline_stages ?? []);
+  const [createOpp, setCreateOpp] = useState(a.pipeline_create ?? false);
+  const pipelines = o.pipelines ?? [];
+  const stageIds = new Set(pipelines.flatMap((p) => p.stages.map((s) => s.id)));
+  const toggleStage = (id: string): void => setRules((cur) => (cur.some((r) => r.stage_id === id) ? cur.filter((r) => r.stage_id !== id) : [...cur, { stage_id: id, when: '' }]));
+  const setWhen = (id: string, when: string): void => setRules((cur) => cur.map((r) => (r.stage_id === id ? { ...r, when } : r)));
   const [suggestions, setSuggestions] = useState(a.suggestions_enabled ?? false);
   const [shareProducts, setShareProducts] = useState(a.share_products_enabled ?? false);
   const [sharePrices, setSharePrices] = useState(a.share_prices ?? false);
@@ -275,7 +283,7 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
       return;
     }
     try {
-      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, update_name_enabled: updateName, suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices, agenda_enabled: agendaOn, agenda_mode: agendaMode, agenda_id: agendaMode === 'shared' ? agendaId : null } });
+      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, update_name_enabled: updateName, pipeline_enabled: stagesOn, pipeline_create: createOpp, pipeline_stages: rules.filter((r) => stageIds.has(r.stage_id)), suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices, agenda_enabled: agendaOn, agenda_mode: agendaMode, agenda_id: agendaMode === 'shared' ? agendaId : null } });
       // Los tipos de cita solo se mandan si cambiaron (V28 PR 6)
       if (JSON.stringify([...typeIds].sort()) !== JSON.stringify([...(a.appointment_type_ids ?? [])].sort())) await m.setAppointmentTypes.mutateAsync({ id: a.id, ids: typeIds });
       // Solo se mandan conexiones que existen y están vivas (las de `options`): una eliminada nunca debe viajar en el guardado (V29)
@@ -329,6 +337,40 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
           <input type="checkbox" checked={updateName} onChange={(e) => setUpdateName(e.target.checked)} className="mt-1" />
           <span>Actualizar el nombre del contacto<span className="block text-[12px] font-normal text-muted">Solo cuando el cliente te dice su nombre y no lo escribió una persona.</span></span>
         </label>
+      </section>
+      <section aria-label="Etapas de venta" className="grid gap-2">
+        <h3 className="text-[13.5px] font-bold">Etapas de venta</h3>
+        <label className="flex items-start gap-2 text-[13.5px] font-semibold">
+          <input type="checkbox" role="switch" aria-label="Conoce la etapa del cliente y puede avanzarlo" checked={stagesOn} onChange={(e) => setStagesOn(e.target.checked)} className="mt-1" />
+          <span>Conoce la etapa del cliente y puede avanzarlo
+            <span className="block text-[12.5px] font-normal text-muted">El agente sabe en qué etapa de Oportunidades está cada cliente y, cuando se cumple lo que escribas, lo avanza. Solo hacia adelante: nunca retrocede ni marca una venta o una pérdida. No se lo menciona al cliente. Si tienes automatizaciones por cambio de etapa, también se dispararán.</span>
+          </span>
+        </label>
+        {stagesOn ? (
+          pipelines.length === 0 ? <p className="text-[12.5px] text-muted">Todavía no hay etapas: abre Oportunidades para crear tu pipeline.</p> : (
+            <>
+              <p className="text-[12.5px] text-muted">Marca a qué etapas puede avanzar y escribe cuándo. Sin marcar ninguna, solo conoce la etapa.</p>
+              {pipelines.map((p) => (
+                <fieldset key={p.id} className="grid gap-1.5">
+                  <legend className="text-[12.5px] font-bold text-muted">{p.name}</legend>
+                  {p.stages.map((s) => {
+                    const rule = rules.find((r) => r.stage_id === s.id);
+                    return (
+                      <div key={s.id} className="grid gap-1.5 rounded-xl border border-line px-3 py-2">
+                        <label className="flex min-h-8 items-center gap-2 text-[13.5px] font-semibold"><input type="checkbox" aria-label={`Puede avanzar a «${s.name}»`} checked={rule !== undefined} disabled={rule === undefined && rules.length >= 20} onChange={() => toggleStage(s.id)} /><span className="min-w-0 flex-1 truncate">{s.name}</span></label>
+                        {rule ? <input type="text" maxLength={200} aria-label={`Cuándo avanzar a «${s.name}»`} placeholder="Cuándo (ejemplo: ya dijo su presupuesto y la fecha)" value={rule.when} onChange={(e) => setWhen(s.id, e.target.value)} className="min-h-11 w-full min-w-0 rounded-[10px] border border-line bg-surface px-3 text-[14px]" /> : null}
+                      </div>
+                    );
+                  })}
+                </fieldset>
+              ))}
+              <label className="flex items-start gap-2 text-[13.5px] font-semibold">
+                <input type="checkbox" checked={createOpp} onChange={(e) => setCreateOpp(e.target.checked)} className="mt-1" />
+                <span>Crear la oportunidad si el cliente no tiene ninguna<span className="block text-[12px] font-normal text-muted">Sin esto, solo mueve las que ya existen. Los chats de WhatsApp no crean oportunidades por sí solos.</span></span>
+              </label>
+            </>
+          )
+        ) : null}
       </section>
       <section aria-label="Fotos de productos" className="grid gap-2">
         <h3 className="text-[13.5px] font-bold">Fotos de productos</h3>
