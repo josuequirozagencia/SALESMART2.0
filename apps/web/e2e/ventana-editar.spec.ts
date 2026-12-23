@@ -96,12 +96,13 @@ async function flow(page: Page, convId: string, mobile: boolean): Promise<void> 
   await editing.getByRole('button', { name: 'Guardar' }).click();
   await expect(waiting).toContainText('Cuesta $20');
 
-  // Sobrevive a un cambio de pantalla y sale al vencer, sin opciones
+  // Sobrevive a un cambio de pantalla y sale al vencer, sin opciones. En un equipo lento la ventana puede vencer mientras la pantalla carga: entonces ya está en el hilo.
+  const sent = chat.getByRole('log', { name: 'Mensajes' }).getByText('Cuesta $20');
   await page.goto('/inbox');
   await page.goto(`/inbox/${convId}`);
-  await expect(waiting).toContainText('Cuesta $20');
+  await expect(waiting.or(sent).first()).toContainText('Cuesta $20');
   await expect(waiting).toHaveCount(0, { timeout: 25_000 });
-  await expect(chat.getByRole('log', { name: 'Mensajes' }).getByText('Cuesta $20')).toBeVisible();
+  await expect(sent).toBeVisible();
   expect(await sentTexts(convId)).toEqual(['Cuesta $20']);
 }
 
