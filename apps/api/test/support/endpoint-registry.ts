@@ -273,6 +273,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/analytics/summary', kind: 'tenant', isolationTest: '../../analytics/analytics.test.ts' },
   { route: 'GET /v1/analytics/reports/:name', kind: 'tenant', isolationTest: '../../analytics/analytics.test.ts' },
   { route: 'GET /v1/analytics/winning-ads', kind: 'tenant', isolationTest: '../../attribution/touches.test.ts' },
+  { route: 'GET /v1/analytics/ai-team', kind: 'tenant', isolationTest: '../../analytics/analytics.test.ts' },
   { route: 'POST /v1/analytics/export', kind: 'tenant', isolationTest: '../../analytics/analytics.test.ts' },
   { route: 'GET /v1/analytics/exports', kind: 'tenant', isolationTest: '../../analytics/analytics.test.ts' },
   { route: 'GET /v1/analytics/settings', kind: 'tenant', isolationTest: '../../analytics/analytics.test.ts' },

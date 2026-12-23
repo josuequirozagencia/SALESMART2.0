@@ -6,6 +6,7 @@ import type { AuthedRequest } from '../../http/access.guard';
 import { RequirePermission } from '../../rbac';
 import { TenantContext } from '../../tenant';
 import { exportSchema, exportsQuerySchema, rangeQuerySchema, REPORTS, settingsSchema, type ExportDto, type ExportsQuery, type RangeQuery, type ReportName, type SettingsDto } from './analytics.dto';
+import { AiTeamService } from './ai-team.service';
 import { AnalyticsService, type AnalyticsScope } from './analytics.service';
 
 /** Quién consulta: la persona sale de TenantContext; los alcances dependen de los permisos (verificados por el guard). */
@@ -21,7 +22,10 @@ const scopeOf = (req: AuthedRequest): AnalyticsScope => {
  */
 @Controller('analytics')
 export class AnalyticsController {
-  constructor(@Inject(AnalyticsService) private readonly analytics: AnalyticsService) {}
+  constructor(
+    @Inject(AnalyticsService) private readonly analytics: AnalyticsService,
+    @Inject(AiTeamService) private readonly aiTeam: AiTeamService,
+  ) {}
 
   @RequirePermission('analytics.view')
   @Get('summary')
@@ -29,6 +33,15 @@ export class AnalyticsController {
   async summary(@Req() req: AuthedRequest, @Query(new ZodValidationPipe(rangeQuerySchema)) q: RangeQuery) {
     const scope = scopeOf(req);
     return { ...(await this.analytics.summary(scope, q)), access: await this.analytics.access(scope) };
+  }
+
+  /** «La IA y tu equipo» (ADR-97): mismo alcance por persona que el resto; los créditos, solo para quien ve toda la empresa y los créditos. */
+  @RequirePermission('analytics.view')
+  @Get('ai-team')
+  @Header('Cache-Control', 'no-store')
+  aiVsTeam(@Req() req: AuthedRequest, @Query(new ZodValidationPipe(rangeQuerySchema)) q: RangeQuery) {
+    const scope = scopeOf(req);
+    return this.aiTeam.summary(scope, this.analytics.period(q), scope.viewAll && req.principal?.permissions?.has('ai.credits.view') === true);
   }
 
   /** «Anuncio ganador» (M6.6, ADR-55): por anuncio, chats nuevos, citas, ventas, ingresos y cierre; `mode=cohort` (por omisión) o `conversion`. Mismo alcance por persona que el resto. */

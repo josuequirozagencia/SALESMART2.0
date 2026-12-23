@@ -7,6 +7,7 @@ import { exportReport, PERIODS, useAdvisorExport, useExportsLog, usePeriod, useR
 import { PAGE_TITLE } from '../../ui/PageHeader';
 import { CampaignsSummaryCard } from '../campaigns/CampaignsSummaryCard';
 import { useAdCreatives } from '../contacts/useAdCreatives';
+import { AiTeamCard } from './AiTeamCard';
 import { FollowUpsSummaryCard } from './FollowUpsSummaryCard';
 
 const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-[9px] text-[13.5px] font-normal text-fg';
@@ -204,6 +205,7 @@ export function AnalyticsPage() {
       </div>
       {tab === 'downloads' ? <Downloads /> : (
         <>
+          <AiTeamCard period={period} />
           <CampaignsSummaryCard period={period} />
           <FollowUpsSummaryCard period={period} onDownload={canExport ? () => download('follow_ups') : undefined} downloading={exporting === 'follow_ups'} />
           {q.isPending ? <div className="grid place-items-center py-10 text-muted"><Spinner label="Cargando el reporte" /></div> : null}

@@ -98,9 +98,11 @@ async function flow(page: Page, convId: string, mobile: boolean): Promise<void> 
 
   // Sobrevive a un cambio de pantalla y sale al vencer, sin opciones. En un equipo lento la ventana puede vencer mientras la pantalla carga: entonces ya está en el hilo.
   const sent = chat.getByRole('log', { name: 'Mensajes' }).getByText('Cuesta $20');
+  // Una sola recarga, y se entra al chat desde la lista: otra recarga encima puede cortar la renovación de la sesión (llave de un solo uso). Si la ventana vence justo al cargar,
+  // el hilo puede tardar hasta la consulta de respaldo (10 s) en mostrarlo.
   await page.goto('/inbox');
-  await page.goto(`/inbox/${convId}`);
-  await expect(waiting.or(sent).first()).toContainText('Cuesta $20');
+  await page.getByRole('link', { name: /Cliente Espera/ }).first().click();
+  await expect(waiting.or(sent).first()).toContainText('Cuesta $20', { timeout: 25_000 });
   await expect(waiting).toHaveCount(0, { timeout: 25_000 });
   await expect(sent).toBeVisible();
   expect(await sentTexts(convId)).toEqual(['Cuesta $20']);
