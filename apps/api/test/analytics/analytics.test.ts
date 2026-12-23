@@ -5,6 +5,7 @@
 //   GET /v1/analytics/exports
 //   GET /v1/analytics/settings
 //   PUT /v1/analytics/settings
+//   GET /v1/analytics/ai-team
 import 'reflect-metadata';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -472,5 +473,118 @@ describe('descargas: registro e interruptor del asesor', () => {
     expect(p2.next_cursor).toBeNull();
     expect((await call('GET', '/analytics/exports?cursor=basura', T.alice)).status).toBe(400);
     expect((await call('GET', '/analytics/exports?limit=0', T.alice)).status).toBe(400);
+  });
+});
+
+// ADR-97 — «La IA y tu equipo»
+interface AiTeam {
+  scope: string; credits: number | null;
+  conversations: { total: number; only_ai: number; only_team: number; both: number; unanswered: number };
+  messages: { ai: number; team: number; automatic: number };
+  response: { ai: { count: number; median_seconds: number }; team: { count: number; median_seconds: number } };
+  handoffs: { total: number; reasons: Array<{ reason: string; count: number }>; taken_by_team: number };
+  appointments: { ai: number; team: number; other: number };
+  sales: { with_ai: { count: number; revenue: string }; without_ai: { count: number; revenue: string } };
+}
+
+describe('GET /v1/analytics/ai-team', () => {
+  const T0 = Date.parse('2026-10-10T15:00:00.000Z');
+  const at = (seconds: number): string => new Date(T0 + seconds * 1000).toISOString();
+
+  async function chat(org: string, contactId: string, owner: string | null, channel: string): Promise<string> {
+    return (await admin.query(`INSERT INTO conversations(id, organization_id, contact_id, channel_account_id, status, owner_id, assigned_at, peer_id) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, '593971000000') RETURNING id`, [org, contactId, channel, owner ? 'working' : 'unassigned', owner, owner ? at(0) : null])).rows[0].id as string;
+  }
+  async function msg(org: string, conv: string, sender: 'contact' | 'ai' | 'human' | 'automation' | 'system', seconds: number, status?: string): Promise<void> {
+    const note = sender === 'system';
+    await admin.query(
+      `INSERT INTO messages(id, organization_id, conversation_id, channel_account_id, direction, sender_type, kind, body, status, sent_at)
+       SELECT gen_random_uuid(), $1, c.id, c.channel_account_id, $3, $4, $5, 'x', $6, $7 FROM conversations c WHERE c.id = $2`,
+      [org, conv, sender === 'contact' ? 'in' : 'out', sender, note ? 'note' : 'text', status ?? (sender === 'contact' ? 'received' : note ? 'internal' : 'sent'), at(seconds)],
+    );
+  }
+  const aiState = (conv: string, status: string, reason: string | null) =>
+    admin.query(`INSERT INTO audit_logs(id, organization_id, entity_type, entity_id, field, new_value, source, at) VALUES (gen_random_uuid(), $1, 'conversation', $2, 'ai_agent', $3, 'ai', $4)`, [ORG_A, conv, JSON.stringify({ status, reason }), at(100)]);
+  const booked = async (owner: string, contactId: string, via: string, status: 'scheduled' | 'cancelled' = 'scheduled') => {
+    const id = await appointment({ owner, contact: contactId, at: at(86400), status });
+    await admin.query(`UPDATE appointments SET created_via = $2, created_at = $3 WHERE id = $1`, [id, via, at(200)]);
+  };
+  const ledger = (kind: string, credits: number) => admin.query(`INSERT INTO ai_ledger(id, organization_id, kind, credits, balance_after, created_at) VALUES (gen_random_uuid(), $1, $2, $3, 1000, $4)`, [ORG_A, kind, credits, at(0)]);
+  const get = async (token: string, query = q) => call('GET', `/analytics/ai-team?${query}`, token);
+
+  async function aiScenario(): Promise<void> {
+    const c1 = await contact(ORG_A, IDS.carol, at(0));
+    const c2 = await contact(ORG_A, null, at(0));
+    const c3 = await contact(ORG_A, IDS.eve, at(0));
+    const c4 = await contact(ORG_A, IDS.carol, at(0));
+    const v1 = await chat(ORG_A, c1, IDS.carol, channelA);
+    await msg(ORG_A, v1, 'contact', 0);
+    await msg(ORG_A, v1, 'ai', 30);
+    await msg(ORG_A, v1, 'contact', 600);
+    await msg(ORG_A, v1, 'system', 700); // una nota no es respuesta
+    await msg(ORG_A, v1, 'human', 1200);
+    const v2 = await chat(ORG_A, c2, null, channelA);
+    await msg(ORG_A, v2, 'contact', 0);
+    await msg(ORG_A, v2, 'contact', 5); // la espera cuenta desde el primero sin contestar
+    await msg(ORG_A, v2, 'ai', 20);
+    const v3 = await chat(ORG_A, c3, IDS.eve, channelA);
+    await msg(ORG_A, v3, 'contact', 0);
+    await msg(ORG_A, v3, 'human', 120);
+    const v4 = await chat(ORG_A, c4, IDS.carol, channelA);
+    await msg(ORG_A, v4, 'contact', 0);
+    await msg(ORG_A, v4, 'automation', 1);
+    await msg(ORG_A, v4, 'ai', 2, 'failed'); // no salió
+    await aiState(v1, 'handed_off', 'requested');
+    await aiState(v2, 'handed_off', 'requested');
+    await aiState(v3, 'handed_off', 'no_support');
+    await aiState(v1, 'paused', 'human_message');
+    await aiState(v1, 'active', null);
+    await booked(IDS.carol, c1, 'ai');
+    await booked(IDS.carol, c1, 'ai', 'cancelled');
+    await booked(IDS.carol, c4, 'manual');
+    await booked(IDS.eve, c3, 'form');
+    await sale({ seller: IDS.carol, contact: c1, at: at(-86400), amount: 10 }); // antes de que la IA le escribiera
+    await sale({ seller: IDS.carol, contact: c1, at: at(3600), amount: 100 });
+    await sale({ seller: IDS.eve, contact: c3, at: at(3600), amount: 50 });
+    await sale({ seller: IDS.eve, contact: c2, at: at(3600), amount: 999, status: 'cancelled' });
+    for (const [kind, credits] of [['use', -5], ['follow_up', -2], ['suggest', -1], ['test', -10], ['grant', 100]] as const) await ledger(kind, credits);
+    // Empresa B
+    const b = await contact(ORG_B, IDS.bob, at(0), 'Cliente de B con IA');
+    const channelB = (await admin.query(`SELECT id FROM channel_accounts WHERE organization_id = $1`, [ORG_B])).rows[0].id as string;
+    const vb = await chat(ORG_B, b, IDS.bob, channelB);
+    await msg(ORG_B, vb, 'contact', 0);
+    await msg(ORG_B, vb, 'ai', 9000);
+  }
+
+  it('compara lo que hizo la IA con lo que hizo el equipo', async () => {
+    await aiScenario();
+    const r = await get(T.alice);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('cache-control')).toBe('no-store');
+    expect(await json<AiTeam>(r)).toMatchObject({
+      scope: 'all',
+      conversations: { total: 4, only_ai: 1, only_team: 1, both: 1, unanswered: 1 },
+      messages: { ai: 2, team: 2, automatic: 1 },
+      response: { ai: { count: 2, median_seconds: 25 }, team: { count: 2, median_seconds: 360 } },
+      handoffs: { total: 3, reasons: [{ reason: 'requested', count: 2 }, { reason: 'no_support', count: 1 }], taken_by_team: 1 },
+      appointments: { ai: 1, team: 1, other: 1 },
+      sales: { with_ai: { count: 1, revenue: '100.00' }, without_ai: { count: 2, revenue: '60.00' } },
+      credits: 8,
+    });
+  });
+
+  it('el asesor ve solo lo suyo y sin créditos; otra empresa no ve nada de esta', async () => {
+    await aiScenario();
+    const mine = await json<AiTeam>(await get(T.carol));
+    expect(mine).toMatchObject({ scope: 'own', credits: null, conversations: { total: 2, only_ai: 0, only_team: 0, both: 1, unanswered: 1 }, appointments: { ai: 1, team: 1, other: 0 }, sales: { with_ai: { count: 1 }, without_ai: { count: 1 } } });
+    const other = await json<AiTeam>(await get(T.bob));
+    expect(other).toMatchObject({ conversations: { total: 1, only_ai: 1 }, messages: { ai: 1, team: 0, automatic: 0 }, response: { ai: { count: 1, median_seconds: 9000 } }, handoffs: { total: 0, taken_by_team: 0 }, appointments: { ai: 0, team: 0, other: 0 }, sales: { with_ai: { count: 0 }, without_ai: { count: 0 } }, credits: 0 });
+  });
+
+  it('un periodo sin datos da ceros; el periodo se valida y hace falta sesión', async () => {
+    await aiScenario();
+    const empty = await json<AiTeam>(await get(T.alice, 'from=2026-01-01T05:00:00.000Z&to=2026-02-01T05:00:00.000Z'));
+    expect(empty).toMatchObject({ conversations: { total: 0 }, messages: { ai: 0, team: 0, automatic: 0 }, response: { ai: { count: 0, median_seconds: 0 } }, credits: 0 });
+    expect((await get(T.alice, 'from=2026-11-01T00:00:00.000Z&to=2026-10-01T00:00:00.000Z')).status).toBe(400);
+    expect((await call('GET', `/analytics/ai-team?${q}`)).status).toBe(401);
   });
 });

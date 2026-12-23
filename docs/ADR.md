@@ -4220,3 +4220,17 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 **Desventajas.** El modelo puede juzgar mal un «cuándo» mal redactado; no hay tope de movimientos por conversación (lo acota que solo avanza). Las instrucciones ocupan tokens en cada turno. Sugerencias y seguimientos no conocen la etapa.
 
 **Sin validar** contra OpenAI real (que el modelo use la herramienta con criterio y no mencione la etapa) ni con datos reales de una empresa.
+
+## ADR-97 — Métricas de la IA frente a las personas
+
+**Estado:** alcance APROBADO de palabra (paso 4 del plan de ventas con IA); precisiones PROPUESTAS.
+
+**Decisión.** Una tarjeta «La IA y tu equipo» en Analítica, calculada al consultar con datos que ya existen (`GET /v1/analytics/ai-team`, `analytics.view`): conversaciones en las que el cliente escribió (solo la IA, solo el equipo, ambos, sin respuesta), mensajes, espera típica del cliente (mediana, desde su primer mensaje sin contestar), citas agendadas, ventas según si la IA ya le había escrito a ese cliente, veces que la IA pasó a una persona (por motivo) y que una persona le quitó la conversación, y créditos gastados.
+
+**Alternativas.** Tablas de métricas precalculadas por día (más rápidas, pero exigen migración, tarea y relleno; se hará si el volumen lo pide). Atribuir cada venta a la IA o a la persona (no hay dato que lo sostenga: se muestra participación).
+
+**Precisiones.** El asesor ve solo sus conversaciones, citas y ventas; los créditos, solo quien ve toda la empresa y los créditos. La espera es en tiempo de reloj (incluye fuera de horario). Saludos, automatizaciones, campañas, notas y mensajes que no salieron no cuentan como respuesta. Sin IA en el periodo, la tarjeta no aparece.
+
+**Desventajas.** Consulta sobre los mensajes del periodo: con 300 000 en un mes tarda ≈ 3 s en local. Sin descarga CSV.
+
+**Impacto.** Sin migraciones ni permisos nuevos; acotado por RLS (prueba A↔B).
