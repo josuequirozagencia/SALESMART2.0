@@ -1,7 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { messageAttachments, messages, type TenantTx } from '../../db';
 import type { TemplateSendComponent } from '../channels';
-import { sendPolicy, windowClosedText, type SocialNetwork } from '../conversations';
+import { NEW_SOCIAL_PEER, sendPolicy, windowClosedText, type SocialNetwork } from '../conversations';
 import type { AttachmentKind } from '../attachments';
 import { SOCIAL_CONVERSATION_SHAPE, type SocialAttachmentType, type SocialError, type SocialOutboundService, type SocialSent } from '../social';
 import { typedByPerson } from './typed-by-person';
@@ -33,8 +33,7 @@ export const SOCIAL_ERROR_TEXT: Readonly<Record<string, string>> = {
   social_unsure: 'No sabemos si la plantilla llegó a salir. Revisa en WhatsApp antes de reintentar, para no enviarla dos veces',
 };
 
-/** Una conversación que iniciamos nosotros y que el proveedor aún no tiene (ADR-85): en lugar de su identificador se guarda el teléfono con esta marca. */
-export const NEW_SOCIAL_PEER = 'new:';
+export { NEW_SOCIAL_PEER };
 
 /** El fallo del proveedor → el código que se guarda en el mensaje. */
 export function socialFailureCode(e: SocialError): string {

@@ -7,6 +7,7 @@ import { writeAudit } from '../audit';
 import { CustomValuesService } from '../custom-fields';
 import { OrgMembersService } from '../organizations';
 import { LibraryService } from '../library';
+import { networkOf, supportsTemplateSend } from '../conversations';
 import { TemplatesService } from '../templates';
 import { hostAllowed, parseDestination } from './address-guard';
 import { ACTION_LABEL, definitionSchema, renderParam, MAX_AUTOMATIONS, MAX_HTTP_ACTIONS, type ActionDef, type ConditionDef, type TriggerDef } from './automation-model';
@@ -247,8 +248,10 @@ export class AutomationsService {
       agenda: async (id: string): Promise<boolean> => (await tx.select({ id: agendas.id }).from(agendas).where(and(eq(agendas.id, id), isNull(agendas.archivedAt))).limit(1)).length > 0,
       queue: async (id: string): Promise<boolean> => (await tx.select({ id: queues.id }).from(queues).where(and(eq(queues.id, id), isNull(queues.deletedAt))).limit(1)).length > 0,
       tag: async (id: string): Promise<(typeof tags.$inferSelect) | null> => (await tx.select().from(tags).where(and(eq(tags.id, id), isNull(tags.deletedAt))).limit(1))[0] ?? null,
-      channel: async (id: string, metaOnly: boolean): Promise<boolean> =>
-        (await tx.select({ id: channelAccounts.id }).from(channelAccounts).where(and(eq(channelAccounts.id, id), isNull(channelAccounts.deletedAt), ...(metaOnly ? [eq(channelAccounts.provider, 'meta_cloud')] : []))).limit(1)).length > 0,
+      channel: async (id: string, templates: boolean): Promise<boolean> => {
+        const [ch] = await tx.select({ provider: channelAccounts.provider, settings: channelAccounts.settings }).from(channelAccounts).where(and(eq(channelAccounts.id, id), isNull(channelAccounts.deletedAt))).limit(1);
+        return ch !== undefined && (!templates || supportsTemplateSend(ch.provider, networkOf(ch.provider, ch.settings)));
+      },
     };
 
     // Disparador
@@ -337,7 +340,7 @@ export class AutomationsService {
           break;
         }
         case 'send_template':
-          if (!(await exists.channel(a.channel_id, true))) add(`${p}.channel_id`, 'La conexión no existe o no es de WhatsApp oficial');
+          if (!(await exists.channel(a.channel_id, true))) add(`${p}.channel_id`, 'La conexión no existe o no admite plantillas de WhatsApp');
           else {
             try {
               const row = await this.templates.getSendable(tx, a.channel_id, a.template_id);
