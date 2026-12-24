@@ -1,7 +1,7 @@
 // M9.3 — Modelo puro de las automatizaciones (ADR-54; F20): forma válida de una regla, disparadores y condiciones.
 import { describe, expect, it } from 'vitest';
 import type { DomainEvent } from '../../src/modules/events';
-import { actionSchema, conditionSchema, contextOf, definitionSchema, matchesTrigger, meetsConditions, renderParam, renderText, triggerSchema, MAX_ACTIONS, MAX_CONDITIONS, type ConditionDef, type ContactFacts } from '../../src/modules/automations/automation-model';
+import { actionSchema, conditionSchema, contextOf, definitionSchema, matchesTrigger, meetsConditions, triggerSchema, MAX_ACTIONS, MAX_CONDITIONS, type ConditionDef, type ContactFacts } from '../../src/modules/automations/automation-model';
 
 const U1 = '0190a000-0000-7000-8000-000000000001';
 const U2 = '0190a000-0000-7000-8000-000000000002';
@@ -146,18 +146,6 @@ describe('acciones y definición', () => {
     expect(definitionSchema.safeParse({ trigger, conditions: Array(MAX_CONDITIONS + 1).fill(cond), actions: [] }).success).toBe(false);
     expect(definitionSchema.safeParse({ trigger, conditions: [], actions: Array(MAX_ACTIONS + 1).fill(act) }).success).toBe(false);
     expect(definitionSchema.safeParse({ trigger, conditions: [], actions: [], otra: 1 }).success).toBe(false);
-  });
-});
-
-describe('variables de texto', () => {
-  it('reemplaza {{nombre}} y {{primer_nombre}}; lo demás queda tal cual', () => {
-    expect(renderText('Hola {{primer_nombre}}, {{ nombre }}! {{otra}}', { name: 'Ana María Pérez' })).toBe('Hola Ana, Ana María Pérez! {{otra}}');
-    expect(renderText('Hola {{PRIMER_NOMBRE}}', { name: '  Luis  Vega' })).toBe('Hola Luis');
-  });
-
-  it('el valor de una plantilla va en una línea y acotado a 200', () => {
-    expect(renderParam('Hola\n{{nombre}}\t!', { name: 'Ana' })).toBe('Hola Ana !');
-    expect(renderParam('x'.repeat(300), { name: 'Ana' })).toHaveLength(200);
   });
 });
 

@@ -8,9 +8,10 @@ import { AgentsService } from '../ai';
 import { writeAudit } from '../audit';
 import { AttachmentsService, baseMime, MAX_BYTES, outboundKind } from '../attachments';
 import { networkOf } from '../conversations';
-import { variablesIn } from '../quick-replies';
+import { CustomValuesService } from '../custom-fields';
+import { availableVariables, unknownAutomaticVariables } from '../message-variables';
 import { TemplatesService } from '../templates';
-import { cumulativeMinutes, disallowedVariables, FILES_GHL_MESSAGE, FILES_OUTSIDE_WINDOW_MESSAGE, FOLLOW_UP_VARIABLES, insideOfficialWindow, MAX_FILES_PER_STEP, SCENARIO, supportsStepTemplate } from './follow-up-rules';
+import { cumulativeMinutes, FILES_GHL_MESSAGE, FILES_OUTSIDE_WINDOW_MESSAGE, insideOfficialWindow, MAX_FILES_PER_STEP, OWN_VARIABLES, SCENARIO, supportsStepTemplate } from './follow-up-rules';
 import type { FollowUpFileView, FollowUpStepTemplateView, FollowUpsView, FollowUpTemplateChannel, SetFollowUpsDto } from './follow-ups.dto';
 
 type Tx = Parameters<Parameters<Database['withTenant']>[0]>[0];
@@ -36,6 +37,7 @@ export class FollowUpsService {
     @Inject(AgentsService) private readonly agents: AgentsService,
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
     @Inject(TemplatesService) private readonly templates: TemplatesService,
+    @Inject(CustomValuesService) private readonly custom: CustomValuesService,
   ) {}
 
   async get(agentId: string): Promise<FollowUpsView> {
@@ -46,10 +48,11 @@ export class FollowUpsService {
 
   async set(agentId: string, input: SetFollowUpsDto): Promise<FollowUpsView> {
     await this.agents.runtimeSettings(agentId);
-    this.validateTexts(input);
     const userId = TenantContext.current().userId ?? null;
     const storageOk = await this.files.available();
     return this.db.withTenant(async (tx) => {
+      const custom = await this.customKeys(tx);
+      this.validateTexts(input, custom);
       const ids = [...new Set(input.steps.map((s) => s.start_automation_id).filter((x): x is string => !!x))];
       if (ids.length > 0) {
         const ok = await tx.select({ id: automations.id }).from(automations).where(and(inArray(automations.id, ids), isNull(automations.deletedAt)));
@@ -63,7 +66,7 @@ export class FollowUpsService {
         .returning({ id: agentFollowUps.id });
       const followUpId = row!.id;
       const assignments = await this.validateFiles(tx, agentId, followUpId, input);
-      const stepTemplates = await this.validateTemplates(tx, agentId, input);
+      const stepTemplates = await this.validateTemplates(tx, agentId, input, custom);
       await tx.delete(agentFollowUpStepTemplates).where(eq(agentFollowUpStepTemplates.followUpId, followUpId));
       await tx.delete(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, followUpId));
       if (input.steps.length > 0) {
@@ -207,7 +210,7 @@ export class FollowUpsService {
    * Valida las plantillas de respaldo (ADR-94): la conexión es del agente y admite plantillas, la plantilla es de ESA conexión y hoy se puede enviar, sus valores cumplen las reglas de Meta y solo
    * usan las variables de un seguimiento. Lo que falle dice en qué paso.
    */
-  private async validateTemplates(tx: Tx, agentId: string, input: SetFollowUpsDto): Promise<Array<{ stepPosition: number; channelAccountId: string; templateId: string; params: Record<string, string> }>> {
+  private async validateTemplates(tx: Tx, agentId: string, input: SetFollowUpsDto, custom: ReadonlySet<string>): Promise<Array<{ stepPosition: number; channelAccountId: string; templateId: string; params: Record<string, string> }>> {
     const out: Array<{ stepPosition: number; channelAccountId: string; templateId: string; params: Record<string, string> }> = [];
     if (!input.steps.some((s) => (s.templates?.length ?? 0) > 0)) return out;
     const eligible = new Set((await this.templateChannelRows(tx, agentId)).map((c) => c.id));
@@ -225,7 +228,7 @@ export class FollowUpsService {
           if (e instanceof ValidationError) throw bad('template_params', 'completa los datos de la plantilla (sin saltos de línea)');
           throw e;
         }
-        const unknown = disallowedVariables(Object.values(t.params).flatMap((v) => variablesIn(v)));
+        const unknown = [...new Set(Object.values(t.params).flatMap((v) => unknownAutomaticVariables(v, custom, OWN_VARIABLES)))];
         if (unknown.length > 0) throw bad('variable_not_allowed', `variables no permitidas: ${unknown.map((b) => `{{${b}}}`).join(', ')}`);
         out.push({ stepPosition: i + 1, channelAccountId: t.channel_id, templateId: t.template_id, params: t.params });
       }
@@ -286,12 +289,17 @@ export class FollowUpsService {
     return { official: providers.has('meta_cloud'), qr: providers.has('evolution') || providers.has('waha'), ghl: providers.has('ghl') };
   }
 
+  /** Los campos personalizados del contacto que hoy se pueden usar como `{{contact.<campo>}}`. */
+  private async customKeys(tx: Tx): Promise<Set<string>> {
+    return new Set((await this.custom.definitionsByKey(tx, 'contact')).keys());
+  }
+
   /** Los textos fijos solo pueden llevar las variables permitidas (se rechaza lo demás antes de guardar). */
-  private validateTexts(input: SetFollowUpsDto): void {
+  private validateTexts(input: SetFollowUpsDto, custom: ReadonlySet<string>): void {
     input.steps.forEach((s, i) => {
       if (s.mode !== 'fixed_text' || !s.fixed_text) return;
-      const bad = disallowedVariables(variablesIn(s.fixed_text));
-      if (bad.length > 0) throw new ValidationError([{ path: `steps.${i}.fixed_text`, code: 'variable_not_allowed', message: `Variables no permitidas: ${bad.map((b) => `{{${b}}}`).join(', ')}. Usa solo ${FOLLOW_UP_VARIABLES.map((v) => `{{${v}}}`).join(', ')}` }]);
+      const bad = unknownAutomaticVariables(s.fixed_text, custom, OWN_VARIABLES);
+      if (bad.length > 0) throw new ValidationError([{ path: `steps.${i}.fixed_text`, code: 'variable_not_allowed', message: `Variables no permitidas: ${bad.map((b) => `{{${b}}}`).join(', ')}. Usa solo ${availableVariables(custom, OWN_VARIABLES).map((v) => `{{${v}}}`).join(', ')}` }]);
     });
   }
 
@@ -330,7 +338,7 @@ export class FollowUpsService {
       files_storage: { files: fileRows.length, bytes: fileRows.reduce((n, f) => n + f.sizeBytes, 0), available: storageOk, limits: { max_per_step: MAX_FILES_PER_STEP, max_mb: { image: MAX_BYTES.image / 1048576, video: MAX_BYTES.video / 1048576, audio: MAX_BYTES.audio / 1048576, document: MAX_BYTES.document / 1048576 } } },
       channels,
       template_channels: await this.templateChannels(tx, agentId),
-      variables: [...FOLLOW_UP_VARIABLES],
+      variables: availableVariables(await this.customKeys(tx), OWN_VARIABLES),
       automations: autos,
       summary,
       updated_at: fu?.updatedAt.toISOString() ?? null,

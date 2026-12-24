@@ -4258,3 +4258,17 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 **Impacto.** Multi-tenancy: columnas en tablas con RLS ya forzada; asesor, etiqueta, pipeline y conexión se comprueban contra la empresa (prueba A↔B). Solo el administrador (`forms.manage`), auditado.
 
 **Sin validar:** envío real por Meta y Evolution, la secuencia con OpenAI real, Turnstile en una página pública real, teléfonos reales y lector de pantalla.
+
+---
+
+### Enmienda (2026-12-23) a ADR-54 y ADR-68 — Más variables en seguimientos y automatizaciones, y aviso cuando un mensaje automático no sale — APROBADA («empieza por las variables, el aviso y las pruebas»); precisiones PROPUESTAS
+
+**Decisión.** Los textos y las plantillas de los seguimientos y de las automatizaciones admiten `{{primer_nombre}}`, `{{nombre}}`, `{{empresa}}`, `{{asesor}}`, `{{fecha_cita}}`, `{{hora_cita}}` y `{{contact.<campo>}}` (los seguimientos, además, `{{mi_nombre}}`). Asesor = responsable de la conversación y, si no, del contacto; la cita es la próxima agendada, en la zona de la empresa. No hay variable de producto o servicio: se usa un campo personalizado.
+
+**Precisiones.**
+1. Una variable que no existe se rechaza al guardar (`variable_not_allowed`). **Cambio de comportamiento:** antes una automatización la enviaba tal cual al cliente.
+2. Si a un contacto le falta un dato, el mensaje o la plantilla NO sale. En el título de una tarea (interna) queda `{{…}}` a la vista.
+3. Aviso: cuando algo que se puede resolver impide el envío (falta un dato, ventana de 24 h cerrada, sin conversación o sin teléfono, plantilla no disponible y, en seguimientos, fallo de la IA o de un archivo), se crea una tarea para el responsable (vence en 1 h; una sola abierta por contacto, con el aviso de la campana de siempre). El seguimiento deja además una nota en la conversación. Sin responsable asignable no hay tarea. No avisan: consentimiento revocado, sin créditos, tope del día ni conexión caída (son de toda la empresa).
+4. Sin interruptor para apagar el aviso (pediría una migración): con muchos omitidos puede llenar la lista de tareas.
+
+**Sin validar:** volumen real y un envío real por Meta o Evolution con las variables nuevas.

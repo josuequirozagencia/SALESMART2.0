@@ -2,12 +2,15 @@ import { Module } from '@nestjs/common';
 import { AiModule } from '../ai';
 import { AttachmentsModule } from '../attachments';
 import { AutomationsModule } from '../automations';
+import { CustomFieldsModule } from '../custom-fields';
 import { EventsModule } from '../events';
+import { MessageVariablesModule } from '../message-variables';
 import { NotificationsModule } from '../notifications';
 import { OrganizationsModule } from '../organizations';
 import { PlatformModule } from '../platform';
 import { PushModule } from '../push';
 import { RealtimeModule } from '../realtime';
+import { SendAlertsModule } from '../send-alerts';
 import { SlaModule } from '../sla';
 import { TemplatesModule } from '../templates';
 import { FollowUpAnalyticsController } from './follow-up-analytics.controller';
@@ -24,7 +27,7 @@ import { FollowUpsService } from './follow-ups.service';
  * anuncia que respondió (`AgentReplyBus`); este módulo se registra al arrancar y arma los pasos.
  */
 @Module({
-  imports: [AiModule, AttachmentsModule, AutomationsModule, EventsModule, NotificationsModule, OrganizationsModule, PlatformModule, PushModule, RealtimeModule, SlaModule, TemplatesModule],
+  imports: [AiModule, AttachmentsModule, AutomationsModule, CustomFieldsModule, EventsModule, MessageVariablesModule, NotificationsModule, OrganizationsModule, PlatformModule, PushModule, RealtimeModule, SendAlertsModule, SlaModule, TemplatesModule],
   controllers: [FollowUpsController, FollowUpStateController, FollowUpAnalyticsController],
   providers: [FollowUpsService, FollowUpAnalyticsService, FollowUpRunnerService, FollowUpStateService, FollowUpsJob],
   exports: [FollowUpsJob, FollowUpStateService],

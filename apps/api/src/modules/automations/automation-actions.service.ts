@@ -11,15 +11,18 @@ import { ContactsService } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
 import { currentAutomationOrigin } from '../events';
 import { LibraryService } from '../library';
+import { MessageVariablesService } from '../message-variables';
 import { DEFAULT_LOST_REASON, OpportunitiesService } from '../opportunities';
 import type { OrgDirectory } from '../organizations';
 import { OutreachService } from '../outreach';
 import { AssignmentService } from '../queues';
+import { resolveQuickReply } from '../quick-replies';
+import { SendAlertsService } from '../send-alerts';
 import { ContactTaggingService } from '../tags';
 import { TaskNoticesService } from '../task-notices';
 import { hostAllowed, parseDestination } from './address-guard';
 import { AutomationEnqueueService } from './automation-enqueue.service';
-import { httpVariablesUsed, renderHttpBody, renderParam, renderText, type ActionDef } from './automation-model';
+import { httpVariablesUsed, renderHttpBody, type ActionDef } from './automation-model';
 import { OUTBOUND_HTTP, OUTBOUND_MAX_BODY_BYTES, OutboundError, type OutboundHttp } from './outbound-http';
 
 /** Lo que una acción necesita saber de la ejecución. */
@@ -45,6 +48,8 @@ export class ActionSkipped extends Error {}
 export class ActionFailed extends Error {}
 
 const done = (detail: string): StepOutcome => ({ outcome: 'done', detail });
+
+const missingDetail = (missing: readonly string[]): string => `Falta el dato ${missing.map((m) => `{{${m}}}`).join(', ')} del contacto`.slice(0, 300);
 
 /** Por qué no se asignó el asesor de una cita (compartido con la prueba en seco). `failed`: algo que la regla nombra ya no sirve; lo demás es que ahora no se puede. */
 export const APPOINTMENT_REFUSAL: Record<AssignRefusal, { failed: boolean; text: string }> = {
@@ -95,6 +100,8 @@ export class AutomationActionsService {
     @Inject(LibraryService) private readonly library: LibraryService,
     @Inject(OUTBOUND_HTTP) private readonly outbound: OutboundHttp,
     @Inject(AppointmentAssignmentService) private readonly appointmentOwner: AppointmentAssignmentService,
+    @Inject(MessageVariablesService) private readonly variables: MessageVariablesService,
+    @Inject(SendAlertsService) private readonly alerts: SendAlertsService,
   ) {}
 
   async execute(tx: TenantTx, a: ActionDef, ctx: ActionContext): Promise<StepOutcome> {
@@ -202,7 +209,8 @@ export class AutomationActionsService {
     const assignee = a.assignee === 'owner' ? c.ownerId : a.assignee;
     if (!assignee) throw new ActionSkipped('El contacto no tiene responsable a quien asignarle la tarea');
     if (!ctx.dir.assignable.has(assignee)) throw new ActionFailed('Esa persona ya no puede recibir trabajo en la empresa');
-    const title = renderText(a.title, c).slice(0, 200) || 'Tarea automática';
+    // En una tarea (interna) lo que falte queda a la vista como `{{…}}`: no se omite la tarea por eso
+    const title = resolveQuickReply(a.title, await this.varsFor(tx, ctx, [a.title])).text.trim().slice(0, 200) || 'Tarea automática';
     const dueAt = a.due_in_hours === undefined ? null : new Date(ctx.now.getTime() + a.due_in_hours * 3_600_000);
     const [t] = await tx.insert(tasks).values({ title, dueAt, assigneeId: assignee, contactId: ctx.contactId, createdBy: assignee }).returning({ id: tasks.id });
     await writeAudit(tx, { entityType: 'task', entityId: t!.id, newValue: { title, due_at: dueAt?.toISOString() ?? null, assignee_id: assignee, contact_id: ctx.contactId }, source: 'automation' });
@@ -213,11 +221,26 @@ export class AutomationActionsService {
   private async sendText(tx: TenantTx, text: string, ctx: ActionContext): Promise<StepOutcome> {
     const [c] = await tx.select({ name: contacts.name }).from(contacts).where(and(eq(contacts.id, ctx.contactId), isNull(contacts.deletedAt))).limit(1);
     if (!c) throw new ActionFailed('El contacto ya no existe');
-    const r = await this.outreach.sendText(tx, { contactId: ctx.contactId, text: renderText(text, c), now: ctx.now });
+    const out = resolveQuickReply(text, await this.varsFor(tx, ctx, [text]));
+    if (out.missing.length > 0) return this.omitted(tx, ctx, missingDetail(out.missing));
+    const r = await this.outreach.sendText(tx, { contactId: ctx.contactId, text: out.text.trim(), now: ctx.now });
     if (r.sent) return done('Mensaje en cola');
-    throw new ActionSkipped(
-      { revoked: 'El contacto revocó su consentimiento', no_conversation: 'No hay una conversación abierta con el contacto', window_closed: 'Pasaron más de 24 h desde su último mensaje: solo se puede enviar una plantilla', channel_unavailable: 'La conexión no está activa' }[r.reason],
-    );
+    const why = { revoked: 'El contacto revocó su consentimiento', no_conversation: 'No hay una conversación abierta con el contacto', window_closed: 'Pasaron más de 24 h desde su último mensaje: solo se puede enviar una plantilla', channel_unavailable: 'La conexión no está activa' }[r.reason];
+    if (r.reason === 'window_closed' || r.reason === 'no_conversation') return this.omitted(tx, ctx, why);
+    throw new ActionSkipped(why);
+  }
+
+  /** Los datos del contacto para las variables de estos textos. */
+  private varsFor(tx: TenantTx, ctx: ActionContext, texts: readonly string[]) {
+    return this.variables.contextFor(tx, { contactId: ctx.contactId, advisorId: null, texts, dir: ctx.dir, now: ctx.now });
+  }
+
+  /**
+   * Un envío que no salió y pide una persona: se le deja una tarea. Se DEVUELVE «omitida» (no se lanza): lanzar deshace el SAVEPOINT de la acción y con él la tarea.
+   */
+  private async omitted(tx: TenantTx, ctx: ActionContext, detail: string): Promise<StepOutcome> {
+    await this.alerts.skipped(tx, { contactId: ctx.contactId, ownerId: null, what: 'El mensaje de una automatización', reason: `${detail}.`, source: 'automation', dir: ctx.dir, now: ctx.now });
+    return { outcome: 'skipped', detail };
   }
 
   /**
@@ -229,13 +252,18 @@ export class AutomationActionsService {
     if (!c) throw new ActionFailed('El contacto ya no existe');
     const asset = await this.library.forAutomation(tx, assetId);
     if (!asset.ok) throw new ActionFailed(asset.reason === 'unscanned' ? 'El archivo de la biblioteca no pasó por el antivirus y la empresa lo exige' : 'El archivo de la biblioteca ya no está disponible (se archivó o se quitó)');
+    const caption = resolveQuickReply(text, await this.varsFor(tx, ctx, [text]));
+    if (caption.missing.length > 0) return this.omitted(tx, ctx, missingDetail(caption.missing));
     const t = await this.outreach.textTarget(tx, { contactId: ctx.contactId, now: ctx.now }, true);
-    if (!t.ok) throw new ActionSkipped(NO_TARGET[t.reason]);
+    if (!t.ok) {
+      if (t.reason === 'window_closed' || t.reason === 'no_conversation') return this.omitted(tx, ctx, NO_TARGET[t.reason]);
+      throw new ActionSkipped(NO_TARGET[t.reason]);
+    }
     if (t.provider === 'ghl') throw new ActionSkipped('Por GoHighLevel solo se pueden enviar mensajes de texto');
     const origin = currentAutomationOrigin();
     const attachmentId = origin ? deterministicId(`${origin.runId}:${ctx.step}`) : uuidv7();
     const bytes = await this.library.readObject(asset.row);
-    const r = await this.outreach.sendAttachment(tx, t, { attachmentId, file: { bytes, contentType: asset.row.mimeType, filename: asset.row.name }, sourceAssetId: asset.row.id, caption: renderText(text, c) });
+    const r = await this.outreach.sendAttachment(tx, t, { attachmentId, file: { bytes, contentType: asset.row.mimeType, filename: asset.row.name }, sourceAssetId: asset.row.id, caption: caption.text.trim() });
     return done(r.messages === 2 ? 'Archivo y mensaje en cola' : 'Archivo en cola');
   }
 
@@ -243,11 +271,21 @@ export class AutomationActionsService {
     const [c] = await tx.select({ name: contacts.name, ownerId: contacts.ownerId }).from(contacts).where(and(eq(contacts.id, ctx.contactId), isNull(contacts.deletedAt))).limit(1);
     if (!c) throw new ActionFailed('El contacto ya no existe');
     const [p] = await tx.select({ e164: contactPhones.e164 }).from(contactPhones).where(and(eq(contactPhones.contactId, ctx.contactId), isNull(contactPhones.deletedAt))).orderBy(desc(contactPhones.isPrimary), contactPhones.createdAt).limit(1);
-    if (!p) throw new ActionSkipped('El contacto no tiene teléfono');
-    const params = Object.fromEntries(Object.entries(a.params).map(([k, v]) => [k, renderParam(v, c)]));
+    if (!p) return this.omitted(tx, ctx, 'El contacto no tiene teléfono');
+    const vars = await this.varsFor(tx, ctx, Object.values(a.params));
+    const params: Record<string, string> = {};
+    const missing = new Set<string>();
+    for (const [k, v] of Object.entries(a.params)) {
+      const out = resolveQuickReply(v, vars);
+      for (const m of out.missing) missing.add(m);
+      params[k] = out.text.replace(/\s+/g, ' ').trim().slice(0, 200); // Meta rechaza saltos de línea
+    }
+    if (missing.size > 0) return this.omitted(tx, ctx, missingDetail([...missing]));
     const r = await this.outreach.sendTemplate(tx, { contactId: ctx.contactId, phone: p.e164, channelId: a.channel_id, templateId: a.template_id, params, queueId: null, ownerId: c.ownerId, now: ctx.now });
     if (r.sent) return done('Plantilla en cola');
-    throw new ActionSkipped({ revoked: 'El contacto revocó su consentimiento', channel_unavailable: 'La conexión no está activa', template_unavailable: 'La plantilla ya no está disponible o sus valores no son válidos' }[r.reason]);
+    const why = { revoked: 'El contacto revocó su consentimiento', channel_unavailable: 'La conexión no está activa', template_unavailable: 'La plantilla ya no está disponible o sus valores no son válidos' }[r.reason];
+    if (r.reason === 'template_unavailable') return this.omitted(tx, ctx, why);
+    throw new ActionSkipped(why);
   }
 
   /** Pide ejecutar otra automatización sobre este contacto: pasa por las mismas defensas que un hecho (profundidad, ciclo, tope por hora) y por sus condiciones, y corre en su propia ejecución. */

@@ -424,17 +424,3 @@ export const definitionSchema = z
   });
 export type DefinitionInput = z.input<typeof definitionSchema>;
 export type Definition = z.output<typeof definitionSchema>;
-
-/** Variables que se pueden usar en textos de mensajes y tareas: `{{nombre}}` y `{{primer_nombre}}`. */
-export function renderText(template: string, c: { name: string }): string {
-  const first = c.name.trim().split(/\s+/)[0] ?? '';
-  return template
-    .replace(/\{\{\s*nombre\s*\}\}/gi, c.name)
-    .replace(/\{\{\s*primer_nombre\s*\}\}/gi, first)
-    .trim();
-}
-
-/** El valor de una variable de plantilla: el texto con las variables reemplazadas, en una sola línea y acotado (Meta rechaza saltos de línea). */
-export function renderParam(template: string, c: { name: string }): string {
-  return renderText(template, c).replace(/\s+/g, ' ').trim().slice(0, 200);
-}

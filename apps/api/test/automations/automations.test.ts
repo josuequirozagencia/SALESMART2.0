@@ -504,6 +504,39 @@ describe('motor: disparadores, condiciones y acciones', () => {
     expect((await runsOf(T.alice, r.id)).find((x) => x.contact.name === 'Revocó')!.steps[0]).toMatchObject({ outcome: 'skipped', detail: expect.stringContaining('consentimiento') });
   });
 
+  it('las variables de empresa, asesor y campos se resuelven; si falta un dato no se envía y el responsable recibe UNA tarea', async () => {
+    const ch = (await json<{ id: string }>(await call('POST', '/channels', T.alice, { name: 'Ventas', waba_id: '1234567890123', phone_number_id: '1090123456789', access_token: FAKE_WHATSAPP_TOKEN }))).id;
+    await live(T.alice, body('Con datos', { type: 'message_received', filter: { channel_id: ch } }, [{ type: 'send_text', text: 'Hola {{primer_nombre}}, soy {{asesor}} de {{empresa}}' }]));
+    const missing = await live(T.alice, body('Con cita', { type: 'message_received', filter: { channel_id: ch } }, [{ type: 'send_text', text: 'Te espero el {{fecha_cita}}' }]));
+    const conversations = app.get(ConversationsService, { strict: false });
+    const db = app.get(Database, { strict: false });
+    const inbound = (id: string) =>
+      TenantContext.run({ organizationId: ORG_A }, () =>
+        db.withTenant((tx) => conversations.ingestInbound(tx, ch, { externalId: id, from: '+593984217730', fromRaw: '593984217730', profileName: 'Marta Lema', kind: 'text', text: 'Hola', media: null, extra: {}, sentAt: new Date() }, { now: new Date(), timeZone: 'UTC', assignable: new Set<string>() })),
+      );
+    await inbound('wamid.v1');
+    await admin.query(`UPDATE contacts SET owner_id = $1`, [IDS.carol]);
+    await drain();
+    const out = (await admin.query(`SELECT body FROM messages WHERE direction = 'out'`)).rows;
+    expect(out).toEqual([{ body: 'Hola Marta, soy Carolina Vera de Barbería Norte' }]);
+    expect((await runsOf(T.alice, missing.id))[0]!.steps[0]).toMatchObject({ outcome: 'skipped', detail: expect.stringContaining('{{fecha_cita}}') });
+    await inbound('wamid.v2');
+    await drain();
+    const tasks = await tasksOf();
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ assignee_id: IDS.carol, status: 'open' });
+    expect(String(tasks[0]!['title'])).toContain('Mensaje automático sin enviar');
+  });
+
+  it('una variable que no existe se rechaza al guardar la regla', async () => {
+    for (const [action, path] of [[{ type: 'send_text', text: 'Hola {{nombr}}' }, 'actions.0.text'], [{ type: 'create_task', title: 'Llamar a {{telefono}}' }, 'actions.0.title']] as const) {
+      const r = await call('POST', '/automations', T.alice, body('Mal escrita', { type: 'contact_created', filter: {} }, [action]));
+      expect(r.status).toBe(400);
+      const err = await json<{ error: { details: Array<{ path: string; code: string }> } }>(r);
+      expect(err.error.details).toMatchObject([{ path, code: 'variable_not_allowed' }]);
+    }
+  });
+
   it('enviar un texto a un contacto sin conversación abierta se omite sin abrir ninguna', async () => {
     const r = await live(T.alice, body('Saludar', { type: 'contact_created', filter: {} }, [{ type: 'send_text', text: 'Hola' }]));
     await mkContact(T.alice);

@@ -15,6 +15,7 @@ import { configureApp, HttpModule } from '../../src/http';
 import { AgentRuntimeService, AI_PROVIDER, AiModule, AiProviderError, FakeAiProvider, KnowledgeProcessorService } from '../../src/modules/ai';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { EICAR, StorageGateway } from '../../src/modules/attachments';
+import { whenParts } from '../../src/modules/appointments';
 import { cumulativeMinutes, FollowUpRunnerService, FollowUpsModule, insideOfficialWindow, planParts } from '../../src/modules/follow-ups';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
 import { AiLimitsService, AiModelPricesService, AiPricingService } from '../../src/modules/platform';
@@ -201,7 +202,7 @@ describe('configuración de los seguimientos (GET y PUT)', () => {
     const r = await getCfg(agent);
     expect(r.status).toBe(200);
     const v = await json<Cfg>(r);
-    expect(v).toMatchObject({ enabled: false, steps: [], variables: ['primer_nombre', 'nombre', 'mi_nombre'], automations: [] });
+    expect(v).toMatchObject({ enabled: false, steps: [], variables: ['primer_nombre', 'nombre', 'empresa', 'asesor', 'fecha_cita', 'hora_cita', 'mi_nombre'], automations: [] });
     expect(v.summary).toMatchObject({ sent: 0, skipped: 0, cancelled: 0, pending: 0 });
   });
 
@@ -861,5 +862,77 @@ describe('plantillas de respaldo en los pasos (ADR-94)', () => {
     expect((await call('POST', `/conversations/${c.id}/follow-up`, T.alice)).status).toBeLessThan(300);
     expect(await followTick(soon())).toBe(1);
     expect(await templateMsgs(c.id)).toHaveLength(1);
+  });
+});
+
+describe('variables, aviso cuando un paso no sale y pasadas simultáneas', () => {
+  const step = (text: string) => ({ enabled: true, steps: [{ delay_minutes: 5, mode: 'fixed_text', fixed_text: text }] });
+  const soon = () => new Date(Date.now() + 6 * MINUTE);
+  const tasksOf = async (contact: string) => (await admin.query(`SELECT * FROM tasks WHERE contact_id = $1 ORDER BY created_at`, [contact])).rows as Row[];
+  const notes = async (conv: string) => (await messagesOf(conv)).filter((m) => m['kind'] === 'note').map((m) => String(m['body']));
+  const reasons = async () => (await runs()).map((x) => [x['status'], x['reason']]);
+
+  /** Igual que `armed`, pero la conversación tiene responsable (queda «por aceptar»: el agente la sigue atendiendo). */
+  async function armedOwned(cfg: unknown): Promise<{ agent: string; conv: string; contact: string }> {
+    const agent = await liveAgent();
+    expect((await put(agent, cfg)).status).toBe(200);
+    const c = await mkConv({ status: 'pending' });
+    await inbound(c.id, '¿Tienen cita mañana?');
+    expect(await tick()).toBe(1);
+    return { agent, conv: c.id, contact: c.contact };
+  }
+
+  it('el texto del paso resuelve empresa, asesor, fecha y hora de la próxima cita y campos personalizados', async () => {
+    await admin.query(`INSERT INTO custom_field_definitions(id, organization_id, entity, var_key, name, type, position) VALUES (gen_random_uuid(), $1, 'contact', 'curso', 'Curso', 'text', 1)`, [ORG_A]);
+    const { conv, contact } = await armedOwned(step('Hola {{primer_nombre}}, soy {{asesor}} de {{empresa}}. {{contact.curso}}: {{fecha_cita}} a las {{hora_cita}}.'));
+    const startsAt = new Date(Date.now() + 3 * 86_400_000);
+    await admin.query(`INSERT INTO appointments(id, organization_id, contact_id, starts_at, idempotency_key, owner_id, created_by) VALUES (gen_random_uuid(), $1, $2, $3, 'cita-var-1', $4, $4)`, [ORG_A, contact, startsAt, IDS.carol]);
+    await admin.query(
+      `INSERT INTO custom_field_values(id, organization_id, entity, definition_id, entity_id, value_text) SELECT gen_random_uuid(), organization_id, 'contact', id, $2, 'Barbería inicial' FROM custom_field_definitions WHERE organization_id = $1 AND var_key = 'curso'`,
+      [ORG_A, contact],
+    );
+    expect(await followTick(soon())).toBe(1);
+    const when = whenParts(startsAt, 'UTC');
+    expect(String((await outMsgs(conv)).at(-1)!['body'])).toBe(`Hola Cliente, soy Carolina Vera de Barbería Norte. Barbería inicial: ${when.fecha} a las ${when.hora}.`);
+    expect(await tasksOf(contact)).toEqual([]);
+  });
+
+  it('si falta un dato, no se envía: queda el motivo en la conversación y una tarea para el responsable', async () => {
+    const { conv, contact } = await armedOwned(step('Te espero el {{fecha_cita}}'));
+    const before = (await outMsgs(conv)).length;
+    expect(await followTick(soon())).toBe(1);
+    expect(await reasons()).toEqual([['skipped', 'missing_variable']]);
+    expect(await outMsgs(conv)).toHaveLength(before);
+    expect((await notes(conv)).some((n) => n.includes('no se envió: falta el dato {{fecha_cita}}.'))).toBe(true);
+    const tasks = await tasksOf(contact);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ assignee_id: IDS.carol, status: 'open' });
+    expect(String(tasks[0]!['title'])).toContain('Mensaje automático sin enviar');
+    expect(String(tasks[0]!['description'])).toContain('{{fecha_cita}}');
+  });
+
+  it('fuera de la ventana sin plantilla deja UNA tarea abierta por contacto', async () => {
+    const { conv, contact } = await armedOwned(step('¿Sigues ahí?'));
+    expect(await followTick(new Date(Date.now() + 30 * 3_600_000))).toBe(1);
+    expect(await reasons()).toEqual([['skipped', 'window_closed']]);
+    expect(await tasksOf(contact)).toHaveLength(1);
+    expect((await notes(conv)).some((n) => n.includes('No se enviarán los pasos siguientes.'))).toBe(true);
+    expect(await followTick(new Date(Date.now() + 31 * 3_600_000))).toBe(0);
+    expect(await tasksOf(contact)).toHaveLength(1);
+  });
+
+  it('sin responsable no se crea ninguna tarea, pero el motivo queda en la conversación', async () => {
+    const { conv, contact } = await armed({ cfg: step('Te espero el {{fecha_cita}}') });
+    expect(await followTick(soon())).toBe(1);
+    expect((await notes(conv)).some((n) => n.includes('{{fecha_cita}}'))).toBe(true);
+    expect(await tasksOf(contact)).toEqual([]);
+  });
+
+  it('dos pasadas a la vez envían el paso una sola vez', async () => {
+    const { conv } = await armed({ cfg: step('¿Sigues ahí?') });
+    const at = soon();
+    await Promise.all([followTick(at), followTick(at)]);
+    expect((await outMsgs(conv)).filter((m) => m['body'] === '¿Sigues ahí?')).toHaveLength(1);
+    expect(await reasons()).toEqual([['sent', null]]);
   });
 });

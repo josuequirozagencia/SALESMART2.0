@@ -10,6 +10,10 @@ export interface OrgDirectory {
   readonly timeZone: string;
   /** Personas que pueden recibir trabajo hoy. */
   readonly assignable: ReadonlySet<string>;
+  /** Nombre de la empresa (`{{empresa}}` en los mensajes automáticos). */
+  readonly orgName?: string;
+  /** Nombre de cada persona asignable que lo tiene (`{{asesor}}`). Sin correos: esto puede acabar en un mensaje al cliente. */
+  readonly names?: ReadonlyMap<string, string>;
 }
 
 const CACHE_MS = 30_000;
@@ -37,9 +41,9 @@ export class OrgDirectoryService {
     const now = opts.now ?? Date.now();
     const hit = this.cache.get(org);
     if (!opts.fresh && hit && now - hit.at < CACHE_MS) return hit.value;
-    const [row] = await this.db.withIdentity((tx) => tx.select({ timezone: organizations.timezone }).from(organizations).where(eq(organizations.id, org)).limit(1));
+    const [row] = await this.db.withIdentity((tx) => tx.select({ timezone: organizations.timezone, name: organizations.name }).from(organizations).where(eq(organizations.id, org)).limit(1));
     const people = await this.members.assignable();
-    const value: OrgDirectory = { timeZone: row?.timezone || FALLBACK_ZONE, assignable: new Set(people.map((p) => p.id)) };
+    const value: OrgDirectory = { timeZone: row?.timezone || FALLBACK_ZONE, assignable: new Set(people.map((p) => p.id)), orgName: row?.name ?? '', names: new Map(people.filter((p) => !p.name.includes('@')).map((p) => [p.id, p.name])) };
     this.cache.set(org, { at: now, value });
     return value;
   }

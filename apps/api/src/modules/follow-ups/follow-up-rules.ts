@@ -14,8 +14,8 @@ export const RETRY_MS = 60_000;
 export const LEASE_MS = 3 * 60_000;
 export const RUN_BATCH = 20;
 
-/** Variables que un texto fijo puede llevar: el nombre del contacto y el del agente. (El teléfono no: no hace falta decírselo al cliente. Los campos personalizados, más adelante.) */
-export const FOLLOW_UP_VARIABLES = ['primer_nombre', 'nombre', 'mi_nombre'] as const;
+/** Variables propias de los seguimientos, además de las de todo mensaje automático (`message-variables`): el nombre del agente. */
+export const OWN_VARIABLES = ['mi_nombre'] as const;
 
 /** Por qué un paso pendiente ya no hace falta. */
 export type CancelReason =
@@ -100,12 +100,6 @@ export function outsideWindow(position: number, positionsWithTemplate: readonly 
 /** La hora de un paso: `ancla + retraso`; si cae fuera del horario, al próximo instante abierto (`next` lo calcula el calendario de la cola; `null` = no hay). */
 export function dueAt(anchor: Date, delayMinutes: number): Date {
   return new Date(anchor.getTime() + delayMinutes * 60_000);
-}
-
-/** Los nombres de las variables de un texto que no están permitidas en un seguimiento. */
-export function disallowedVariables(names: readonly string[]): string[] {
-  const ok = new Set<string>(FOLLOW_UP_VARIABLES);
-  return names.filter((n) => !ok.has(n));
 }
 
 // ---------------------------------------------------------------------------------------------- archivos de los pasos (v15)
