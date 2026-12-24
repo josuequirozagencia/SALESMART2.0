@@ -197,6 +197,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   if (e.MAIL_PROVIDER === 'resend' && e.MAIL_FROM === undefined) issues.push('MAIL_FROM: obligatoria cuando MAIL_PROVIDER es "resend" (remitente de un dominio verificado en Resend)');
   if (e.VIRUS_SCANNER === 'clamav' && e.CLAMAV_HOST === undefined) issues.push('CLAMAV_HOST: obligatoria cuando VIRUS_SCANNER es "clamav"');
   if (e.CAPTCHA_PROVIDER === 'turnstile' && e.TURNSTILE_SECRET_KEY === undefined) issues.push('TURNSTILE_SECRET_KEY: obligatoria cuando CAPTCHA_PROVIDER es "turnstile"');
+  // Sin la clave pública los formularios públicos no dibujan la verificación y nadie puede enviarlos
+  if (e.CAPTCHA_PROVIDER === 'turnstile' && e.TURNSTILE_SITE_KEY === undefined) issues.push('TURNSTILE_SITE_KEY: obligatoria cuando CAPTCHA_PROVIDER es "turnstile" (la misma clave pública que VITE_TURNSTILE_SITE_KEY)');
   if (e.MAIL_PROVIDER !== 'none' && e.FRONTEND_BASE_URL === undefined) issues.push('FRONTEND_BASE_URL: obligatoria cuando MAIL_PROVIDER no es "none" (los enlaces de los correos no se derivan de la petición)');
   if (!/^\/[A-Za-z0-9._~/-]*$/.test(e.RESET_LINK_PATH) || e.RESET_LINK_PATH.includes('//') || e.RESET_LINK_PATH.includes('..')) issues.push('RESET_LINK_PATH: debe empezar por "/" y contener solo caracteres de ruta seguros');
   if (!/^\/[A-Za-z0-9._~/-]*$/.test(e.INVITE_LINK_PATH) || e.INVITE_LINK_PATH.includes('//') || e.INVITE_LINK_PATH.includes('..')) issues.push('INVITE_LINK_PATH: debe empezar por "/" y contener solo caracteres de ruta seguros');

@@ -111,6 +111,9 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     return out;
   }
 
+  var CAPTCHA_DOWN = 'No se pudo cargar la verificación contra robots, así que el formulario no se puede enviar. Recarga la página, desactiva el bloqueador de anuncios si usas uno o prueba con otra conexión.';
+  var CAPTCHA_WAIT_MS = 12000;
+
   function show(msg) {
     var box = el('div', { class: 'bad', role: 'status' }, msg);
     root.appendChild(box);
@@ -221,21 +224,48 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     var captchaToken = null;
     var provider = def.captcha && def.captcha.provider;
     var widgetId = null;
+    // La verificación que no carga se avisa siempre: sin ella no se puede enviar y la persona tiene que saber por qué
+    var captchaDown = false;
+    var captchaWarn = null;
+    function down() {
+      captchaDown = true;
+      captchaToken = null;
+      captchaWarn.hidden = false;
+    }
+    function up(t) {
+      captchaDown = false;
+      captchaToken = t;
+      captchaWarn.hidden = true;
+    }
     if (provider === 'fake') captchaToken = 'fake-pass';
-    else if (provider === 'turnstile' && def.captcha.site_key) {
+    else if (provider === 'turnstile') {
       var slot = el('slot', { name: 'captcha' });
       form.appendChild(slot);
-      var holder = el('div', { slot: 'captcha' });
-      host.appendChild(holder);
-      loadTurnstile(function () {
-        if (!window.turnstile) return;
-        widgetId = window.turnstile.render(holder, {
-          sitekey: def.captcha.site_key,
-          callback: function (t) { captchaToken = t; },
-          'expired-callback': function () { captchaToken = null; },
-          'error-callback': function () { captchaToken = null; }
-        });
-      });
+      captchaWarn = el('div', { class: 'bad', role: 'alert' }, CAPTCHA_DOWN);
+      captchaWarn.hidden = true;
+      form.appendChild(captchaWarn);
+      if (!def.captcha.site_key) down();
+      else {
+        var holder = el('div', { slot: 'captcha' });
+        host.appendChild(holder);
+        // Un bloqueador o la política de la página pueden frenar el código sin avisar: pasado un rato sin dibujarse, se dice
+        var waiting = setTimeout(function () { if (widgetId === null && !captchaToken) down(); }, CAPTCHA_WAIT_MS);
+        loadTurnstile(function () {
+          clearTimeout(waiting);
+          if (!window.turnstile) { down(); return; }
+          captchaDown = false;
+          captchaWarn.hidden = true;
+          try {
+            widgetId = window.turnstile.render(holder, {
+              sitekey: def.captcha.site_key,
+              callback: up,
+              'expired-callback': function () { captchaToken = null; },
+              'error-callback': down,
+              'unsupported-callback': down
+            });
+          } catch (e) { down(); }
+        }, function () { clearTimeout(waiting); down(); });
+      }
     }
 
     var general = el('div', { class: 'bad', role: 'alert' });
@@ -272,7 +302,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
         else if (v !== '') values[f.key] = v;
       });
       if (!box.checked) { consentErr.textContent = 'Debes aceptar el consentimiento para enviar el formulario'; consentErr.hidden = false; bad = true; }
-      if (provider === 'turnstile' && !captchaToken) { say('Completa la verificación para continuar.'); bad = true; }
+      if (provider === 'turnstile' && !captchaToken) { say(captchaDown ? CAPTCHA_DOWN : 'Completa la verificación para continuar.'); bad = true; }
       if (bad) return;
       if (preview) { thanks(def.thanks_message); return; }
       if (!attempt) attempt = { key: uuid(), eventId: uuid() };
@@ -351,17 +381,21 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     else if (design.button_shape === 'pill') button.style.borderRadius = '999px';
   }
 
-  function loadTurnstile(cb) {
+  function loadTurnstile(cb, fail) {
     if (window.turnstile) { cb(); return; }
     var id = 'salesmart-turnstile';
-    var existing = document.getElementById(id);
-    if (existing) { existing.addEventListener('load', cb); return; }
-    var s = document.createElement('script');
-    s.id = id;
-    s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-    s.async = true;
-    s.onload = cb;
-    document.head.appendChild(s);
+    var s = document.getElementById(id);
+    var fresh = !s;
+    if (fresh) {
+      s = document.createElement('script');
+      s.id = id;
+      s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      s.async = true;
+    }
+    s.addEventListener('load', cb);
+    // El que falló se quita: así otro formulario de la página, o una recarga, puede volver a pedirlo
+    s.addEventListener('error', function () { if (s.parentNode) s.parentNode.removeChild(s); fail(); });
+    if (fresh) document.head.appendChild(s);
   }
 })();
 `;

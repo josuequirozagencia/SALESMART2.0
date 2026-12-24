@@ -55,7 +55,7 @@ beforeAll(async () => {
   Object.assign(process.env, {
     NODE_ENV: 'test', LOG_LEVEL: 'silent', DATABASE_URL_APP: info.rwUrl, DATABASE_URL_PLATFORM: info.platformUrl, DATABASE_URL_IDENTITY: info.identityUrl, AUTH_THROTTLE_KEY: TEST_AUTH_KEY,
     MAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_test_1234567890abcdef', MAIL_FROM: 'Sales Smart <no-reply@growthconsulting.digital>', FRONTEND_BASE_URL: 'https://app.growthconsulting.digital',
-    CAPTCHA_PROVIDER: 'turnstile', TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', SIGNUP_IP_MAX_PER_HOUR: '200', SIGNUP_VERIFY_IP_MAX_PER_HOUR: '500', RESET_IP_MAX_PER_HOUR: '200',
+    CAPTCHA_PROVIDER: 'turnstile', TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA', TURNSTILE_SITE_KEY: '1x00000000000000000000AA', SIGNUP_IP_MAX_PER_HOUR: '200', SIGNUP_VERIFY_IP_MAX_PER_HOUR: '500', RESET_IP_MAX_PER_HOUR: '200',
   });
   delete process.env['DATABASE_URL_OWNER'];
   vi.stubGlobal('fetch', stub); // antes de arrancar: los adaptadores toman `fetch` al construirse
