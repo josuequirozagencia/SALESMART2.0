@@ -7,6 +7,7 @@ import {
   agentFollowUpSteps,
   agentFollowUpStepTemplates,
   agents,
+  channelAccounts,
   contacts,
   conversations,
   Database,
@@ -315,6 +316,49 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
   }
 
   // ------------------------------------------------------------------ transiciones internas (dentro de la transacción de quien las causa)
+
+  /**
+   * Arranca la secuencia del agente de la conexión tras el primer mensaje de un formulario (ADR-98), DENTRO de la transacción del envío. Mismas condiciones que activarla a mano; si alguna no se cumple no
+   * pasa nada (el lead ya quedó guardado y con su mensaje) y devuelve false. Los créditos los comprueba el motor al enviar cada paso. Se cuenta desde el envío del formulario.
+   */
+  async startForForm(tx: TenantTx, conversationId: string, now: Date): Promise<boolean> {
+    const [c] = await tx
+      .select({ contactId: conversations.contactId, channelAccountId: conversations.channelAccountId, ownerId: conversations.ownerId, status: conversations.status, deletedAt: conversations.deletedAt, lastInboundAt: conversations.lastInboundAt, provider: channelAccounts.provider, state: channelAccounts.status, consent: contacts.consent })
+      .from(conversations)
+      .innerJoin(channelAccounts, eq(channelAccounts.id, conversations.channelAccountId))
+      .innerJoin(contacts, eq(contacts.id, conversations.contactId))
+      .where(eq(conversations.id, conversationId))
+      .limit(1)
+      .for('update', { of: conversations });
+    if (!c) return false;
+    const agentId = await this.runtime.channelAgent(tx, conversationId);
+    if (!agentId) return false;
+    const [agent] = await tx.select({ name: agents.name, active: agents.active, deletedAt: agents.deletedAt }).from(agents).where(eq(agents.id, agentId)).limit(1);
+    const [cfg] = await tx.select({ id: agentFollowUps.id, enabled: agentFollowUps.enabled }).from(agentFollowUps).where(and(eq(agentFollowUps.agentId, agentId), eq(agentFollowUps.scenario, SCENARIO))).limit(1);
+    if (!agent || !cfg) return false;
+    const steps = await tx.select({ delay: agentFollowUpSteps.delayMinutes }).from(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, cfg.id)).orderBy(asc(agentFollowUpSteps.position));
+    const [chain] = await tx.select({ status: agentFollowUpChains.status }).from(agentFollowUpChains).where(and(eq(agentFollowUpChains.conversationId, conversationId), eq(agentFollowUpChains.isCurrent, true))).limit(1);
+    const open = windowOf(c.lastInboundAt, now, c.provider).open;
+    const [fallback] = open ? [] : await tx.select({ id: agentFollowUpStepTemplates.templateId }).from(agentFollowUpStepTemplates).where(and(eq(agentFollowUpStepTemplates.followUpId, cfg.id), eq(agentFollowUpStepTemplates.channelAccountId, c.channelAccountId))).limit(1);
+    const block = activationBlock({
+      canReply: true,
+      conversation: { status: c.status, deleted: c.deletedAt !== null },
+      consent: c.consent,
+      agent: { exists: agent.deletedAt === null, active: agent.active, steps: steps.length, enabled: cfg.enabled },
+      liveChain: chain ? isLive(chain.status as ChainStatus) : false,
+      lastMessage: 'out',
+      channel: { provider: c.provider, status: c.state },
+      windowOpen: open || fallback !== undefined,
+      hasCredits: true,
+    });
+    if (block) return false;
+    const due = firstDueAt(now, steps[0]!.delay);
+    const chainId = await this.startChain(tx, { conversationId, contactId: c.contactId, agentId, origin: 'form', activatedBy: null, totalSteps: steps.length, silenceKind: await this.silenceOf(tx, conversationId), chainInboundAt: now, nextSendAt: due, startedAt: now });
+    await tx.insert(agentFollowUpRuns).values({ agentId, conversationId, scenario: SCENARIO, chainId, chainInboundAt: now, anchorAt: now, ownerId: c.ownerId, stepPosition: 1, dueAt: due }).onConflictDoNothing();
+    await this.note(tx, { id: conversationId, channelAccountId: c.channelAccountId }, `El envío del formulario activó el seguimiento con IA (${steps.length} ${steps.length === 1 ? 'paso' : 'pasos'}, agente ${agent.name}).`, now);
+    await writeAudit(tx, { entityType: 'conversation', entityId: conversationId, field: 'ai_follow_up_chain', oldValue: null, newValue: { status: 'active', origin: 'form', steps: steps.length, agent_id: agentId }, source: 'automation' });
+    return true;
+  }
 
   /** Crea la cadena vigente de la conversación. Si había una anterior, deja de ser la vigente (y si seguía viva, se cancela como `superseded`). */
   async startChain(tx: TenantTx, i: StartChainInput): Promise<string> {

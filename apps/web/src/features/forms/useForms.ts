@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import type { TemplateList } from '../../lib/types';
 
-export type FieldKind = 'text' | 'long_text' | 'email' | 'phone' | 'number' | 'select';
+export type FieldKind = 'text' | 'long_text' | 'email' | 'phone' | 'number' | 'select' | 'radio' | 'checkbox' | 'date';
+/** Formas del botón de enviar (ADR-98). */
+export type ButtonShape = 'square' | 'rounded' | 'pill';
 export type FormStatus = 'draft' | 'published' | 'paused';
 
 export interface FormCard {
@@ -32,7 +34,29 @@ export interface FormField {
   placeholder?: string | null;
 }
 
+export interface FormDesign {
+  /** `#rrggbb`. */
+  button_color: string;
+  button_shape: ButtonShape;
+  button_text: string;
+}
+
+/** Con qué puede escribirle el formulario al lead y qué secuencia tiene el agente de cada conexión (`GET /forms/options`). */
+export interface FormOptions {
+  advisors: Array<{ id: string; name: string }>;
+  channels: Array<{
+    id: string;
+    name: string;
+    /** `official`: el primer mensaje es una plantilla aprobada; `qr`: texto libre. */
+    kind: 'official' | 'qr';
+    agent: { id: string; name: string; sequence: 'ready' | 'agent_off' | 'disabled' | 'no_steps' | 'needs_template' } | null;
+  }>;
+}
+
 export interface FormDetail extends FormCard {
+  /** Asesor fijo que recibe los leads; sin él los reparte el departamento. */
+  owner_id: string | null;
+  design: FormDesign;
   queue_id: string | null;
   pipeline_id: string | null;
   stage_id: string | null;
@@ -42,8 +66,8 @@ export interface FormDetail extends FormCard {
   redirect_url: string | null;
   allowed_domains: string[];
   phone_prefix: string;
-  /** Seguimiento de cada envío: tarea para el responsable y, opcionalmente, una plantilla de WhatsApp. `params`: valor de cada variable de la plantilla por su clave (`body:1`). */
-  follow_up: { task: boolean; channel_id: string | null; template_id: string | null; params: Record<string, string> };
+  /** Seguimiento de cada envío: tarea para el responsable y, opcionalmente, un primer mensaje de WhatsApp (plantilla en la conexión oficial, `text` por QR). `params`: valor de cada variable de la plantilla por su clave (`body:1`). `ai`: después arranca la secuencia del agente. */
+  follow_up: { task: boolean; channel_id: string | null; template_id: string | null; params: Record<string, string>; text: string | null; ai: boolean };
   fields: FormField[];
   /** Qué le falta para poder publicarse. */
   missing: string[];
@@ -65,6 +89,12 @@ export type FormPatch = Partial<{
   follow_up_channel_id: string | null;
   follow_up_template_id: string | null;
   follow_up_params: Record<string, string>;
+  follow_up_text: string | null;
+  follow_up_ai: boolean;
+  owner_id: string | null;
+  button_color: string;
+  button_shape: ButtonShape;
+  button_text: string;
 }>;
 
 export interface FormSubmission {
@@ -83,6 +113,11 @@ export function useForms() {
 
 export function useForm(id: string) {
   return useQuery({ queryKey: ['form', id], retry: false, queryFn: () => api<FormDetail>(`/forms/${id}`) });
+}
+
+/** Asesores y conexiones que se pueden elegir en un formulario. */
+export function useFormOptions() {
+  return useQuery({ queryKey: ['form-options'], retry: false, queryFn: () => api<FormOptions>('/forms/options') });
 }
 
 /** Las plantillas de una conexión (para elegir la del seguimiento). Sin conexión elegida no consulta. */

@@ -62,7 +62,7 @@ interface Loaded {
   step: typeof agentFollowUpSteps.$inferSelect | null;
   snapshot: Snapshot;
   /** ADR-87: de dónde viene la cadena de este paso. */
-  origin: 'auto' | 'manual';
+  origin: 'auto' | 'manual' | 'form';
 }
 
 /** Cuántas cadenas activas se ponen al día por pasada y por empresa. */
@@ -471,7 +471,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     const [run] = await tx.select().from(agentFollowUpRuns).where(eq(agentFollowUpRuns.id, runId)).limit(1);
     if (!run) return null;
     const [chainRow] = await tx.select({ origin: agentFollowUpChains.origin }).from(agentFollowUpChains).where(eq(agentFollowUpChains.id, run.chainId)).limit(1);
-    const origin = (chainRow?.origin === 'manual' ? 'manual' : 'auto');
+    const origin = chainRow?.origin === 'manual' || chainRow?.origin === 'form' ? chainRow.origin : 'auto';
     const q = tx
       .select({ id: conversations.id, status: conversations.status, deletedAt: conversations.deletedAt, ownerId: conversations.ownerId, queueId: conversations.queueId, lastInboundAt: conversations.lastInboundAt, channelAccountId: conversations.channelAccountId, contactId: conversations.contactId })
       .from(conversations)

@@ -6,7 +6,7 @@
  */
 
 export type ChainStatus = 'active' | 'paused' | 'finished_no_reply' | 'replied' | 'cancelled';
-export type ChainOrigin = 'auto' | 'manual';
+export type ChainOrigin = 'auto' | 'manual' | 'form';
 export type SilenceKind = 'never_replied' | 'stopped_replying';
 
 /** Por qué terminó una cadena (los motivos que el motor ya produce, más los de las acciones de una persona y el fin natural). */

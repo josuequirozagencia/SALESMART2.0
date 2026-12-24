@@ -30,6 +30,20 @@ export function formPageCsp(domains: readonly string[]): string {
   ].join('; ');
 }
 
+/** La vista previa del editor (ADR-98): solo nuestra propia aplicación la puede incrustar y no se conecta con nada. */
+export function formPreviewCsp(): string {
+  return ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'"].join('; ');
+}
+
+/** Página fija y sin datos: el editor le manda el borrador con `postMessage` y el mismo `v1.js` del cliente lo dibuja, así que lo que se ve es lo que verá el visitante. */
+export function formPreviewHtml(): string {
+  return `<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Vista previa</title>
+<style>html,body{margin:0;background:#fff}body{padding:16px}</style></head>
+<body><div id="form"></div><script src="/v1/embed/v1.js" data-preview="1" data-target="#form"></script></body></html>
+`;
+}
+
 export function formPageHtml(form: { name: string; token: string }): string {
   return `<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(form.name)}</title>

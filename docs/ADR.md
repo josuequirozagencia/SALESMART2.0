@@ -4234,3 +4234,27 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 **Desventajas.** Consulta sobre los mensajes del periodo: con 300 000 en un mes tarda ≈ 3 s en local. Sin descarga CSV.
 
 **Impacto.** Sin migraciones ni permisos nuevos; acotado por RLS (prueba A↔B).
+
+## ADR-98 — Creador de formularios por pasos con vista previa, diseño, asesor fijo y seguimiento con IA (amplía ADR-54)
+
+**Estado:** alcance APROBADO de palabra (2026-12-23, «si» a la propuesta del creador de dos paneles); precisiones PROPUESTAS. Migración `0196`.
+
+**Decisión.** El editor de un formulario deja de ser un diálogo y pasa a ser una página (`/forms/:id`): cinco pasos (Campos, Destino, Seguimiento, Diseño, Publicación) y, al lado, la vista previa en un teléfono que cambia mientras se edita. Es el módulo de M9.1 y M9.2 ampliado, no uno nuevo: el envío público entra por la misma ruta de siempre (`POST /v1/public/forms/:token/submit`).
+
+**Precisiones.**
+- **Los campos siguen en su tabla (`form_fields`), no en un JSON.** El pedido decía JSON; la tabla ya existía, la validan la base y el servidor, y los envíos guardados dependen de ella. Tipos nuevos: opciones a la vista (`radio`), casilla y fecha.
+- **Diseño** en columnas (`button_color` `#rrggbb`, `button_shape`, `button_text`) con sus restricciones. El texto del botón se pone claro u oscuro según el color elegido.
+- **Asesor fijo** (`forms.owner_id`, opcional): recibe los leads de ese formulario; sin él reparte el departamento. Un contacto que ya tiene responsable lo conserva.
+- **Primer mensaje por WhatsApp:** plantilla por la conexión oficial (como antes) o texto propio por WhatsApp QR. Uno de los dos, nunca ambos.
+- **Seguimiento con IA** (`forms.follow_up_ai`): tras ese primer mensaje arranca la secuencia que el agente de la conexión ya tiene en Agentes IA › Seguimiento (cadena con `origin = 'form'`, ADR-87), con las mismas condiciones que activarla a mano. La secuencia no se duplica dentro del formulario. Si no se puede arrancar, el lead se guarda igual.
+- **Publicar ya no exige un dominio** (cambia ADR-54): el enlace público funciona sin dominios; siguen siendo obligatorios para incrustarlo en otra página. Publicar exige al menos un campo y el del teléfono, como antes.
+- **La vista previa es el formulario de verdad:** el mismo código que ve el cliente, en modo de prueba, dentro de `GET /v1/embed/preview` (página pública y fija, sin datos). El borrador viaja por `postMessage` en el navegador y no se envía nada. La política de contenido de la aplicación añade `'self'` a `frame-src`.
+- `GET /v1/forms/options` (`forms.manage`) da lo que el editor puede elegir: asesores, departamentos, pipelines, etiquetas, conexiones y el agente de cada una.
+
+**Alternativas.** (a) Dibujar la vista previa con componentes de React: dos dibujos del mismo formulario que se irían separando. (b) Escribir la secuencia de la IA dentro del formulario: dos lugares donde configurar lo mismo. (c) Guardar cada cambio al instante: un formulario publicado mostraría ediciones a medias; se guarda con «Guardar cambios» o al publicar.
+
+**Desventajas.** Sin dominios autorizados cualquiera con el enlace puede enviar (es el propósito de un enlace público); lo frenan el captcha, el campo trampa y los límites por IP y por formulario. Un primer mensaje en frío por QR tiene riesgo de bloqueo del número.
+
+**Impacto.** Multi-tenancy: columnas en tablas con RLS ya forzada; asesor, etiqueta, pipeline y conexión se comprueban contra la empresa (prueba A↔B). Solo el administrador (`forms.manage`), auditado.
+
+**Sin validar:** envío real por Meta y Evolution, la secuencia con OpenAI real, Turnstile en una página pública real, teléfonos reales y lector de pantalla.

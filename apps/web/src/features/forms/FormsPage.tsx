@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { friendlyError } from '../../lib/errors';
 import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { PageHeader } from '../../ui/PageHeader';
 import { Modal } from '../../ui/Modal';
 import { Pill } from '../../ui/Pill';
 import { SamplePill } from '../../ui/SamplePill';
-import { FormDialog, STATUS_KIND, STATUS_LABEL } from './FormDialog';
+import { STATUS_KIND, STATUS_LABEL } from './parts';
 import { useFormMutations, useForms, type FormCard } from './useForms';
 
 function NewFormDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (id: string) => void }) {
@@ -29,32 +30,32 @@ function NewFormDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
   );
 }
 
-function Row({ f, onOpen }: { f: FormCard; onOpen: () => void }) {
+function Row({ f }: { f: FormCard }) {
   return (
     <li>
-      <button type="button" onClick={onOpen} aria-label={`Abrir el formulario ${f.name}`} className="grid w-full gap-1 rounded-2xl border border-line bg-surface px-4 py-3 text-left transition hover:border-accent">
+      <Link to={`/forms/${f.id}`} aria-label={`Abrir el formulario ${f.name}`} className="grid w-full gap-1 rounded-2xl border border-line bg-surface px-4 py-3 text-left transition hover:border-accent">
         <span className="flex flex-wrap items-center gap-2"><b className="text-[15px]">{f.name}</b><SamplePill show={f.is_sample} /><Pill kind={STATUS_KIND[f.status]}>{STATUS_LABEL[f.status]}</Pill></span>
         <span className="text-[12.5px] text-muted">{f.field_count} {f.field_count === 1 ? 'campo' : 'campos'} · {f.submissions} {f.submissions === 1 ? 'envío' : 'envíos'}{f.last_submission_at ? ` · el último, ${new Date(f.last_submission_at).toLocaleDateString('es-EC')}` : ''}</span>
-      </button>
+      </Link>
     </li>
   );
 }
 
-/** Formularios (M9.1, ADR-09/54; F07): capta leads desde tus páginas. Se arma el formulario, se autoriza el dominio y se publica; cada envío crea o completa el contacto, abre su oportunidad y avisa a Meta. */
+/** Formularios (M9.1, ADR-09/54; F07): capta leads desde tus páginas. Se arma en `/forms/:id` (ADR-98) y se publica; cada envío crea o completa el contacto, abre su oportunidad y avisa a Meta. */
 export function FormsPage() {
   const q = useForms();
-  const [open, setOpen] = useState<string | 'new' | null>(null);
+  const navigate = useNavigate();
+  const [creating, setCreating] = useState(false);
   const items = q.data?.items ?? [];
   const max = q.data?.limits.max_forms ?? 50;
   return (
     <div className="grid gap-4">
-      <PageHeader title="Formularios" description={<>Un formulario capta clientes desde tu página web. Cada persona que lo llena queda como contacto, con su consentimiento, en el departamento y el pipeline que elijas.</>} actions={<Button variant="primary" disabled={items.length >= max} onClick={() => setOpen('new')}>Nuevo formulario</Button>} />
+      <PageHeader title="Formularios" description={<>Un formulario capta clientes desde tu página web. Cada persona que lo llena queda como contacto, con su consentimiento, en el departamento y el pipeline que elijas.</>} actions={<Button variant="primary" disabled={items.length >= max} onClick={() => setCreating(true)}>Nuevo formulario</Button>} />
       {q.isLoading ? <Spinner label="Cargando formularios" /> : null}
       {q.isError ? <Alert>{friendlyError(q.error, 'Solo el administrador de la empresa puede ver y cambiar esto.')}</Alert> : null}
       {q.data && items.length === 0 ? <p className="text-[13px] text-muted">Aún no tienes formularios. Crea el primero para empezar a captar clientes.</p> : null}
-      {items.length > 0 ? <ul aria-label="Formularios" className="grid gap-2">{items.map((f) => <Row key={f.id} f={f} onOpen={() => setOpen(f.id)} />)}</ul> : null}
-      {open === 'new' ? <NewFormDialog onClose={() => setOpen(null)} onCreated={(id) => setOpen(id)} /> : null}
-      {open && open !== 'new' ? <FormDialog id={open} onClose={() => setOpen(null)} /> : null}
+      {items.length > 0 ? <ul aria-label="Formularios" className="grid gap-2">{items.map((f) => <Row key={f.id} f={f} />)}</ul> : null}
+      {creating ? <NewFormDialog onClose={() => setCreating(false)} onCreated={(id) => navigate(`/forms/${id}`)} /> : null}
     </div>
   );
 }

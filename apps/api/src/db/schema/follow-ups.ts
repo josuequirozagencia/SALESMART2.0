@@ -92,7 +92,7 @@ export const agentFollowUpStepTemplates = tenantTable(
 
 /**
  * Una CADENA de seguimiento de una conversación (ADR-87): el dato que ven la lista, los filtros, las reglas y los reportes. Una fila por cadena (no por conversación) para no perder historia: la vigente
- * de cada conversación lleva `is_current` (índice único parcial). Nace sola cuando el agente responde (`origin = auto`) o cuando una persona la activa en una conversación (`manual`). Los pasos que la
+ * de cada conversación lleva `is_current` (índice único parcial). Nace sola cuando el agente responde (`origin = auto`) o cuando una persona la activa en una conversación (`manual`) o la arranca el envío de un formulario (`form`, ADR-98). Los pasos que la
  * componen son las filas de `agent_follow_up_runs`. Sin DELETE. Las transiciones las hace SOLO `FollowUpStateService`, en la misma transacción que las causa.
  * `status`: `active` · `paused` (la pausó una persona) · `finished_no_reply` (la secuencia corrió completa sin respuesta) · `replied` (el cliente escribió) · `cancelled` (con `ended_reason`).
  * `silence_kind` se calcula UNA vez al armarla: `never_replied` (el contacto jamás escribió en esa conversación) o `stopped_replying`. `chain_inbound_at` es la clave con que se enlazan los pasos.
@@ -129,7 +129,7 @@ export const agentFollowUpChains = tenantTable(
     foreignKey({ name: 'agent_follow_up_chains_agent_fk', columns: [t['organizationId']!, t['agentId']!], foreignColumns: [agents.organizationId, agents.id] }),
     foreignKey({ name: 'agent_follow_up_chains_conversation_fk', columns: [t['organizationId']!, t['conversationId']!], foreignColumns: [conversations.organizationId, conversations.id] }),
     foreignKey({ name: 'agent_follow_up_chains_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
-    check('agent_follow_up_chains_origin_valid', sql`${t['origin']!} IN ('auto', 'manual')`),
+    check('agent_follow_up_chains_origin_valid', sql`${t['origin']!} IN ('auto', 'manual', 'form')`),
     check('agent_follow_up_chains_status_valid', sql`${t['status']!} IN ('active', 'paused', 'finished_no_reply', 'replied', 'cancelled')`),
     check('agent_follow_up_chains_silence_valid', sql`${t['silenceKind']!} IN ('never_replied', 'stopped_replying')`),
     check('agent_follow_up_chains_steps_valid', sql`${t['totalSteps']!} BETWEEN 1 AND 5 AND ${t['lastStepSent']!} BETWEEN 0 AND ${t['totalSteps']!}`),

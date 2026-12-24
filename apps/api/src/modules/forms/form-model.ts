@@ -5,8 +5,12 @@ import { toE164 } from '../contacts';
  * Modelo PURO de los formularios (M9.1, ADR-09/54): estructura válida de un formulario, validación de un envío contra sus campos y comprobación del dominio de origen. Sin base de datos ni red:
  * el servidor lo usa para validar lo que el constructor guarda y lo que manda un visitante (la interfaz es solo ayuda).
  */
-export const FIELD_KINDS = ['text', 'long_text', 'email', 'phone', 'number', 'select'] as const;
+export const FIELD_KINDS = ['text', 'long_text', 'email', 'phone', 'number', 'select', 'radio', 'checkbox', 'date'] as const;
 export type FieldKind = (typeof FIELD_KINDS)[number];
+/** Los tipos que se contestan eligiendo una opción: lista desplegable y opciones a la vista. */
+const CHOICE: ReadonlySet<string> = new Set(['select', 'radio']);
+/** Formas del botón de enviar (ADR-98). */
+export const BUTTON_SHAPES = ['square', 'rounded', 'pill'] as const;
 export const MAX_FIELDS = 30;
 export const MAX_OPTIONS = 30;
 export const MAX_DOMAINS = 20;
@@ -52,7 +56,7 @@ export function keyFromLabel(label: string, taken: ReadonlySet<string>): string 
 
 /**
  * ¿Es válida la estructura de este formulario? Reglas: entre 1 y 30 campos; claves únicas y bien formadas; exactamente UN campo `name` y UNO `phone` y ambos obligatorios (un lead sin nombre o
- * sin WhatsApp no se puede atender); a lo sumo un `email`; cada destino (`maps_to`) es coherente con el tipo (el teléfono es de tipo teléfono, el correo de tipo correo); los de selección traen
+ * sin WhatsApp no se puede atender); a lo sumo un `email`; cada destino (`maps_to`) es coherente con el tipo (el teléfono es de tipo teléfono, el correo de tipo correo); los de selección (lista u opciones a la vista) traen
  * opciones y los demás no; un mismo campo personalizado no se llena desde dos campos.
  */
 export function validateStructure(fields: readonly FieldSpec[]): ErrorDetail[] {
@@ -68,10 +72,10 @@ export function validateStructure(fields: readonly FieldSpec[]): ErrorDetail[] {
     if (f.mapsTo === 'phone' && f.kind !== 'phone') out.push(issue(`${at}.kind`, 'kind_mismatch', 'El campo del teléfono debe ser de tipo teléfono'));
     if (f.mapsTo === 'email' && f.kind !== 'email') out.push(issue(`${at}.kind`, 'kind_mismatch', 'El campo del correo debe ser de tipo correo'));
     if (f.mapsTo === 'name' && f.kind !== 'text') out.push(issue(`${at}.kind`, 'kind_mismatch', 'El campo del nombre debe ser de texto corto'));
-    if (f.kind === 'phone' && f.mapsTo !== 'phone') out.push(issue(`${at}.maps_to`, 'kind_mismatch', 'Un campo de teléfono solo puede guardarse como el teléfono del contacto'));
-    if (f.kind === 'select' && (f.options === null || f.options.length < 1 || f.options.length > MAX_OPTIONS)) out.push(issue(`${at}.options`, 'invalid_options', `Un campo de selección necesita entre 1 y ${MAX_OPTIONS} opciones`));
-    if (f.kind === 'select' && f.options && new Set(f.options.map((o) => o.toLowerCase())).size !== f.options.length) out.push(issue(`${at}.options`, 'duplicate', 'Las opciones no se pueden repetir'));
-    if (f.kind !== 'select' && f.options !== null) out.push(issue(`${at}.options`, 'invalid_options', 'Solo los campos de selección llevan opciones'));
+    if (f.kind === 'phone' && f.mapsTo !== 'phone' && f.mapsTo !== 'note') out.push(issue(`${at}.maps_to`, 'kind_mismatch', 'Un campo de teléfono solo puede guardarse como el teléfono del contacto o quedar en el envío'));
+    if (CHOICE.has(f.kind) && (f.options === null || f.options.length < 1 || f.options.length > MAX_OPTIONS)) out.push(issue(`${at}.options`, 'invalid_options', `Un campo de selección necesita entre 1 y ${MAX_OPTIONS} opciones`));
+    if (CHOICE.has(f.kind) && f.options && new Set(f.options.map((o) => o.toLowerCase())).size !== f.options.length) out.push(issue(`${at}.options`, 'duplicate', 'Las opciones no se pueden repetir'));
+    if (!CHOICE.has(f.kind) && f.options !== null) out.push(issue(`${at}.options`, 'invalid_options', 'Solo los campos de selección llevan opciones'));
     if ((f.mapsTo === 'name' || f.mapsTo === 'phone') && !f.required) out.push(issue(`${at}.required`, 'required_field', 'El nombre y el teléfono son obligatorios'));
   });
   for (const t of ['name', 'phone']) if ((targets.get(t) ?? 0) !== 1) out.push(issue('fields', `needs_${t}`, t === 'name' ? 'Falta el campo del nombre (o hay más de uno)' : 'Falta el campo del teléfono (o hay más de uno)'));
@@ -80,16 +84,26 @@ export function validateStructure(fields: readonly FieldSpec[]): ErrorDetail[] {
   return out;
 }
 
+/** El valor ya limpio de un campo: texto, número o `true` en una casilla marcada (la que queda sin marcar no se guarda). */
+export type FieldValue = string | number | boolean;
+
 /** Lo que se saca de un envío válido, ya normalizado. */
 export interface Submission {
   /** Valores limpios por clave de campo (lo que se guarda en el envío). */
-  readonly clean: Record<string, string | number>;
+  readonly clean: Record<string, FieldValue>;
   readonly name: string;
   /** Teléfono en E.164. */
   readonly phone: string;
   readonly email: string | null;
   /** Valores para los campos personalizados del contacto, por variable. */
-  readonly custom: Record<string, string | number>;
+  readonly custom: Record<string, FieldValue>;
+}
+
+/** Una fecha real con la forma `AAAA-MM-DD` entre 1900 y 2100 («2026-02-30» no lo es). */
+function isDate(v: string): boolean {
+  if (!/^(19|20)\d{2}-\d{2}-\d{2}$|^2100-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
@@ -100,14 +114,23 @@ const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,255}\.[^\s@]{2,}$/;
  */
 export function validateSubmission(fields: readonly FieldSpec[], values: Readonly<Record<string, unknown>>, phonePrefix: string): { ok: true; submission: Submission } | { ok: false; errors: ErrorDetail[] } {
   const errors: ErrorDetail[] = [];
-  const clean: Record<string, string | number> = {};
-  const custom: Record<string, string | number> = {};
+  const clean: Record<string, FieldValue> = {};
+  const custom: Record<string, FieldValue> = {};
   let name = '';
   let phone = '';
   let email: string | null = null;
   for (const f of fields) {
     const path = `values.${f.key}`;
     const raw = values[f.key];
+    if (f.kind === 'checkbox') {
+      if (raw !== undefined && raw !== null && typeof raw !== 'boolean') errors.push(issue(path, 'invalid', `${f.label}: el valor no es válido`));
+      else if (raw === true) {
+        clean[f.key] = true;
+        const k = customKeyOf(f.mapsTo);
+        if (k) custom[k] = true;
+      } else if (f.required) errors.push(issue(path, 'required', `${f.label}: marca esta casilla para continuar`));
+      continue;
+    }
     const text = typeof raw === 'string' ? raw : typeof raw === 'number' && Number.isFinite(raw) ? String(raw) : '';
     if (raw !== undefined && raw !== null && typeof raw !== 'string' && typeof raw !== 'number') {
       errors.push(issue(path, 'invalid', `${f.label}: el valor no es válido`));
@@ -154,7 +177,17 @@ export function validateSubmission(fields: readonly FieldSpec[], values: Readonl
         value = n;
         break;
       }
-      case 'select': {
+      case 'date': {
+        const d = text.trim();
+        if (!isDate(d)) {
+          errors.push(issue(path, 'invalid_date', `${f.label}: elige una fecha válida`));
+          continue;
+        }
+        value = d;
+        break;
+      }
+      case 'select':
+      case 'radio': {
         const s = oneLine(text, 200);
         const match = f.options?.find((o) => o === s) ?? f.options?.find((o) => o.toLowerCase() === s.toLowerCase());
         if (!match) {

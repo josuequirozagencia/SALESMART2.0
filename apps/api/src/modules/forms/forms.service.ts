@@ -1,13 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
-import { channelAccounts, contacts, Database, formFields, forms, formSubmissions, pipelines, pipelineStages, queues, tags, type TenantTx } from '../../db';
+import { agentChannels, agentFollowUps, agentFollowUpSteps, agentFollowUpStepTemplates, agents, channelAccounts, contacts, Database, formFields, forms, formSubmissions, pipelines, pipelineStages, queues, tags, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ValidationError, type ErrorDetail } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
 import { CustomValuesService } from '../custom-fields';
-import { FormRoutesService } from '../organizations';
+import { FormRoutesService, OrgDirectoryService, OrgMembersService } from '../organizations';
 import { TemplatesService } from '../templates';
-import { resolveParam } from './form-follow-up.service';
+import { resolveParam, resolveText } from './form-follow-up.service';
 import { customKeyOf, keyFromLabel, normalizeDomains, validateStructure, type FieldSpec } from './form-model';
 import type { CreateFormDto, SetFieldsDto, SubmissionsQuery, UpdateFormDto } from './forms.dto';
 
@@ -41,6 +41,9 @@ export interface FormCard {
 }
 export interface FormDetail extends FormCard {
   queue_id: string | null;
+  /** Asesor fijo de los leads de este formulario; null = los reparte el departamento. */
+  owner_id: string | null;
+  design: { button_color: string; button_shape: string; button_text: string };
   pipeline_id: string | null;
   stage_id: string | null;
   extra_tag_id: string | null;
@@ -49,7 +52,7 @@ export interface FormDetail extends FormCard {
   redirect_url: string | null;
   allowed_domains: string[];
   phone_prefix: string;
-  follow_up: { task: boolean; channel_id: string | null; template_id: string | null; params: Record<string, string> };
+  follow_up: { task: boolean; channel_id: string | null; template_id: string | null; params: Record<string, string>; text: string | null; ai: boolean };
   fields: FieldView[];
   /** Qué le falta para poder publicarse (vacío = lista). */
   missing: string[];
@@ -62,6 +65,29 @@ export interface SubmissionView {
   source_url: string | null;
   utm: Record<string, string>;
   values: Record<string, unknown>;
+}
+
+/** Por qué el agente de una conexión puede (o no) seguir a un lead que no contesta: `ready`, o lo que falta. */
+export type SequenceState = 'ready' | 'agent_off' | 'disabled' | 'no_steps' | 'needs_template';
+export interface FormOptions {
+  advisors: Array<{ id: string; name: string }>;
+  channels: Array<{ id: string; name: string; kind: 'official' | 'qr'; agent: { id: string; name: string; sequence: SequenceState } | null }>;
+}
+interface FollowUpChoice {
+  channelId: string | null;
+  templateId: string | null;
+  text: string | null;
+  ai: boolean;
+}
+const OFFICIAL = 'meta_cloud';
+const QR: readonly string[] = ['evolution', 'waha'];
+
+/** WhatsApp oficial exige además una plantilla en algún paso: el lead aún no escribió, así que no hay ventana de 24 h. */
+function sequenceOf(kind: 'official' | 'qr', a: { agentActive: boolean | null; enabled: boolean | null; steps: number; templates: number }): SequenceState {
+  if (!a.agentActive) return 'agent_off';
+  if (a.steps === 0) return 'no_steps';
+  if (!a.enabled) return 'disabled';
+  return kind === 'official' && a.templates === 0 ? 'needs_template' : 'ready';
 }
 
 type FormRow = typeof forms.$inferSelect;
@@ -82,6 +108,8 @@ export class FormsService {
     @Inject(FormRoutesService) private readonly routes: FormRoutesService,
     @Inject(CustomValuesService) private readonly custom: CustomValuesService,
     @Inject(TemplatesService) private readonly templates: TemplatesService,
+    @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
+    @Inject(OrgMembersService) private readonly members: OrgMembersService,
   ) {}
 
   // ------------------------------------------------------------------ lectura
@@ -109,7 +137,39 @@ export class FormsService {
       return { row, fields, n: s?.n ?? 0, last: s?.last ?? null };
     });
     const token = (await this.tokens([id])).get(id) ?? '';
-    return { ...this.card(row, fields.length, n, last, token), queue_id: row.queueId, pipeline_id: row.pipelineId, stage_id: row.stageId, extra_tag_id: row.extraTagId, consent_text: row.consentText, thanks_message: row.thanksMessage, redirect_url: row.redirectUrl, allowed_domains: row.allowedDomains, phone_prefix: row.phonePrefix, follow_up: { task: row.followUpTask, channel_id: row.followUpChannelId, template_id: row.followUpTemplateId, params: row.followUpParams }, fields: fields.map(fieldView), missing: this.missing(row, fields) };
+    return { ...this.card(row, fields.length, n, last, token), queue_id: row.queueId, owner_id: row.ownerId, design: { button_color: row.buttonColor, button_shape: row.buttonShape, button_text: row.buttonText }, pipeline_id: row.pipelineId, stage_id: row.stageId, extra_tag_id: row.extraTagId, consent_text: row.consentText, thanks_message: row.thanksMessage, redirect_url: row.redirectUrl, allowed_domains: row.allowedDomains, phone_prefix: row.phonePrefix, follow_up: { task: row.followUpTask, channel_id: row.followUpChannelId, template_id: row.followUpTemplateId, params: row.followUpParams, text: row.followUpText, ai: row.followUpAi }, fields: fields.map(fieldView), missing: this.missing(fields) };
+  }
+
+  /** Lo que el editor ofrece para elegir (ADR-98): las personas que pueden recibir leads y las conexiones de WhatsApp por las que sale el seguimiento, con el agente de IA de cada una. */
+  async options(): Promise<FormOptions> {
+    const people = await this.members.assignable();
+    const rows = await this.db.withTenant((tx) =>
+      tx
+        .select({
+          id: channelAccounts.id,
+          name: channelAccounts.name,
+          provider: channelAccounts.provider,
+          agentId: agents.id,
+          agentName: agents.name,
+          agentActive: agents.active,
+          enabled: agentFollowUps.enabled,
+          steps: sql<number>`(SELECT count(*)::int FROM ${agentFollowUpSteps} s WHERE s.organization_id = ${channelAccounts.organizationId} AND s.follow_up_id = ${agentFollowUps.id})`,
+          templates: sql<number>`(SELECT count(*)::int FROM ${agentFollowUpStepTemplates} t WHERE t.organization_id = ${channelAccounts.organizationId} AND t.follow_up_id = ${agentFollowUps.id} AND t.channel_account_id = ${channelAccounts.id})`,
+        })
+        .from(channelAccounts)
+        .leftJoin(agentChannels, eq(agentChannels.channelId, channelAccounts.id))
+        .leftJoin(agents, and(eq(agents.id, agentChannels.agentId), isNull(agents.deletedAt)))
+        .leftJoin(agentFollowUps, and(eq(agentFollowUps.agentId, agents.id), eq(agentFollowUps.scenario, 'stopped_replying')))
+        .where(and(isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), inArray(channelAccounts.provider, [OFFICIAL, ...QR])))
+        .orderBy(asc(channelAccounts.name), asc(channelAccounts.id)),
+    );
+    return {
+      advisors: people.map((p) => ({ id: p.id, name: p.name })),
+      channels: rows.map((r) => {
+        const kind = r.provider === OFFICIAL ? ('official' as const) : ('qr' as const);
+        return { id: r.id, name: r.name, kind, agent: r.agentId && r.agentName ? { id: r.agentId, name: r.agentName, sequence: sequenceOf(kind, r) } : null };
+      }),
+    };
   }
 
   /** Lo recibido por el formulario, lo más reciente primero. */
@@ -173,11 +233,13 @@ export class FormsService {
       })();
       if (!ok) throw bad('redirect_url', 'invalid_url', 'La dirección de redirección debe empezar con https://');
     }
+    // Quién puede recibir leads es un dato de identidad: se lee ANTES de la transacción de la empresa
+    if (patch.owner_id && !(await this.directory.current()).assignable.has(patch.owner_id)) throw bad('owner_id', 'not_found', 'Esa persona no existe o no puede recibir leads');
     await this.db
       .withTenant(async (tx) => {
         const cur = await this.byId(tx, id, true);
         await this.assertDestination(tx, { queueId: patch.queue_id, pipelineId: patch.pipeline_id !== undefined ? patch.pipeline_id : cur.pipelineId, stageId: patch.stage_id, extraTagId: patch.extra_tag_id, stageGiven: patch.stage_id !== undefined, pipelineGiven: patch.pipeline_id !== undefined, curStageId: cur.stageId });
-        await this.assertFollowUp(tx, cur, patch);
+        const follow = await this.assertFollowUp(tx, cur, patch);
         const set: Partial<typeof forms.$inferInsert> = { updatedAt: new Date() };
         const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
         const note = <K extends keyof typeof forms.$inferInsert>(field: string, key: K, oldV: unknown, newV: (typeof forms.$inferInsert)[K]): void => {
@@ -188,6 +250,10 @@ export class FormsService {
         if (patch.name !== undefined) note('name', 'name', cur.name, patch.name);
         if (patch.description !== undefined) note('description', 'description', cur.description, patch.description?.trim() || null);
         if (patch.queue_id !== undefined) note('queue_id', 'queueId', cur.queueId, patch.queue_id);
+        if (patch.owner_id !== undefined) note('owner_id', 'ownerId', cur.ownerId, patch.owner_id);
+        if (patch.button_color !== undefined) note('button_color', 'buttonColor', cur.buttonColor, patch.button_color);
+        if (patch.button_shape !== undefined) note('button_shape', 'buttonShape', cur.buttonShape, patch.button_shape);
+        if (patch.button_text !== undefined) note('button_text', 'buttonText', cur.buttonText, patch.button_text);
         if (patch.pipeline_id !== undefined) {
           note('pipeline_id', 'pipelineId', cur.pipelineId, patch.pipeline_id);
           // Cambiar de pipeline sin elegir etapa deja la primera abierta (la etapa de otro pipeline ya no vale)
@@ -201,8 +267,10 @@ export class FormsService {
         if (domains) note('allowed_domains', 'allowedDomains', cur.allowedDomains, domains.ok);
         if (patch.phone_prefix !== undefined) note('phone_prefix', 'phonePrefix', cur.phonePrefix, patch.phone_prefix);
         if (patch.follow_up_task !== undefined) note('follow_up_task', 'followUpTask', cur.followUpTask, patch.follow_up_task);
-        if (patch.follow_up_channel_id !== undefined) note('follow_up_channel_id', 'followUpChannelId', cur.followUpChannelId, patch.follow_up_channel_id);
-        if (patch.follow_up_template_id !== undefined) note('follow_up_template_id', 'followUpTemplateId', cur.followUpTemplateId, patch.follow_up_template_id);
+        note('follow_up_channel_id', 'followUpChannelId', cur.followUpChannelId, follow.channelId);
+        note('follow_up_template_id', 'followUpTemplateId', cur.followUpTemplateId, follow.templateId);
+        note('follow_up_text', 'followUpText', cur.followUpText, follow.text);
+        note('follow_up_ai', 'followUpAi', cur.followUpAi, follow.ai);
         if (patch.follow_up_params !== undefined) note('follow_up_params', 'followUpParams', cur.followUpParams, patch.follow_up_params);
         if (changes.length === 0) return;
         await tx.update(forms).set(set).where(eq(forms.id, id));
@@ -249,7 +317,7 @@ export class FormsService {
     await this.db.withTenant(async (tx) => {
       const cur = await this.byId(tx, id, true);
       const fields = await tx.select().from(formFields).where(eq(formFields.formId, id)).orderBy(asc(formFields.position));
-      const missing = this.missing(cur, fields);
+      const missing = this.missing(fields);
       if (missing.length > 0) throw new ConflictError('FORM_INCOMPLETE', `Antes de publicar: ${missing.join('; ')}`);
       await this.setStatus(tx, cur, 'published');
     });
@@ -285,11 +353,9 @@ export class FormsService {
     return have;
   }
 
-  /** Qué le falta a un formulario para poder publicarse. */
-  private missing(r: FormRow, fields: readonly FieldRow[]): string[] {
-    const out: string[] = validateStructure(fields.map(specOf)).map((i) => i.message);
-    if (r.allowedDomains.length === 0) out.push('autoriza al menos un dominio desde el que se enviará (por ejemplo «mi-sitio.com»)');
-    return out;
+  /** Qué le falta a un formulario para poder publicarse. Los dominios NO son un requisito (ADR-98): el enlace público funciona sin ellos; solo hacen falta para incrustarlo en otra página. */
+  private missing(fields: readonly FieldRow[]): string[] {
+    return validateStructure(fields.map(specOf)).map((i) => i.message);
   }
 
   private async setStatus(tx: TenantTx, cur: FormRow, to: 'published' | 'paused'): Promise<void> {
@@ -306,17 +372,33 @@ export class FormsService {
   }
 
   /**
-   * El seguimiento por plantilla: conexión y plantilla van juntas; la conexión debe ser de WhatsApp oficial y estar activa; la plantilla, de esa conexión y enviable; y los valores de las variables
-   * deben alcanzar para llenarla (se prueba con un nombre de ejemplo).
+   * El primer mensaje del seguimiento y cómo queda: la conexión va con UNA de dos cosas, la plantilla (WhatsApp oficial: de esa conexión, enviable y con valores que la llenen, probados con un nombre de
+   * ejemplo) o un texto (WhatsApp por QR). Quitar la conexión quita lo demás.
    */
-  private async assertFollowUp(tx: TenantTx, cur: FormRow, patch: UpdateFormDto): Promise<void> {
-    if (patch.follow_up_channel_id === undefined && patch.follow_up_template_id === undefined && patch.follow_up_params === undefined) return;
+  private async assertFollowUp(tx: TenantTx, cur: FormRow, patch: UpdateFormDto): Promise<FollowUpChoice> {
+    const same: FollowUpChoice = { channelId: cur.followUpChannelId, templateId: cur.followUpTemplateId, text: cur.followUpText, ai: cur.followUpAi };
+    if (patch.follow_up_channel_id === undefined && patch.follow_up_template_id === undefined && patch.follow_up_params === undefined && patch.follow_up_text === undefined && patch.follow_up_ai === undefined) return same;
     const channelId = patch.follow_up_channel_id !== undefined ? patch.follow_up_channel_id : cur.followUpChannelId;
-    const templateId = patch.follow_up_template_id !== undefined ? patch.follow_up_template_id : cur.followUpTemplateId;
-    if ((channelId === null) !== (templateId === null)) throw bad('follow_up_template_id', 'needs_both', 'Elige la conexión y la plantilla juntas, o ninguna');
-    if (channelId === null || templateId === null) return;
-    const [ch] = await tx.select({ id: channelAccounts.id }).from(channelAccounts).where(and(eq(channelAccounts.id, channelId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), eq(channelAccounts.provider, 'meta_cloud'))).limit(1);
-    if (!ch) throw bad('follow_up_channel_id', 'not_found', 'La conexión no existe, está desactivada o no es de WhatsApp oficial');
+    const kept = channelId === null ? { templateId: null, text: null, ai: false } : same;
+    const templateId = patch.follow_up_template_id !== undefined ? patch.follow_up_template_id : kept.templateId;
+    const text = patch.follow_up_text !== undefined ? patch.follow_up_text : kept.text;
+    const ai = patch.follow_up_ai !== undefined ? patch.follow_up_ai : kept.ai;
+    const next: FollowUpChoice = { channelId, templateId, text, ai };
+    if (channelId === null) {
+      if (templateId !== null || text !== null || ai) throw bad('follow_up_channel_id', 'needs_channel', 'Elige la conexión de WhatsApp por la que sale el seguimiento');
+      return next;
+    }
+    const [ch] = await tx.select({ provider: channelAccounts.provider }).from(channelAccounts).where(and(eq(channelAccounts.id, channelId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'))).limit(1);
+    if (!ch || (ch.provider !== OFFICIAL && !QR.includes(ch.provider))) throw bad('follow_up_channel_id', 'not_found', 'La conexión no existe, está desactivada o no es de WhatsApp');
+    if (QR.includes(ch.provider)) {
+      if (templateId !== null) throw bad('follow_up_template_id', 'not_supported', 'WhatsApp por QR no usa plantillas: escribe el mensaje');
+      if (text === null) throw bad('follow_up_text', 'required', 'Escribe el mensaje que recibirá el lead');
+      // Una variable que no existe le llegaría al lead tal cual, con sus llaves
+      if (/\{\{[^}]*\}\}/.test(resolveText(text, { name: 'Ana Pérez', formName: 'Formulario' }))) throw bad('follow_up_text', 'unknown_variable', 'Solo puedes usar {{nombre}}, {{primer_nombre}} y {{formulario}}');
+      return next;
+    }
+    if (text !== null) throw bad('follow_up_text', 'not_supported', 'WhatsApp oficial solo permite iniciar la conversación con una plantilla aprobada');
+    if (templateId === null) throw bad('follow_up_template_id', 'needs_both', 'Elige la plantilla que recibirá el lead');
     let row;
     try {
       row = await this.templates.getSendable(tx, channelId, templateId);
@@ -332,6 +414,7 @@ export class FormsService {
       if (e instanceof ValidationError) throw new ValidationError(e.details.map((d) => ({ ...d, path: 'follow_up_params.' + d.path })));
       throw e;
     }
+    return next;
   }
 
   /** Que la cola, el pipeline, la etapa y la etiqueta existan en esta empresa y encajen entre sí. */

@@ -48,7 +48,7 @@ export class FollowUpAnalyticsService {
       const chains = (
         await tx.execute<{ started: number; auto: number; manual: number; active: number; paused: number; replied: number; finished_no_reply: number; cancelled: number; recovered: number }>(sql`
           SELECT count(*)::int AS started,
-                 count(*) FILTER (WHERE c.origin = 'auto')::int AS auto,
+                 count(*) FILTER (WHERE c.origin <> 'manual')::int AS auto,
                  count(*) FILTER (WHERE c.origin = 'manual')::int AS manual,
                  count(*) FILTER (WHERE c.status = 'active')::int AS active,
                  count(*) FILTER (WHERE c.status = 'paused')::int AS paused,

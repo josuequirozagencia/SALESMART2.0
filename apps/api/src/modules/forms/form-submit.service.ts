@@ -31,6 +31,8 @@ export interface PublicForm {
   consent_text: string;
   thanks_message: string;
   redirect_url: string | null;
+  /** El botón de enviar (ADR-98). */
+  design: { button_color: string; button_shape: string; button_text: string };
   captcha: { provider: 'turnstile' | 'fake' | 'none'; site_key: string | null };
 }
 
@@ -90,6 +92,7 @@ export class FormSubmitService {
           consent_text: form.consentText,
           thanks_message: form.thanksMessage,
           redirect_url: form.redirectUrl,
+          design: { button_color: form.buttonColor, button_shape: form.buttonShape, button_text: form.buttonText },
           captcha: { provider: this.cfg.signup.captchaProvider, site_key: this.cfg.signup.captchaProvider === 'turnstile' ? (this.cfg.providers.turnstileSiteKey ?? null) : this.cfg.signup.captchaProvider === 'fake' ? 'fake' : null },
         },
       };
@@ -162,9 +165,12 @@ export class FormSubmitService {
     if (filled) for (const ch of filled.changes) await this.audit(tx, contactId, ch.key, ch.newValue);
     await this.contacts.grantConsentIfUnknown(tx, contactId, 'api');
 
-    // Responsable: el que ya tiene el contacto (cartera primero) o el que reparte la cola del formulario
+    // Responsable: el que ya tiene el contacto (cartera primero); si no, el asesor fijo del formulario (ADR-98) mientras pueda recibir trabajo; si no, el que reparte el departamento
     let ownerId = await this.contacts.ownerOf(tx, contactId);
-    if (form.queueId) {
+    if (!ownerId && form.ownerId && dir.assignable.has(form.ownerId)) {
+      await this.contacts.assignOwnerIfNone(tx, contactId, form.ownerId);
+      ownerId = form.ownerId;
+    } else if (form.queueId) {
       const a = await this.distribution.assignFor(tx, form.queueId, { now, timeZone: dir.timeZone, assignable: dir.assignable }, { contactOwnerId: ownerId });
       if (a.ownerId && !ownerId) {
         await this.contacts.assignOwnerIfNone(tx, contactId, a.ownerId);
@@ -177,7 +183,7 @@ export class FormSubmitService {
       if (t) await this.tagging.addCustom(tx, contactId, [t.id]);
     }
 
-    // Seguimiento: plantilla de WhatsApp (si hay) y tarea para el responsable; el resultado queda anotado en el envío
+    // Seguimiento: primer mensaje de WhatsApp (si hay) y tarea para el responsable; el resultado queda anotado en el envío
     const follow = await this.followUp.run(tx, { form, contactId, name: s.name, phone: s.phone, ownerId, now });
     // La tabla es de solo inserción: el id se decide antes, para que el evento Lead (que lo lleva en su identificador) y el envío se escriban de una vez
     const submissionId = uuidv7();

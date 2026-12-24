@@ -8,6 +8,8 @@
  * valida lo mínimo, manda el envío con una llave de idempotencia estable entre reintentos y avisa a la página con el evento `salesmart:lead` (con el `event_id` que el
  * Pixel debe usar para deduplicar). El captcha (Turnstile) se dibuja en el documento y se proyecta con una ranura: no funciona bien dentro de un Shadow DOM.
  *
+ * Vista previa (ADR-98): con `data-preview` no pide ni envía nada. Dibuja lo que el editor le manda por `postMessage` (solo el padre, solo del mismo origen) y al enviar valida y muestra el agradecimiento.
+ *
  * No uses comillas invertidas ni la secuencia dólar-llave en este texto: va dentro de una plantilla de cadena.
  */
 export const FORM_EMBED_VERSION = 1;
@@ -22,7 +24,8 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     }
   }
   if (!script) return;
-  var token = script.getAttribute('data-form');
+  var preview = script.getAttribute('data-preview') !== null;
+  var token = preview ? 'preview' : script.getAttribute('data-form');
   if (!token) return;
   var base;
   try { base = new URL(script.src, location.href).origin; } catch (e) { return; }
@@ -40,14 +43,18 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
   var CSS = ':host{display:block;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1c1b29}' +
     '*{box-sizing:border-box}form{display:grid;gap:14px;max-width:520px}' +
     'label.f{display:grid;gap:6px;font-size:14px;font-weight:600}' +
-    'input[type=text],input[type=email],input[type=tel],input[type=number],select,textarea{font:inherit;font-weight:400;padding:11px 12px;border:1px solid #c9c6dc;border-radius:10px;background:#fff;color:inherit;width:100%}' +
+    'input[type=text],input[type=email],input[type=tel],input[type=number],input[type=date],select,textarea{font:inherit;font-weight:400;padding:11px 12px;border:1px solid #c9c6dc;border-radius:10px;background:#fff;color:inherit;width:100%}' +
+    'input[type=date]{min-height:46px;-webkit-appearance:none;appearance:none}' +
     'textarea{min-height:96px;resize:vertical}' +
+    'fieldset{border:0;margin:0;padding:0;min-width:0;display:grid;gap:8px;font-size:14px}legend{padding:0;font-weight:600;margin-bottom:6px}' +
+    '.opt{display:flex;gap:10px;align-items:center;min-height:32px;font-weight:400}.opt input{width:18px;height:18px;margin:0;flex:none}' +
+    '.check{display:grid;gap:6px;font-size:14px;font-weight:600}' +
     'input:focus,select:focus,textarea:focus,button:focus-visible{outline:2px solid #6a44f2;outline-offset:1px}' +
     '[aria-invalid=true]{border-color:#b3341f}' +
     '.err{color:#b3341f;font-size:13px;font-weight:500}' +
     '.req{color:#b3341f}' +
     '.consent{display:flex;gap:10px;align-items:flex-start;font-size:13px;font-weight:400}.consent input{margin-top:3px}' +
-    'button{font:inherit;font-weight:700;padding:13px 18px;border:0;border-radius:10px;background:#6a44f2;color:#fff;cursor:pointer}' +
+    'button{font:inherit;font-weight:700;padding:13px 18px;border:0;border-radius:10px;background:#6a44f2;color:#fff;cursor:pointer;overflow-wrap:anywhere}' +
     'button[disabled]{opacity:.6;cursor:not-allowed}' +
     '.ok{padding:16px;border-radius:10px;background:#e6f6ec;color:#17623a;font-weight:600}' +
     '.bad{padding:12px;border-radius:10px;background:#fbe9e6;color:#8c2a18;font-size:14px}' +
@@ -109,6 +116,18 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     root.appendChild(box);
   }
 
+  if (preview) {
+    // El editor avisa cada cambio del borrador; se vuelve a dibujar entero (es una vista previa: no hay nada escrito que conservar)
+    window.addEventListener('message', function (ev) {
+      if (ev.source !== window.parent || ev.origin !== base || !ev.data || ev.data.type !== 'salesmart:preview' || !ev.data.form) return;
+      var old = root.querySelectorAll('form,.ok,.bad');
+      for (var i = 0; i < old.length; i++) if (old[i].parentNode === root) root.removeChild(old[i]);
+      render(ev.data.form);
+    });
+    if (inFrame) window.parent.postMessage({ type: 'salesmart:preview-ready' }, base);
+    return;
+  }
+
   fetch(base + '/v1/public/forms/' + encodeURIComponent(token), { credentials: 'omit', mode: 'cors' }).then(function (r) {
     return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
   }).then(function (res) {
@@ -120,11 +139,49 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     var form = el('form', { novalidate: 'novalidate', 'aria-label': def.name || 'Formulario' });
     var inputs = {};
     var errors = {};
+    // Cómo se lee cada campo: texto, la opción elegida o true en una casilla marcada; '' = sin contestar
+    var read = {};
+    function named(tag, attrs, f) {
+      var n = el(tag, attrs, f.label);
+      if (f.required) n.appendChild(el('span', { class: 'req', 'aria-hidden': 'true' }, ' *'));
+      return n;
+    }
     (def.fields || []).forEach(function (f) {
+      var err = el('span', { class: 'err', role: 'alert' });
+      err.hidden = true;
+      errors[f.key] = err;
+      if (f.kind === 'radio') {
+        var set = el('fieldset', { role: 'radiogroup' });
+        if (f.required) set.setAttribute('aria-required', 'true');
+        set.appendChild(named('legend', null, f));
+        (f.options || []).forEach(function (o) {
+          var row = el('label', { class: 'opt' });
+          row.appendChild(el('input', { type: 'radio', name: f.key, value: o }));
+          row.appendChild(el('span', null, o));
+          set.appendChild(row);
+        });
+        set.appendChild(err);
+        form.appendChild(set);
+        inputs[f.key] = set;
+        read[f.key] = function () { var on = set.querySelector('input:checked'); return on ? on.value : ''; };
+        return;
+      }
+      if (f.kind === 'checkbox') {
+        var holderBox = el('div', { class: 'check' });
+        var line = el('label', { class: 'opt' });
+        var tick = el('input', { type: 'checkbox', name: f.key });
+        if (f.required) tick.setAttribute('aria-required', 'true');
+        line.appendChild(tick);
+        line.appendChild(named('span', null, f));
+        holderBox.appendChild(line);
+        holderBox.appendChild(err);
+        form.appendChild(holderBox);
+        inputs[f.key] = tick;
+        read[f.key] = function () { return tick.checked ? true : ''; };
+        return;
+      }
       var wrap = el('label', { class: 'f' });
-      var label = el('span', null, f.label);
-      if (f.required) { var star = el('span', { class: 'req', 'aria-hidden': 'true' }, ' *'); label.appendChild(star); }
-      wrap.appendChild(label);
+      wrap.appendChild(named('span', null, f));
       var input;
       if (f.kind === 'long_text') input = el('textarea', { name: f.key, rows: '4' });
       else if (f.kind === 'select') {
@@ -132,7 +189,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
         input.appendChild(el('option', { value: '' }, 'Elige una opción'));
         (f.options || []).forEach(function (o) { input.appendChild(el('option', { value: o }, o)); });
       } else {
-        var type = f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : f.kind === 'number' ? 'number' : 'text';
+        var type = f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : f.kind === 'number' ? 'number' : f.kind === 'date' ? 'date' : 'text';
         input = el('input', { type: type, name: f.key });
         if (f.kind === 'phone') input.setAttribute('inputmode', 'tel');
         if (f.kind === 'number') input.setAttribute('step', 'any');
@@ -140,13 +197,11 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       input.setAttribute('autocomplete', f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : 'on');
       if (f.placeholder) input.setAttribute('placeholder', f.placeholder);
       if (f.required) input.setAttribute('aria-required', 'true');
-      var err = el('span', { class: 'err', role: 'alert' });
-      err.hidden = true;
       wrap.appendChild(input);
       wrap.appendChild(err);
       form.appendChild(wrap);
       inputs[f.key] = input;
-      errors[f.key] = err;
+      read[f.key] = function () { return input.value.trim(); };
     });
 
     var hpWrap = el('div', { class: 'hp', 'aria-hidden': 'true' });
@@ -186,7 +241,9 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     var general = el('div', { class: 'bad', role: 'alert' });
     general.hidden = true;
     form.appendChild(general);
-    var submit = el('button', { type: 'submit' }, 'Enviar');
+    var design = def.design || {};
+    var submit = el('button', { type: 'submit' }, design.button_text || 'Enviar');
+    paint(submit, design);
     form.appendChild(submit);
     root.appendChild(form);
 
@@ -210,13 +267,14 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       var bad = false;
       var values = {};
       (def.fields || []).forEach(function (f) {
-        var v = inputs[f.key].value.trim();
-        if (v === '' && f.required) { fail(f.key, f.label + ' es obligatorio'); bad = true; }
+        var v = read[f.key]();
+        if (v === '' && f.required) { fail(f.key, f.kind === 'checkbox' ? 'Marca esta casilla para continuar' : f.label + ' es obligatorio'); bad = true; }
         else if (v !== '') values[f.key] = v;
       });
       if (!box.checked) { consentErr.textContent = 'Debes aceptar el consentimiento para enviar el formulario'; consentErr.hidden = false; bad = true; }
       if (provider === 'turnstile' && !captchaToken) { say('Completa la verificación para continuar.'); bad = true; }
       if (bad) return;
+      if (preview) { thanks(def.thanks_message); return; }
       if (!attempt) attempt = { key: uuid(), eventId: uuid() };
       var t = tracking();
       var body = { values: values, consent: true, hp: hp.value, event_id: attempt.eventId, source_url: pageUrl() };
@@ -265,11 +323,32 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       if (inFrame) { try { window.parent.postMessage({ type: 'salesmart:lead', form: token, event_id: res.event_id }, '*'); } catch (e) { /* sin padre */ } }
       var dest = res.redirect_url;
       if (typeof dest === 'string' && dest.indexOf('https://') === 0) { window.location.assign(dest); return; }
+      thanks(res.message);
+    }
+    function thanks(msg) {
       if (form.parentNode) form.parentNode.removeChild(form);
       var held = host.querySelectorAll('[slot=captcha]');
       for (var i = 0; i < held.length; i++) held[i].parentNode.removeChild(held[i]);
-      root.appendChild(el('div', { class: 'ok', role: 'status' }, res.message || 'Gracias, recibimos tus datos.'));
+      root.appendChild(el('div', { class: 'ok', role: 'status' }, msg || 'Gracias, recibimos tus datos.'));
     }
+  }
+
+  // El botón que eligió la empresa. Por propiedades de estilo (no por texto CSS): un valor raro se ignora y no choca con la política de contenido de la página
+  function paint(button, design) {
+    var m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(design.button_color || '');
+    if (m) {
+      button.style.backgroundColor = m[0];
+      var lum = 0;
+      var weight = [0.2126, 0.7152, 0.0722];
+      for (var i = 0; i < 3; i++) {
+        var c = parseInt(m[i + 1], 16) / 255;
+        lum += weight[i] * (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+      }
+      // El texto que mejor se lee sobre ese color (contraste WCAG)
+      button.style.color = 1.05 / (lum + 0.05) >= (lum + 0.05) / 0.0619 ? '#ffffff' : '#1c1b29';
+    }
+    if (design.button_shape === 'square') button.style.borderRadius = '0px';
+    else if (design.button_shape === 'pill') button.style.borderRadius = '999px';
   }
 
   function loadTurnstile(cb) {
