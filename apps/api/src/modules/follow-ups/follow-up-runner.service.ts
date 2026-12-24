@@ -462,7 +462,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     if (!base || !l.conv) return;
     const why = missing && missing.length > 0 ? `Falta el dato ${missing.map((m) => `{{${m}}}`).join(', ')}.` : base;
     const rest = ENDS_CHAIN.has(reason) ? ' No se enviarán los pasos siguientes.' : '';
-    await tx.insert(messages).values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: `Seguimiento ${l.run.stepPosition} del agente ${l.agentName} no se envió: ${why}${rest}`.slice(0, 2000), status: 'internal', sentAt: now });
+    await tx.insert(messages).values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: `Seguimiento ${l.run.stepPosition} del agente ${l.agentName} no se envió: ${why.charAt(0).toLowerCase()}${why.slice(1)}${rest}`.slice(0, 2000), status: 'internal', sentAt: now });
     await this.alerts.skipped(tx, { contactId: l.conv.contactId, ownerId: l.conv.ownerId, what: `El seguimiento ${l.run.stepPosition} del agente ${l.agentName}`, reason: why, source: 'ai', dir, now });
   }
 

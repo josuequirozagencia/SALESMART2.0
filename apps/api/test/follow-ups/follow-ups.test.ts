@@ -883,7 +883,7 @@ describe('variables, aviso cuando un paso no sale y pasadas simultáneas', () =>
   }
 
   it('el texto del paso resuelve empresa, asesor, fecha y hora de la próxima cita y campos personalizados', async () => {
-    await admin.query(`INSERT INTO custom_field_definitions(id, organization_id, entity, var_key, name, type) VALUES (gen_random_uuid(), $1, 'contact', 'curso', 'Curso', 'text')`, [ORG_A]);
+    await admin.query(`INSERT INTO custom_field_definitions(id, organization_id, entity, var_key, name, type, position) VALUES (gen_random_uuid(), $1, 'contact', 'curso', 'Curso', 'text', 1)`, [ORG_A]);
     const { conv, contact } = await armedOwned(step('Hola {{primer_nombre}}, soy {{asesor}} de {{empresa}}. {{contact.curso}}: {{fecha_cita}} a las {{hora_cita}}.'));
     const startsAt = new Date(Date.now() + 3 * 86_400_000);
     await admin.query(`INSERT INTO appointments(id, organization_id, contact_id, starts_at, idempotency_key, owner_id, created_by) VALUES (gen_random_uuid(), $1, $2, $3, 'cita-var-1', $4, $4)`, [ORG_A, contact, startsAt, IDS.carol]);
@@ -903,7 +903,7 @@ describe('variables, aviso cuando un paso no sale y pasadas simultáneas', () =>
     expect(await followTick(soon())).toBe(1);
     expect(await reasons()).toEqual([['skipped', 'missing_variable']]);
     expect(await outMsgs(conv)).toHaveLength(before);
-    expect((await notes(conv)).some((n) => n.includes('no se envió: Falta el dato {{fecha_cita}}.'))).toBe(true);
+    expect((await notes(conv)).some((n) => n.includes('no se envió: falta el dato {{fecha_cita}}.'))).toBe(true);
     const tasks = await tasksOf(contact);
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ assignee_id: IDS.carol, status: 'open' });
