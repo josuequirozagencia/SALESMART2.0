@@ -7,12 +7,14 @@ import {
   agentFollowUpSteps,
   agentFollowUpStepTemplates,
   agents,
+  aiConversationState,
   channelAccounts,
   contacts,
   conversations,
   Database,
   messages,
   messageTemplates,
+  pipelineStages,
   type TenantTx,
 } from '../../db';
 import { ConflictError, ForbiddenError } from '../../errors';
@@ -29,7 +31,7 @@ import { PushService } from '../push';
 import { RealtimeService } from '../realtime';
 import { hasWindow } from '../conversations';
 import { isOpenAt, nextOpenAt, SlaService } from '../sla';
-import { SCENARIO } from './follow-up-rules';
+import { isAttended, SCENARIO, STAGE_REARM_MS, STAGE_SCENARIO } from './follow-up-rules';
 import { activationBlock, BLOCK_MESSAGE, dueAfterResume, endOfChain, firstDueAt, isLive, REPLIED_CHIP_MS, replyApplies, silenceKindOf, type BlockReason, type ChainOrigin, type ChainStatus, type EndedReason, type SilenceKind } from './follow-up-state';
 
 type Chain = typeof agentFollowUpChains.$inferSelect;
@@ -53,6 +55,8 @@ export interface ChainView {
   replied_step: number | null;
   recovered: boolean;
   paused_at: string | null;
+  /** ADR-99: el nombre de la etapa si es una secuencia de etapa. */
+  stage: string | null;
 }
 
 export interface StepView {
@@ -81,6 +85,7 @@ export interface StartChainInput {
   conversationId: string;
   contactId: string;
   agentId: string;
+  followUpId: string;
   origin: ChainOrigin;
   activatedBy: string | null;
   totalSteps: number;
@@ -205,8 +210,13 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
       const outside = hasWindow(channel.provider) && (!c.lastInboundAt || at.getTime() >= c.lastInboundAt.getTime() + 24 * 3_600_000);
       return { position: s.position, mode: s.mode, delay_minutes: s.delay, estimated_at: at.toISOString(), outside_window: outside, template: s.mode === 'none' ? null : (templateOf.get(s.position) ?? null) };
     });
+    let stage: string | null = null;
+    if (chain?.followUpId) {
+      const [row] = await tx.select({ name: pipelineStages.name }).from(agentFollowUps).innerJoin(pipelineStages, and(eq(pipelineStages.id, agentFollowUps.stageId), eq(pipelineStages.organizationId, agentFollowUps.organizationId))).where(eq(agentFollowUps.id, chain.followUpId)).limit(1);
+      stage = row?.name ?? null;
+    }
     return {
-      chain: chain ? chainView(chain) : null,
+      chain: chain ? { ...chainView(chain), stage } : null,
       steps,
       agent: agentRow && agentRow.deletedAt === null ? { id: agentRow.id, name: agentRow.name } : null,
       silent_since: last && last.direction === 'out' ? last.sentAt.toISOString() : null,
@@ -219,7 +229,7 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
   /** Los pasos de una cadena: los que ya tienen su fila y los que faltan (por venir). */
   private async stepViews(tx: TenantTx, chain: Chain): Promise<StepView[]> {
     const runs = await tx.select().from(agentFollowUpRuns).where(eq(agentFollowUpRuns.chainId, chain.id)).orderBy(asc(agentFollowUpRuns.stepPosition));
-    const [cfg] = await tx.select({ id: agentFollowUps.id }).from(agentFollowUps).where(and(eq(agentFollowUps.agentId, chain.agentId), eq(agentFollowUps.scenario, SCENARIO))).limit(1);
+    const [cfg] = await tx.select({ id: agentFollowUps.id }).from(agentFollowUps).where(chain.followUpId ? eq(agentFollowUps.id, chain.followUpId) : and(eq(agentFollowUps.agentId, chain.agentId), eq(agentFollowUps.scenario, SCENARIO))).limit(1);
     const cfgSteps = cfg ? await tx.select({ position: agentFollowUpSteps.position, mode: agentFollowUpSteps.mode }).from(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, cfg.id)).orderBy(asc(agentFollowUpSteps.position)) : [];
     const modeOf = new Map(cfgSteps.map((s) => [s.position, s.mode]));
     const out: StepView[] = runs.map((r) => ({ position: r.stepPosition, mode: modeOf.get(r.stepPosition) ?? 'ai', status: r.status as StepStatus, due_at: r.dueAt.toISOString(), processed_at: r.processedAt?.toISOString() ?? null, reason: r.reason }));
@@ -255,6 +265,7 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
         conversationId,
         contactId: loaded.c.contactId,
         agentId,
+        followUpId: cfg!.id,
         origin: 'manual',
         activatedBy: scope.userId,
         totalSteps: steps.length,
@@ -353,11 +364,64 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
     });
     if (block) return false;
     const due = firstDueAt(now, steps[0]!.delay);
-    const chainId = await this.startChain(tx, { conversationId, contactId: c.contactId, agentId, origin: 'form', activatedBy: null, totalSteps: steps.length, silenceKind: await this.silenceOf(tx, conversationId), chainInboundAt: now, nextSendAt: due, startedAt: now });
+    const chainId = await this.startChain(tx, { conversationId, contactId: c.contactId, agentId, followUpId: cfg.id, origin: 'form', activatedBy: null, totalSteps: steps.length, silenceKind: await this.silenceOf(tx, conversationId), chainInboundAt: now, nextSendAt: due, startedAt: now });
     await tx.insert(agentFollowUpRuns).values({ agentId, conversationId, scenario: SCENARIO, chainId, chainInboundAt: now, anchorAt: now, ownerId: c.ownerId, stepPosition: 1, dueAt: due }).onConflictDoNothing();
     await this.note(tx, { id: conversationId, channelAccountId: c.channelAccountId }, `El envío del formulario activó el seguimiento con IA (${steps.length} ${steps.length === 1 ? 'paso' : 'pasos'}, agente ${agent.name}).`, now);
     await writeAudit(tx, { entityType: 'conversation', entityId: conversationId, field: 'ai_follow_up_chain', oldValue: null, newValue: { status: 'active', origin: 'form', steps: steps.length, agent_id: agentId }, source: 'automation' });
     return true;
+  }
+
+  /**
+   * ADR-99: la oportunidad de un contacto entró en una etapa. Si el agente de alguna de sus conversaciones abiertas (la más reciente primero) tiene una secuencia para esa etapa, se programa el paso 1,
+   * contado desde ahora. Reemplaza la cadena que hubiera. No se arma si la persona pidió no ser contactada, si el chat ya lo atiende alguien (salvo que la regla lo permita) o si esa misma secuencia ya
+   * envió algo en las últimas 24 h. Ventana de 24 h, créditos y horario los decide el motor en cada paso. DENTRO de la transacción que mueve la oportunidad.
+   */
+  async startForStage(tx: TenantTx, contactId: string, stageId: string, now: Date): Promise<boolean> {
+    const rules = await tx.select().from(agentFollowUps).where(and(eq(agentFollowUps.stageId, stageId), eq(agentFollowUps.enabled, true)));
+    if (rules.length === 0) return false;
+    const [contact] = await tx.select({ consent: contacts.consent }).from(contacts).where(eq(contacts.id, contactId)).limit(1);
+    if (!contact || contact.consent === 'revoked') return false;
+    const open = await tx
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(and(eq(conversations.contactId, contactId), isNull(conversations.deletedAt), sql`${conversations.status} <> 'closed'`))
+      .orderBy(sql`${conversations.lastMessageAt} DESC NULLS LAST`)
+      .limit(5);
+    for (const { id } of open) {
+      const agentId = await this.runtime.channelAgent(tx, id);
+      const rule = rules.find((r) => r.agentId === agentId);
+      if (!agentId || !rule) continue;
+      const [c] = await tx
+        .select({ status: conversations.status, channelAccountId: conversations.channelAccountId, ownerId: conversations.ownerId })
+        .from(conversations)
+        .where(eq(conversations.id, id))
+        .limit(1)
+        .for('update');
+      if (!c || c.status === 'closed') continue;
+      const [channel] = await tx.select({ status: channelAccounts.status }).from(channelAccounts).where(eq(channelAccounts.id, c.channelAccountId)).limit(1);
+      const [agent] = await tx.select({ name: agents.name, active: agents.active, deletedAt: agents.deletedAt }).from(agents).where(eq(agents.id, agentId)).limit(1);
+      if (channel?.status !== 'active' || !agent || !agent.active || agent.deletedAt !== null) continue;
+      const [state] = await tx.select({ status: aiConversationState.status }).from(aiConversationState).where(eq(aiConversationState.conversationId, id)).limit(1);
+      if (!rule.includeAttended && isAttended(c.status, state?.status ?? null)) continue;
+      const steps = await tx.select({ delay: agentFollowUpSteps.delayMinutes }).from(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, rule.id)).orderBy(asc(agentFollowUpSteps.position));
+      if (steps.length === 0) continue;
+      const [recent] = await tx
+        .select({ id: agentFollowUpChains.id })
+        .from(agentFollowUpChains)
+        .where(and(eq(agentFollowUpChains.conversationId, id), eq(agentFollowUpChains.followUpId, rule.id), sql`(${agentFollowUpChains.status} IN ('active', 'paused') OR (${agentFollowUpChains.lastStepSent} > 0 AND ${agentFollowUpChains.startedAt} > ${new Date(now.getTime() - STAGE_REARM_MS).toISOString()}::timestamptz))`))
+        .limit(1);
+      if (recent) return false;
+      const due = firstDueAt(now, steps[0]!.delay);
+      await tx.update(agentFollowUpRuns).set({ status: 'cancelled', reason: 'superseded', processedAt: now, processingStartedAt: null, updatedAt: now }).where(and(eq(agentFollowUpRuns.conversationId, id), eq(agentFollowUpRuns.status, 'pending')));
+      const chainId = await this.startChain(tx, { conversationId: id, contactId, agentId, followUpId: rule.id, origin: 'stage', activatedBy: null, totalSteps: steps.length, silenceKind: await this.silenceOf(tx, id), chainInboundAt: now, nextSendAt: due, startedAt: now });
+      await tx.insert(agentFollowUpRuns).values({ agentId, conversationId: id, scenario: STAGE_SCENARIO, chainId, chainInboundAt: now, anchorAt: now, ownerId: c.ownerId, stepPosition: 1, dueAt: due });
+      const [stage] = await tx.select({ name: pipelineStages.name }).from(pipelineStages).where(eq(pipelineStages.id, stageId)).limit(1);
+      await this.note(tx, { id, channelAccountId: c.channelAccountId }, `La oportunidad entró en «${stage?.name ?? 'una etapa'}»: se programó el seguimiento de esa etapa (${steps.length} ${steps.length === 1 ? 'paso' : 'pasos'}, agente ${agent.name}).`, now);
+      await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'ai_follow_up_chain', oldValue: null, newValue: { status: 'active', origin: 'stage', stage_id: stageId, steps: steps.length, agent_id: agentId }, source: 'automation' });
+      this.realtime.touchHere(id, {});
+      return true;
+    }
+    return false;
   }
 
   /** Crea la cadena vigente de la conversación. Si había una anterior, deja de ser la vigente (y si seguía viva, se cancela como `superseded`). */
@@ -374,6 +438,7 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
         conversationId: i.conversationId,
         contactId: i.contactId,
         agentId: i.agentId,
+        followUpId: i.followUpId,
         origin: i.origin,
         activatedBy: i.activatedBy,
         status: 'active',
@@ -450,6 +515,17 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
   // ------------------------------------------------------------------ el cliente responde
 
   async onEvent(tx: TenantTx, event: DomainEvent): Promise<void> {
+    if (event.type === 'opportunity_created' || event.type === 'stage_changed') {
+      await tx.execute(sql`SAVEPOINT follow_up_stage`);
+      try {
+        await this.startForStage(tx, event.contactId, event.type === 'stage_changed' ? event.toStageId : event.stageId, new Date());
+        await tx.execute(sql`RELEASE SAVEPOINT follow_up_stage`);
+      } catch (e) {
+        await tx.execute(sql`ROLLBACK TO SAVEPOINT follow_up_stage`);
+        this.log.error({ err: e instanceof Error ? e.message : 'desconocido' }, 'no se pudo programar el seguimiento de la etapa (la oportunidad se movió igual)');
+      }
+      return;
+    }
     if (event.type !== 'message_received' || !event.messageId) return;
     await tx.execute(sql`SAVEPOINT follow_up_reply`);
     try {
@@ -535,6 +611,7 @@ export function chainView(c: Chain, by?: { id: string; name: string }): ChainVie
     replied_step: c.repliedStep ?? null,
     recovered: c.recovered,
     paused_at: c.pausedAt?.toISOString() ?? null,
+    stage: null,
   };
 }
 

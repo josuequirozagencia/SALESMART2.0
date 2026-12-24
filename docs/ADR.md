@@ -4272,3 +4272,28 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 4. Sin interruptor para apagar el aviso (pediría una migración): con muchos omitidos puede llenar la lista de tareas.
 
 **Sin validar:** volumen real y un envío real por Meta o Evolution con las variables nuevas.
+
+---
+
+## ADR-99 — Seguimiento por etapa del pipeline (amplía ADR-68 y ADR-87)
+
+**Estado:** alcance APROBADO de palabra (2026-12-24, «ok, sigamos» al plan 2b); precisiones PROPUESTAS. Migración `0197`.
+
+**Decisión.** Las reglas por etapa son un escenario más (`stage`) del motor de seguimientos, no un motor aparte: una secuencia de hasta 5 pasos **por agente y etapa**, con los mismos tipos de paso (IA, texto fijo, archivos, plantilla de respaldo, automatización). Se arma cuando la oportunidad de un contacto **entra** en la etapa (al crearla o al moverla), contada desde ese momento.
+
+**Precisiones.**
+- Conversación: la abierta más reciente del contacto cuyo agente tenga secuencia activa para esa etapa. Sin conversación no se arma nada.
+- Se cancela si el cliente escribe, una persona escribe después, la oportunidad sale de la etapa (`stage_changed`), la conversación se finaliza, cambia el responsable, se revoca el consentimiento o se apaga la regla. Ventana de 24 h, plantillas, horario, créditos y tope diario: los de siempre.
+- **Chats atendidos** (aceptados por una persona, o con la IA pausada o pasada a una persona): por omisión no sale; cada regla lo puede permitir («También en chats que atiende un asesor», `include_attended`).
+- Una sola cadena vigente y un solo paso pendiente por conversación: la de etapa reemplaza a la general, y mientras corre, la respuesta del agente no arma la general.
+- La misma secuencia no se rearma en una conversación si ya envió algo en las últimas 24 h (mover la oportunidad de ida y vuelta no repite mensajes).
+- Las etapas ganada y perdida también admiten secuencia (p. ej. bienvenida al cliente).
+- Un fallo al programar no impide mover la oportunidad (`SAVEPOINT`).
+
+**Alternativas.** (a) Ampliar las automatizaciones («cambia de etapa → esperar → enviar»): ya se puede, pero sin intentos, sin historial por etapa ni mensaje de IA. (b) Secuencias por etapa sin agente: duplicaría la configuración de modelo, horario y créditos.
+
+**Desventajas.** La regla se configura en cada agente. Con dos conexiones y agentes distintos, gana la conversación más reciente. Mover etapas en bloque puede programar muchos envíos (los frenan el tope diario y el horario).
+
+**Impacto.** Multi-tenancy: columnas en tablas con RLS ya forzada, etapa enlazada con clave compuesta, prueba A↔B. Solo el administrador (`agents.manage`).
+
+**Sin hacer:** simulador sin envíos por contacto y reglas por canal (la plantilla sí se elige por conexión). **Sin validar:** envío real por Meta, Evolution y Zernio, mensajes de IA por etapa con OpenAI, volumen y navegador real.

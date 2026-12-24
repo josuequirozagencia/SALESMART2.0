@@ -24,6 +24,7 @@ const ENDED: Record<string, string> = {
   agent_unavailable: 'el agente dejó de estar disponible',
   disabled: 'se deshabilitó el seguimiento del agente',
   step_removed: 'se quitó el paso de la secuencia',
+  stage_changed: 'la oportunidad salió de la etapa',
   superseded: 'empezó otro seguimiento',
   window_closed: 'se cerró la ventana de 24 h de WhatsApp',
   template_unavailable: 'la plantilla ya no estaba disponible',

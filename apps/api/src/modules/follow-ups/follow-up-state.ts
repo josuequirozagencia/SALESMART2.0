@@ -6,7 +6,7 @@
  */
 
 export type ChainStatus = 'active' | 'paused' | 'finished_no_reply' | 'replied' | 'cancelled';
-export type ChainOrigin = 'auto' | 'manual' | 'form';
+export type ChainOrigin = 'auto' | 'manual' | 'form' | 'stage';
 export type SilenceKind = 'never_replied' | 'stopped_replying';
 
 /** Por qué terminó una cadena (los motivos que el motor ya produce, más los de las acciones de una persona y el fin natural). */
@@ -29,7 +29,8 @@ export type EndedReason =
   | 'attachment_infected'
   | 'sequence_finished'
   | 'cancelled_by_user'
-  | 'client_replied_early';
+  | 'client_replied_early'
+  | 'stage_changed';
 
 /** Cuánto después de terminar sin respuesta todavía cuenta como «recuperado» que el cliente escriba (pasado esto es una conversación normal). */
 export const RECOVERY_WINDOW_MS = 7 * 24 * 3_600_000;
