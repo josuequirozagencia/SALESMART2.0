@@ -311,3 +311,51 @@ describe('ADR-98: opciones a la vista, casilla, fecha y diseño del botón', () 
     expect(sent).toHaveLength(0);
   });
 });
+
+describe('la verificación contra robots que no carga se avisa', () => {
+  const turnstileDef = (site_key: string | null) => ({ status: 200, body: { ...DEF, captcha: { provider: 'turnstile', site_key } } });
+  const warning = (shadow: ShadowRoot): HTMLElement | undefined => Array.from(shadow.querySelectorAll<HTMLElement>('.bad')).find((e) => !e.hidden && e.textContent!.includes('No se pudo cargar la verificación'));
+
+  beforeEach(() => {
+    sent = [];
+    stubFetch();
+    document.getElementById('salesmart-turnstile')?.remove();
+    delete (window as { turnstile?: unknown }).turnstile;
+  });
+  afterEach(() => {
+    definition = { status: 200, body: DEF };
+    delete (window as { turnstile?: unknown }).turnstile;
+    document.getElementById('salesmart-turnstile')?.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('sin clave de sitio lo dice al abrir y no envía nada', async () => {
+    definition = turnstileDef(null);
+    const { shadow } = await embed();
+    expect(warning(shadow)).toBeDefined();
+    fillGood(shadow);
+    submit(shadow);
+    expect(sent.filter((s) => s.method === 'POST')).toHaveLength(0);
+  });
+
+  it('si el código de la verificación falla al descargarse, lo dice', async () => {
+    definition = turnstileDef('0x4AAAAAAAsitekey1234567');
+    const { shadow } = await embed();
+    expect(warning(shadow)).toBeUndefined();
+    q<HTMLScriptElement>(document, '#salesmart-turnstile').dispatchEvent(new Event('error'));
+    expect(warning(shadow)).toBeDefined();
+  });
+
+  it('cuando carga y la persona pasa la verificación no hay aviso y se envía', async () => {
+    definition = turnstileDef('0x4AAAAAAAsitekey1234567');
+    let pass: (t: string) => void = () => undefined;
+    const { shadow } = await embed();
+    (window as { turnstile?: unknown }).turnstile = { render: (_: Element, o: { callback: (t: string) => void }) => { pass = o.callback; return 'w1'; }, reset: () => undefined };
+    q<HTMLScriptElement>(document, '#salesmart-turnstile').dispatchEvent(new Event('load'));
+    pass('tok-1');
+    expect(warning(shadow)).toBeUndefined();
+    fillGood(shadow);
+    submit(shadow);
+    await vi.waitFor(() => expect(sent.filter((s) => s.method === 'POST')).toHaveLength(1));
+  });
+});

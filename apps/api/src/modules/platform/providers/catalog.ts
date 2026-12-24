@@ -232,7 +232,7 @@ export const PROVIDER_CATALOG: readonly ServiceDef[] = [
     label: 'Anti-bots del registro',
     adapter: 'CaptchaVerifier',
     managed: 'env',
-    note: 'Se configura con variables de entorno del servidor (CAPTCHA_PROVIDER, TURNSTILE_SECRET_KEY y VITE_TURNSTILE_SITE_KEY en la web). Aquí solo se ve su estado.',
+    note: 'Se configura con variables de entorno del servidor (CAPTCHA_PROVIDER, TURNSTILE_SECRET_KEY, TURNSTILE_SITE_KEY y VITE_TURNSTILE_SITE_KEY en la web). Aquí solo se ve su estado.',
     providers: [{ key: 'turnstile', label: 'Cloudflare Turnstile', maturity: 'planned', fields: [] }],
   },
   {

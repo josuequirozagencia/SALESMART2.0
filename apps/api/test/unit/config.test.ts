@@ -77,17 +77,18 @@ describe('configuración validada', () => {
     expect(() => loadConfig({ ...good, GHL_PROVIDER: 'oauth' })).toThrow(/GHL_PROVIDER/);
   });
   describe('proveedores reales: Resend y Turnstile (ADR-37)', () => {
-    const real = { MAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_test_1234567890abcdef', MAIL_FROM: 'Sales Smart <no-reply@growthconsulting.digital>', FRONTEND_BASE_URL: 'https://app.growthconsulting.digital', CAPTCHA_PROVIDER: 'turnstile', TURNSTILE_SECRET_KEY: '0x4AAAAAAAbcdefgh1234567' };
+    const real = { MAIL_PROVIDER: 'resend', RESEND_API_KEY: 're_test_1234567890abcdef', MAIL_FROM: 'Sales Smart <no-reply@growthconsulting.digital>', FRONTEND_BASE_URL: 'https://app.growthconsulting.digital', CAPTCHA_PROVIDER: 'turnstile', TURNSTILE_SECRET_KEY: '0x4AAAAAAAbcdefgh1234567', TURNSTILE_SITE_KEY: '0x4AAAAAAAsitekey1234567' };
     it('configuración completa válida, también en producción (los fakes siguen prohibidos allí)', () => {
       const c = loadConfig({ ...good, NODE_ENV: 'production', ...real });
       expect(c.signup).toMatchObject({ mailProvider: 'resend', captchaProvider: 'turnstile' });
-      expect(c.providers).toEqual({ resendApiKey: real.RESEND_API_KEY, mailFrom: real.MAIL_FROM, turnstileSecret: real.TURNSTILE_SECRET_KEY });
+      expect(c.providers).toEqual({ resendApiKey: real.RESEND_API_KEY, mailFrom: real.MAIL_FROM, turnstileSecret: real.TURNSTILE_SECRET_KEY, turnstileSiteKey: real.TURNSTILE_SITE_KEY });
     });
     it('exige la clave y el remitente de Resend y el secreto de Turnstile cuando se eligen', () => {
       const without = (key: string): Record<string, string> => Object.fromEntries(Object.entries(real).filter(([k]) => k !== key));
       const noKey = without('RESEND_API_KEY');
       const noFrom = without('MAIL_FROM');
       const noSecret = without('TURNSTILE_SECRET_KEY');
+      expect(() => loadConfig({ ...good, ...without('TURNSTILE_SITE_KEY') })).toThrow(/TURNSTILE_SITE_KEY/);
       expect(() => loadConfig({ ...good, ...noKey })).toThrow(/RESEND_API_KEY/);
       expect(() => loadConfig({ ...good, ...noFrom })).toThrow(/MAIL_FROM/);
       expect(() => loadConfig({ ...good, ...noSecret })).toThrow(/TURNSTILE_SECRET_KEY/);
