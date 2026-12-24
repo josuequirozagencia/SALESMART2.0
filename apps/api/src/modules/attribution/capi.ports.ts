@@ -27,10 +27,18 @@ export class CapiSendError extends Error {
     readonly retryable: boolean,
     /** El fallo es de las credenciales (token vencido o sin permiso, dataset inexistente): hay que corregirlas, reintentar no sirve. */
     readonly credentials = false,
+    /** `fbtrace_id` de Meta, si lo dio: es lo que pide su soporte para rastrear una petición. */
+    readonly traceId: string | null = null,
   ) {
     super(message);
     this.name = 'CapiSendError';
   }
+}
+
+/** Lo que Meta contestó al aceptar un evento: cuántos dijo que recibió y su código de seguimiento. */
+export interface CapiDelivery {
+  eventsReceived: number;
+  traceId: string | null;
 }
 
 /** Nombres que Meta da a un anuncio, su conjunto y su campaña (v20, ADR-55 enmienda). Solo lectura. */
@@ -47,7 +55,8 @@ export interface CapiProvider {
   readonly kind: 'none' | 'fake' | 'meta';
   /** ¿Necesita las credenciales de la empresa para enviar? (`meta` sí; el fake de pruebas no.) */
   readonly requiresCredentials: boolean;
-  send(event: CapiEvent, credentials: CapiCredentials): Promise<void>;
+  /** Solo resuelve si Meta CONFIRMA que recibió el evento (`events_received` ≥ 1); cualquier otra cosa lanza `CapiSendError`. */
+  send(event: CapiEvent, credentials: CapiCredentials): Promise<CapiDelivery>;
   /** Comprueba que el dataset existe y que el token puede usarlo. Devuelve el nombre del dataset si Meta lo informa. Lanza `CapiSendError`. */
   verify(credentials: CapiCredentials): Promise<{ name: string | null }>;
   /**
@@ -73,7 +82,7 @@ export const CAPI_PROVIDER = Symbol('CAPI_PROVIDER');
 export class NoCapiProvider implements CapiProvider {
   readonly kind = 'none' as const;
   readonly requiresCredentials = false;
-  send(): Promise<void> {
+  send(): Promise<CapiDelivery> {
     return Promise.reject(new CapiSendError('No hay proveedor de Conversions API configurado', false));
   }
   verify(): Promise<{ name: string | null }> {

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { ZodValidationPipe } from '../../http';
 import { RequirePermission } from '../../rbac';
 import { assignDepartmentSchema, connectionMessagingSchema, createBranchSchema, updateBranchSchema, type AssignDepartmentDto, type ConnectionMessagingDto, type CreateBranchDto, type UpdateBranchDto } from './meta-branches.dto';
+import { MetaAlertService } from './meta-alert.service';
 import { MetaBranchesService } from './meta-branches.service';
 import { eventsQuerySchema, messagingDatasetSchema, saveSettingsSchema, type EventsQuery, type MessagingDatasetDto, type SaveSettingsDto } from './meta-settings.dto';
 import { MetaSettingsService } from './meta-settings.service';
@@ -13,7 +14,23 @@ export class MetaSettingsController {
   constructor(
     @Inject(MetaSettingsService) private readonly meta: MetaSettingsService,
     @Inject(MetaBranchesService) private readonly branches: MetaBranchesService,
+    @Inject(MetaAlertService) private readonly alerts: MetaAlertService,
   ) {}
+
+  /** ¿Recibo el aviso de «eventos a Meta sin salir»? Es de cada persona. */
+  @RequirePermission('integrations.manage')
+  @Get('alert')
+  @Header('Cache-Control', 'no-store')
+  alertPreference() {
+    return this.alerts.preference();
+  }
+
+  @RequirePermission('integrations.manage')
+  @Put('alert')
+  @Header('Cache-Control', 'no-store')
+  setAlertPreference(@Body(new ZodValidationPipe(z.strictObject({ enabled: z.boolean() }))) b: { enabled: boolean }) {
+    return this.alerts.setPreference(b.enabled);
+  }
 
   /** Sucursales, departamentos y números con su mensajería: todo lo que pinta la pantalla (ADR-90). */
   @RequirePermission('integrations.manage')

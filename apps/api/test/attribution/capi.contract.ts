@@ -18,8 +18,8 @@ export const sampleEvent = (over: Partial<CapiEvent> = {}): CapiEvent => ({
 
 export async function capiProviderContract(make: () => { provider: CapiProvider; failNext: (e: CapiSendError) => void }): Promise<void> {
   const { provider, failNext } = make();
-  // 1) un envío correcto resuelve sin devolver nada
-  await expect(provider.send(sampleEvent(), CREDS)).resolves.toBeUndefined();
+  // 1) un envío correcto devuelve lo que Meta confirmó
+  await expect(provider.send(sampleEvent(), CREDS)).resolves.toMatchObject({ eventsReceived: 1 });
   // 2) un fallo reintentable y uno definitivo llegan como CapiSendError con su bandera, sin perder el mensaje
   failNext(new CapiSendError('límite de peticiones', true));
   const retry = await provider.send(sampleEvent({ eventId: 'e2' }), CREDS).catch((e: unknown) => e);
@@ -30,5 +30,5 @@ export async function capiProviderContract(make: () => { provider: CapiProvider;
   expect((fatal as CapiSendError).retryable).toBe(false);
   expect((fatal as CapiSendError).message).toBe('token rechazado');
   // 3) tras un fallo el siguiente envío vuelve a funcionar
-  await expect(provider.send(sampleEvent({ eventId: 'e4' }), CREDS)).resolves.toBeUndefined();
+  await expect(provider.send(sampleEvent({ eventId: 'e4' }), CREDS)).resolves.toMatchObject({ eventsReceived: 1 });
 }

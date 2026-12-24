@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MetaEvent, MetaSettings } from '../src/features/meta/useMeta';
-import { authed, err, ME_ADMIN, mockApi, renderApp, resetWorld, type Call, type Handler } from './helpers';
+import { authed, err, ME_ADMIN, ME_ADVISOR, mockApi, renderApp, resetWorld, type Call, type Handler } from './helpers';
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
@@ -248,5 +248,69 @@ describe('Mensajes de WhatsApp: cuenta y dataset de mensajes (v20)', () => {
     await userEvent.click(await panel.findByRole('button', { name: 'Reintentar todos' }));
     await waitFor(() => expect(w.calls.at(-1)).toMatchObject({ method: 'POST', path: '/meta/events/retry-all' }));
     expect(await panel.findByText(/2 evento\(s\) vuelven a la cola y 1 pasan a «vencido»/)).toBeInTheDocument();
+  });
+});
+
+describe('Detalle de cada envío a Meta', () => {
+  const delivery = { dataset_id: '1684055270168922', test_code: null as string | null, events_received: 1 as number | null, trace_id: 'AbC123' };
+
+  it('dice cuándo lo aceptó Meta, a qué dataset fue, con o sin código de prueba y su código de seguimiento', async () => {
+    const w = world({
+      settings: configured({ last_event_at: NOW }),
+      events: [
+        event({ id: 'e1', delivery }),
+        event({ id: 'e2', status: 'failed', sent_at: null, last_error: 'Invalid parameter', delivery: { ...delivery, test_code: 'TEST46132', events_received: null, trace_id: null } }),
+        event({ id: 'e3' }),
+      ],
+    });
+    mockApi(server(w));
+    renderApp('/settings/meta');
+    const rows = await within(await screen.findByRole('list', { name: 'Eventos' })).findAllByRole('listitem');
+    expect(rows[0]).toHaveTextContent(/Meta lo aceptó el .* · dataset 1684055270168922 · sin código de prueba · seguimiento de Meta AbC123/);
+    expect(rows[1]).toHaveTextContent(/Último intento · dataset 1684055270168922 · con código de prueba TEST46132/);
+    expect(rows[2]).toHaveTextContent('sin más detalle (salió antes de guardar estos datos)');
+    expect(screen.getByRole('region', { name: 'Conexión con Meta' })).toHaveTextContent(/token comprobado .* · último evento aceptado por Meta/);
+  });
+
+  it('sin ningún evento aceptado lo dice, aunque el token esté comprobado', async () => {
+    mockApi(server(world({ settings: configured({ last_event_at: null }) })));
+    renderApp('/settings/meta');
+    expect(await screen.findByText(/Meta todavía no ha aceptado ningún evento/)).toBeInTheDocument();
+  });
+});
+
+describe('Aviso de eventos a Meta sin salir', () => {
+  const card = () => screen.queryByRole('region', { name: 'Eventos a Meta sin salir' });
+
+  it('el administrador lo ve en Configuración › Notificaciones, encendido, y lo puede apagar', async () => {
+    let enabled = true;
+    const sent: unknown[] = [];
+    const srv = server(world());
+    srv['GET /meta/alert'] = () => ({ body: { enabled } });
+    srv['PUT /meta/alert'] = (c) => { sent.push(c.body); enabled = (c.body as { enabled: boolean }).enabled; return { body: { enabled } }; };
+    mockApi(srv);
+    renderApp('/settings/notifications');
+    const toggle = await screen.findByRole('switch', { name: 'Recibir este aviso' });
+    expect(toggle).toBeChecked();
+    await userEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(sent).toEqual([{ enabled: false }]);
+  });
+
+  it('un asesor no lo ve ni lo pide', async () => {
+    const api = mockApi(server(world(), ME_ADVISOR));
+    renderApp('/settings/notifications');
+    await screen.findByRole('switch', { name: 'Celebrar las ventas' });
+    expect(card()).toBeNull();
+    expect(api.count('GET /meta/alert')).toBe(0);
+  });
+
+  it('si el servidor no le deja (403), la tarjeta no aparece', async () => {
+    const srv = server(world());
+    srv['GET /meta/alert'] = () => err(403, 'FORBIDDEN');
+    const api = mockApi(srv);
+    renderApp('/settings/notifications');
+    await waitFor(() => expect(api.count('GET /meta/alert')).toBe(1));
+    expect(card()).toBeNull();
   });
 });

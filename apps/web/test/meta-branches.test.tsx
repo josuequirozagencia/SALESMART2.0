@@ -55,7 +55,7 @@ describe('Configuración › API de Conversiones con sucursales (ADR-90)', () =>
     const main = within(list.getByRole('listitem', { name: 'Jakilu Academy' }));
     expect(main.getByText('Por omisión')).toBeInTheDocument();
     expect(main.getByText('2 departamentos')).toBeInTheDocument();
-    expect(main.getByText(/Pixel 1843602649897601 · 2 datasets de mensajes · comprobado hoy/)).toBeInTheDocument();
+    expect(main.getByText(/Pixel 1843602649897601 · 2 datasets de mensajes · token comprobado hoy/)).toBeInTheDocument();
     expect(main.getByRole('img', { name: 'Conectada' })).toBeInTheDocument();
     const mall = within(list.getByRole('listitem', { name: 'Sucursal Mall Plaza' }));
     expect(mall.getByText('Requiere reconectar')).toBeInTheDocument();

@@ -237,6 +237,9 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/meta/events/:id/retry', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
   { route: 'POST /v1/meta/events/retry-all', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
   { route: 'POST /v1/meta/messaging-dataset', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
+  // Aviso de «eventos a Meta sin salir»: preferencia de cada persona (A↔B y permisos en meta.test.ts)
+  { route: 'GET /v1/meta/alert', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
+  { route: 'PUT /v1/meta/alert', kind: 'tenant', isolationTest: '../../attribution/meta.test.ts' },
   // Sucursales de la API de Conversiones: pixel por departamento y mensajería por número (ADR-90). Pruebas: test/attribution/meta-routing.test.ts
   { route: 'GET /v1/meta/branches', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },
   { route: 'POST /v1/meta/branches', kind: 'tenant', isolationTest: '../../attribution/meta-routing.test.ts' },

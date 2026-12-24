@@ -87,7 +87,13 @@ function ConnectionForm({ s, embedded = false }: { s: MetaSettings; embedded?: b
       </div>
       {!s.available ? <Alert>El servidor aún no puede conectarse con Meta (falta el cifrado de credenciales o el envío). Avisa a soporte.</Alert> : null}
       {!embedded && s.configured && s.last_error ? <Alert>{s.last_error}. Corrige la conexión y reintenta los eventos bloqueados abajo.</Alert> : null}
-      {s.configured ? <p className="text-[12.5px] text-muted">Token guardado: <span className="font-mono">••••{s.token_last4}</span>{s.last_check_at ? ` · última comprobación ${shortDateTime(s.last_check_at)}` : ''}</p> : null}
+      {s.configured ? (
+        <p className="text-[12.5px] text-muted">
+          Token guardado: <span className="font-mono">••••{s.token_last4}</span>
+          {s.last_check_at ? ` · token comprobado ${shortDateTime(s.last_check_at)}` : ''}
+          {s.last_event_at === undefined ? '' : s.last_event_at ? ` · último evento aceptado por Meta ${shortDateTime(s.last_event_at)}` : ' · Meta todavía no ha aceptado ningún evento'}
+        </p>
+      ) : null}
 
       <div className="grid items-start gap-3 sm:grid-cols-2">
         <Field label="Identificador del dataset (pixel)" error={errors.dataset}>{(f) => <Input {...f} inputMode="numeric" value={dataset} onChange={(e) => setDataset(e.target.value)} placeholder="123456789012345" />}</Field>
@@ -133,6 +139,20 @@ function ConnectionForm({ s, embedded = false }: { s: MetaSettings; embedded?: b
   );
 }
 
+/** Qué pasó con este evento: cuándo lo aceptó Meta, a qué dataset fue, con o sin código de prueba y su código de seguimiento (lo que pide el soporte de Meta). */
+function Delivery({ e }: { e: MetaEvent }) {
+  const d = e.delivery;
+  const sent = e.status === 'sent';
+  if (!d) return sent && e.sent_at ? <span className="block text-[12px] text-muted">Enviado el {shortDateTime(e.sent_at)} · sin más detalle (salió antes de guardar estos datos)</span> : null;
+  if (!sent && e.status !== 'failed' && e.status !== 'blocked' && e.status !== 'pending') return null;
+  return (
+    <span className="block text-[12px] text-muted [overflow-wrap:anywhere]">
+      {sent && e.sent_at ? `Meta lo aceptó el ${shortDateTime(e.sent_at)}` : 'Último intento'} · dataset <span className="font-mono">{d.dataset_id}</span> · {d.test_code ? <>con código de prueba <span className="font-mono">{d.test_code}</span></> : 'sin código de prueba'}
+      {d.trace_id ? <> · seguimiento de Meta <span className="font-mono">{d.trace_id}</span></> : null}
+    </span>
+  );
+}
+
 /** Panel de eventos enviados a Meta: estado de cada uno, el motivo si no salió y el reintento de los fallidos o bloqueados. */
 function EventsPanel({ counts }: { counts: Record<string, number> }) {
   const [status, setStatus] = useState<EventStatusFilter>('');
@@ -172,6 +192,7 @@ function EventsPanel({ counts }: { counts: Record<string, number> }) {
               <span className="min-w-0">
                 <b>{TYPE_LABEL[e.type]}</b> · {e.contact?.name ?? 'Contacto'} <span className="text-muted">· {shortDateTime(e.created_at)}</span>
                 {e.target ? <span className="block text-[12px] text-muted">{[e.department?.name, e.branch?.name, e.target === 'messaging' ? `Mensajería${e.connection ? ` de ${e.connection.name}` : ''}` : 'Pixel'].filter(Boolean).join(' · ')}</span> : null}
+                <Delivery e={e} />
                 {e.last_error ? <span className="block text-[12px] text-crit">{e.last_error}</span> : null}
                 {e.status === 'pending' ? <span className="block text-[12px] text-muted">Sale a partir de {shortDateTime(e.send_after)}{e.attempts > 0 ? ` · ${e.attempts} intento(s)` : ''}</span> : null}
               </span>

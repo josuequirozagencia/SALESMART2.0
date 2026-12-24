@@ -3,6 +3,7 @@ import { useCelebratePref } from '../../lib/celebrate';
 import { playIncomingSound, unlockSound, useSoundPref, useSoundReady, useSoundVolume } from '../../lib/notifySound';
 import { Alert, Button } from '../../ui/controls';
 import { SettingsNav } from '../app/SettingsNav';
+import { MetaAlertCard } from './MetaAlertCard';
 import { PushCard } from './PushCard';
 
 /** El sonido de aviso: activado, volumen y si el navegador ya deja sonar. */
@@ -68,6 +69,7 @@ export function NotificationsSettingsPage() {
         </label>
       </section>
       <PushCard />
+      <MetaAlertCard />
     </div>
   );
 }

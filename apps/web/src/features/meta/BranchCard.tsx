@@ -72,7 +72,7 @@ export function BranchCard({ branch, connections, companyDataset, initiallyOpen,
           </span>
           <span className="text-[12.5px] text-muted [overflow-wrap:anywhere]">
             {branch.dataset_id ? `Pixel ${branch.dataset_id}` : 'Sin pixel'} · {messagingSummary(branch, connections, companyDataset)}
-            {branch.events.attention > 0 ? ` · ${branch.events.attention} evento(s) sin enviar` : problem && branch.events.pending > 0 ? ' · eventos en espera' : branch.last_check_at ? ` · comprobado ${checkedAt(branch.last_check_at)}` : ''}
+            {branch.events.attention > 0 ? ` · ${branch.events.attention} evento(s) sin enviar` : problem && branch.events.pending > 0 ? ' · eventos en espera' : branch.last_event_at ? ` · último evento aceptado ${checkedAt(branch.last_event_at)}` : branch.last_check_at ? ` · token comprobado ${checkedAt(branch.last_check_at)}` : ''}
           </span>
         </div>
         <div className="flex items-center gap-2">

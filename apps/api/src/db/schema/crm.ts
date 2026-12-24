@@ -236,6 +236,14 @@ export const metaEvents = tenantTable(
     branchId: uuid('branch_id'),
     channelAccountId: uuid('channel_account_id'),
     queueId: uuid('queue_id'),
+    /**
+     * Lo que pasó en el último intento de envío (2026-12-23): a qué dataset salió, con qué código de «Eventos de prueba», cuántos eventos dijo Meta que recibió y su código de seguimiento (`fbtrace_id`,
+     * lo que pide su soporte). Los eventos anteriores quedan en null: no se reconstruye.
+     */
+    sentDatasetId: text('sent_dataset_id'),
+    sentTestCode: text('sent_test_code'),
+    metaEventsReceived: integer('meta_events_received'),
+    metaTraceId: text('meta_trace_id'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
@@ -248,6 +256,7 @@ export const metaEvents = tenantTable(
     check('meta_events_status_valid', sql`${t['status']!} IN ('pending', 'sent', 'skipped', 'blocked', 'failed', 'expired', 'cancelled')`),
     check('meta_events_attempts_valid', sql`${t['attempts']!} >= 0`),
     check('meta_events_event_id_shape', sql`length(${t['eventId']!}) BETWEEN 1 AND 200`),
+    check('meta_events_sent_detail_len', sql`(${t['sentDatasetId']!} IS NULL OR length(${t['sentDatasetId']!}) <= 30) AND (${t['sentTestCode']!} IS NULL OR length(${t['sentTestCode']!}) <= 40) AND (${t['metaTraceId']!} IS NULL OR length(${t['metaTraceId']!}) <= 100)`),
     uniqueIndex('meta_events_org_event_id_uq').on(t['organizationId']!, t['eventId']!),
     index('meta_events_pending_idx').on(t['organizationId']!, t['sendAfter']!).where(sql`${t['status']!} = 'pending'`),
     index('meta_events_contact_idx').on(t['organizationId']!, t['contactId']!, t['type']!, t['createdAt']!),

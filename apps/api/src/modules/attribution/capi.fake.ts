@@ -1,4 +1,4 @@
-import { CapiSendError, type AdNames, type CapiCredentials, type CapiEvent, type CapiProvider } from './capi.ports';
+import { CapiSendError, type AdNames, type CapiCredentials, type CapiDelivery, type CapiEvent, type CapiProvider } from './capi.ports';
 
 /** Fake de Conversions API para pruebas: guarda lo enviado (y con qué credenciales) y permite simular fallos. Debe pasar el mismo contract test que el adaptador real. */
 export class FakeCapiProvider implements CapiProvider {
@@ -79,13 +79,13 @@ export class FakeCapiProvider implements CapiProvider {
     return this.sent[this.sent.length - 1];
   }
 
-  send(event: CapiEvent, credentials: CapiCredentials = { datasetId: 'fake', accessToken: 'fake' }): Promise<void> {
+  send(event: CapiEvent, credentials: CapiCredentials = { datasetId: 'fake', accessToken: 'fake' }): Promise<CapiDelivery> {
     const fail = this.failures.shift();
     if (fail) return Promise.reject(fail);
     if (this.rejectedDatasets.has(credentials.datasetId)) return Promise.reject(new CapiSendError('Meta rechazó las credenciales: Invalid OAuth access token', false, true));
     this.sent.push(event);
     this.credentials.push(credentials);
-    return Promise.resolve();
+    return Promise.resolve({ eventsReceived: 1, traceId: `fake-trace-${this.sent.length}` });
   }
 
   verify(credentials: CapiCredentials): Promise<{ name: string | null }> {

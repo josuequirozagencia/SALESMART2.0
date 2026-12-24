@@ -21,7 +21,7 @@ export interface NotificationsAccess {
 export type AppointmentNoticeType = 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash';
 const APPOINTMENT_NOTICE_TYPES: readonly AppointmentNoticeType[] = ['appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash'];
 
-export type NotificationType = 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'follow_up_replied' | AppointmentNoticeType;
+export type NotificationType = 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'follow_up_replied' | 'meta_events_stuck' | AppointmentNoticeType;
 
 export interface NotificationView {
   id: string;
@@ -181,7 +181,7 @@ export class NotificationsService {
       ),
     );
     // Alerta de sistema (v11 67c): no depende de ninguna conversación ni tarea; es de quien la recibe
-    const system = inArray(notifications.type, ['calendar_reconnect', 'connection_health']);
+    const system = inArray(notifications.type, ['calendar_reconnect', 'connection_health', 'meta_events_stuck']);
     // «Respondió a tu seguimiento» (ADR-87): como una mención, solo mientras la conversación se pueda abrir
     const followUp = and(
       eq(notifications.type, 'follow_up_replied'),
