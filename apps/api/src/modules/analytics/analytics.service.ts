@@ -345,7 +345,7 @@ export class AnalyticsService {
         const truncated = res.rows.length > MAX_REPORT_ROWS;
         const list = res.rows.slice(0, MAX_REPORT_ROWS);
         const rows = list.map((r) => ({
-          started: r.started, contact: r.contact, owner: pendingPerson(r.owner_id), agent: r.agent, origin: r.origin === 'manual' ? 'A mano' : 'Automático', status: FOLLOW_UP_STATUS_LABEL[r.status] ?? r.status,
+          started: r.started, contact: r.contact, owner: pendingPerson(r.owner_id), agent: r.agent, origin: r.origin === 'manual' ? 'A mano' : r.origin === 'form' ? 'Por formulario' : 'Automático', status: FOLLOW_UP_STATUS_LABEL[r.status] ?? r.status,
           sent: r.sent, total: r.total, replied_step: r.replied_step ?? '', recovered: r.recovered ? 'Sí' : 'No', ended: r.ended ?? '',
         }));
         return {

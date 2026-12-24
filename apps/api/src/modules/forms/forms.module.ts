@@ -10,6 +10,7 @@ import { OutreachModule } from '../outreach';
 import { QueuesModule } from '../queues';
 import { TagsModule } from '../tags';
 import { TemplatesModule } from '../templates';
+import { FollowUpsModule } from '../follow-ups';
 import { FormFollowUpService } from './form-follow-up.service';
 import { FormSubmitService } from './form-submit.service';
 import { FormsController } from './forms.controller';
@@ -19,7 +20,7 @@ import { FormsService } from './forms.service';
 
 /** Formularios embebibles (M9.1, ADR-09/54; F07): administración de la empresa y recepción pública de lo que llena el visitante. */
 @Module({
-  imports: [AttributionModule.register(), AuthModule, ContactsModule, CustomFieldsModule, OpportunitiesModule, OrganizationsModule, OutreachModule, QueuesModule, TagsModule, TaskNoticesModule, TemplatesModule],
+  imports: [AttributionModule.register(), AuthModule, ContactsModule, CustomFieldsModule, FollowUpsModule, OpportunitiesModule, OrganizationsModule, OutreachModule, QueuesModule, TagsModule, TaskNoticesModule, TemplatesModule],
   controllers: [FormsController, FormsPublicController, FormsEmbedController],
   providers: [FormsService, FormSubmitService, FormFollowUpService],
   exports: [FormsService],

@@ -77,7 +77,8 @@ export function buildCsp(mediaOrigins: readonly string[] = []): string {
   return [
     "default-src 'self'",
     "script-src 'self' https://challenges.cloudflare.com",
-    "frame-src https://challenges.cloudflare.com",
+    // Turnstile y la vista previa del editor de formularios (`/v1/embed/preview`, ADR-98), que es de este mismo origen
+    "frame-src 'self' https://challenges.cloudflare.com",
     "style-src 'self' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com",
     // Las miniaturas de mapa de las ubicaciones (v13 S3.2) son baldosas de OpenStreetMap que carga el navegador: solo su servidor de baldosas, solo en img-src

@@ -32,7 +32,7 @@ export function AppShell({ me, trial, onLogout, children }: { me: Me; trial: Tri
   // El Inbox necesita más ancho que el resto de las secciones: lista y hilo, uno al lado del otro
   const inInbox = pathname.startsWith('/inbox');
   // Las pantallas de datos usan todo el ancho (v11, punto 8); Configuración y los formularios conservan un ancho de lectura
-  const fluid = ['/contacts', '/opportunities', '/tasks', '/sales', '/agenda', '/analytics', '/campaigns', '/library'].some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  const fluid = ['/contacts', '/opportunities', '/tasks', '/sales', '/agenda', '/analytics', '/campaigns', '/library'].some((p) => pathname === p || pathname.startsWith(`${p}/`)) || pathname.startsWith('/forms/');
   const unread = useInboxUnread(!inInbox);
   const mobile = useBreakpoint() === 'mobile';
   const keyboard = useKeyboardOpen();

@@ -22,7 +22,9 @@ describe('estructura del formulario', () => {
   it('el tipo debe ser coherente con el destino', () => {
     expect(codes(BASE.map((x) => (x.mapsTo === 'phone' ? { ...x, kind: 'text' as const } : x)))).toContain('kind_mismatch');
     expect(codes(BASE.map((x) => (x.mapsTo === 'email' ? { ...x, kind: 'text' as const } : x)))).toContain('kind_mismatch');
-    expect(codes([...BASE, f({ key: 'extra_tel', kind: 'phone', mapsTo: 'note' })])).toContain('kind_mismatch');
+    expect(codes([...BASE, f({ key: 'extra_tel', kind: 'phone', mapsTo: 'custom:telefono_casa' })])).toContain('kind_mismatch');
+    // Un segundo teléfono sí puede quedar en el envío (ADR-98)
+    expect(validateStructure([...BASE, f({ key: 'extra_tel', kind: 'phone', mapsTo: 'note' })])).toEqual([]);
   });
 
   it('claves únicas, opciones solo en selección, un solo correo y un campo personalizado no se llena dos veces', () => {
@@ -33,6 +35,9 @@ describe('estructura del formulario', () => {
     expect(codes([...BASE, f({ key: 'mail2', kind: 'email', mapsTo: 'email' })])).toContain('duplicate_email');
     expect(codes([...BASE, f({ key: 'c1', kind: 'text', mapsTo: 'custom:ciudad' }), f({ key: 'c2', kind: 'text', mapsTo: 'custom:ciudad' })])).toContain('duplicate_target');
     expect(validateStructure([...BASE, f({ key: 'sel', kind: 'select', mapsTo: 'note', options: ['A', 'B'] })])).toEqual([]);
+    expect(validateStructure([...BASE, f({ key: 'op', kind: 'radio', mapsTo: 'note', options: ['A', 'B'] }), f({ key: 'cas', kind: 'checkbox', mapsTo: 'note' }), f({ key: 'fec', kind: 'date', mapsTo: 'note' })])).toEqual([]);
+    expect(codes([...BASE, f({ key: 'op', kind: 'radio', mapsTo: 'note' })])).toContain('invalid_options');
+    expect(codes([...BASE, f({ key: 'cas', kind: 'checkbox', mapsTo: 'note', options: ['A'] })])).toContain('invalid_options');
   });
 
   it('entre 1 y 30 campos', () => {
@@ -89,6 +94,24 @@ describe('validación de un envío', () => {
     expect(r.ok).toBe(false);
     if (r.ok) return;
     expect(r.errors.map((e) => e.code).sort()).toEqual(['invalid_email', 'invalid_number', 'invalid_option', 'invalid_phone']);
+  });
+
+  it('opciones a la vista, casilla y fecha (ADR-98): la casilla marcada es true, la obligatoria debe marcarse y la fecha debe existir', () => {
+    const more = [...fields, f({ key: 'turno', kind: 'radio', mapsTo: 'note', options: ['Mañana', 'Tarde'] }), f({ key: 'socio', kind: 'checkbox', mapsTo: 'custom:socio' }), f({ key: 'acepta', kind: 'checkbox', mapsTo: 'note', required: true }), f({ key: 'cumple', kind: 'date', mapsTo: 'custom:cumple' })];
+    const good = validateSubmission(more, { ...ok, turno: 'tarde', socio: true, acepta: true, cumple: '1990-02-28' }, '+593');
+    expect(good.ok && good.submission.clean).toMatchObject({ turno: 'Tarde', socio: true, acepta: true, cumple: '1990-02-28' });
+    expect(good.ok && good.submission.custom).toMatchObject({ socio: true, cumple: '1990-02-28' });
+    const off = validateSubmission(more, { ...ok, socio: false, acepta: true }, '+593');
+    expect(off.ok && 'socio' in off.submission.clean).toBe(false);
+    const errs = (v: Record<string, unknown>): string[] => {
+      const r = validateSubmission(more, { ...ok, acepta: true, ...v }, '+593');
+      return r.ok ? [] : r.errors.map((e) => `${e.path}:${e.code}`);
+    };
+    expect(errs({ acepta: false })).toEqual(['values.acepta:required']);
+    expect(errs({ acepta: 'sí' })).toEqual(['values.acepta:invalid']);
+    expect(errs({ turno: 'Noche' })).toEqual(['values.turno:invalid_option']);
+    expect(errs({ nombre: true })).toEqual(['values.nombre:invalid']);
+    for (const d of ['2026-02-30', '28/02/1990', '1800-01-01', '2026-13-01']) expect(errs({ cumple: d })).toEqual(['values.cumple:invalid_date']);
   });
 
   it('los valores que no son texto ni número se rechazan y los caracteres de control no pasan', () => {

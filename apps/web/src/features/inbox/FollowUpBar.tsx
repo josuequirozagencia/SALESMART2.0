@@ -156,7 +156,7 @@ export function FollowUpPanelBlock({ c }: { c: Conversation }) {
           {repliedFresh && chain.replied_step ? ` · respondió al paso ${chain.replied_step}` : ''}
           {live && chain.status === 'active' && chain.next_send_at ? ` · próximo envío ${shortDateTime(chain.next_send_at)}` : ''}
           {why && chain.status === 'cancelled' ? ` · ${why}` : ''}
-          {chain.origin === 'manual' && chain.activated_by ? ` · lo activó ${personName(chain.activated_by.name)}` : chain.origin === 'auto' ? ' · automático' : ''}
+          {chain.origin === 'manual' && chain.activated_by ? ` · lo activó ${personName(chain.activated_by.name)}` : chain.origin === 'auto' ? ' · automático' : chain.origin === 'form' ? ' · por un formulario' : ''}
         </p>
       ) : silence ? <p className="text-muted">{silence}</p> : null}
       {live ? <div className="flex flex-wrap gap-2"><LiveButtons c={c} p={p} /></div> : null}

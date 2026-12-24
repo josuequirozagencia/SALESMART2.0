@@ -1373,6 +1373,13 @@
       "when": 1801000000000,
       "tag": "0195_aviso_eventos_meta",
       "breakpoints": true
+    },
+    {
+      "idx": 196,
+      "version": "7",
+      "when": 1801100000000,
+      "tag": "0196_formularios_diseno_asesor_ia",
+      "breakpoints": true
     }
   ]
 }

@@ -1,6 +1,7 @@
 // M9.1 — Formularios embebibles (ADR-09/54; F07): administración y recepción pública. Rutas cubiertas (el registro de endpoints exige que este archivo escriba cada una tal cual):
 //   GET /v1/forms
 //   POST /v1/forms
+//   GET /v1/forms/options
 //   GET /v1/forms/:id
 //   PATCH /v1/forms/:id
 //   PUT /v1/forms/:id/fields
@@ -13,6 +14,7 @@
 //   POST /v1/public/forms/:token/submit
 //   GET /v1/public/forms/:token/page
 //   GET /v1/embed/v1.js
+//   GET /v1/embed/preview
 import 'reflect-metadata';
 import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
@@ -26,6 +28,7 @@ import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { FAKE_TEMPLATES, FAKE_WHATSAPP_TOKEN, FakeWhatsAppProvider, WHATSAPP_PROVIDER } from '../../src/modules/channels';
+import { FollowUpRunnerService } from '../../src/modules/follow-ups';
 import { FormsModule } from '../../src/modules/forms';
 import { InboxModule, OutboundDispatcher } from '../../src/modules/inbox';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
@@ -56,7 +59,7 @@ let T: Record<'alice' | 'carol' | 'bob', string>;
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE message_templates, response_timers, messages, conversation_participants, conversations, webhook_events, whatsapp_accounts, channel_routes, channel_accounts, tasks, form_submissions, form_fields, forms, form_routes, meta_events, stage_history, opportunities, pipeline_stages, pipelines, contact_tags, tags, custom_field_values, custom_field_definitions, contact_phones, contacts, queue_members, queue_distribution_state, queues, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE agent_follow_up_chains, agent_follow_up_runs, agent_follow_up_steps, agent_follow_ups, agent_channels, agents, message_templates, response_timers, messages, conversation_participants, conversations, webhook_events, whatsapp_accounts, channel_routes, channel_accounts, tasks, form_submissions, form_fields, forms, form_routes, meta_events, stage_history, opportunities, pipeline_stages, pipelines, contact_tags, tags, custom_field_values, custom_field_definitions, contact_phones, contacts, queue_members, queue_distribution_state, queues, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) {
     await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'UTC')`, [id, kind, name]);
   }
@@ -155,7 +158,7 @@ describe('administración de formularios', () => {
     expect(f).toMatchObject({ status: 'draft', field_count: 3, submissions: 0 });
     expect(f.fields.map((x) => [x.maps_to, x.required])).toEqual([['name', true], ['phone', true], ['email', false]]);
     expect(f.public_token).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    expect(f.missing.join(' ')).toMatch(/autoriza al menos un dominio/);
+    expect(f.missing).toEqual([]);
     expect((await call('POST', '/forms', T.alice, { name: 'landing de cursos' })).status).toBe(409);
     expect((await call('POST', '/forms', T.alice, { name: '' })).status).toBe(400);
     expect((await call('POST', '/forms', T.alice, { name: 'x', otro: 1 })).status).toBe(400);
@@ -231,15 +234,20 @@ describe('administración de formularios', () => {
     expect((await json<Form>(await call('GET', `/forms/${f.id}`, T.alice))).field_count).toBe(6);
   });
 
-  it('publicar exige dominios y estructura completa (409 con lo que falta); pausar y borrar; el nombre se libera al borrar', async () => {
+  it('publicar exige campos (409 con lo que falta) pero no dominios: sin ellos funciona el enlace público y ninguna otra página; pausar y borrar; el nombre se libera al borrar', async () => {
     const f = await mk(T.alice);
+    await admin.query('DELETE FROM form_fields WHERE form_id = $1', [f.id]);
     const no = await call('POST', `/forms/${f.id}/publish`, T.alice);
     expect(no.status).toBe(409);
     expect(await json<{ error: { code: string; message: string } }>(no)).toMatchObject({ error: { code: 'FORM_INCOMPLETE' } });
-    await patch(T.alice, f.id, { allowed_domains: ['landing.test'] });
+    await setFields(T.alice, f.id, BASE_FIELDS);
     const p = await call('POST', `/forms/${f.id}/publish`, T.alice);
     expect(p.status).toBe(200);
     expect(await json<Form>(p)).toMatchObject({ status: 'published', missing: [] });
+    const values = { nombre: 'Lucía Paredes', whatsapp: '0984217730' };
+    expect((await submit(f.public_token, { values }, { origin: 'http://localhost:5173' })).status).toBe(200); // la página alojada es de la propia aplicación
+    expect((await submit(f.public_token, { values }, { origin: 'https://landing.test' })).status).toBe(403);
+    expect((await fetch(`${base}/public/forms/${f.public_token}/page`)).headers.get('content-security-policy')).toMatch(/frame-ancestors 'self'$/);
     expect((await json<Form>(await call('POST', `/forms/${f.id}/pause`, T.alice))).status).toBe('paused');
     expect((await json<Form>(await call('POST', `/forms/${f.id}/publish`, T.alice))).status).toBe('published');
     const statuses = (await admin.query(`SELECT new_value FROM audit_logs WHERE entity_id = $1 AND field = 'status' ORDER BY at`, [f.id])).rows.map((r) => r.new_value);
@@ -608,7 +616,7 @@ describe('seguimiento: configuración', () => {
     expect((await patch(T.alice, f.id, { follow_up_channel_id: '00000000-0000-4000-8000-00000000dead', follow_up_template_id: tpl })).status).toBe(400);
     const ok = await patch(T.alice, f.id, { follow_up_channel_id: ch, follow_up_template_id: templateId(items, 'seguimiento_nombrado'), follow_up_params: { 'body:nombre': '{{primer_nombre}}', 'body:servicio': 'cursos de {{formulario}}' } });
     expect(ok.status).toBe(200);
-    expect((await json<Form & { follow_up: Record<string, unknown> }>(ok)).follow_up).toEqual({ task: true, channel_id: ch, template_id: templateId(items, 'seguimiento_nombrado'), params: { 'body:nombre': '{{primer_nombre}}', 'body:servicio': 'cursos de {{formulario}}' } });
+    expect((await json<Form & { follow_up: Record<string, unknown> }>(ok)).follow_up).toEqual({ task: true, channel_id: ch, template_id: templateId(items, 'seguimiento_nombrado'), params: { 'body:nombre': '{{primer_nombre}}', 'body:servicio': 'cursos de {{formulario}}' }, text: null, ai: false });
     // sin plantilla otra vez: ambas a nulo
     expect((await patch(T.alice, f.id, { follow_up_channel_id: null, follow_up_template_id: null })).status).toBe(200);
     expect((await patch(T.alice, f.id, { follow_up_task: false })).status).toBe(200);
@@ -734,5 +742,191 @@ describe('seguimiento: lo que pasa con un envío', () => {
     expect((await admin.query(`SELECT 1 FROM conversations`)).rows).toHaveLength(0);
     expect((await admin.query(`SELECT 1 FROM tasks`)).rows).toHaveLength(0); // B no tiene responsable (sin cola): ninguna tarea
     expect(a.token).toBeTruthy();
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════════════ ADR-98: asesor fijo, diseño, texto por QR y agente de IA
+
+/** Una conexión de WhatsApp por QR con (opcional) un agente y su secuencia de seguimiento de dos pasos. */
+let qrCount = 0;
+async function qrChannel(org: string, agent?: { active?: boolean; enabled?: boolean; steps?: number }): Promise<string> {
+  const ch = (await admin.query(`INSERT INTO channel_accounts(id, organization_id, provider, name) VALUES (gen_random_uuid(), $1, 'waha', $2) RETURNING id`, [org, `WhatsApp QR ${++qrCount}`])).rows[0].id as string;
+  if (agent) {
+    const a = (await admin.query(`INSERT INTO agents(id, organization_id, name, model, active) VALUES (gen_random_uuid(), $1, $3, 'gpt-4o-mini', $2) RETURNING id`, [org, agent.active ?? true, `Sofía ${qrCount}`])).rows[0].id as string;
+    await admin.query(`INSERT INTO agent_channels(organization_id, agent_id, channel_id) VALUES ($1, $2, $3)`, [org, a, ch]);
+    const fu = (await admin.query(`INSERT INTO agent_follow_ups(id, organization_id, agent_id, scenario, enabled) VALUES (gen_random_uuid(), $1, $2, 'stopped_replying', $3) RETURNING id`, [org, a, agent.enabled ?? true])).rows[0].id as string;
+    for (let i = 1; i <= (agent.steps ?? 2); i++) await admin.query(`INSERT INTO agent_follow_up_steps(id, organization_id, follow_up_id, position, delay_minutes, mode, fixed_text) VALUES (gen_random_uuid(), $1, $2, $3, $4, 'fixed_text', $5)`, [org, fu, i, i * 60, `Paso ${i}, {{primer_nombre}}`]);
+  }
+  return ch;
+}
+const chainsOf = async (): Promise<Row[]> => (await admin.query('SELECT * FROM agent_follow_up_chains')).rows as Row[];
+
+describe('ADR-98: opciones del editor', () => {
+  it('GET /forms/options: personas que reciben leads (sin correo) y conexiones de WhatsApp con el estado de su agente; solo quien administra y solo de su empresa', async () => {
+    expect((await call('GET', '/forms/options')).status).toBe(401);
+    expect((await call('GET', '/forms/options', T.carol)).status).toBe(403);
+    const qr = await qrChannel(ORG_A, {});
+    const bare = await qrChannel(ORG_A);
+    const off = await qrChannel(ORG_A, { enabled: false });
+    await admin.query(`INSERT INTO channel_accounts(id, organization_id, provider, name) VALUES (gen_random_uuid(), $1, 'ghl', 'GoHighLevel')`, [ORG_A]);
+    const official = await connectChannel(T.alice, '1090123456789');
+    const a = await json<{ advisors: Row[]; channels: Array<{ id: string; kind: string; agent: Row | null }> }>(await call('GET', '/forms/options', T.alice));
+    expect(a.advisors).toEqual([{ id: IDS.alice, name: 'Alicia Torres' }, { id: IDS.carol, name: 'Carolina Vera' }]);
+    const by = new Map(a.channels.map((c) => [c.id, c]));
+    expect(by.get(qr)).toMatchObject({ kind: 'qr', agent: { sequence: 'ready' } });
+    expect(by.get(off)).toMatchObject({ agent: { sequence: 'disabled' } });
+    expect(by.get(bare)).toMatchObject({ kind: 'qr', agent: null });
+    expect(by.get(official)).toMatchObject({ kind: 'official', agent: null });
+    expect(a.channels).toHaveLength(4);
+    const b = await json<{ advisors: Row[]; channels: Row[] }>(await call('GET', '/forms/options', T.bob));
+    expect(b).toEqual({ advisors: [{ id: IDS.bob, name: 'Beto Luna' }], channels: [] });
+  });
+});
+
+describe('ADR-98: diseño del botón', () => {
+  it('nace con el diseño de siempre, se guarda y valida, queda auditado y viaja en la definición pública', async () => {
+    const { form, token } = await ready();
+    const D = async (): Promise<Row> => (await json<{ design: Row }>(await call('GET', `/forms/${form.id}`, T.alice))).design;
+    expect(await D()).toEqual({ button_color: '#6a44f2', button_shape: 'rounded', button_text: 'Enviar' });
+    expect((await patch(T.alice, form.id, { button_color: '#16A34A', button_shape: 'pill', button_text: '  Quiero mi cupo ' })).status).toBe(200);
+    expect(await D()).toEqual({ button_color: '#16a34a', button_shape: 'pill', button_text: 'Quiero mi cupo' });
+    for (const bad of [{ button_color: 'red' }, { button_color: '#fff' }, { button_color: '#16a34a;background:url(x)' }, { button_shape: 'circle' }, { button_text: '   ' }, { button_text: 'x'.repeat(41) }]) expect((await patch(T.alice, form.id, bad)).status, JSON.stringify(bad)).toBe(400);
+    expect((await admin.query(`SELECT field FROM audit_logs WHERE entity_id = $1 AND field LIKE 'button%' ORDER BY field`, [form.id])).rows.map((r) => r.field)).toEqual(['button_color', 'button_shape', 'button_text']);
+    const def = (await pub('GET', `/public/forms/${token}`, { origin: LANDING })).body as Row;
+    expect(def['design']).toEqual({ button_color: '#16a34a', button_shape: 'pill', button_text: 'Quiero mi cupo' });
+    expect(Object.keys(def).sort()).not.toContain('owner_id');
+  });
+
+  it('la página de vista previa es fija, sin sesión ni datos, y solo nuestra aplicación la puede incrustar', async () => {
+    const r = await fetch(`${base}/embed/preview`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toContain('text/html');
+    const csp = r.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("frame-ancestors 'self'");
+    expect(csp).not.toContain('connect-src');
+    const html = await r.text();
+    expect(html).toContain('data-preview="1"');
+    expect(html).not.toContain('data-form=');
+  });
+});
+
+describe('ADR-98: asesor fijo', () => {
+  it('recibe el lead sin responsable (contacto, oportunidad y tarea), aunque el departamento repartiría a otra persona; el responsable que ya tiene un contacto se respeta', async () => {
+    const { form, token } = await ready();
+    expect((await patch(T.alice, form.id, { owner_id: IDS.alice })).status).toBe(200);
+    expect((await submit(token)).status).toBe(200);
+    expect((await contactRows())[0]).toMatchObject({ owner_id: IDS.alice });
+    expect((await admin.query('SELECT owner_id FROM opportunities')).rows).toEqual([{ owner_id: IDS.alice }]);
+    expect((await tasksOf())[0]).toMatchObject({ assignee_id: IDS.alice });
+    await admin.query('UPDATE contacts SET owner_id = $1', [IDS.carol]);
+    expect((await submit(token)).status).toBe(200);
+    expect((await contactRows())[0]).toMatchObject({ owner_id: IDS.carol });
+  });
+
+  it('si ya no puede recibir leads reparte el departamento; A↔B: no se puede elegir a alguien de otra empresa', async () => {
+    const { form, token } = await ready();
+    expect((await patch(T.alice, form.id, { owner_id: IDS.bob })).status).toBe(400);
+    expect((await patch(T.bob, form.id, { owner_id: IDS.bob })).status).toBe(404);
+    expect((await patch(T.alice, form.id, { owner_id: IDS.alice })).status).toBe(200);
+    await admin.query('UPDATE organization_members SET revoked_at = now() WHERE user_id = $1', [IDS.alice]);
+    app.get(OrgDirectoryService).invalidate();
+    expect((await submit(token)).status).toBe(200);
+    expect((await contactRows())[0]).toMatchObject({ owner_id: IDS.carol });
+  });
+});
+
+describe('ADR-98: campos nuevos', () => {
+  it('opciones a la vista, casilla y fecha se guardan, se validan al enviar y llenan los campos personalizados', async () => {
+    const { form, token } = await ready();
+    const cf = async (name: string, type: string): Promise<string> => (await json<{ key: string }>(await call('POST', '/custom-fields', T.alice, { name, type }))).key;
+    const birth = await cf('Cumpleaños', 'date');
+    const member = await cf('Es socio', 'boolean');
+    expect((await setFields(T.alice, form.id, [...BASE_FIELDS, field('Turno', 'radio', 'note', { options: ['Mañana', 'Tarde'] }), field('Nacimiento', 'date', `custom:${birth}`), field('Socio', 'checkbox', `custom:${member}`), field('Mayor de edad', 'checkbox', 'note', { required: true })])).status).toBe(200);
+    const values = { nombre: 'Lucía Paredes', whatsapp: '0984217730', turno: 'Tarde', nacimiento: '1990-05-04', socio: true };
+    const bad = await submit(token, { values });
+    expect(bad.status).toBe(400);
+    expect(JSON.stringify(bad.body)).toContain('values.mayor_de_edad');
+    expect((await submit(token, { values: { ...values, mayor_de_edad: true } })).status).toBe(200);
+    expect((await subs())[0]).toMatchObject({ payload: { turno: 'Tarde', nacimiento: '1990-05-04', socio: true, mayor_de_edad: true } });
+    expect((await admin.query('SELECT 1 FROM custom_field_values')).rows).toHaveLength(2);
+  });
+});
+
+describe('ADR-98: primer mensaje por WhatsApp QR y agente de IA', () => {
+  it('valida la combinación: QR lleva texto y no plantilla, el oficial al revés, solo variables conocidas y la IA exige conexión; quitar la conexión limpia lo demás', async () => {
+    const f = await mk(T.alice);
+    const qr = await qrChannel(ORG_A, {});
+    const official = await connectChannel(T.alice, '1090123456789');
+    const tpl = templateId(await syncTemplates(T.alice, official), 'bienvenida');
+    for (const bad of [
+      { follow_up_ai: true },
+      { follow_up_text: 'Hola' },
+      { follow_up_channel_id: qr },
+      { follow_up_channel_id: qr, follow_up_template_id: tpl },
+      { follow_up_channel_id: qr, follow_up_text: 'Hola {{apellido}}' },
+      { follow_up_channel_id: official, follow_up_text: 'Hola' },
+    ])
+      expect((await patch(T.alice, f.id, bad)).status, JSON.stringify(bad)).toBe(400);
+    const ok = await patch(T.alice, f.id, { follow_up_channel_id: qr, follow_up_text: 'Hola {{primer_nombre}}', follow_up_ai: true });
+    expect(ok.status).toBe(200);
+    expect((await json<{ follow_up: Row }>(ok)).follow_up).toEqual({ task: true, channel_id: qr, template_id: null, params: {}, text: 'Hola {{primer_nombre}}', ai: true });
+    const cleared = await patch(T.alice, f.id, { follow_up_channel_id: null });
+    expect((await json<{ follow_up: Row }>(cleared)).follow_up).toMatchObject({ channel_id: null, text: null, ai: false });
+    // A↔B: la conexión de A no existe para B
+    const fb = await mk(T.bob, 'Formulario de B');
+    expect((await patch(T.bob, fb.id, { follow_up_channel_id: qr, follow_up_text: 'Hola' })).status).toBe(400);
+  });
+
+  it('un envío deja el texto en cola como automático y arranca la secuencia del agente; sin respuesta sale el paso 1 y, si el lead contesta, se corta', async () => {
+    const { form, token } = await ready();
+    const qr = await qrChannel(ORG_A, {});
+    expect((await patch(T.alice, form.id, { follow_up_channel_id: qr, follow_up_text: 'Hola {{primer_nombre}}\nGracias por «{{formulario}}»', follow_up_ai: true })).status).toBe(200);
+    expect((await submit(token)).status).toBe(200);
+    const [c] = await conversationsOf();
+    expect(c).toMatchObject({ channel_account_id: qr, status: 'pending', owner_id: IDS.carol });
+    const out = (await messagesOf()).filter((m) => m['direction'] === 'out' && m['status'] !== 'internal');
+    expect(out).toHaveLength(1);
+    expect(out[0]).toMatchObject({ sender_type: 'automation', kind: 'text', status: 'queued', body: 'Hola Lucía\nGracias por «Landing de cursos»' });
+    expect((await subs())[0]).toMatchObject({ follow_up: 'text_task' });
+    expect(await chainsOf()).toMatchObject([{ origin: 'form', status: 'active', total_steps: 2, last_step_sent: 0, silence_kind: 'never_replied', activated_by: null, conversation_id: c!['id'] }]);
+
+    const run = (minutes: number) => TenantContext.run({ organizationId: ORG_A }, () => app.get(FollowUpRunnerService).runDue(new Date(Date.now() + minutes * 60_000)));
+    await run(1);
+    expect(await chainsOf()).toMatchObject([{ status: 'active', last_step_sent: 0 }]); // el agente aún no intervino: eso no cancela una cadena nacida de un formulario
+    await run(61);
+    expect(await chainsOf()).toMatchObject([{ status: 'active', last_step_sent: 1 }]);
+    expect((await messagesOf()).map((m) => m['body'])).toContain('Paso 1, Lucía');
+
+    // Otro envío de la misma persona no arranca una segunda secuencia
+    expect((await submit(token)).status).toBe(200);
+    expect(await chainsOf()).toHaveLength(1);
+    // El lead contesta: la siguiente pasada ya no manda nada
+    await admin.query(`UPDATE conversations SET last_inbound_at = now() + interval '90 minutes'`);
+    await run(300);
+    expect((await chainsOf())[0]).toMatchObject({ last_step_sent: 1 });
+    expect((await chainsOf())[0]!['status']).not.toBe('active');
+  });
+
+  it('sin la opción, sin agente, con el agente apagado o la secuencia deshabilitada, el mensaje sale igual y no hay secuencia; un contacto que revocó no recibe nada', async () => {
+    const { form, token } = await ready();
+    let n = 0;
+    const send = async (ch: string, ai: boolean): Promise<void> => {
+      expect((await patch(T.alice, form.id, { follow_up_channel_id: ch, follow_up_text: 'Hola', follow_up_ai: ai })).status).toBe(200);
+      expect((await submit(token, { values: { ...GOOD.values, whatsapp: `09911122${n++}0` } })).status).toBe(200);
+    };
+    const full = await qrChannel(ORG_A, {});
+    await send(full, false);
+    await admin.query(`UPDATE agents SET active = false`);
+    await send(full, true);
+    await admin.query(`UPDATE agents SET active = true`);
+    await admin.query(`UPDATE agent_follow_ups SET enabled = false`);
+    await send(full, true);
+    await send(await qrChannel(ORG_A), true);
+    expect((await messagesOf()).filter((m) => m['direction'] === 'out' && m['status'] !== 'internal')).toHaveLength(4);
+    expect(await chainsOf()).toHaveLength(0);
+    await admin.query(`UPDATE contacts SET consent = 'revoked'`);
+    expect((await submit(token, { values: { ...GOOD.values, whatsapp: '0991112200' } })).status).toBe(200);
+    expect((await messagesOf()).filter((m) => m['direction'] === 'out' && m['status'] !== 'internal')).toHaveLength(4);
+    expect((await subs()).at(-1)).toMatchObject({ follow_up: 'none' }); // la tarea de su primer envío sigue abierta: no se repite
   });
 });

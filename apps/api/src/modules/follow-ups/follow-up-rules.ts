@@ -39,8 +39,8 @@ export const ENDS_CHAIN: ReadonlySet<SkipReason> = new Set<SkipReason>(['window_
 export interface RunFacts {
   readonly chainInboundAt: Date;
   readonly ownerId: string | null;
-  /** ADR-87: una cadena `manual` la activó una persona a propósito: no exige que el agente esté atendiendo en vivo (suele estar pausado porque esa persona aceptó el chat). */
-  readonly origin?: 'auto' | 'manual';
+  /** ADR-87: una cadena `manual` la activó una persona a propósito: no exige que el agente esté atendiendo en vivo (suele estar pausado porque esa persona aceptó el chat). ADR-98: una `form` nace del envío de un formulario, antes de que el agente conteste nada: tampoco lo exige. */
+  readonly origin?: 'auto' | 'manual' | 'form';
 }
 
 /** Lo que hay que saber de la conversación EN ESTE INSTANTE para decidir si un paso todavía hace falta. */
@@ -67,7 +67,7 @@ export function cancelReason(run: RunFacts, s: Snapshot): CancelReason | null {
   if (s.consent === 'revoked') return 'consent_revoked';
   if (c.lastInboundAt && c.lastInboundAt.getTime() > run.chainInboundAt.getTime()) return 'client_replied';
   if (s.humanWroteAfterAnchor) return 'human_intervened';
-  if (run.origin !== 'manual' && s.agentState !== 'active') return 'agent_stopped';
+  if (run.origin !== 'manual' && s.agentState !== 'active' && !(run.origin === 'form' && s.agentState === null)) return 'agent_stopped';
   if (c.ownerId !== run.ownerId) return 'owner_changed';
   if (!s.agentActive || !s.agentLinked) return 'agent_unavailable';
   if (!s.enabled) return 'disabled';

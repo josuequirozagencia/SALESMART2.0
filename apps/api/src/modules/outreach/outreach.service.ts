@@ -29,7 +29,7 @@ export interface TemplateOutreach {
   readonly senderType?: 'automation' | 'campaign';
 }
 
-/** Un texto libre de una campaña por WhatsApp QR: abre (o reutiliza) la conversación del contacto en esa conexión y deja el mensaje en cola. */
+/** Un texto libre por WhatsApp QR de una campaña o del seguimiento de un formulario (ADR-98): abre (o reutiliza) la conversación del contacto en esa conexión y deja el mensaje en cola. */
 export interface TextOutreach {
   readonly contactId: string;
   /** Teléfono en E.164. */
@@ -40,6 +40,8 @@ export interface TextOutreach {
   /** Responsable del lead: si la conversación nace aquí queda «pendiente» para esa persona; sin él, «sin asignar». */
   readonly ownerId: string | null;
   readonly now: Date;
+  /** Quién lo manda: una campaña (por omisión) o una regla del sistema. */
+  readonly senderType?: 'automation' | 'campaign';
 }
 
 export type OutreachOutcome = { sent: true; conversationId: string; messageId: string } | { sent: false; reason: 'revoked' | 'channel_unavailable' | 'template_unavailable' };
@@ -107,7 +109,7 @@ export class OutreachService {
       .limit(1);
     if (!ch) return { sent: false, reason: 'channel_unavailable' };
     const conv = await this.openAndAssign(tx, i, ch.queueId);
-    const m = await this.queue(tx, conv.id, i.channelId, 'text', i.text, {}, i.now, 'campaign');
+    const m = await this.queue(tx, conv.id, i.channelId, 'text', i.text, {}, i.now, i.senderType ?? 'campaign');
     this.realtime.touchHere(conv.id, { ...(conv.created ? { created: true } : {}), message: { id: m, kind: 'created' } });
     return { sent: true, conversationId: conv.id, messageId: m };
   }

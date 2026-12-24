@@ -344,6 +344,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/agents/:id/test', kind: 'tenant', isolationTest: '../../ai/agent-test.test.ts' },
   // Formularios embebibles (M9.1). Pruebas: test/forms/forms.test.ts (A↔B, permisos, estructura, publicación) y test/forms/forms-public.test.ts (envío público)
   { route: 'GET /v1/forms', kind: 'tenant', isolationTest: '../../forms/forms.test.ts' },
+  { route: 'GET /v1/forms/options', kind: 'tenant', isolationTest: '../../forms/forms.test.ts' },
   { route: 'POST /v1/forms', kind: 'tenant', isolationTest: '../../forms/forms.test.ts' },
   { route: 'GET /v1/forms/:id', kind: 'tenant', isolationTest: '../../forms/forms.test.ts' },
   { route: 'PATCH /v1/forms/:id', kind: 'tenant', isolationTest: '../../forms/forms.test.ts' },
@@ -356,6 +357,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/public/forms/:token', kind: 'public' },
   { route: 'GET /v1/public/forms/:token/page', kind: 'public' },
   { route: 'GET /v1/embed/v1.js', kind: 'public' },
+  { route: 'GET /v1/embed/preview', kind: 'public' },
   { route: 'OPTIONS /v1/public/forms/:token/submit', kind: 'public' },
   { route: 'POST /v1/public/forms/:token/submit', kind: 'public' },
   // Automatizaciones (M9.3, ADR-54). Pruebas: test/automations/automations.test.ts (A↔B, permisos, validación, motor, ciclos, atomicidad)

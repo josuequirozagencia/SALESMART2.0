@@ -234,3 +234,80 @@ describe('el formulario embebible', () => {
     expect(FORM_EMBED_SCRIPT).not.toMatch(/\beval\s*\(|new Function|innerHTML|outerHTML|document\.write|insertAdjacentHTML/);
   });
 });
+
+describe('ADR-98: opciones a la vista, casilla, fecha y diseño del botón', () => {
+  const NEW = {
+    ...DEF,
+    fields: [
+      DEF.fields[0]!, DEF.fields[1]!,
+      { key: 'horario', kind: 'radio', label: '¿Qué horario prefieres?', required: true, options: ['Mañana', 'Tarde'], placeholder: null },
+      { key: 'novedades', kind: 'checkbox', label: 'Quiero novedades', required: true, options: null, placeholder: null },
+      { key: 'fecha', kind: 'date', label: 'Fecha', required: false, options: null, placeholder: null },
+    ],
+  };
+  const answers = (r: ParentNode): void => {
+    type(r, 'nombre', 'Lucía Paredes');
+    type(r, 'whatsapp', '0984217730');
+    check(r);
+  };
+
+  it('dibuja cada tipo, exige los obligatorios y manda la opción elegida, `true` en la casilla y la fecha', async () => {
+    definition = { status: 200, body: NEW };
+    const { shadow } = await embed();
+    expect(q(shadow, 'fieldset legend').textContent).toBe('¿Qué horario prefieres? *');
+    expect([...shadow.querySelectorAll<HTMLInputElement>('[name=horario]')].map((r) => [r.type, r.value])).toEqual([['radio', 'Mañana'], ['radio', 'Tarde']]);
+    expect(q<HTMLInputElement>(shadow, '[name=fecha]').type).toBe('date');
+    answers(shadow);
+    submit(shadow);
+    expect(sent.filter((s) => s.method === 'POST')).toHaveLength(0);
+    const shown = [...shadow.querySelectorAll<HTMLElement>('.err')].filter((e) => !e.hidden).map((e) => e.textContent);
+    expect(shown).toEqual(['¿Qué horario prefieres? es obligatorio', 'Marca esta casilla para continuar']);
+    q<HTMLInputElement>(shadow, '[name=horario][value=Tarde]').checked = true;
+    q<HTMLInputElement>(shadow, '[name=novedades]').checked = true;
+    type(shadow, 'fecha', '2026-12-31');
+    submit(shadow);
+    await vi.waitFor(() => expect(sent.filter((s) => s.method === 'POST')).toHaveLength(1));
+    expect(sent.find((s) => s.method === 'POST')!.body!['values']).toEqual({ nombre: 'Lucía Paredes', whatsapp: '0984217730', horario: 'Tarde', novedades: true, fecha: '2026-12-31' });
+  });
+
+  it('el botón usa el color, la forma y el texto del formulario, con un texto que se lee; un color inválido se ignora', async () => {
+    const button = async (design: unknown): Promise<HTMLButtonElement> => {
+      definition = { status: 200, body: { ...DEF, design } };
+      return q<HTMLButtonElement>((await embed()).shadow, 'button[type=submit]');
+    };
+    const dark = await button({ button_color: '#0b7a6b', button_shape: 'pill', button_text: 'Quiero mi cupo' });
+    expect(dark.textContent).toBe('Quiero mi cupo');
+    expect(dark.style.backgroundColor).toMatch(/rgb\(11, 122, 107\)|#0b7a6b/);
+    expect(dark.style.borderRadius).toBe('999px');
+    const light = await button({ button_color: '#ffe066', button_shape: 'square', button_text: 'Enviar' });
+    expect(light.style.borderRadius).toMatch(/^0(px)?$/);
+    expect(light.style.color).not.toBe(dark.style.color);
+    const bad = await button({ button_color: 'red;position:fixed', button_shape: 'x', button_text: 'Enviar' });
+    expect(bad.getAttribute('style') ?? '').not.toMatch(/position|red/);
+    definition = { status: 200, body: DEF };
+    expect(q((await embed()).shadow, 'button[type=submit]').textContent).toBe('Enviar'); // un formulario sin diseño queda como siempre
+  });
+
+  it('la vista previa no pide ni envía nada: dibuja lo que manda el editor, solo de su propio origen, y al enviar enseña el agradecimiento', () => {
+    document.body.innerHTML = '';
+    const s = document.createElement('script');
+    s.src = `${BASE}/v1/embed/v1.js`;
+    s.setAttribute('data-preview', '1');
+    document.body.appendChild(s);
+    Object.defineProperty(document, 'currentScript', { configurable: true, value: s });
+    new Function(FORM_EMBED_SCRIPT)();
+    Reflect.deleteProperty(document, 'currentScript');
+    const shadow = document.querySelector<HTMLElement>('[data-salesmart-form]')!.shadowRoot!;
+    const say = (origin: string, form: unknown) => window.dispatchEvent(new MessageEvent('message', { data: { type: 'salesmart:preview', form }, origin, source: window }));
+    say('https://otro.test', DEF);
+    expect(shadow.querySelector('form')).toBeNull();
+    say(BASE, { ...DEF, captcha: null });
+    say(BASE, { ...DEF, captcha: null, fields: DEF.fields.slice(0, 2) });
+    expect(shadow.querySelectorAll('form')).toHaveLength(1); // reemplaza, no acumula
+    expect(shadow.querySelector('[name=correo]')).toBeNull();
+    answers(shadow);
+    submit(shadow);
+    expect(q(shadow, '.ok').textContent).toContain('¡Gracias, te escribimos!');
+    expect(sent).toHaveLength(0);
+  });
+});

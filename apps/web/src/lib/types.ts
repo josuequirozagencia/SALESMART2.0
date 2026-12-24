@@ -881,7 +881,8 @@ export type FollowUpStatus = 'active' | 'paused' | 'finished_no_reply' | 'replie
 export interface FollowUpChain {
   id: string;
   status: FollowUpStatus;
-  origin: 'auto' | 'manual';
+  /** `form`: la arrancó el envío de un formulario (ADR-98). */
+  origin: 'auto' | 'manual' | 'form';
   /** Último paso enviado (0 = todavía ninguno). */
   step: number;
   total: number;

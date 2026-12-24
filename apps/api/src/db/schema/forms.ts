@@ -24,6 +24,8 @@ export const forms = tenantTable(
     description: text('description'),
     status: text('status').notNull().default('draft'),
     queueId: uuid('queue_id'),
+    /** Asesor fijo (ADR-98): recibe los leads de este formulario mientras pueda recibir trabajo; si no puede, reparte el departamento. Un contacto que ya tiene responsable lo conserva. */
+    ownerId: uuid('owner_id').references(() => users.id),
     pipelineId: uuid('pipeline_id'),
     stageId: uuid('stage_id'),
     extraTagId: uuid('extra_tag_id'),
@@ -34,11 +36,19 @@ export const forms = tenantTable(
     phonePrefix: text('phone_prefix').notNull().default('+593'),
     /** Seguimiento (M9.2): una tarea para el responsable del lead (también es el aviso y el plan B si no puede salir la plantilla). */
     followUpTask: boolean('follow_up_task').notNull().default(true),
-    /** Seguimiento por WhatsApp: la conexión y la plantilla aprobada que se le envían al lead; ambas o ninguna. */
+    /** Seguimiento por WhatsApp: la conexión y lo que se le envía al lead: una plantilla aprobada (WhatsApp oficial) o un texto propio (WhatsApp por QR, ADR-98). */
     followUpChannelId: uuid('follow_up_channel_id'),
     followUpTemplateId: uuid('follow_up_template_id'),
     /** Valores de las variables de la plantilla: texto con `{{nombre}}`, `{{primer_nombre}}` o `{{formulario}}`. */
     followUpParams: jsonb('follow_up_params').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+    /** Primer mensaje por WhatsApp QR (ADR-98): texto con `{{nombre}}`, `{{primer_nombre}}` o `{{formulario}}`. */
+    followUpText: text('follow_up_text'),
+    /** Tras el primer mensaje, arranca la secuencia de seguimiento del agente de IA de esa conexión (ADR-98, ADR-87). */
+    followUpAi: boolean('follow_up_ai').notNull().default(false),
+    /** Diseño del botón de enviar (ADR-98). */
+    buttonColor: text('button_color').notNull().default('#6a44f2'),
+    buttonShape: text('button_shape').notNull().default('rounded'),
+    buttonText: text('button_text').notNull().default('Enviar'),
     /** Dato de ejemplo (M10.6, ADR-56 B5): lo crea el sistema al abrir la empresa; se puede editar y borrar como cualquier otro. */
     isSample: boolean('is_sample').notNull().default(false),
     /** Clave estable del ejemplo (única por empresa): hace idempotente su creación. */
@@ -54,7 +64,12 @@ export const forms = tenantTable(
     foreignKey({ name: 'forms_stage_fk', columns: [t['organizationId']!, t['pipelineId']!, t['stageId']!], foreignColumns: [pipelineStages.organizationId, pipelineStages.pipelineId, pipelineStages.id] }),
     foreignKey({ name: 'forms_follow_up_channel_fk', columns: [t['organizationId']!, t['followUpChannelId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
     foreignKey({ name: 'forms_follow_up_template_fk', columns: [t['organizationId']!, t['followUpTemplateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
-    check('forms_follow_up_pair', sql`(${t['followUpChannelId']!} IS NULL) = (${t['followUpTemplateId']!} IS NULL)`),
+    check('forms_follow_up_pair', sql`num_nonnulls(${t['followUpTemplateId']!}, ${t['followUpText']!}) = (CASE WHEN ${t['followUpChannelId']!} IS NULL THEN 0 ELSE 1 END)`),
+    check('forms_follow_up_text_len', sql`${t['followUpText']!} IS NULL OR length(btrim(${t['followUpText']!})) BETWEEN 1 AND 1000`),
+    check('forms_follow_up_ai_needs_channel', sql`NOT ${t['followUpAi']!} OR ${t['followUpChannelId']!} IS NOT NULL`),
+    check('forms_button_color_shape', sql`${t['buttonColor']!} ~ '^#[0-9a-f]{6}$'`),
+    check('forms_button_shape_valid', sql`${t['buttonShape']!} IN ('square', 'rounded', 'pill')`),
+    check('forms_button_text_len', sql`length(btrim(${t['buttonText']!})) BETWEEN 1 AND 40`),
     check('forms_follow_up_params_shape', sql`jsonb_typeof(${t['followUpParams']!}) = 'object' AND length(${t['followUpParams']!}::text) <= 4000`),
     foreignKey({ name: 'forms_extra_tag_fk', columns: [t['organizationId']!, t['extraTagId']!], foreignColumns: [tags.organizationId, tags.id] }),
     check('forms_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 80`),
@@ -93,11 +108,11 @@ export const formFields = tenantTable(
   (t) => [
     foreignKey({ name: 'form_fields_form_fk', columns: [t['organizationId']!, t['formId']!], foreignColumns: [forms.organizationId, forms.id] }),
     check('form_fields_key_shape', sql`${t['key']!} ~ '^[a-z][a-z0-9_]{0,39}$'`),
-    check('form_fields_kind_valid', sql`${t['kind']!} IN ('text', 'long_text', 'email', 'phone', 'number', 'select')`),
+    check('form_fields_kind_valid', sql`${t['kind']!} IN ('text', 'long_text', 'email', 'phone', 'number', 'select', 'radio', 'checkbox', 'date')`),
     check('form_fields_label_len', sql`length(btrim(${t['label']!})) BETWEEN 1 AND 100`),
     check('form_fields_maps_to_valid', sql`${t['mapsTo']!} ~ '^(name|phone|email|note|custom:[a-z][a-z0-9_]{0,39})$'`),
     check('form_fields_placeholder_len', sql`${t['placeholder']!} IS NULL OR length(${t['placeholder']!}) <= 100`),
-    check('form_fields_options_by_kind', sql`(${t['kind']!} = 'select') = (${t['options']!} IS NOT NULL AND cardinality(${t['options']!}) BETWEEN 1 AND 30)`),
+    check('form_fields_options_by_kind', sql`(${t['kind']!} IN ('select', 'radio')) = (${t['options']!} IS NOT NULL AND cardinality(${t['options']!}) BETWEEN 1 AND 30)`),
     check('form_fields_position_valid', sql`${t['position']!} BETWEEN 0 AND 29`),
     uniqueIndex('form_fields_key_uq').on(t['organizationId']!, t['formId']!, t['key']!),
     uniqueIndex('form_fields_position_uq').on(t['organizationId']!, t['formId']!, t['position']!),
@@ -122,14 +137,14 @@ export const formSubmissions = tenantTable(
     ipHash: text('ip_hash'),
     eventId: text('event_id').notNull(),
     contactCreated: boolean('contact_created').notNull().default(false),
-    /** Qué seguimiento se hizo con este envío: `template` (plantilla en cola), `task` (tarea para el responsable), ambos o ninguno. */
+    /** Qué seguimiento se hizo con este envío: `template` (plantilla en cola), `text` (texto por WhatsApp QR en cola), `task` (tarea para el responsable), ambos o ninguno. */
     followUp: text('follow_up').notNull().default('none'),
     createdAt: ts('created_at').notNull().defaultNow(),
   },
   (t) => [
     foreignKey({ name: 'form_submissions_form_fk', columns: [t['organizationId']!, t['formId']!], foreignColumns: [forms.organizationId, forms.id] }),
     foreignKey({ name: 'form_submissions_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
-    check('form_submissions_follow_up_valid', sql`${t['followUp']!} IN ('none', 'task', 'template', 'template_task')`),
+    check('form_submissions_follow_up_valid', sql`${t['followUp']!} IN ('none', 'task', 'template', 'template_task', 'text', 'text_task')`),
     check('form_submissions_key_len', sql`length(${t['idempotencyKey']!}) BETWEEN 8 AND 100`),
     check('form_submissions_source_len', sql`${t['sourceUrl']!} IS NULL OR length(${t['sourceUrl']!}) <= 500`),
     uniqueIndex('form_submissions_idem_uq').on(t['organizationId']!, t['formId']!, t['idempotencyKey']!),

@@ -28,6 +28,13 @@ export class FormsController {
     return this.forms.create(b);
   }
 
+  /** Lo que el editor ofrece para elegir (asesores y conexiones con su agente de IA). Va antes de `:id` para que «options» no se lea como un identificador. */
+  @Get('options')
+  @Header('Cache-Control', 'no-store')
+  options() {
+    return this.forms.options();
+  }
+
   @Get(':id')
   @Header('Cache-Control', 'no-store')
   get(@Param('id', idParam) id: string) {
