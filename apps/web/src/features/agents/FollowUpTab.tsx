@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { friendlyDetailError, friendlyError } from '../../lib/errors';
 import { Alert, Button, Field, Spinner } from '../../ui/controls';
 import { ApiError } from '../../lib/api';
-import { REASON_LABEL, useFollowUpFilePreview, useFollowUps, useRemoveFollowUpFile, useSaveFollowUps, useUploadFollowUpFile, type FollowUpFile, type FollowUpMode, type FollowUps, type StepTemplate, type TemplateChannel } from './useFollowUps';
+import { REASON_LABEL, useFollowUpFilePreview, useFollowUps, useFollowUpStages, useRemoveFollowUpFile, useSaveFollowUps, useUploadFollowUpFile, type FollowUpFile, type FollowUpMode, type FollowUps, type StepTemplate, type TemplateChannel } from './useFollowUps';
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
 const areaCls = 'min-h-[80px] w-full rounded-[10px] border border-line bg-surface px-3 py-2.5 text-[14px] font-normal text-fg';
@@ -188,7 +188,7 @@ function FileRow({ agentId, file, onRemove, removing }: { agentId: string; file:
 
 /** Los archivos de un paso de texto fijo (v15): subir, ver y quitar, con los avisos de canal y de la ventana de 24 h. */
 function StepFiles({ agentId, data, step, minutesUntil, number, onChange }: { agentId: string; data: FollowUps; step: Draft; minutesUntil: number; number: number; onChange: (files: FollowUpFile[]) => void }) {
-  const upload = useUploadFollowUpFile(agentId);
+  const upload = useUploadFollowUpFile(agentId, data.stage?.id ?? null);
   const remove = useRemoveFollowUpFile(agentId);
   const [error, setError] = useState<string>();
   const limits = data.files_storage.limits;
@@ -241,7 +241,9 @@ function StepFiles({ agentId, data, step, minutesUntil, number, onChange }: { ag
 }
 
 function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
-  const save = useSaveFollowUps(agentId);
+  const stage = data.stage ?? null;
+  const save = useSaveFollowUps(agentId, stage?.id ?? null);
+  const [attended, setAttended] = useState(data.include_attended === true);
   const [enabled, setEnabled] = useState(data.enabled);
   const [manualOnly, setManualOnly] = useState(data.auto_start === false);
   const [steps, setSteps] = useState<Draft[]>(fromServer(data));
@@ -258,7 +260,7 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
     try {
       await save.mutateAsync({
         enabled,
-        auto_start: !manualOnly,
+        ...(stage ? { include_attended: attended } : { auto_start: !manualOnly }),
         steps: steps.map((s) => ({ delay_minutes: minutesOf(s), mode: s.mode, fixed_text: s.mode === 'fixed_text' ? s.text.trim() : null, start_automation_id: s.automation || null, ...(s.mode === 'fixed_text' && s.files.length > 0 ? { file_ids: s.files.map((f) => f.id) } : {}), ...(s.mode !== 'none' && s.templates.length > 0 ? { templates: s.templates } : {}) })),
       });
       setOk(true);
@@ -269,13 +271,21 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
   return (
     <div className="grid gap-4">
       <p className="text-[13px] text-muted">
-        Cuando el agente contesta y el cliente deja de responder, puede retomar la conversación solo. Se cancela en cuanto el cliente escribe, una persona interviene o se pausa al agente; respeta el horario del departamento y las 24 horas de WhatsApp (pasadas, solo puede salir una plantilla aprobada).
+        {stage
+          ? `Cuando una oportunidad entra en «${stage.name}», el agente puede escribirle solo. Se cancela en cuanto el cliente escribe, una persona interviene o la oportunidad sale de la etapa; respeta el horario del departamento y las 24 horas de WhatsApp (pasadas, solo puede salir una plantilla aprobada).`
+          : 'Cuando el agente contesta y el cliente deja de responder, puede retomar la conversación solo. Se cancela en cuanto el cliente escribe, una persona interviene o se pausa al agente; respeta el horario del departamento y las 24 horas de WhatsApp (pasadas, solo puede salir una plantilla aprobada).'}
       </p>
       <label className="flex items-start gap-2 text-[13.5px] font-semibold">
         <input type="checkbox" role="switch" checked={enabled} onChange={(e) => { setOk(false); setEnabled(e.target.checked); }} className="mt-1" />
-        <span>Activar los seguimientos de este agente<span className="block text-[12.5px] font-normal text-muted">Escenario: «El contacto dejó de responder». Los mensajes escritos por la IA gastan créditos.</span></span>
+        <span>{stage ? 'Activar el seguimiento de esta etapa' : 'Activar los seguimientos de este agente'}<span className="block text-[12.5px] font-normal text-muted">{stage ? `Escenario: «La oportunidad entra en ${stage.name}». Los mensajes escritos por la IA gastan créditos.` : 'Escenario: «El contacto dejó de responder». Los mensajes escritos por la IA gastan créditos.'}</span></span>
       </label>
-      {enabled ? (
+      {enabled && stage ? (
+        <label className="ml-6 flex items-start gap-2 text-[13.5px] font-semibold">
+          <input type="checkbox" checked={attended} onChange={(e) => { setOk(false); setAttended(e.target.checked); }} className="mt-1" />
+          <span>También en chats que atiende un asesor<span className="block text-[12.5px] font-normal text-muted">Apagado, solo sale en chats que lleva la IA o que nadie ha aceptado. Encendido, el agente puede escribir en el chat de un asesor, salvo que el asesor escriba antes.</span></span>
+        </label>
+      ) : null}
+      {enabled && !stage ? (
         <label className="ml-6 flex items-start gap-2 text-[13.5px] font-semibold">
           <input type="checkbox" checked={manualOnly} onChange={(e) => { setOk(false); setManualOnly(e.target.checked); }} className="mt-1" />
           <span>Solo a mano<span className="block text-[12.5px] font-normal text-muted">El agente no empieza seguimientos solo: los activa una persona desde el chat. Los que ya están en curso continúan.</span></span>
@@ -289,7 +299,7 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
               <Button className="!px-3 !py-1 !text-[12px]" aria-label={`Quitar el paso ${i + 1}`} onClick={() => remove(i)}>Quitar</Button>
             </div>
             <div className="grid grid-cols-[1fr_1fr] items-end gap-2">
-              <Field label={i === 0 ? 'Esperar tras la respuesta del agente' : 'Esperar tras el paso anterior'}>
+              <Field label={i === 0 ? (stage ? 'Esperar desde que entra en la etapa' : 'Esperar tras la respuesta del agente') : 'Esperar tras el paso anterior'}>
                 {(f) => <input {...f} type="number" min={1} inputMode="numeric" className={inputCls} value={s.amount} onChange={(e) => patch(i, { amount: e.target.value })} />}
               </Field>
               <Field label="Unidad">
@@ -336,10 +346,38 @@ function Editor({ agentId, data }: { agentId: string; data: FollowUps }) {
   );
 }
 
-/** Pestaña «Seguimiento» del agente (v11 S5, ADR-68): la secuencia de mensajes cuando el contacto deja de responder. */
+/** Qué secuencia se está editando: la general o la de una etapa del pipeline (ADR-99). Sin etapas que ofrecer, no aparece. */
+function ScenarioPicker({ agentId, value, onChange }: { agentId: string; value: string | null; onChange: (stageId: string | null) => void }) {
+  const q = useFollowUpStages(agentId);
+  const stages = Array.isArray(q.data) ? q.data : [];
+  if (stages.length === 0) return null;
+  const pipelines = [...new Set(stages.map((s) => s.pipeline_name))];
+  return (
+    <Field label="Cuándo escribe el agente" hint="Cambiar de opción sin guardar descarta lo que hayas editado.">
+      {(f) => (
+        <select {...f} className={selectCls} value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+          <option value="">El contacto dejó de responder</option>
+          {pipelines.map((p) => (
+            <optgroup key={p} label={`Al entrar en una etapa · ${p}`}>
+              {stages.filter((s) => s.pipeline_name === p).map((s) => (
+                <option key={s.stage_id} value={s.stage_id}>{s.rule ? `${s.stage_name} — ${s.rule.enabled ? 'activo' : 'apagado'} (${s.rule.steps})` : s.stage_name}</option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      )}
+    </Field>
+  );
+}
+
+/** Pestaña «Seguimiento» del agente (v11 S5, ADR-68): la secuencia de mensajes cuando el contacto deja de responder o cuando su oportunidad entra en una etapa (ADR-99). */
 export function FollowUpTab({ agentId }: { agentId: string }) {
-  const q = useFollowUps(agentId);
-  if (q.isLoading) return <Spinner label="Cargando los seguimientos" />;
-  if (q.isError || !q.data) return <Alert>{friendlyError(q.error, 'No pudimos cargar los seguimientos.')}</Alert>;
-  return <Editor agentId={agentId} data={q.data} />;
+  const [stageId, setStageId] = useState<string | null>(null);
+  const q = useFollowUps(agentId, stageId);
+  return (
+    <div className="grid gap-4">
+      <ScenarioPicker agentId={agentId} value={stageId} onChange={setStageId} />
+      {q.isLoading ? <Spinner label="Cargando los seguimientos" /> : q.isError || !q.data ? <Alert>{friendlyError(q.error, 'No pudimos cargar los seguimientos.')}</Alert> : <Editor key={stageId ?? 'general'} agentId={agentId} data={q.data} />}
+    </div>
+  );
 }

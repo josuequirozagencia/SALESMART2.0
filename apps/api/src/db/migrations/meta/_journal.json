@@ -1380,6 +1380,13 @@
       "when": 1801100000000,
       "tag": "0196_formularios_diseno_asesor_ia",
       "breakpoints": true
+    },
+    {
+      "idx": 197,
+      "version": "7",
+      "when": 1801200000000,
+      "tag": "0197_seguimiento_por_etapa",
+      "breakpoints": true
     }
   ]
 }

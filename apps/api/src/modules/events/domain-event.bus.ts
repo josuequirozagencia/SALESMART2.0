@@ -38,7 +38,7 @@ export type FollowUpEventType = (typeof FOLLOW_UP_EVENT_TYPES)[number];
  * Lo que una regla necesita saber de un hecho del seguimiento de la IA (ADR-87, Fase 4): la cadena y la conversación a la que pertenece, el paso (el último enviado; 0 si aún no salió ninguno) y cuántos
  * pasos tiene. `key` incluye la cadena y el hecho, así que una regla corre una sola vez por cada hecho de cada cadena. Solo identificadores y números: nunca texto de mensajes.
  */
-export type FollowUpEvent = { type: FollowUpEventType; contactId: string; key: string; chainId: string; conversationId: string; step: number; totalSteps: number; origin: 'auto' | 'manual' | 'form' };
+export type FollowUpEvent = { type: FollowUpEventType; contactId: string; key: string; chainId: string; conversationId: string; step: number; totalSteps: number; origin: 'auto' | 'manual' | 'form' | 'stage' };
 
 export type DomainEventType = DomainEvent['type'];
 export const DOMAIN_EVENT_TYPES: readonly DomainEventType[] = ['contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', ...APPOINTMENT_EVENT_TYPES, ...FOLLOW_UP_EVENT_TYPES];

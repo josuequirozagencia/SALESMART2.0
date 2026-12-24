@@ -4,6 +4,16 @@
  */
 
 export const SCENARIO = 'stopped_replying' as const;
+/** ADR-99: la secuencia de una etapa del pipeline («la oportunidad entra en la etapa»). Es el escenario de sus pasos; la secuencia se guarda con la llave `stageKey`. */
+export const STAGE_SCENARIO = 'stage' as const;
+export const stageKey = (stageId: string): string => `${STAGE_SCENARIO}:${stageId}`;
+/** Una secuencia de etapa no se vuelve a armar en la misma conversación si ya envió algo en este plazo (mover la oportunidad de ida y vuelta no repite mensajes). */
+export const STAGE_REARM_MS = 24 * 3_600_000;
+
+/** ¿La conversación ya la atiende una persona? (aceptada, o el agente quedó pausado o la pasó a una persona). */
+export function isAttended(conversationStatus: string, agentState: string | null): boolean {
+  return conversationStatus === 'working' || conversationStatus === 'waiting' || agentState === 'paused' || agentState === 'handed_off';
+}
 export const MAX_STEPS = 5;
 export const MIN_DELAY_MINUTES = 5;
 export const MAX_DELAY_MINUTES = 7 * 24 * 60;
@@ -28,7 +38,8 @@ export type CancelReason =
   | 'agent_unavailable'
   | 'disabled'
   | 'step_removed'
-  | 'superseded';
+  | 'superseded'
+  | 'stage_changed';
 
 /** Por qué un paso que sí hacía falta no pudo salir. */
 export type SkipReason = 'window_closed' | 'no_credits' | 'missing_variable' | 'automation_unavailable' | 'daily_limit' | 'channel_unavailable' | 'ai_unavailable' | 'empty_reply' | 'attachment_unavailable' | 'attachment_infected' | 'template_unavailable';
@@ -40,7 +51,7 @@ export interface RunFacts {
   readonly chainInboundAt: Date;
   readonly ownerId: string | null;
   /** ADR-87: una cadena `manual` la activó una persona a propósito: no exige que el agente esté atendiendo en vivo (suele estar pausado porque esa persona aceptó el chat). ADR-98: una `form` nace del envío de un formulario, antes de que el agente conteste nada: tampoco lo exige. */
-  readonly origin?: 'auto' | 'manual' | 'form';
+  readonly origin?: 'auto' | 'manual' | 'form' | 'stage';
 }
 
 /** Lo que hay que saber de la conversación EN ESTE INSTANTE para decidir si un paso todavía hace falta. */
@@ -58,6 +69,10 @@ export interface Snapshot {
   readonly humanWroteAfterAnchor: boolean;
   readonly enabled: boolean;
   readonly stepExists: boolean;
+  /** ADR-99 (solo secuencias de etapa): la oportunidad del contacto ya no está en la etapa. */
+  readonly stageLeft?: boolean;
+  /** ADR-99: la secuencia de etapa también sale en chats que ya atiende una persona. */
+  readonly includeAttended?: boolean;
 }
 
 /** `null` si el paso sigue haciendo falta; si no, el motivo por el que se cancela. El orden importa: lo más definitivo primero. */
@@ -67,7 +82,11 @@ export function cancelReason(run: RunFacts, s: Snapshot): CancelReason | null {
   if (s.consent === 'revoked') return 'consent_revoked';
   if (c.lastInboundAt && c.lastInboundAt.getTime() > run.chainInboundAt.getTime()) return 'client_replied';
   if (s.humanWroteAfterAnchor) return 'human_intervened';
-  if (run.origin !== 'manual' && s.agentState !== 'active' && !(run.origin === 'form' && s.agentState === null)) return 'agent_stopped';
+  if (run.origin === 'stage') {
+    // ADR-99: la arma el movimiento de la oportunidad, no el agente: no exige que esté conversando. En un chat atendido solo sale si la regla lo permite
+    if (s.stageLeft) return 'stage_changed';
+    if (!s.includeAttended && isAttended(c.status, s.agentState)) return 'agent_stopped';
+  } else if (run.origin !== 'manual' && s.agentState !== 'active' && !(run.origin === 'form' && s.agentState === null)) return 'agent_stopped';
   if (c.ownerId !== run.ownerId) return 'owner_changed';
   if (!s.agentActive || !s.agentLinked) return 'agent_unavailable';
   if (!s.enabled) return 'disabled';

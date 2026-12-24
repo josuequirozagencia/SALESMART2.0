@@ -323,3 +323,32 @@ describe('Plantilla por si pasan las 24 h (ADR-94)', () => {
     expect(await d.findByText('«promo_vieja» ya no se puede enviar: elige otra o quítala.')).toBeInTheDocument();
   });
 });
+
+describe('Agente · «Seguimiento» por etapa del pipeline (ADR-99)', () => {
+  it('elegir una etapa muestra su secuencia y guarda en la etapa, con los chats atendidos', async () => {
+    const w: World = { fu: FU(), puts: [] };
+    const stage = () => FU({ scenario: 'stage', stage: { id: 's2', name: 'Precio enviado' }, include_attended: false });
+    let fu = stage();
+    mockApi({
+      ...server(w),
+      'GET /agents/a1/follow-ups/stages': () => ({ body: [{ pipeline_id: 'p1', pipeline_name: 'Ventas', stage_id: 's2', stage_name: 'Precio enviado', rule: null }] }),
+      'GET /agents/a1/follow-ups/stages/s2': () => ({ body: fu }),
+      'PUT /agents/a1/follow-ups/stages/s2': (c) => {
+        w.puts.push(c);
+        fu = { ...stage(), enabled: true, include_attended: true };
+        return { body: fu };
+      },
+    });
+    renderApp('/agents');
+    const d = await openTab();
+    await userEvent.selectOptions(await d.findByLabelText('Cuándo escribe el agente'), 's2');
+    await userEvent.click(await d.findByRole('switch', { name: /Activar el seguimiento de esta etapa/ }));
+    expect(d.queryByRole('checkbox', { name: /Solo a mano/ })).not.toBeInTheDocument();
+    await userEvent.click(d.getByRole('checkbox', { name: /También en chats que atiende un asesor/ }));
+    await userEvent.click(d.getByRole('button', { name: 'Agregar paso' }));
+    expect(d.getByLabelText('Esperar desde que entra en la etapa')).toBeInTheDocument();
+    await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.puts[0]!.body).toEqual({ enabled: true, include_attended: true, steps: [{ delay_minutes: 30, mode: 'ai', fixed_text: null, start_automation_id: null }] }));
+    expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
+  });
+});

@@ -6,6 +6,7 @@ import { automations } from './automations';
 import { channelAccounts } from './channels';
 import { contacts } from './crm';
 import { conversations } from './conversations';
+import { pipelineStages } from './pipelines';
 import { tenantTable } from './helpers';
 import { users } from './identity';
 import { messageTemplates } from './templates';
@@ -13,7 +14,8 @@ import { messageTemplates } from './templates';
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
 /**
- * Seguimientos automáticos de un agente de IA (v11 S5, ADR-68). Una fila por agente y escenario (hoy solo `stopped_replying`: «El contacto dejó de responder»). Sin DELETE: se apaga con `enabled`.
+ * Seguimientos automáticos de un agente de IA (v11 S5, ADR-68). Una fila por agente para `stopped_replying` («El contacto dejó de responder») y una por agente y etapa para `stage` («La oportunidad entra
+ * en una etapa», ADR-99). La llave de cada secuencia es `scenario`: `stopped_replying` o `stage:<id de la etapa>` (así el índice único de siempre sirve para las dos). Sin DELETE: se apaga con `enabled`.
  * La secuencia de pasos vive en `agent_follow_up_steps`.
  */
 export const agentFollowUps = tenantTable(
@@ -22,6 +24,10 @@ export const agentFollowUps = tenantTable(
     id: uuid('id').primaryKey().$defaultFn(uuidv7),
     agentId: uuid('agent_id').notNull(),
     scenario: text('scenario').notNull().default('stopped_replying'),
+    /** ADR-99: la etapa de una secuencia `stage` (nulo en `stopped_replying`). */
+    stageId: uuid('stage_id'),
+    /** ADR-99: una secuencia de etapa también sale en chats que ya atiende una persona. */
+    includeAttended: boolean('include_attended').notNull().default(false),
     enabled: boolean('enabled').notNull().default(false),
     /** ADR-87: si el agente arma solo una cadena cuando responde (`true`, como siempre) o la secuencia se usa solo cuando una persona la activa en una conversación. */
     autoStart: boolean('auto_start').notNull().default(true),
@@ -31,8 +37,9 @@ export const agentFollowUps = tenantTable(
   },
   (t) => [
     foreignKey({ name: 'agent_follow_ups_agent_fk', columns: [t['organizationId']!, t['agentId']!], foreignColumns: [agents.organizationId, agents.id] }),
+    foreignKey({ name: 'agent_follow_ups_stage_fk', columns: [t['organizationId']!, t['stageId']!], foreignColumns: [pipelineStages.organizationId, pipelineStages.id] }),
     uniqueIndex('agent_follow_ups_agent_scenario_uq').on(t['organizationId']!, t['agentId']!, t['scenario']!),
-    check('agent_follow_ups_scenario_valid', sql`${t['scenario']!} IN ('stopped_replying')`),
+    check('agent_follow_ups_scenario_valid', sql`(${t['stageId']!} IS NULL AND ${t['scenario']!} = 'stopped_replying') OR (${t['stageId']!} IS NOT NULL AND ${t['scenario']!} = 'stage:' || ${t['stageId']!}::text)`),
   ],
 );
 
@@ -104,6 +111,8 @@ export const agentFollowUpChains = tenantTable(
     conversationId: uuid('conversation_id').notNull(),
     contactId: uuid('contact_id').notNull(),
     agentId: uuid('agent_id').notNull(),
+    /** ADR-99: la secuencia con que corre la cadena (nulo en las cadenas anteriores: la de «dejó de responder» del agente). */
+    followUpId: uuid('follow_up_id'),
     origin: text('origin').notNull().default('auto'),
     activatedBy: uuid('activated_by').references(() => users.id),
     status: text('status').notNull().default('active'),
@@ -129,7 +138,8 @@ export const agentFollowUpChains = tenantTable(
     foreignKey({ name: 'agent_follow_up_chains_agent_fk', columns: [t['organizationId']!, t['agentId']!], foreignColumns: [agents.organizationId, agents.id] }),
     foreignKey({ name: 'agent_follow_up_chains_conversation_fk', columns: [t['organizationId']!, t['conversationId']!], foreignColumns: [conversations.organizationId, conversations.id] }),
     foreignKey({ name: 'agent_follow_up_chains_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
-    check('agent_follow_up_chains_origin_valid', sql`${t['origin']!} IN ('auto', 'manual', 'form')`),
+    foreignKey({ name: 'agent_follow_up_chains_follow_up_fk', columns: [t['organizationId']!, t['followUpId']!], foreignColumns: [agentFollowUps.organizationId, agentFollowUps.id] }),
+    check('agent_follow_up_chains_origin_valid', sql`${t['origin']!} IN ('auto', 'manual', 'form', 'stage')`),
     check('agent_follow_up_chains_status_valid', sql`${t['status']!} IN ('active', 'paused', 'finished_no_reply', 'replied', 'cancelled')`),
     check('agent_follow_up_chains_silence_valid', sql`${t['silenceKind']!} IN ('never_replied', 'stopped_replying')`),
     check('agent_follow_up_chains_steps_valid', sql`${t['totalSteps']!} BETWEEN 1 AND 5 AND ${t['lastStepSent']!} BETWEEN 0 AND ${t['totalSteps']!}`),
@@ -181,9 +191,9 @@ export const agentFollowUpRuns = tenantTable(
     foreignKey({ name: 'agent_follow_up_runs_chain_fk', columns: [t['organizationId']!, t['chainId']!], foreignColumns: [agentFollowUpChains.organizationId, agentFollowUpChains.id] }),
     index('agent_follow_up_runs_chain_idx').on(t['organizationId']!, t['chainId']!),
     uniqueIndex('agent_follow_up_runs_step_uq').on(t['organizationId']!, t['conversationId']!, t['scenario']!, t['chainInboundAt']!, t['stepPosition']!),
-    uniqueIndex('agent_follow_up_runs_one_pending_uq').on(t['organizationId']!, t['conversationId']!, t['scenario']!).where(sql`${t['status']!} = 'pending'`),
+    uniqueIndex('agent_follow_up_runs_one_pending_uq').on(t['organizationId']!, t['conversationId']!).where(sql`${t['status']!} = 'pending'`),
     index('agent_follow_up_runs_due_idx').on(t['organizationId']!, t['status']!, t['dueAt']!),
-    check('agent_follow_up_runs_scenario_valid', sql`${t['scenario']!} IN ('stopped_replying')`),
+    check('agent_follow_up_runs_scenario_valid', sql`${t['scenario']!} IN ('stopped_replying', 'stage')`),
     check('agent_follow_up_runs_step_valid', sql`${t['stepPosition']!} BETWEEN 1 AND 5`),
     check('agent_follow_up_runs_status_valid', sql`${t['status']!} IN ('pending', 'sent', 'skipped', 'cancelled')`),
     check('agent_follow_up_runs_reason_len', sql`${t['reason']!} IS NULL OR length(${t['reason']!}) <= 80`),

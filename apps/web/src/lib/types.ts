@@ -882,7 +882,9 @@ export interface FollowUpChain {
   id: string;
   status: FollowUpStatus;
   /** `form`: la arrancó el envío de un formulario (ADR-98). */
-  origin: 'auto' | 'manual' | 'form';
+  origin: 'auto' | 'manual' | 'form' | 'stage';
+  /** ADR-99: el nombre de la etapa si es el seguimiento de una etapa. */
+  stage?: string | null;
   /** Último paso enviado (0 = todavía ninguno). */
   step: number;
   total: number;

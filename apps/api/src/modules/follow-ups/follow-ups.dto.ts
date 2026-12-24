@@ -38,6 +38,8 @@ export const setFollowUpsSchema = z.strictObject({
   enabled: z.boolean(),
   /** ADR-87: si el agente arma solo la secuencia al responder (por omisión sí) o solo se usa cuando una persona la activa en una conversación. Sin enviarlo, no cambia. */
   auto_start: z.boolean().optional(),
+  /** ADR-99 (solo secuencias de etapa): también en chats que ya atiende una persona. Sin enviarlo, no cambia. */
+  include_attended: z.boolean().optional(),
   steps: z.array(stepSchema).max(MAX_STEPS),
 });
 export type SetFollowUpsDto = z.infer<typeof setFollowUpsSchema>;
@@ -85,8 +87,20 @@ export interface FollowUpTemplateChannel {
   templates: Array<{ id: string; name: string; language: string; category: string; body_text: string; variables: Array<{ id: string; part: string; key: string; example: string | null }> }>;
 }
 
+/** Una etapa del pipeline y la secuencia que este agente tiene para ella (ADR-99). */
+export interface FollowUpStageRow {
+  pipeline_id: string;
+  pipeline_name: string;
+  stage_id: string;
+  stage_name: string;
+  rule: { enabled: boolean; steps: number } | null;
+}
+
 export interface FollowUpsView {
-  scenario: 'stopped_replying';
+  scenario: 'stopped_replying' | 'stage';
+  /** ADR-99: la etapa de esta secuencia (nulo en «dejó de responder»). */
+  stage: { id: string; name: string } | null;
+  include_attended: boolean;
   enabled: boolean;
   /** ADR-87: si el agente arma solo la secuencia al responder. */
   auto_start: boolean;

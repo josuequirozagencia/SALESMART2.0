@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Put, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Put, Query, Req } from '@nestjs/common';
 import { z } from 'zod';
 import { readUploadBody, uploadFilenameOf, ZodValidationPipe } from '../../http';
 import type { AuthedRequest } from '../../http/access.guard';
@@ -8,6 +8,7 @@ import { setFollowUpsSchema, type SetFollowUpsDto } from './follow-ups.dto';
 import { FollowUpsService } from './follow-ups.service';
 
 const idParam = new ZodValidationPipe(z.uuid());
+const optionalId = new ZodValidationPipe(z.uuid().optional());
 
 /**
  * Seguimientos automáticos de un agente (v11 S5, ADR-68): ver y guardar la secuencia del escenario «El contacto dejó de responder». Solo el administrador (`agents.manage`). Un agente que no existe
@@ -33,12 +34,31 @@ export class FollowUpsController {
     return this.followUps.set(id, body);
   }
 
+  // ADR-99: una secuencia por etapa del pipeline («la oportunidad entra en la etapa»)
+  @Get(':id/follow-ups/stages')
+  @Header('Cache-Control', 'no-store')
+  stages(@Param('id', idParam) id: string) {
+    return this.followUps.stages(id);
+  }
+
+  @Get(':id/follow-ups/stages/:stageId')
+  @Header('Cache-Control', 'no-store')
+  getStage(@Param('id', idParam) id: string, @Param('stageId', idParam) stageId: string) {
+    return this.followUps.get(id, stageId);
+  }
+
+  @Put(':id/follow-ups/stages/:stageId')
+  @Header('Cache-Control', 'no-store')
+  setStage(@Param('id', idParam) id: string, @Param('stageId', idParam) stageId: string, @Body(new ZodValidationPipe(setFollowUpsSchema)) body: SetFollowUpsDto) {
+    return this.followUps.set(id, body, stageId);
+  }
+
   @Post(':id/follow-ups/files')
   @HttpCode(201)
   @Header('Cache-Control', 'no-store')
-  async upload(@Req() req: AuthedRequest, @Param('id', idParam) id: string) {
+  async upload(@Req() req: AuthedRequest, @Param('id', idParam) id: string, @Query('stage_id', optionalId) stageId?: string) {
     const bytes = await readUploadBody(req, MAX_UPLOAD_BYTES);
-    return this.followUps.uploadFile(id, { bytes, contentType: req.headers['content-type'], filename: uploadFilenameOf(req) });
+    return this.followUps.uploadFile(id, { bytes, contentType: req.headers['content-type'], filename: uploadFilenameOf(req) }, stageId ?? null);
   }
 
   @Delete(':id/follow-ups/files/:fileId')

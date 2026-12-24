@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { uuidv7 } from '@sales-smart/shared';
-import { agentChannels, agentFollowUpFiles, agentFollowUpRuns, agentFollowUps, agentFollowUpSteps, agentFollowUpStepTemplates, automations, channelAccounts, Database, messageTemplates } from '../../db';
+import { agentChannels, agentFollowUpChains, agentFollowUpFiles, agentFollowUpRuns, agentFollowUps, agentFollowUpSteps, agentFollowUpStepTemplates, automations, channelAccounts, Database, messageTemplates, pipelines, pipelineStages } from '../../db';
 import { AppError, ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { AgentsService } from '../ai';
@@ -11,8 +11,8 @@ import { networkOf } from '../conversations';
 import { CustomValuesService } from '../custom-fields';
 import { availableVariables, unknownAutomaticVariables } from '../message-variables';
 import { TemplatesService } from '../templates';
-import { cumulativeMinutes, FILES_GHL_MESSAGE, FILES_OUTSIDE_WINDOW_MESSAGE, insideOfficialWindow, MAX_FILES_PER_STEP, OWN_VARIABLES, SCENARIO, supportsStepTemplate } from './follow-up-rules';
-import type { FollowUpFileView, FollowUpStepTemplateView, FollowUpsView, FollowUpTemplateChannel, SetFollowUpsDto } from './follow-ups.dto';
+import { cumulativeMinutes, FILES_GHL_MESSAGE, FILES_OUTSIDE_WINDOW_MESSAGE, insideOfficialWindow, MAX_FILES_PER_STEP, OWN_VARIABLES, SCENARIO, STAGE_SCENARIO, stageKey, supportsStepTemplate } from './follow-up-rules';
+import type { FollowUpFileView, FollowUpStageRow, FollowUpStepTemplateView, FollowUpsView, FollowUpTemplateChannel, SetFollowUpsDto } from './follow-ups.dto';
 
 type Tx = Parameters<Parameters<Database['withTenant']>[0]>[0];
 
@@ -40,17 +40,54 @@ export class FollowUpsService {
     @Inject(CustomValuesService) private readonly custom: CustomValuesService,
   ) {}
 
-  async get(agentId: string): Promise<FollowUpsView> {
+  async get(agentId: string, stageId: string | null = null): Promise<FollowUpsView> {
     await this.agents.runtimeSettings(agentId); // 404 uniforme si no existe o es de otra empresa
     const storageOk = await this.files.available();
-    return this.db.withTenant((tx) => this.view(tx, agentId, storageOk));
+    return this.db.withTenant(async (tx) => {
+      if (stageId) await this.stage(tx, stageId);
+      return this.view(tx, agentId, storageOk, stageId);
+    });
   }
 
-  async set(agentId: string, input: SetFollowUpsDto): Promise<FollowUpsView> {
+  /** ADR-99: las etapas de los pipelines y qué secuencia tiene este agente en cada una. */
+  async stages(agentId: string): Promise<FollowUpStageRow[]> {
+    await this.agents.runtimeSettings(agentId);
+    return this.db.withTenant(async (tx) => {
+      const rows = await tx
+        .select({ pipelineId: pipelines.id, pipelineName: pipelines.name, stageId: pipelineStages.id, stageName: pipelineStages.name })
+        .from(pipelineStages)
+        .innerJoin(pipelines, and(eq(pipelines.id, pipelineStages.pipelineId), eq(pipelines.organizationId, pipelineStages.organizationId)))
+        .where(and(isNull(pipelineStages.deletedAt), isNull(pipelines.deletedAt)))
+        .orderBy(asc(pipelines.name), asc(pipelineStages.position), asc(pipelineStages.id));
+      const rules = await tx
+        .select({ stageId: agentFollowUps.stageId, enabled: agentFollowUps.enabled, steps: sql<number>`(SELECT count(*)::int FROM agent_follow_up_steps s WHERE s.organization_id = agent_follow_ups.organization_id AND s.follow_up_id = agent_follow_ups.id)` })
+        .from(agentFollowUps)
+        .where(and(eq(agentFollowUps.agentId, agentId), isNotNull(agentFollowUps.stageId)));
+      return rows.map((r) => {
+        const rule = rules.find((x) => x.stageId === r.stageId);
+        return { pipeline_id: r.pipelineId, pipeline_name: r.pipelineName, stage_id: r.stageId, stage_name: r.stageName, rule: rule && rule.steps > 0 ? { enabled: rule.enabled, steps: rule.steps } : null };
+      });
+    });
+  }
+
+  /** La etapa vigente de la empresa (404 si no existe, está borrada o es de otra). */
+  private async stage(tx: Tx, stageId: string): Promise<{ id: string; name: string }> {
+    const [row] = await tx.select({ id: pipelineStages.id, name: pipelineStages.name }).from(pipelineStages).where(and(eq(pipelineStages.id, stageId), isNull(pipelineStages.deletedAt))).limit(1);
+    if (!row) throw new NotFoundError();
+    return row;
+  }
+
+  /** La fila de la secuencia del agente (la general o la de una etapa). */
+  private own(agentId: string, stageId: string | null) {
+    return and(eq(agentFollowUps.agentId, agentId), stageId ? eq(agentFollowUps.stageId, stageId) : eq(agentFollowUps.scenario, SCENARIO));
+  }
+
+  async set(agentId: string, input: SetFollowUpsDto, stageId: string | null = null): Promise<FollowUpsView> {
     await this.agents.runtimeSettings(agentId);
     const userId = TenantContext.current().userId ?? null;
     const storageOk = await this.files.available();
     return this.db.withTenant(async (tx) => {
+      if (stageId) await this.stage(tx, stageId);
       const custom = await this.customKeys(tx);
       this.validateTexts(input, custom);
       const ids = [...new Set(input.steps.map((s) => s.start_automation_id).filter((x): x is string => !!x))];
@@ -58,13 +95,11 @@ export class FollowUpsService {
         const ok = await tx.select({ id: automations.id }).from(automations).where(and(inArray(automations.id, ids), isNull(automations.deletedAt)));
         if (ok.length !== ids.length) throw new ValidationError([{ path: 'steps', code: 'automation_not_found', message: 'Alguna de las automatizaciones elegidas no existe' }]);
       }
-      const before = await this.view(tx, agentId, storageOk);
-      const [row] = await tx
-        .insert(agentFollowUps)
-        .values({ agentId, scenario: SCENARIO, enabled: input.enabled, ...(input.auto_start === undefined ? {} : { autoStart: input.auto_start }), updatedBy: userId })
-        .onConflictDoUpdate({ target: [agentFollowUps.organizationId, agentFollowUps.agentId, agentFollowUps.scenario], set: { enabled: input.enabled, ...(input.auto_start === undefined ? {} : { autoStart: input.auto_start }), updatedBy: userId, updatedAt: new Date() } })
-        .returning({ id: agentFollowUps.id });
-      const followUpId = row!.id;
+      const before = await this.view(tx, agentId, storageOk, stageId);
+      const chosen = stageId
+        ? input.include_attended === undefined ? {} : { includeAttended: input.include_attended }
+        : input.auto_start === undefined ? {} : { autoStart: input.auto_start };
+      const followUpId = await this.upsert(tx, agentId, stageId, { enabled: input.enabled, ...chosen, updatedBy: userId, updatedAt: new Date() });
       const assignments = await this.validateFiles(tx, agentId, followUpId, input);
       const stepTemplates = await this.validateTemplates(tx, agentId, input, custom);
       await tx.delete(agentFollowUpStepTemplates).where(eq(agentFollowUpStepTemplates.followUpId, followUpId));
@@ -76,11 +111,21 @@ export class FollowUpsService {
       }
       if (stepTemplates.length > 0) await tx.insert(agentFollowUpStepTemplates).values(stepTemplates.map((t) => ({ followUpId, ...t })));
       await this.applyAssignments(tx, followUpId, assignments);
-      const after = await this.view(tx, agentId, storageOk);
-      const shape = (v: FollowUpsView) => ({ enabled: v.enabled, auto_start: v.auto_start, steps: v.steps.map((s) => ({ delay_minutes: s.delay_minutes, mode: s.mode, has_text: s.fixed_text !== null, automation: s.start_automation_id, files: s.files.map((f) => `${f.kind}:${f.size_bytes}`), templates: s.templates.map((t) => `${t.channel_id}:${t.template_id}`).sort() })) });
+      const after = await this.view(tx, agentId, storageOk, stageId);
+      const shape = (v: FollowUpsView) => ({ stage_id: v.stage?.id ?? null, include_attended: v.include_attended, enabled: v.enabled, auto_start: v.auto_start, steps: v.steps.map((s) => ({ delay_minutes: s.delay_minutes, mode: s.mode, has_text: s.fixed_text !== null, automation: s.start_automation_id, files: s.files.map((f) => `${f.kind}:${f.size_bytes}`), templates: s.templates.map((t) => `${t.channel_id}:${t.template_id}`).sort() })) });
       if (JSON.stringify(shape(before)) !== JSON.stringify(shape(after))) await writeAudit(tx, { entityType: 'agent', entityId: agentId, field: 'follow_ups', oldValue: shape(before), newValue: shape(after), source: 'manual' }); // el texto y el contenido no van a la auditoría
       return after;
     });
+  }
+
+  /** Crea o actualiza la secuencia (única por agente y llave: la general o la de cada etapa) y devuelve su id. */
+  private async upsert(tx: Tx, agentId: string, stageId: string | null, set: Partial<typeof agentFollowUps.$inferInsert>): Promise<string> {
+    const [row] = await tx
+      .insert(agentFollowUps)
+      .values({ agentId, scenario: stageId ? stageKey(stageId) : SCENARIO, stageId, ...set })
+      .onConflictDoUpdate({ target: [agentFollowUps.organizationId, agentFollowUps.agentId, agentFollowUps.scenario], set })
+      .returning({ id: agentFollowUps.id });
+    return row!.id;
   }
 
   // ------------------------------------------------------------------ archivos de los pasos (v15)
@@ -89,7 +134,7 @@ export class FollowUpsService {
    * Sube un archivo para un paso. Mismas reglas que un adjunto de conversación (tipo declarado, tamaño, contenido REAL, antivirus; un audio grabado por el navegador se convierte a OGG/Opus) más las del
    * canal: GoHighLevel no admite archivos. Queda «sin asignar» hasta guardar la secuencia con su `file_ids` (si no, vence a las 24 h). 413/415/422/503 como en la conversación.
    */
-  async uploadFile(agentId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }): Promise<FollowUpFileView> {
+  async uploadFile(agentId: string, file: { bytes: Buffer; contentType: string | undefined; filename: string | null }, stageId: string | null = null): Promise<FollowUpFileView> {
     await this.agents.runtimeSettings(agentId);
     const userId = TenantContext.current().userId ?? null;
     const organizationId = TenantContext.current().organizationId;
@@ -101,16 +146,14 @@ export class FollowUpsService {
     }
     // Primero lo barato: que el agente exista, no atienda GoHighLevel y no esté lleno (no se gasta almacenamiento ni antivirus en algo que no se podría usar)
     const followUpId = await this.db.withTenant(async (tx) => {
+      if (stageId) await this.stage(tx, stageId);
       const channels = await this.channelsOf(tx, agentId);
       if (channels.ghl) throw new ConflictError('FOLLOW_UP_FILES_GHL', FILES_GHL_MESSAGE);
-      const [fu] = await tx
-        .insert(agentFollowUps)
-        .values({ agentId, scenario: SCENARIO, enabled: false, updatedBy: userId })
-        .onConflictDoUpdate({ target: [agentFollowUps.organizationId, agentFollowUps.agentId, agentFollowUps.scenario], set: { updatedAt: sql`${agentFollowUps.updatedAt}` } })
-        .returning({ id: agentFollowUps.id });
-      const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(agentFollowUpFiles).where(and(eq(agentFollowUpFiles.followUpId, fu!.id), eq(agentFollowUpFiles.state, 'ready')));
+      const [existing] = await tx.select({ id: agentFollowUps.id }).from(agentFollowUps).where(this.own(agentId, stageId)).limit(1);
+      const id = existing?.id ?? (await this.upsert(tx, agentId, stageId, { updatedBy: userId }));
+      const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(agentFollowUpFiles).where(and(eq(agentFollowUpFiles.followUpId, id), eq(agentFollowUpFiles.state, 'ready')));
       if ((n?.n ?? 0) >= MAX_FILES_PER_AGENT) throw new ConflictError('FOLLOW_UP_FILES_LIMIT', `Un agente puede tener hasta ${MAX_FILES_PER_AGENT} archivos en sus seguimientos: quita alguno`);
-      return fu!.id;
+      return id;
     });
     const prepared = await this.files.prepareUpload(file.bytes, file.contentType, file.filename);
     if (prepared.kind === 'sticker') throw new AppError(415, 'ATTACHMENT_UNSUPPORTED_TYPE', 'Un seguimiento puede llevar imágenes, documentos, videos o audios');
@@ -138,7 +181,7 @@ export class FollowUpsService {
     const storageOk = await this.files.available();
     return this.db.withTenant(async (tx) => {
       const [f] = await tx
-        .select({ id: agentFollowUpFiles.id, kind: agentFollowUpFiles.kind, size: agentFollowUpFiles.sizeBytes, name: agentFollowUpFiles.filename })
+        .select({ id: agentFollowUpFiles.id, stageId: agentFollowUps.stageId, kind: agentFollowUpFiles.kind, size: agentFollowUpFiles.sizeBytes, name: agentFollowUpFiles.filename })
         .from(agentFollowUpFiles)
         .innerJoin(agentFollowUps, and(eq(agentFollowUps.id, agentFollowUpFiles.followUpId), eq(agentFollowUps.organizationId, agentFollowUpFiles.organizationId)))
         .where(and(eq(agentFollowUpFiles.id, fileId), eq(agentFollowUps.agentId, agentId), eq(agentFollowUpFiles.state, 'ready')))
@@ -146,7 +189,7 @@ export class FollowUpsService {
       if (!f) throw new NotFoundError();
       await tx.update(agentFollowUpFiles).set({ state: 'expired', stepPosition: null, updatedAt: new Date() }).where(eq(agentFollowUpFiles.id, fileId));
       await writeAudit(tx, { entityType: 'agent', entityId: agentId, field: 'follow_up_file_removed', oldValue: { kind: f.kind, size_bytes: f.size, name: f.name }, newValue: null, source: 'manual' });
-      return this.view(tx, agentId, storageOk);
+      return this.view(tx, agentId, storageOk, f.stageId);
     });
   }
 
@@ -303,15 +346,25 @@ export class FollowUpsService {
     });
   }
 
-  private async view(tx: Tx, agentId: string, storageOk: boolean): Promise<FollowUpsView> {
-    const [fu] = await tx.select().from(agentFollowUps).where(and(eq(agentFollowUps.agentId, agentId), eq(agentFollowUps.scenario, SCENARIO))).limit(1);
+  private async view(tx: Tx, agentId: string, storageOk: boolean, stageId: string | null = null): Promise<FollowUpsView> {
+    const [fu] = await tx.select().from(agentFollowUps).where(this.own(agentId, stageId)).limit(1);
+    const stage = stageId ? await this.stage(tx, stageId) : null;
     const steps = fu ? await tx.select().from(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, fu.id)).orderBy(asc(agentFollowUpSteps.position)) : [];
     const fileRows = fu ? await tx.select().from(agentFollowUpFiles).where(and(eq(agentFollowUpFiles.followUpId, fu.id), eq(agentFollowUpFiles.state, 'ready'))).orderBy(asc(agentFollowUpFiles.sortOrder), asc(agentFollowUpFiles.createdAt)) : [];
     const autos = await tx.select({ id: automations.id, name: automations.name }).from(automations).where(and(eq(automations.status, 'active'), isNull(automations.deletedAt))).orderBy(asc(automations.name)).limit(100);
     const recent = await tx
       .select({ status: agentFollowUpRuns.status, reason: agentFollowUpRuns.reason, n: sql<number>`count(*)::int` })
       .from(agentFollowUpRuns)
-      .where(and(eq(agentFollowUpRuns.agentId, agentId), gt(agentFollowUpRuns.createdAt, new Date(Date.now() - 7 * 86_400_000))))
+      .where(
+        and(
+          eq(agentFollowUpRuns.agentId, agentId),
+          gt(agentFollowUpRuns.createdAt, new Date(Date.now() - 7 * 86_400_000)),
+          // ADR-99: cada secuencia cuenta lo suyo
+          stageId
+            ? sql`EXISTS (SELECT 1 FROM ${agentFollowUpChains} ch WHERE ch.organization_id = ${agentFollowUpRuns.organizationId} AND ch.id = ${agentFollowUpRuns.chainId} AND ch.follow_up_id = ${fu?.id ?? null})`
+            : eq(agentFollowUpRuns.scenario, SCENARIO),
+        ),
+      )
       .groupBy(agentFollowUpRuns.status, agentFollowUpRuns.reason)
       .orderBy(desc(sql`count(*)`));
     const summary = { sent: 0, skipped: 0, cancelled: 0, pending: 0, reasons: {} as Record<string, number> };
@@ -322,7 +375,9 @@ export class FollowUpsService {
     const channels = await this.channelsOf(tx, agentId);
     const chosen = fu ? await this.stepTemplates(tx, fu.id) : [];
     return {
-      scenario: SCENARIO,
+      scenario: stageId ? STAGE_SCENARIO : SCENARIO,
+      stage,
+      include_attended: fu?.includeAttended ?? false,
       enabled: fu?.enabled ?? false,
       auto_start: fu?.autoStart ?? true,
       steps: steps.map((s) => ({

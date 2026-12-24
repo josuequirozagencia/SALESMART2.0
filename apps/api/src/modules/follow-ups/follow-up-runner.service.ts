@@ -17,6 +17,8 @@ import {
   Database,
   messageAttachments,
   messages,
+  opportunities,
+  pipelineStages,
   type TenantTx, noHeldPending, hasHeldPending } from '../../db';
 import { AppError } from '../../errors';
 import { TenantContext } from '../../tenant';
@@ -64,7 +66,10 @@ interface Loaded {
   step: typeof agentFollowUpSteps.$inferSelect | null;
   snapshot: Snapshot;
   /** ADR-87: de dónde viene la cadena de este paso. */
-  origin: 'auto' | 'manual' | 'form';
+  origin: 'auto' | 'manual' | 'form' | 'stage';
+  /** La secuencia con la que corre la cadena (ADR-99: puede ser la de una etapa del pipeline). */
+  followUpId: string | null;
+  stageName: string | null;
 }
 
 /** Cuántas cadenas activas se ponen al día por pasada y por empresa. */
@@ -89,6 +94,10 @@ const NEEDS_PERSON: Partial<Record<SkipReason, string>> = {
 /** La orden que se le da al modelo para escribir un seguimiento (va como instrucción de sistema, nunca como mensaje del cliente). */
 const GUIDANCE =
   'El cliente no ha respondido a tu último mensaje. Escribe UN solo mensaje breve, amable y natural para retomar la conversación, sin presionar. No repitas lo que ya dijiste, no te presentes de nuevo y no inventes datos del negocio. Si hay algo concreto pendiente (una pregunta, una cita), recuérdalo con tacto.';
+
+/** ADR-99: la orden para el primer contacto de una secuencia de etapa. */
+const stageGuidance = (stage: string): string =>
+  `La oportunidad de este cliente está en la etapa «${stage}» del proceso de venta. Escribe UN solo mensaje breve, amable y natural acorde a esa etapa y a la conversación. No menciones el nombre de la etapa, no repitas lo que ya dijiste, no te presentes de nuevo y no inventes datos del negocio.`;
 
 /**
  * El motor de los seguimientos automáticos (v11 S5, ADR-68). `arm` arma la cadena cuando el agente responde y sigue atendiendo (se registra en `AgentReplyBus`); `runDue` (la tarea periódica) resuelve los
@@ -137,14 +146,17 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     const [total] = await tx.select({ n: sql<number>`count(*)::int` }).from(agentFollowUpSteps).where(eq(agentFollowUpSteps.followUpId, fu.id));
     const [conv] = await tx.select({ lastInboundAt: conversations.lastInboundAt, ownerId: conversations.ownerId, status: conversations.status, contactId: conversations.contactId }).from(conversations).where(eq(conversations.id, e.conversationId)).limit(1);
     if (!conv || conv.status === 'closed') return;
+    // ADR-99: mientras corre la secuencia de una etapa, manda ella
+    const [current] = await tx.select({ origin: agentFollowUpChains.origin, status: agentFollowUpChains.status }).from(agentFollowUpChains).where(and(eq(agentFollowUpChains.conversationId, e.conversationId), eq(agentFollowUpChains.isCurrent, true))).limit(1);
+    if (current?.origin === 'stage' && (current.status === 'active' || current.status === 'paused')) return;
     const chains = await tx.select({ at: agentFollowUpRuns.chainInboundAt }).from(agentFollowUpRuns).where(and(eq(agentFollowUpRuns.conversationId, e.conversationId), eq(agentFollowUpRuns.scenario, SCENARIO)));
     if (!shouldStartChain({ lastInboundAt: conv.lastInboundAt, existingChainInboundAts: chains.map((c) => c.at) })) return;
     const now = new Date();
     // Una cadena anterior que siguiera pendiente ya no aplica (el cliente volvió a escribir)
-    await tx.update(agentFollowUpRuns).set({ status: 'cancelled', reason: 'superseded', processedAt: now, processingStartedAt: null, updatedAt: now }).where(and(eq(agentFollowUpRuns.conversationId, e.conversationId), eq(agentFollowUpRuns.scenario, SCENARIO), eq(agentFollowUpRuns.status, 'pending')));
+    await tx.update(agentFollowUpRuns).set({ status: 'cancelled', reason: 'superseded', processedAt: now, processingStartedAt: null, updatedAt: now }).where(and(eq(agentFollowUpRuns.conversationId, e.conversationId), eq(agentFollowUpRuns.status, 'pending')));
     // ADR-87: la cadena como dato (la lista, los filtros y las reglas la consultan); sus pasos son las filas de `agent_follow_up_runs`
     const due = dueAt(e.sentAt, first.delay);
-    const chainId = await this.state.startChain(tx, { conversationId: e.conversationId, contactId: conv.contactId, agentId: e.agentId, origin: 'auto', activatedBy: null, totalSteps: total?.n ?? 1, silenceKind: 'stopped_replying', chainInboundAt: conv.lastInboundAt!, nextSendAt: due, startedAt: now });
+    const chainId = await this.state.startChain(tx, { conversationId: e.conversationId, contactId: conv.contactId, agentId: e.agentId, followUpId: fu.id, origin: 'auto', activatedBy: null, totalSteps: total?.n ?? 1, silenceKind: 'stopped_replying', chainInboundAt: conv.lastInboundAt!, nextSendAt: due, startedAt: now });
     await tx
       .insert(agentFollowUpRuns)
       .values({ agentId: e.agentId, conversationId: e.conversationId, scenario: SCENARIO, chainId, chainInboundAt: conv.lastInboundAt!, anchorAt: e.sentAt, ownerId: conv.ownerId, stepPosition: 1, dueAt: due })
@@ -255,6 +267,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         return { kind: 'postpone' as const, at: next ?? new Date(now.getTime() + 60 * 60_000) };
       }
       const step = l.step!;
+      const stageName = l.stageName;
       const sendsMessage = step.mode !== 'none';
       // ADR-94: fuera de la ventana de 24 h sale la plantilla aprobada del paso para esta conexión; sin ella, se omite
       let fallback: { templateId: string; params: Record<string, string> } | null = null;
@@ -291,7 +304,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       // Los datos para las variables del texto fijo o de la plantilla (empresa, asesor, cita, campos del contacto): solo lo que usan
       const texts = fallback ? Object.values(fallback.params) : step.mode === 'fixed_text' ? [step.fixedText ?? ''] : [];
       const vars: ResolveContext | null = texts.length > 0 ? await this.variables.contextFor(tx, { contactId: l.conv.contactId, advisorId: l.conv.ownerId, texts, dir, now, agentName: l.agentName }) : null;
-      return { kind: 'go' as const, fallback, step, vars, contactName: l.contactName, agentName: l.agentName, agentId: l.run.agentId, contactId: l.conv.contactId, history, stepFiles };
+      return { kind: 'go' as const, stageName, fallback, step, vars, contactName: l.contactName, agentName: l.agentName, agentId: l.run.agentId, contactId: l.conv.contactId, history, stepFiles };
     });
     if (a.kind === 'gone') return 'skipped';
     if (a.kind === 'cancel') return this.finishRun(id, 'cancelled', a.reason, now);
@@ -321,7 +334,8 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     } else if (a.step.mode === 'ai') {
       try {
         const last = [...a.history].reverse().find((m) => m.role === 'user')?.text;
-        const turn = await this.turns.run({ agentId: a.agentId, message: 'El cliente no ha respondido. Retoma la conversación.', guidance: GUIDANCE, ...(last ? { searchQuery: last } : {}), history: a.history, contactId: a.contactId, kind: 'follow_up' });
+        const staged = a.stageName !== null;
+        const turn = await this.turns.run({ agentId: a.agentId, message: staged ? 'Escribe el mensaje que corresponde ahora a este cliente.' : 'El cliente no ha respondido. Retoma la conversación.', guidance: staged ? stageGuidance(a.stageName!) : GUIDANCE, ...(last ? { searchQuery: last } : {}), history: a.history, contactId: a.contactId, kind: 'follow_up' });
         text = turn.replies.join('\n\n').trim();
         if (text === '') return skip('empty_reply', false);
       } catch (e) {
@@ -471,14 +485,14 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     await tx.update(agentFollowUpRuns).set({ status, reason, processedAt: now, processingStartedAt: null, updatedAt: now }).where(eq(agentFollowUpRuns.id, l.run.id));
     const done = (nextDue: Date | null, sequenceDone: boolean): Promise<void> => this.state.stepResolved(tx, l.run.chainId, { position: l.run.stepPosition, stepStatus: status, reason, endsChain, nextDue, sequenceDone }, now);
     if (endsChain) return done(null, false);
-    const [cfg] = await tx.select({ id: agentFollowUps.id }).from(agentFollowUps).where(and(eq(agentFollowUps.agentId, l.run.agentId), eq(agentFollowUps.scenario, SCENARIO), eq(agentFollowUps.enabled, true))).limit(1);
+    const [cfg] = l.followUpId ? await tx.select({ id: agentFollowUps.id }).from(agentFollowUps).where(and(eq(agentFollowUps.id, l.followUpId), eq(agentFollowUps.enabled, true))).limit(1) : [];
     if (!cfg) return done(null, true);
     const [next] = await tx.select({ delay: agentFollowUpSteps.delayMinutes }).from(agentFollowUpSteps).where(and(eq(agentFollowUpSteps.followUpId, cfg.id), eq(agentFollowUpSteps.position, l.run.stepPosition + 1))).limit(1);
     if (!next) return done(null, true);
     const nextDue = dueAt(now, next.delay);
     await tx
       .insert(agentFollowUpRuns)
-      .values({ agentId: l.run.agentId, conversationId: l.run.conversationId, scenario: SCENARIO, chainId: l.run.chainId, chainInboundAt: l.run.chainInboundAt, anchorAt: now, ownerId: l.run.ownerId, stepPosition: l.run.stepPosition + 1, dueAt: nextDue })
+      .values({ agentId: l.run.agentId, conversationId: l.run.conversationId, scenario: l.run.scenario, chainId: l.run.chainId, chainInboundAt: l.run.chainInboundAt, anchorAt: now, ownerId: l.run.ownerId, stepPosition: l.run.stepPosition + 1, dueAt: nextDue })
       .onConflictDoNothing();
     return done(nextDue, false);
   }
@@ -500,21 +514,34 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
   private async load(tx: TenantTx, runId: string, lock = false): Promise<Loaded | null> {
     const [run] = await tx.select().from(agentFollowUpRuns).where(eq(agentFollowUpRuns.id, runId)).limit(1);
     if (!run) return null;
-    const [chainRow] = await tx.select({ origin: agentFollowUpChains.origin }).from(agentFollowUpChains).where(eq(agentFollowUpChains.id, run.chainId)).limit(1);
-    const origin = chainRow?.origin === 'manual' || chainRow?.origin === 'form' ? chainRow.origin : 'auto';
+    const [chainRow] = await tx.select({ origin: agentFollowUpChains.origin, followUpId: agentFollowUpChains.followUpId }).from(agentFollowUpChains).where(eq(agentFollowUpChains.id, run.chainId)).limit(1);
+    const origin = chainRow?.origin === 'manual' || chainRow?.origin === 'form' || chainRow?.origin === 'stage' ? chainRow.origin : 'auto';
     const q = tx
       .select({ id: conversations.id, status: conversations.status, deletedAt: conversations.deletedAt, ownerId: conversations.ownerId, queueId: conversations.queueId, lastInboundAt: conversations.lastInboundAt, channelAccountId: conversations.channelAccountId, contactId: conversations.contactId })
       .from(conversations)
       .where(eq(conversations.id, run.conversationId))
       .limit(1);
     const [conv] = lock ? await q.for('update') : await q;
-    if (!conv) return { origin, run, conv: null as never, channel: { provider: '', status: '' }, contactName: '', consent: 'unknown', agentName: '', step: null, snapshot: { conversation: null, consent: null, agentActive: false, agentLinked: false, agentState: null, humanWroteAfterAnchor: false, enabled: false, stepExists: false } };
+    if (!conv) return { origin, followUpId: null, stageName: null, run, conv: null as never, channel: { provider: '', status: '' }, contactName: '', consent: 'unknown', agentName: '', step: null, snapshot: { conversation: null, consent: null, agentActive: false, agentLinked: false, agentState: null, humanWroteAfterAnchor: false, enabled: false, stepExists: false } };
     const [channel] = await tx.select({ provider: channelAccounts.provider, status: channelAccounts.status }).from(channelAccounts).where(eq(channelAccounts.id, conv.channelAccountId)).limit(1);
     const [contact] = await tx.select({ name: contacts.name, consent: contacts.consent }).from(contacts).where(eq(contacts.id, conv.contactId)).limit(1);
     const [agent] = await tx.select({ name: agents.name, active: agents.active, deletedAt: agents.deletedAt }).from(agents).where(eq(agents.id, run.agentId)).limit(1);
     const [state] = await tx.select({ status: aiConversationState.status }).from(aiConversationState).where(eq(aiConversationState.conversationId, conv.id)).limit(1);
     const linked = (await this.runtime.channelAgent(tx, conv.id)) === run.agentId;
-    const [cfg] = await tx.select().from(agentFollowUps).where(and(eq(agentFollowUps.agentId, run.agentId), eq(agentFollowUps.scenario, SCENARIO))).limit(1);
+    // Las cadenas anteriores a ADR-99 no dicen su secuencia: es la de «dejó de responder» del agente
+    const [cfg] = await tx
+      .select()
+      .from(agentFollowUps)
+      .where(chainRow?.followUpId ? eq(agentFollowUps.id, chainRow.followUpId) : and(eq(agentFollowUps.agentId, run.agentId), eq(agentFollowUps.scenario, SCENARIO)))
+      .limit(1);
+    let stageName: string | null = null;
+    let stageLeft = false;
+    if (cfg?.stageId) {
+      const [stage] = await tx.select({ name: pipelineStages.name, deletedAt: pipelineStages.deletedAt }).from(pipelineStages).where(eq(pipelineStages.id, cfg.stageId)).limit(1);
+      stageName = stage?.name ?? '';
+      const [there] = await tx.select({ id: opportunities.id }).from(opportunities).where(and(eq(opportunities.contactId, conv.contactId), eq(opportunities.stageId, cfg.stageId), isNull(opportunities.deletedAt))).limit(1);
+      stageLeft = !there || !stage || stage.deletedAt !== null;
+    }
     const [step] = cfg ? await tx.select().from(agentFollowUpSteps).where(and(eq(agentFollowUpSteps.followUpId, cfg.id), eq(agentFollowUpSteps.position, run.stepPosition))).limit(1) : [];
     const human = await tx
       .select({ id: messages.id })
@@ -523,6 +550,8 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       .limit(1);
     return {
       origin,
+      followUpId: cfg?.id ?? null,
+      stageName,
       run,
       conv,
       channel: channel ?? { provider: '', status: 'disabled' },
@@ -539,6 +568,8 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         humanWroteAfterAnchor: human.length > 0,
         enabled: cfg?.enabled ?? false,
         stepExists: !!step,
+        stageLeft,
+        includeAttended: cfg?.includeAttended ?? false,
       },
     };
   }
