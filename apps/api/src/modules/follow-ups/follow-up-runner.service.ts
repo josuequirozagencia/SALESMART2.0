@@ -27,10 +27,12 @@ import { writeAudit } from '../audit';
 import { AttachmentsService } from '../attachments';
 import { AutomationEnqueueService } from '../automations';
 import { windowOf } from '../inbox';
+import { MessageVariablesService } from '../message-variables';
 import { OrgDirectoryService, type OrgDirectory } from '../organizations';
 import { AiLimitsService } from '../platform';
-import { resolveQuickReply } from '../quick-replies';
+import { resolveQuickReply, type ResolveContext } from '../quick-replies';
 import { RealtimeService } from '../realtime';
+import { SendAlertsService } from '../send-alerts';
 import { isOpenAt, nextOpenAt, SlaService } from '../sla';
 import { renderedText, TemplatesService } from '../templates';
 import {
@@ -70,6 +72,20 @@ const RECONCILE_BATCH = 200;
 
 type Outcome = 'sent' | 'cancelled' | 'skipped' | 'postponed' | 'retry';
 
+/**
+ * Motivos por los que un paso omitido pide que una persona actúe (nota en la conversación y tarea). Los que son de toda la empresa —sin créditos, tope del día, conexión caída— no: llenarían la lista
+ * de tareas y tienen su propio aviso.
+ */
+const NEEDS_PERSON: Partial<Record<SkipReason, string>> = {
+  window_closed: 'Pasaron más de 24 h desde el último mensaje del cliente y el paso no tiene plantilla para esta conexión.',
+  missing_variable: 'Falta un dato del contacto que el mensaje necesita.',
+  template_unavailable: 'La plantilla del paso ya no está disponible.',
+  ai_unavailable: 'La IA no pudo escribir el mensaje.',
+  empty_reply: 'La IA no escribió ningún mensaje.',
+  attachment_unavailable: 'Falta uno de sus archivos.',
+  attachment_infected: 'El antivirus bloqueó uno de sus archivos.',
+};
+
 /** La orden que se le da al modelo para escribir un seguimiento (va como instrucción de sistema, nunca como mensaje del cliente). */
 const GUIDANCE =
   'El cliente no ha respondido a tu último mensaje. Escribe UN solo mensaje breve, amable y natural para retomar la conversación, sin presionar. No repitas lo que ya dijiste, no te presentes de nuevo y no inventes datos del negocio. Si hay algo concreto pendiente (una pregunta, una cita), recuérdalo con tacto.';
@@ -97,6 +113,8 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     @Inject(AttachmentsService) private readonly files: AttachmentsService,
     @Inject(FollowUpStateService) private readonly state: FollowUpStateService,
     @Inject(TemplatesService) private readonly templates: TemplatesService,
+    @Inject(MessageVariablesService) private readonly variables: MessageVariablesService,
+    @Inject(SendAlertsService) private readonly alerts: SendAlertsService,
   ) {}
 
   onModuleInit(): void {
@@ -270,11 +288,16 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
           .filter((m) => m.kind === 'text' && m.body && (m.direction === 'in' || m.status !== 'failed'))
           .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), text: m.body!.slice(0, 1500) }));
       }
-      return { kind: 'go' as const, fallback, step, contactName: l.contactName, agentName: l.agentName, agentId: l.run.agentId, contactId: l.conv.contactId, history, stepFiles };
+      // Los datos para las variables del texto fijo o de la plantilla (empresa, asesor, cita, campos del contacto): solo lo que usan
+      const texts = fallback ? Object.values(fallback.params) : step.mode === 'fixed_text' ? [step.fixedText ?? ''] : [];
+      const vars: ResolveContext | null = texts.length > 0 ? await this.variables.contextFor(tx, { contactId: l.conv.contactId, advisorId: l.conv.ownerId, texts, dir, now, agentName: l.agentName }) : null;
+      return { kind: 'go' as const, fallback, step, vars, contactName: l.contactName, agentName: l.agentName, agentId: l.run.agentId, contactId: l.conv.contactId, history, stepFiles };
     });
     if (a.kind === 'gone') return 'skipped';
     if (a.kind === 'cancel') return this.finishRun(id, 'cancelled', a.reason, now);
-    if (a.kind === 'skip') return this.finishRun(id, 'skipped', a.reason, now, a.endsChain ?? ENDS_CHAIN.has(a.reason));
+    const skip = (why: SkipReason, endsChain: boolean, missing?: readonly string[]): Promise<Outcome> =>
+      this.finishRun(id, 'skipped', why, now, endsChain, { dir, ...(missing ? { missing } : {}) });
+    if (a.kind === 'skip') return skip(a.reason, a.endsChain ?? ENDS_CHAIN.has(a.reason));
     if (a.kind === 'postpone') {
       await this.db.withTenant((tx) => tx.update(agentFollowUpRuns).set({ dueAt: a.at, processingStartedAt: null, updatedAt: now }).where(eq(agentFollowUpRuns.id, id)));
       return 'postponed';
@@ -286,30 +309,30 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     if (a.fallback) {
       templateValues = {};
       for (const [key, raw] of Object.entries(a.fallback.params)) {
-        const r = resolveQuickReply(raw, { contactName: a.contactName, contactPhone: null, agentName: a.agentName, orgName: '', custom: {} });
+        const r = resolveQuickReply(raw, a.vars!);
         const value = r.text.replace(/\s+/g, ' ').trim();
-        if (r.missing.length > 0 || value === '') return this.finishRun(id, 'skipped', 'missing_variable', now, false);
+        if (r.missing.length > 0 || value === '') return skip('missing_variable', false, r.missing);
         templateValues[key] = value;
       }
     } else if (a.step.mode === 'fixed_text') {
-      const r = resolveQuickReply(a.step.fixedText ?? '', { contactName: a.contactName, contactPhone: null, agentName: a.agentName, orgName: '', custom: {} });
-      if (r.missing.length > 0 || r.text.trim() === '') return this.finishRun(id, 'skipped', 'missing_variable', now, false);
+      const r = resolveQuickReply(a.step.fixedText ?? '', a.vars!);
+      if (r.missing.length > 0 || r.text.trim() === '') return skip('missing_variable', false, r.missing);
       text = r.text.trim();
     } else if (a.step.mode === 'ai') {
       try {
         const last = [...a.history].reverse().find((m) => m.role === 'user')?.text;
         const turn = await this.turns.run({ agentId: a.agentId, message: 'El cliente no ha respondido. Retoma la conversación.', guidance: GUIDANCE, ...(last ? { searchQuery: last } : {}), history: a.history, contactId: a.contactId, kind: 'follow_up' });
         text = turn.replies.join('\n\n').trim();
-        if (text === '') return this.finishRun(id, 'skipped', 'empty_reply', now, false);
+        if (text === '') return skip('empty_reply', false);
       } catch (e) {
         const code = (e as { code?: string } | null)?.code;
-        if (code === 'AI_NO_CREDITS') return this.finishRun(id, 'skipped', 'no_credits', now, true);
+        if (code === 'AI_NO_CREDITS') return skip('no_credits', true);
         if (code === 'AI_NOT_CONFIGURED' || code === 'AI_BUSY') {
           await this.db.withTenant((tx) => tx.update(agentFollowUpRuns).set({ processingStartedAt: null, dueAt: new Date(now.getTime() + RETRY_MS), updatedAt: now }).where(eq(agentFollowUpRuns.id, id)));
           return 'retry';
         }
         this.log.warn({ err: e instanceof Error ? e.message : 'desconocido', run_id: id }, 'la IA no pudo escribir el seguimiento');
-        return this.finishRun(id, 'skipped', 'ai_unavailable', now, false);
+        return skip('ai_unavailable', false);
       }
     }
 
@@ -330,8 +353,8 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         } catch (e) {
           await dropCopies();
           const code = (e as { code?: string } | null)?.code;
-          if (code === 'ATTACHMENT_INFECTED') return this.finishRun(id, 'skipped', 'attachment_infected', now, true);
-          if (code === 'NOT_FOUND') return this.finishRun(id, 'skipped', 'attachment_unavailable', now, true);
+          if (code === 'ATTACHMENT_INFECTED') return skip('attachment_infected', true);
+          if (code === 'NOT_FOUND') return skip('attachment_unavailable', true);
           // Almacenamiento o antivirus caídos un momento: se reintenta, no se descarta el paso
           await this.db.withTenant((tx) => tx.update(agentFollowUpRuns).set({ processingStartedAt: null, dueAt: new Date(now.getTime() + RETRY_MS), updatedAt: now }).where(and(eq(agentFollowUpRuns.id, id), eq(agentFollowUpRuns.status, 'pending'))));
           return 'retry';
@@ -371,6 +394,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         } catch (e) {
           if (!(e instanceof AppError)) throw e;
           await this.resolve(tx, l, 'skipped', 'template_unavailable', now, false);
+          await this.reportSkip(tx, l, 'template_unavailable', dir, now);
           return 'skipped' as const;
         }
         templateName = built.name;
@@ -422,18 +446,24 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Cierra un paso sin enviar nada (cancelado u omitido) y, si corresponde, arma el siguiente. */
-  private async finishRun(id: string, status: 'cancelled' | 'skipped', reason: CancelReason | SkipReason, now: Date, endsChain = false): Promise<Outcome> {
+  private async finishRun(id: string, status: 'cancelled' | 'skipped', reason: CancelReason | SkipReason, now: Date, endsChain = false, report?: { dir: OrgDirectory; missing?: readonly string[] }): Promise<Outcome> {
     await this.db.withTenant(async (tx) => {
       const l = await this.load(tx, id, true);
       if (!l || l.run.status !== 'pending') return;
       await this.resolve(tx, l, status, reason, now, status === 'cancelled' ? true : endsChain);
-      // v15: si un archivo hizo fallar el paso, queda dicho en la conversación («qué hizo el agente») y los pasos siguientes no salen
-      if (reason === 'attachment_infected' || reason === 'attachment_unavailable') {
-        const why = reason === 'attachment_infected' ? 'el antivirus bloqueó uno de sus archivos' : 'falta uno de sus archivos';
-        await tx.insert(messages).values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: `Seguimiento ${l.run.stepPosition} del agente ${l.agentName} no se envió: ${why}. No se enviarán los pasos siguientes.`, status: 'internal', sentAt: now });
-      }
+      if (report) await this.reportSkip(tx, l, reason as SkipReason, report.dir, now, report.missing);
     });
     return status;
+  }
+
+  /** Un paso omitido que pide una persona: queda dicho en la conversación («qué hizo el agente») y, si tiene responsable, como tarea suya. */
+  private async reportSkip(tx: TenantTx, l: Loaded, reason: SkipReason, dir: OrgDirectory, now: Date, missing?: readonly string[]): Promise<void> {
+    const base = NEEDS_PERSON[reason];
+    if (!base || !l.conv) return;
+    const why = missing && missing.length > 0 ? `Falta el dato ${missing.map((m) => `{{${m}}}`).join(', ')}.` : base;
+    const rest = ENDS_CHAIN.has(reason) ? ' No se enviarán los pasos siguientes.' : '';
+    await tx.insert(messages).values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: `Seguimiento ${l.run.stepPosition} del agente ${l.agentName} no se envió: ${why}${rest}`.slice(0, 2000), status: 'internal', sentAt: now });
+    await this.alerts.skipped(tx, { contactId: l.conv.contactId, ownerId: l.conv.ownerId, what: `El seguimiento ${l.run.stepPosition} del agente ${l.agentName}`, reason: why, source: 'ai', dir, now });
   }
 
   /** Deja el desenlace del paso y, si no terminó la cadena, programa el siguiente contado desde AHORA (el momento del envío o de la omisión). */

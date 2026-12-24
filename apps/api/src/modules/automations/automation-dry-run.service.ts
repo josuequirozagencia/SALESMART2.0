@@ -6,12 +6,14 @@ import { AgentRuntimeService } from '../ai';
 import { AppointmentAssignmentService } from '../appointments';
 import { isAppointmentEventType } from '../events';
 import { hostAllowed, parseDestination } from './address-guard';
-import { OrgDirectoryService, OrgMembersService } from '../organizations';
+import { OrgDirectoryService, OrgMembersService, type OrgDirectory } from '../organizations';
 import { LibraryService } from '../library';
+import { MessageVariablesService } from '../message-variables';
+import { resolveQuickReply } from '../quick-replies';
 import { OutreachService } from '../outreach';
 import { APPOINTMENT_REFUSAL, NO_TARGET } from './automation-actions.service';
 import { AutomationEnqueueService, needsFollowUpFacts } from './automation-enqueue.service';
-import { ACTION_LABEL, actionSchema, meetsConditions, renderParam, renderText, waitText, type ActionDef, type ConditionDef, type ContactFacts } from './automation-model';
+import { ACTION_LABEL, actionSchema, meetsConditions, waitText, type ActionDef, type ConditionDef, type ContactFacts } from './automation-model';
 import { DEFAULT_LOST_REASON } from '../opportunities';
 
 /** Qué haría una acción con este contacto, ahora: `do` la haría, `skip` la omitiría (ya estaba hecho, no hay a quién…), `fail` no podría (algo que nombra ya no existe). */
@@ -38,6 +40,8 @@ export interface DryRunView {
  * comprobaciones que el motor hace al ejecutar (condiciones, personas que pueden recibir trabajo, etapas, etiquetas, consentimiento, ventana de 24 h, plantilla enviable). Es una estimación del
  * momento: lo que pase entre la prueba y el hecho real puede cambiar el resultado.
  */
+const missingText = (missing: readonly string[]): string => `Falta el dato ${missing.map((m) => `{{${m}}}`).join(', ')} del contacto`;
+
 @Injectable()
 export class AutomationDryRunService {
   constructor(
@@ -49,11 +53,12 @@ export class AutomationDryRunService {
     @Inject(LibraryService) private readonly library: LibraryService,
     @Inject(AppointmentAssignmentService) private readonly appointmentOwner: AppointmentAssignmentService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
+    @Inject(MessageVariablesService) private readonly variables: MessageVariablesService,
   ) {}
 
   async test(automationId: string, contactId: string): Promise<DryRunView> {
     const people = new Set((await this.members.assignable()).map((p) => p.id)); // identidad: se lee ANTES de la transacción de negocio
-    const timeZone = (await this.directory.current()).timeZone;
+    const dir = await this.directory.current();
     return this.db.withTenant(async (tx) => {
       const [rule] = await tx.select().from(automations).where(and(eq(automations.id, automationId), isNull(automations.deletedAt))).limit(1);
       if (!rule) throw new NotFoundError();
@@ -81,7 +86,7 @@ export class AutomationDryRunService {
           out.actions.push({ position, action: typeof type === 'string' ? type : 'unknown', label: 'Acción no válida', would: 'fail', detail: 'La acción guardada no es válida', after_wait: afterWait });
           continue;
         }
-        const r = await this.preview(tx, parsed.data, { contactId, name: c.name, ownerId: c.ownerId, customs: facts?.customs ?? {}, tagIds: facts?.tagIds ?? new Set<string>(), people, now, facts, selfId: rule.id, appointmentId, timeZone });
+        const r = await this.preview(tx, parsed.data, { contactId, name: c.name, ownerId: c.ownerId, customs: facts?.customs ?? {}, tagIds: facts?.tagIds ?? new Set<string>(), people, now, facts, selfId: rule.id, appointmentId, dir });
         out.actions.push({ position, action: parsed.data.type, label: ACTION_LABEL[parsed.data.type], ...r, after_wait: afterWait });
         if (parsed.data.type === 'wait') afterWait = true;
       }
@@ -96,10 +101,15 @@ export class AutomationDryRunService {
     return last?.id ?? null;
   }
 
+  /** El texto con los datos del contacto, como lo haría el motor. */
+  private async resolved(tx: TenantTx, k: { contactId: string; now: Date; dir: OrgDirectory }, text: string) {
+    return resolveQuickReply(text, await this.variables.contextFor(tx, { contactId: k.contactId, advisorId: null, texts: [text], dir: k.dir, now: k.now }));
+  }
+
   private async preview(
     tx: TenantTx,
     a: ActionDef,
-    k: { contactId: string; name: string; ownerId: string | null; customs: Readonly<Record<string, unknown>>; tagIds: ReadonlySet<string>; people: ReadonlySet<string>; now: Date; facts: ContactFacts | null; selfId: string; appointmentId: string | null; timeZone: string },
+    k: { contactId: string; name: string; ownerId: string | null; customs: Readonly<Record<string, unknown>>; tagIds: ReadonlySet<string>; people: ReadonlySet<string>; now: Date; facts: ContactFacts | null; selfId: string; appointmentId: string | null; dir: OrgDirectory },
   ): Promise<Pick<DryStep, 'would' | 'detail'>> {
     const doIt = (detail: string): Pick<DryStep, 'would' | 'detail'> => ({ would: 'do', detail });
     const skip = (detail: string): Pick<DryStep, 'would' | 'detail'> => ({ would: 'skip', detail });
@@ -114,7 +124,7 @@ export class AutomationDryRunService {
       }
       case 'assign_appointment_owner': {
         const target = a.mode === 'user' ? ({ mode: 'user', userId: a.user_id! } as const) : a.mode === 'queue' ? ({ mode: 'queue', queueId: a.queue_id! } as const) : ({ mode: 'conversation_owner' } as const);
-        const r = await this.appointmentOwner.preview(tx, { contactId: k.contactId, appointmentId: k.appointmentId, target, ctx: { now: k.now, timeZone: k.timeZone, assignable: k.people } });
+        const r = await this.appointmentOwner.preview(tx, { contactId: k.contactId, appointmentId: k.appointmentId, target, ctx: { now: k.now, timeZone: k.dir.timeZone, assignable: k.people } });
         if (!r.ok) return APPOINTMENT_REFUSAL[r.reason].failed ? fail(APPOINTMENT_REFUSAL[r.reason].text) : skip(APPOINTMENT_REFUSAL[r.reason].text);
         const who = a.mode === 'user' ? 'a la persona elegida' : a.mode === 'queue' ? 'con el reparto del departamento' : 'al responsable de la conversación';
         return doIt(`Asignaría el asesor de la cita ${who}${a.also_owner ? ' (y la conversación y el contacto, si no tienen responsable)' : ''}`);
@@ -178,7 +188,7 @@ export class AutomationDryRunService {
         const assignee = a.assignee === 'owner' ? k.ownerId : a.assignee;
         if (!assignee) return skip('El contacto no tiene responsable a quien asignarle la tarea');
         if (!k.people.has(assignee)) return fail('Esa persona ya no puede recibir trabajo en la empresa');
-        return doIt(`Crearía la tarea «${renderText(a.title, { name: k.name }).slice(0, 80)}»`);
+        return doIt(`Crearía la tarea «${(await this.resolved(tx, k, a.title)).text.trim().slice(0, 80)}»`);
       }
       case 'send_text': {
         const t = await this.outreach.textTarget(tx, { contactId: k.contactId, now: k.now }, false);
@@ -187,15 +197,26 @@ export class AutomationDryRunService {
           const asset = await this.library.forAutomation(tx, a.attachment.asset_id);
           if (!asset.ok) return fail(asset.reason === 'unscanned' ? 'El archivo de la biblioteca no pasó por el antivirus y la empresa lo exige' : 'El archivo de la biblioteca ya no está disponible (se archivó o se quitó)');
           if (t.provider === 'ghl') return skip('Por GoHighLevel solo se pueden enviar mensajes de texto');
-          const caption = renderText(a.text ?? '', { name: k.name }).slice(0, 120);
+          const out = await this.resolved(tx, k, a.text ?? '');
+          if (out.missing.length > 0) return skip(missingText(out.missing));
+          const caption = out.text.trim().slice(0, 120);
           return doIt(`Enviaría el archivo «${asset.row.name}»${caption ? ` con el texto: «${caption}»` : ''}`);
         }
-        return doIt(`Enviaría: «${renderText(a.text ?? '', { name: k.name }).slice(0, 120)}»`);
+        const out = await this.resolved(tx, k, a.text ?? '');
+        if (out.missing.length > 0) return skip(missingText(out.missing));
+        return doIt(`Enviaría: «${out.text.trim().slice(0, 120)}»`);
       }
       case 'send_template': {
         const [p] = await tx.select({ e164: contactPhones.e164 }).from(contactPhones).where(and(eq(contactPhones.contactId, k.contactId), isNull(contactPhones.deletedAt))).limit(1);
         if (!p) return skip('El contacto no tiene teléfono');
-        const params = Object.fromEntries(Object.entries(a.params).map(([key, v]) => [key, renderParam(v, { name: k.name })]));
+        const params: Record<string, string> = {};
+        const missing = new Set<string>();
+        for (const [key, v] of Object.entries(a.params)) {
+          const out = await this.resolved(tx, k, v);
+          for (const m of out.missing) missing.add(m);
+          params[key] = out.text.replace(/\s+/g, ' ').trim().slice(0, 200);
+        }
+        if (missing.size > 0) return skip(missingText([...missing]));
         const plan = await this.outreach.checkTemplate(tx, { contactId: k.contactId, channelId: a.channel_id, templateId: a.template_id, params });
         if (plan.ok) return doIt(`Enviaría la plantilla «${plan.row.name}»`);
         return skip({ revoked: 'El contacto revocó su consentimiento', channel_unavailable: 'La conexión no está activa', template_unavailable: 'La plantilla ya no está disponible o sus valores no son válidos' }[plan.reason]);

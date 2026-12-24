@@ -85,7 +85,8 @@ function problem(steps: Draft[], channels: FollowUps['channels'], templateChanne
 const CATEGORY_NAME: Record<string, string> = { marketing: 'marketing', utility: 'utilidad', authentication: 'autenticación', other: 'otra' };
 
 /** Lo que se pone de entrada en un dato cuyo nombre ya dice qué es. */
-const prefill = (key: string): string => (key === 'nombre' || key === 'primer_nombre' || key === 'mi_nombre' ? `{{${key}}}` : '');
+const KNOWN_KEYS = new Set(['nombre', 'primer_nombre', 'mi_nombre', 'empresa', 'asesor', 'fecha_cita', 'hora_cita']);
+const prefill = (key: string): string => (KNOWN_KEYS.has(key) ? `{{${key}}}` : '');
 
 /** La plantilla de un paso para cuando ya pasaron las 24 h (ADR-94): una por conexión que la admita. */
 function StepTemplates({ data, step, minutesUntil, number, onChange }: { data: FollowUps; step: Draft; minutesUntil: number; number: number; onChange: (templates: StepTemplate[]) => void }) {

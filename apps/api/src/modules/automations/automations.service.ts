@@ -7,10 +7,11 @@ import { writeAudit } from '../audit';
 import { CustomValuesService } from '../custom-fields';
 import { OrgMembersService } from '../organizations';
 import { LibraryService } from '../library';
+import { availableVariables, unknownAutomaticVariables } from '../message-variables';
 import { networkOf, supportsTemplateSend } from '../conversations';
 import { TemplatesService } from '../templates';
 import { hostAllowed, parseDestination } from './address-guard';
-import { ACTION_LABEL, definitionSchema, renderParam, MAX_AUTOMATIONS, MAX_HTTP_ACTIONS, type ActionDef, type ConditionDef, type TriggerDef } from './automation-model';
+import { ACTION_LABEL, definitionSchema, MAX_AUTOMATIONS, MAX_HTTP_ACTIONS, type ActionDef, type ConditionDef, type TriggerDef } from './automation-model';
 import type { CreateAutomationDto, RunsQuery, UpdateAutomationDto } from './automations.dto';
 
 const AUDIT = 'automation';
@@ -241,6 +242,12 @@ export class AutomationsService {
     const issues: ErrorDetail[] = [];
     const add = (path: string, message: string, code = 'not_found'): void => void issues.push({ path, code, message });
     const fields = await this.custom.definitionsByKey(tx, 'contact');
+    const activeKeys = new Set(fields.keys());
+    // Una variable mal escrita se rechaza al guardar: si no, saldría tal cual en el mensaje al cliente
+    const checkVariables = (path: string, text: string): void => {
+      const bad = unknownAutomaticVariables(text, activeKeys);
+      if (bad.length > 0) add(path, `Variables que no existen: ${bad.map((b) => `{{${b}}}`).join(', ')}. Usa ${availableVariables(activeKeys).map((v) => `{{${v}}}`).join(', ')}`, 'variable_not_allowed');
+    };
     const exists = {
       pipeline: async (id: string): Promise<boolean> => (await tx.select({ id: pipelines.id }).from(pipelines).where(and(eq(pipelines.id, id), isNull(pipelines.deletedAt))).limit(1)).length > 0,
       stage: async (id: string): Promise<(typeof pipelineStages.$inferSelect) | null> => (await tx.select().from(pipelineStages).where(and(eq(pipelineStages.id, id), isNull(pipelineStages.deletedAt))).limit(1))[0] ?? null,
@@ -316,9 +323,11 @@ export class AutomationsService {
           break;
         }
         case 'create_task':
+          checkVariables(`${p}.title`, a.title);
           if (a.assignee !== 'owner' && !people.has(a.assignee)) add(`${p}.assignee`, 'Esa persona no puede recibir trabajo en la empresa');
           break;
         case 'send_text':
+          if (a.text) checkVariables(`${p}.text`, a.text);
           if (a.attachment) {
             const asset = await this.library.forAutomation(tx, a.attachment.asset_id);
             if (!asset.ok) add(`${p}.attachment.asset_id`, asset.reason === 'unscanned' ? 'El archivo no pasó por el antivirus y la empresa lo exige' : 'El archivo de la biblioteca no existe o está archivado', asset.reason);
@@ -340,11 +349,13 @@ export class AutomationsService {
           break;
         }
         case 'send_template':
+          for (const [k, v] of Object.entries(a.params)) checkVariables(`${p}.params.${k}`, v);
           if (!(await exists.channel(a.channel_id, true))) add(`${p}.channel_id`, 'La conexión no existe o no admite plantillas de WhatsApp');
           else {
             try {
               const row = await this.templates.getSendable(tx, a.channel_id, a.template_id);
-              this.templates.prepare(row, Object.fromEntries(Object.entries(a.params).map(([k, v]) => [k, renderParam(v, { name: 'Ana Pérez' })])));
+              // Con datos de ejemplo en lugar de las variables: lo que se valida es la forma (sin saltos de línea, largo)
+              this.templates.prepare(row, Object.fromEntries(Object.entries(a.params).map(([k, v]) => [k, v.replace(/\{\{[^}]*\}\}/g, 'Ana').replace(/\s+/g, ' ').trim().slice(0, 200)])));
             } catch (e) {
               if (e instanceof NotFoundError) add(`${p}.template_id`, 'La plantilla no existe en esa conexión');
               else if (e instanceof ConflictError) add(`${p}.template_id`, e.message, 'not_sendable');
