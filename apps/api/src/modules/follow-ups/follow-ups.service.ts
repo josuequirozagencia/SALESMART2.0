@@ -14,6 +14,7 @@ import { TemplatesService } from '../templates';
 import { cumulativeMinutes, FILES_GHL_MESSAGE, FILES_OUTSIDE_WINDOW_MESSAGE, insideOfficialWindow, MAX_FILES_PER_STEP, OWN_VARIABLES, SCENARIO, STAGE_SCENARIO, stageKey, supportsStepTemplate } from './follow-up-rules';
 import type { FollowUpFileView, FollowUpStageRow, FollowUpStepTemplateView, FollowUpsView, FollowUpTemplateChannel, SetFollowUpsDto } from './follow-ups.dto';
 
+type StepTemplateRow = { stepPosition: number; channelAccountId: string; templateId: string; params: Record<string, string>; backupTemplateId: string | null; backupParams: Record<string, string> };
 type Tx = Parameters<Parameters<Database['withTenant']>[0]>[0];
 
 /** Archivos de seguimiento que una secuencia puede tener a la vez (5 pasos × 3 archivos). */
@@ -112,7 +113,7 @@ export class FollowUpsService {
       if (stepTemplates.length > 0) await tx.insert(agentFollowUpStepTemplates).values(stepTemplates.map((t) => ({ followUpId, ...t })));
       await this.applyAssignments(tx, followUpId, assignments);
       const after = await this.view(tx, agentId, storageOk, stageId);
-      const shape = (v: FollowUpsView) => ({ stage_id: v.stage?.id ?? null, include_attended: v.include_attended, enabled: v.enabled, auto_start: v.auto_start, steps: v.steps.map((s) => ({ delay_minutes: s.delay_minutes, mode: s.mode, has_text: s.fixed_text !== null, automation: s.start_automation_id, files: s.files.map((f) => `${f.kind}:${f.size_bytes}`), templates: s.templates.map((t) => `${t.channel_id}:${t.template_id}`).sort() })) });
+      const shape = (v: FollowUpsView) => ({ stage_id: v.stage?.id ?? null, include_attended: v.include_attended, enabled: v.enabled, auto_start: v.auto_start, steps: v.steps.map((s) => ({ delay_minutes: s.delay_minutes, mode: s.mode, has_text: s.fixed_text !== null, automation: s.start_automation_id, files: s.files.map((f) => `${f.kind}:${f.size_bytes}`), templates: s.templates.map((t) => `${t.channel_id}:${t.template_id}${t.backup ? `+${t.backup.template_id}` : ''}`).sort() })) });
       if (JSON.stringify(shape(before)) !== JSON.stringify(shape(after))) await writeAudit(tx, { entityType: 'agent', entityId: agentId, field: 'follow_ups', oldValue: shape(before), newValue: shape(after), source: 'manual' }); // el texto y el contenido no van a la auditoría
       return after;
     });
@@ -253,8 +254,8 @@ export class FollowUpsService {
    * Valida las plantillas de respaldo (ADR-94): la conexión es del agente y admite plantillas, la plantilla es de ESA conexión y hoy se puede enviar, sus valores cumplen las reglas de Meta y solo
    * usan las variables de un seguimiento. Lo que falle dice en qué paso.
    */
-  private async validateTemplates(tx: Tx, agentId: string, input: SetFollowUpsDto, custom: ReadonlySet<string>): Promise<Array<{ stepPosition: number; channelAccountId: string; templateId: string; params: Record<string, string> }>> {
-    const out: Array<{ stepPosition: number; channelAccountId: string; templateId: string; params: Record<string, string> }> = [];
+  private async validateTemplates(tx: Tx, agentId: string, input: SetFollowUpsDto, custom: ReadonlySet<string>): Promise<StepTemplateRow[]> {
+    const out: StepTemplateRow[] = [];
     if (!input.steps.some((s) => (s.templates?.length ?? 0) > 0)) return out;
     const eligible = new Set((await this.templateChannelRows(tx, agentId)).map((c) => c.id));
     for (const [i, s] of input.steps.entries()) {
@@ -262,18 +263,21 @@ export class FollowUpsService {
         const path = `steps.${i}.templates`;
         const bad = (code: string, message: string): ValidationError => new ValidationError([{ path, code, message: `Paso ${i + 1}: ${message}` }]);
         if (!eligible.has(t.channel_id)) throw bad('channel_without_templates', 'esa conexión no es del agente o no admite plantillas');
-        try {
-          const row = await this.templates.getSendable(tx, t.channel_id, t.template_id);
-          this.templates.prepare(row, { ...t.params });
-        } catch (e) {
-          if (e instanceof NotFoundError) throw bad('template_not_found', 'esa plantilla ya no existe en la conexión');
-          if (e instanceof ConflictError) throw bad('template_not_available', e.message);
-          if (e instanceof ValidationError) throw bad('template_params', 'completa los datos de la plantilla (sin saltos de línea)');
-          throw e;
+        if (t.backup && t.backup.template_id === t.template_id) throw bad('template_backup_same', 'la alternativa tiene que ser otra plantilla');
+        for (const choice of [t, ...(t.backup ? [t.backup] : [])]) {
+          try {
+            const row = await this.templates.getSendable(tx, t.channel_id, choice.template_id);
+            this.templates.prepare(row, { ...choice.params });
+          } catch (e) {
+            if (e instanceof NotFoundError) throw bad('template_not_found', 'esa plantilla ya no existe en la conexión');
+            if (e instanceof ConflictError) throw bad('template_not_available', e.message);
+            if (e instanceof ValidationError) throw bad('template_params', 'completa los datos de la plantilla (sin saltos de línea)');
+            throw e;
+          }
+          const unknown = [...new Set(Object.values(choice.params).flatMap((v) => unknownAutomaticVariables(v, custom, OWN_VARIABLES)))];
+          if (unknown.length > 0) throw bad('variable_not_allowed', `variables no permitidas: ${unknown.map((b) => `{{${b}}}`).join(', ')}`);
         }
-        const unknown = [...new Set(Object.values(t.params).flatMap((v) => unknownAutomaticVariables(v, custom, OWN_VARIABLES)))];
-        if (unknown.length > 0) throw bad('variable_not_allowed', `variables no permitidas: ${unknown.map((b) => `{{${b}}}`).join(', ')}`);
-        out.push({ stepPosition: i + 1, channelAccountId: t.channel_id, templateId: t.template_id, params: t.params });
+        out.push({ stepPosition: i + 1, channelAccountId: t.channel_id, templateId: t.template_id, params: t.params, backupTemplateId: t.backup?.template_id ?? null, backupParams: t.backup?.params ?? {} });
       }
     }
     return out;
@@ -314,11 +318,16 @@ export class FollowUpsService {
   /** Lo guardado en cada paso, con el nombre de la plantilla y si hoy se puede enviar. */
   private async stepTemplates(tx: Tx, followUpId: string): Promise<Array<FollowUpStepTemplateView & { position: number }>> {
     const rows = await tx
-      .select({ position: agentFollowUpStepTemplates.stepPosition, channelId: agentFollowUpStepTemplates.channelAccountId, templateId: agentFollowUpStepTemplates.templateId, params: agentFollowUpStepTemplates.params, name: messageTemplates.name, language: messageTemplates.language, category: messageTemplates.category, sendable: messageTemplates.sendable, deletedAt: messageTemplates.deletedAt })
+      .select({ position: agentFollowUpStepTemplates.stepPosition, channelId: agentFollowUpStepTemplates.channelAccountId, templateId: agentFollowUpStepTemplates.templateId, params: agentFollowUpStepTemplates.params, backupId: agentFollowUpStepTemplates.backupTemplateId, backupParams: agentFollowUpStepTemplates.backupParams, name: messageTemplates.name, language: messageTemplates.language, category: messageTemplates.category, sendable: messageTemplates.sendable, deletedAt: messageTemplates.deletedAt })
       .from(agentFollowUpStepTemplates)
       .innerJoin(messageTemplates, and(eq(messageTemplates.id, agentFollowUpStepTemplates.templateId), eq(messageTemplates.organizationId, agentFollowUpStepTemplates.organizationId)))
       .where(eq(agentFollowUpStepTemplates.followUpId, followUpId));
-    return rows.map((r) => ({ position: r.position, channel_id: r.channelId, template_id: r.templateId, name: r.name, language: r.language, category: r.category, params: r.params, available: r.sendable && r.deletedAt === null }));
+    const backupIds = rows.flatMap((r) => (r.backupId ? [r.backupId] : []));
+    const backups = backupIds.length === 0 ? [] : await tx.select({ id: messageTemplates.id, name: messageTemplates.name, language: messageTemplates.language, sendable: messageTemplates.sendable, deletedAt: messageTemplates.deletedAt }).from(messageTemplates).where(inArray(messageTemplates.id, backupIds));
+    return rows.map((r) => {
+      const b = backups.find((x) => x.id === r.backupId);
+      return { position: r.position, channel_id: r.channelId, template_id: r.templateId, name: r.name, language: r.language, category: r.category, params: r.params, available: r.sendable && r.deletedAt === null, backup: b ? { template_id: b.id, name: b.name, language: b.language, params: r.backupParams, available: b.sendable && b.deletedAt === null } : null };
+    });
   }
 
   /** Los tipos de conexión que atiende el agente: oficial (con ventana de 24 h), QR (sin ventana) y GoHighLevel (solo texto). */

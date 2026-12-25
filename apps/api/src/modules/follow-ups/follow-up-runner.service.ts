@@ -35,6 +35,7 @@ import { AiLimitsService } from '../platform';
 import { resolveQuickReply, type ResolveContext } from '../quick-replies';
 import { RealtimeService } from '../realtime';
 import { SendAlertsService } from '../send-alerts';
+import { SendLimitsService } from '../send-limits';
 import { isOpenAt, nextOpenAt, SlaService } from '../sla';
 import { renderedText, TemplatesService } from '../templates';
 import {
@@ -124,6 +125,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     @Inject(TemplatesService) private readonly templates: TemplatesService,
     @Inject(MessageVariablesService) private readonly variables: MessageVariablesService,
     @Inject(SendAlertsService) private readonly alerts: SendAlertsService,
+    @Inject(SendLimitsService) private readonly sendLimits: SendLimitsService,
   ) {}
 
   onModuleInit(): void {
@@ -270,17 +272,21 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       const stageName = l.stageName;
       const sendsMessage = step.mode !== 'none';
       // ADR-94: fuera de la ventana de 24 h sale la plantilla aprobada del paso para esta conexión; sin ella, se omite
-      let fallback: { templateId: string; params: Record<string, string> } | null = null;
+      let fallback: { templateId: string; params: Record<string, string>; backup: { templateId: string; params: Record<string, string> } | null } | null = null;
       if (sendsMessage) {
         if (l.channel.status !== 'active') return { kind: 'skip' as const, reason: 'channel_unavailable' as SkipReason };
+        // ADR-100: con el tope del contacto alcanzado el paso se deja para cuando vuelva a haber cupo (antes de gastar créditos)
+        const capped = await this.sendLimits.check(tx, l.conv.contactId, now, { lock: false });
+        if (capped) return { kind: 'capped' as const, at: capped.until, chainId: l.run.chainId };
         if (!windowOf(l.conv.lastInboundAt, now, l.channel.provider).open) {
           const chosen = await tx
-            .select({ position: agentFollowUpStepTemplates.stepPosition, templateId: agentFollowUpStepTemplates.templateId, params: agentFollowUpStepTemplates.params })
+            .select({ position: agentFollowUpStepTemplates.stepPosition, templateId: agentFollowUpStepTemplates.templateId, params: agentFollowUpStepTemplates.params, backupTemplateId: agentFollowUpStepTemplates.backupTemplateId, backupParams: agentFollowUpStepTemplates.backupParams })
             .from(agentFollowUpStepTemplates)
             .where(and(eq(agentFollowUpStepTemplates.followUpId, step.followUpId), eq(agentFollowUpStepTemplates.channelAccountId, l.conv.channelAccountId)));
           const plan = outsideWindow(step.position, chosen.map((c) => c.position));
           if (!plan.send) return { kind: 'skip' as const, reason: 'window_closed' as SkipReason, endsChain: plan.endsChain };
-          fallback = chosen.find((c) => c.position === step.position)!;
+          const own = chosen.find((c) => c.position === step.position)!;
+          fallback = { templateId: own.templateId, params: own.params, backup: own.backupTemplateId ? { templateId: own.backupTemplateId, params: own.backupParams } : null };
         }
         const [sent] = await tx.select({ n: sql<number>`count(*)::int` }).from(agentFollowUpRuns).where(and(eq(agentFollowUpRuns.status, 'sent'), gt(agentFollowUpRuns.processedAt, new Date(now.getTime() - 24 * 3_600_000))));
         if ((sent?.n ?? 0) >= dailyMax) return { kind: 'skip' as const, reason: 'daily_limit' as SkipReason };
@@ -302,7 +308,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
           .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), text: m.body!.slice(0, 1500) }));
       }
       // Los datos para las variables del texto fijo o de la plantilla (empresa, asesor, cita, campos del contacto): solo lo que usan
-      const texts = fallback ? Object.values(fallback.params) : step.mode === 'fixed_text' ? [step.fixedText ?? ''] : [];
+      const texts = fallback ? [...Object.values(fallback.params), ...Object.values(fallback.backup?.params ?? {})] : step.mode === 'fixed_text' ? [step.fixedText ?? ''] : [];
       const vars: ResolveContext | null = texts.length > 0 ? await this.variables.contextFor(tx, { contactId: l.conv.contactId, advisorId: l.conv.ownerId, texts, dir, now, agentName: l.agentName }) : null;
       return { kind: 'go' as const, stageName, fallback, step, vars, contactName: l.contactName, agentName: l.agentName, agentId: l.run.agentId, contactId: l.conv.contactId, history, stepFiles };
     });
@@ -311,6 +317,10 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
     const skip = (why: SkipReason, endsChain: boolean, missing?: readonly string[]): Promise<Outcome> =>
       this.finishRun(id, 'skipped', why, now, endsChain, { dir, ...(missing ? { missing } : {}) });
     if (a.kind === 'skip') return skip(a.reason, a.endsChain ?? ENDS_CHAIN.has(a.reason));
+    if (a.kind === 'capped') {
+      await this.db.withTenant((tx) => this.postponeForCap(tx, id, a.chainId, a.at, now));
+      return 'postponed';
+    }
     if (a.kind === 'postpone') {
       await this.db.withTenant((tx) => tx.update(agentFollowUpRuns).set({ dueAt: a.at, processingStartedAt: null, updatedAt: now }).where(eq(agentFollowUpRuns.id, id)));
       return 'postponed';
@@ -318,15 +328,26 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
 
     // B) el texto (o los valores de la plantilla: entonces no se llama a la IA ni se gastan créditos)
     let text: string | null = null;
-    let templateValues: Record<string, string> | null = null;
+    // La plantilla del paso y, si la tiene, la alternativa (ADR-100): se usa la primera que se pueda enviar
+    let candidates: Array<{ templateId: string; values: Record<string, string> }> = [];
     if (a.fallback) {
-      templateValues = {};
-      for (const [key, raw] of Object.entries(a.fallback.params)) {
-        const r = resolveQuickReply(raw, a.vars!);
-        const value = r.text.replace(/\s+/g, ' ').trim();
-        if (r.missing.length > 0 || value === '') return skip('missing_variable', false, r.missing);
-        templateValues[key] = value;
+      const missing: string[] = [];
+      for (const option of [a.fallback, a.fallback.backup]) {
+        if (!option) continue;
+        const values: Record<string, string> = {};
+        let complete = true;
+        for (const [key, raw] of Object.entries(option.params)) {
+          const r = resolveQuickReply(raw, a.vars!);
+          const value = r.text.replace(/\s+/g, ' ').trim();
+          if (r.missing.length > 0 || value === '') {
+            complete = false;
+            missing.push(...r.missing);
+          }
+          values[key] = value;
+        }
+        if (complete) candidates = [...candidates, { templateId: option.templateId, values }];
       }
+      if (candidates.length === 0) return skip('missing_variable', false, [...new Set(missing)]);
     } else if (a.step.mode === 'fixed_text') {
       const r = resolveQuickReply(a.step.fixedText ?? '', a.vars!);
       if (r.missing.length > 0 || r.text.trim() === '') return skip('missing_variable', false, r.missing);
@@ -378,6 +399,13 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
 
     // C) volver a comprobar y enviar
     return this.db.withTenant(async (tx) => {
+      // El tope se vuelve a mirar AQUÍ, con su candado y antes de bloquear la conversación: otra regla pudo escribirle mientras tanto
+      const capped = a.step.mode === 'none' ? null : await this.sendLimits.check(tx, a.contactId, now);
+      if (capped) {
+        await dropCopies();
+        await this.postponeForCap(tx, id, null, capped.until, now);
+        return 'postponed' as const;
+      }
       const l = await this.load(tx, id, true);
       if (!l || l.run.status !== 'pending') {
         await dropCopies();
@@ -400,13 +428,18 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       let templateName: string | null = null;
       if (a.fallback) {
         // La plantilla se arma AQUÍ, con lo que Meta tiene aprobado ahora: pudo pausarse o borrarse después de elegirla
-        let built: { name: string; body: string; meta: Record<string, unknown> };
-        try {
-          const row = await this.templates.getSendable(tx, l.conv.channelAccountId, a.fallback.templateId);
-          const p = this.templates.prepare(row, templateValues!);
-          built = { name: row.name, body: renderedText(p.rendered), meta: { template: { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send } } };
-        } catch (e) {
-          if (!(e instanceof AppError)) throw e;
+        let built: { name: string; body: string; meta: Record<string, unknown> } | null = null;
+        for (const option of candidates) {
+          try {
+            const row = await this.templates.getSendable(tx, l.conv.channelAccountId, option.templateId);
+            const p = this.templates.prepare(row, option.values);
+            built = { name: row.name, body: renderedText(p.rendered), meta: { template: { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send } } };
+            break;
+          } catch (e) {
+            if (!(e instanceof AppError)) throw e;
+          }
+        }
+        if (!built) {
           await this.resolve(tx, l, 'skipped', 'template_unavailable', now, false);
           await this.reportSkip(tx, l, 'template_unavailable', dir, now);
           return 'skipped' as const;
@@ -414,7 +447,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
         templateName = built.name;
         const [m] = await tx
           .insert(messages)
-          .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: 'template', body: built.body, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now, meta: { ...built.meta, agent_id: l.run.agentId, follow_up: step.position } })
+          .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: 'template', body: built.body, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now, meta: { ...built.meta, agent_id: l.run.agentId, follow_up: step.position, proactive: true } })
           .returning({ id: messages.id });
         messageId = m!.id;
         await tx.update(conversations).set({ lastMessageAt: sql`GREATEST(COALESCE(${conversations.lastMessageAt}, ${now}::timestamptz), ${now}::timestamptz)`, updatedAt: now }).where(eq(conversations.id, l.conv.id));
@@ -426,14 +459,14 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
           if (part.type === 'text') {
             const [m] = await tx
               .insert(messages)
-              .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: 'text', body: part.body, status: 'queued', sentAt: at, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position } })
+              .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: 'text', body: part.body, status: 'queued', sentAt: at, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position, ...(i === 0 ? { proactive: true } : {}) } })
               .returning({ id: messages.id });
             messageId = m!.id;
           } else {
             const c = copies.find((x) => x.id === part.fileId)!;
             const [m] = await tx
               .insert(messages)
-              .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: part.kind, body: part.caption, status: 'queued', sentAt: at, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position } })
+              .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: part.kind, body: part.caption, status: 'queued', sentAt: at, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position, ...(i === 0 ? { proactive: true } : {}) } })
               .returning({ id: messages.id });
             messageId = m!.id;
             await tx.insert(messageAttachments).values({ id: c.id, conversationId: l.conv.id, messageId: m!.id, direction: 'out', kind: c.file.kind, mimeType: c.file.mimeType, filename: c.file.filename, sizeBytes: c.file.sizeBytes, storageKey: c.key, checksum: c.file.checksum, state: 'ready', scanStatus: c.scan });
@@ -443,7 +476,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       } else if (text !== null) {
         const [m] = await tx
           .insert(messages)
-          .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'ai', kind: 'text', body: text, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position } })
+          .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'ai', kind: 'text', body: text, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position, proactive: true } })
           .returning({ id: messages.id });
         messageId = m!.id;
         await tx.update(conversations).set({ lastMessageAt: sql`GREATEST(COALESCE(${conversations.lastMessageAt}, ${now}::timestamptz), ${now}::timestamptz)`, updatedAt: now }).where(eq(conversations.id, l.conv.id));
@@ -457,6 +490,17 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       this.realtime.touchHere(l.conv.id, messageId ? { message: { id: messageId, kind: 'created' } } : {});
       return 'sent' as const;
     });
+  }
+
+  /** ADR-100: el paso espera a que el contacto vuelva a tener cupo; la cadena muestra la nueva hora. */
+  private async postponeForCap(tx: TenantTx, runId: string, chainId: string | null, at: Date, now: Date): Promise<void> {
+    const [run] = await tx
+      .update(agentFollowUpRuns)
+      .set({ dueAt: at, processingStartedAt: null, updatedAt: now })
+      .where(and(eq(agentFollowUpRuns.id, runId), eq(agentFollowUpRuns.status, 'pending')))
+      .returning({ chainId: agentFollowUpRuns.chainId });
+    const chain = chainId ?? run?.chainId;
+    if (run && chain) await tx.update(agentFollowUpChains).set({ nextSendAt: at, updatedAt: now }).where(and(eq(agentFollowUpChains.id, chain), eq(agentFollowUpChains.status, 'active')));
   }
 
   /** Cierra un paso sin enviar nada (cancelado u omitido) y, si corresponde, arma el siguiente. */

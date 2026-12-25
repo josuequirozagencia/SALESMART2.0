@@ -4297,3 +4297,25 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 **Impacto.** Multi-tenancy: columnas en tablas con RLS ya forzada, etapa enlazada con clave compuesta, prueba A↔B. Solo el administrador (`agents.manage`).
 
 **Sin hacer:** simulador sin envíos por contacto y reglas por canal (la plantilla sí se elige por conexión). **Sin validar:** envío real por Meta, Evolution y Zernio, mensajes de IA por etapa con OpenAI, volumen y navegador real.
+
+---
+
+## ADR-100 — Tope de mensajes automáticos por contacto y plantilla alternativa (amplía ADR-54, ADR-72, ADR-87 y ADR-94)
+
+**Estado:** alcance APROBADO de palabra (2026-12-24, «empieza el 2c»); precisiones PROPUESTAS. Migración `0198`.
+
+**Decisión.**
+1. Cada empresa puede fijar cuántos mensajes automáticos puede recibir un contacto **sin haber respondido**, en 24 h (1 a 20) y en 7 días (1 a 50). Nace sin tope (sin fila en `send_limits`). Lo cambia quien tiene `channels.manage` en Configuración › Conexiones; queda auditado.
+2. Cuentan los envíos de seguimientos, automatizaciones, campañas y la bienvenida de un formulario, marcados con `meta.proactive` (uno por envío, aunque lleve archivos) y no fallidos, posteriores al último mensaje del cliente. Cuando el cliente escribe, la cuenta vuelve a cero.
+3. No cuentan ni se frenan: las respuestas de la IA en vivo, las confirmaciones y recordatorios de citas, los saludos y avisos de la cola y el pedido de teléfono. La bienvenida de un formulario cuenta pero no se frena.
+4. Al llegar al tope: el seguimiento **se pospone** al momento en que vuelve a haber cupo (antes de gastar créditos de IA); la automatización **omite** el paso con su motivo (sin tarea de aviso) y la prueba en seco lo dice; la campaña **omite** a ese contacto (`frequency_cap`).
+5. El conteo se revisa bajo un candado por contacto dentro de la transacción que crea el envío.
+6. Plantilla alternativa: cada paso de seguimiento puede llevar, por conexión, una segunda plantilla aprobada que sale si la primera no se puede enviar (pausada, borrada, no válida o con un dato que falta).
+
+**Alternativas.** (a) Tope por canal o por regla: más pantallas y el contacto seguiría recibiendo la suma. (b) Contar todo lo saliente, incluida la IA: cortaría conversaciones vivas. (c) Encolar lo que excede también en automatizaciones y campañas: exigiría una cola propia y mandaría mensajes fuera de contexto.
+
+**Desventajas.** Un número para toda la empresa. Lo omitido en automatizaciones y campañas no se reintenta. La marca empieza con este cambio: lo enviado antes no cuenta. La alternativa no cubre un rechazo de Meta después de poner el mensaje en cola, y por ahora solo existe en seguimientos.
+
+**Impacto.** Multi-tenancy: tabla `send_limits` con RLS forzada y prueba A↔B; columnas nuevas en una tabla que ya la tenía. La migración es compatible con el código anterior.
+
+**Sin validar:** volumen real, envío real de la alternativa por Meta o Zernio y la pantalla en un navegador real.

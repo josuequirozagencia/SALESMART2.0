@@ -57,7 +57,7 @@ function split(minutes: number): { amount: string; unit: Unit } {
 const fromServer = (d: FollowUps): Draft[] => {
   // Una plantilla de una conexión que el agente ya no atiende no se puede volver a guardar: se deja fuera
   const linked = new Set((d.template_channels ?? []).map((c) => c.id));
-  return d.steps.map((s) => ({ ...split(s.delay_minutes), mode: s.mode, text: s.fixed_text ?? '', automation: s.start_automation_id ?? '', files: s.files, templates: (s.templates ?? []).filter((t) => linked.has(t.channel_id)).map((t) => ({ channel_id: t.channel_id, template_id: t.template_id, params: t.params })) }));
+  return d.steps.map((s) => ({ ...split(s.delay_minutes), mode: s.mode, text: s.fixed_text ?? '', automation: s.start_automation_id ?? '', files: s.files, templates: (s.templates ?? []).filter((t) => linked.has(t.channel_id)).map((t) => ({ channel_id: t.channel_id, template_id: t.template_id, params: t.params, ...(t.backup ? { backup: { template_id: t.backup.template_id, params: t.backup.params } } : {}) })) }));
 };
 const minutesOf = (d: Draft): number => Math.round(Number(d.amount) * UNIT_MIN[d.unit]);
 
@@ -71,8 +71,10 @@ function problem(steps: Draft[], channels: FollowUps['channels'], templateChanne
     if (s.mode === 'fixed_text' && s.text.trim() === '') return `Paso ${n}: escribe el texto del mensaje o deja que lo escriba la IA.`;
     if (s.mode === 'none' && s.automation === '') return `Paso ${n}: elige la automatización que se iniciará o cambia a enviar un mensaje.`;
     for (const t of s.mode === 'none' ? [] : s.templates) {
-      const found = templateChannels.find((c) => c.id === t.channel_id)?.templates.find((x) => x.id === t.template_id);
-      if (found && found.variables.some((v) => !(t.params[v.id] ?? '').trim())) return `Paso ${n}: completa los datos de la plantilla «${found.name}».`;
+      for (const choice of [t, ...(t.backup ? [t.backup] : [])]) {
+        const found = templateChannels.find((c) => c.id === t.channel_id)?.templates.find((x) => x.id === choice.template_id);
+        if (found && found.variables.some((v) => !(choice.params[v.id] ?? '').trim())) return `Paso ${n}: completa los datos de la plantilla «${found.name}».`;
+      }
     }
     if (s.mode === 'fixed_text' && s.files.length > 0) {
       if (channels.ghl) return `Paso ${n}: ${GHL_NOTICE}`;
@@ -112,6 +114,8 @@ function StepTemplates({ data, step, minutesUntil, number, onChange }: { data: F
       {channels.map((c) => {
         const chosen = step.templates.find((t) => t.channel_id === c.id);
         const template = c.templates.find((t) => t.id === chosen?.template_id);
+        const backup = c.templates.find((t) => t.id === chosen?.backup?.template_id);
+        const goneBackup = chosen?.backup && !backup ? (saved.find((t) => t.backup?.template_id === chosen.backup!.template_id)?.backup?.name ?? 'La alternativa elegida') : null;
         const gone = chosen && !template ? (saved.find((t) => t.template_id === chosen.template_id)?.name ?? 'La plantilla elegida') : null;
         return (
           <div key={c.id} className="grid gap-2">
@@ -123,7 +127,8 @@ function StepTemplates({ data, step, minutesUntil, number, onChange }: { data: F
                   value={chosen?.template_id ?? ''}
                   onChange={(e) => {
                     const t = c.templates.find((x) => x.id === e.target.value);
-                    set(c.id, t ? { channel_id: c.id, template_id: t.id, params: Object.fromEntries(t.variables.map((v) => [v.id, prefill(v.key)])) } : null);
+                    const keep = chosen?.backup && t && chosen.backup.template_id !== t.id ? { backup: chosen.backup } : {};
+                    set(c.id, t ? { channel_id: c.id, template_id: t.id, params: Object.fromEntries(t.variables.map((v) => [v.id, prefill(v.key)])), ...keep } : null);
                   }}
                 >
                   <option value="">Ninguna</option>
@@ -139,6 +144,35 @@ function StepTemplates({ data, step, minutesUntil, number, onChange }: { data: F
                 {template.variables.map((v) => (
                   <Field key={v.id} label={`Dato {{${v.key}}} · ${c.name}`} hint={`Puedes usar ${data.variables.map((x) => `{{${x}}}`).join(', ')}.`}>
                     {(f) => <input {...f} className={inputCls} maxLength={500} value={chosen!.params[v.id] ?? ''} placeholder={v.example ?? ''} onChange={(e) => set(c.id, { ...chosen!, params: { ...chosen!.params, [v.id]: e.target.value } })} />}
+                  </Field>
+                ))}
+              </>
+            ) : null}
+            {chosen && (c.templates.length > 1 || chosen.backup) ? (
+              <Field label={`Plantilla alternativa para ${c.name}`} hint="Sale si la primera no se puede enviar: pausada, borrada o con un dato que falta.">
+                {(f) => (
+                  <select
+                    {...f}
+                    className={selectCls}
+                    value={chosen.backup?.template_id ?? ''}
+                    onChange={(e) => {
+                      const t = c.templates.find((x) => x.id === e.target.value);
+                      set(c.id, { ...chosen, backup: t ? { template_id: t.id, params: Object.fromEntries(t.variables.map((v) => [v.id, prefill(v.key)])) } : null });
+                    }}
+                  >
+                    <option value="">Ninguna</option>
+                    {goneBackup ? <option value={chosen.backup!.template_id}>{`${goneBackup} — ya no está disponible`}</option> : null}
+                    {c.templates.filter((t) => t.id !== chosen.template_id).map((t) => <option key={t.id} value={t.id}>{`${t.name} · ${t.language} · ${CATEGORY_NAME[t.category] ?? t.category}`}</option>)}
+                  </select>
+                )}
+              </Field>
+            ) : null}
+            {backup ? (
+              <>
+                <p className="whitespace-pre-wrap rounded-lg bg-surface2 p-2 text-[12.5px]">{backup.body_text}</p>
+                {backup.variables.map((v) => (
+                  <Field key={v.id} label={`Alternativa: dato {{${v.key}}} · ${c.name}`}>
+                    {(f) => <input {...f} className={inputCls} maxLength={500} value={chosen!.backup!.params[v.id] ?? ''} placeholder={v.example ?? ''} onChange={(e) => set(c.id, { ...chosen!, backup: { ...chosen!.backup!, params: { ...chosen!.backup!.params, [v.id]: e.target.value } } })} />}
                   </Field>
                 ))}
               </>

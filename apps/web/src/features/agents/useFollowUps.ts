@@ -23,14 +23,19 @@ export interface FollowUpStep {
   fixed_text: string | null;
   start_automation_id: string | null;
   files: FollowUpFile[];
-  templates?: Array<StepTemplate & { name: string; language: string; category: string; available: boolean }>;
+  templates?: Array<Omit<StepTemplate, 'backup'> & { name: string; language: string; category: string; available: boolean; backup?: (TemplateChoice & { name: string; language: string; available: boolean }) | null }>;
 }
 
-/** La plantilla aprobada de un paso para una conexión (ADR-94). `params`: los valores de sus variables. */
-export interface StepTemplate {
-  channel_id: string;
+/** Una plantilla con los valores de sus variables. */
+export interface TemplateChoice {
   template_id: string;
   params: Record<string, string>;
+}
+
+/** La plantilla aprobada de un paso para una conexión (ADR-94) y, si se quiere, la alternativa por si no se puede enviar (ADR-100). */
+export interface StepTemplate extends TemplateChoice {
+  channel_id: string;
+  backup?: TemplateChoice | null;
 }
 
 /** Una conexión del agente donde una plantilla salva las 24 h, con las plantillas que se pueden usar. */

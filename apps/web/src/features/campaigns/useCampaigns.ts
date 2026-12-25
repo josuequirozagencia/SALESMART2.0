@@ -232,7 +232,7 @@ export function useSetCampaignSettings() {
 // ── resultados, CSV y resumen (17.5) ─────────────────────────────────────────
 
 export type RecipientStatus = 'pending' | 'queued' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed' | 'skipped';
-export type SkipReason = 'revoked' | 'no_consent' | 'no_phone' | 'duplicate' | 'out_of_scope' | 'excluded' | 'missing_variable' | 'cancelled';
+export type SkipReason = 'revoked' | 'no_consent' | 'no_phone' | 'duplicate' | 'out_of_scope' | 'excluded' | 'missing_variable' | 'cancelled' | 'frequency_cap';
 
 export interface CampaignRecipient {
   id: string;

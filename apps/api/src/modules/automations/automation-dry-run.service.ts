@@ -10,6 +10,7 @@ import { OrgDirectoryService, OrgMembersService, type OrgDirectory } from '../or
 import { LibraryService } from '../library';
 import { MessageVariablesService } from '../message-variables';
 import { resolveQuickReply } from '../quick-replies';
+import { SendLimitsService } from '../send-limits';
 import { OutreachService } from '../outreach';
 import { APPOINTMENT_REFUSAL, NO_TARGET } from './automation-actions.service';
 import { AutomationEnqueueService, needsFollowUpFacts } from './automation-enqueue.service';
@@ -54,6 +55,7 @@ export class AutomationDryRunService {
     @Inject(AppointmentAssignmentService) private readonly appointmentOwner: AppointmentAssignmentService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(MessageVariablesService) private readonly variables: MessageVariablesService,
+    @Inject(SendLimitsService) private readonly sendLimits: SendLimitsService,
   ) {}
 
   async test(automationId: string, contactId: string): Promise<DryRunView> {
@@ -191,6 +193,7 @@ export class AutomationDryRunService {
         return doIt(`Crearía la tarea «${(await this.resolved(tx, k, a.title)).text.trim().slice(0, 80)}»`);
       }
       case 'send_text': {
+        if (await this.sendLimits.check(tx, k.contactId, k.now, { lock: false })) return skip('El contacto llegó al tope de mensajes automáticos sin respuesta');
         const t = await this.outreach.textTarget(tx, { contactId: k.contactId, now: k.now }, false);
         if (!t.ok) return skip(NO_TARGET[t.reason]);
         if (a.attachment) {
@@ -207,6 +210,7 @@ export class AutomationDryRunService {
         return doIt(`Enviaría: «${out.text.trim().slice(0, 120)}»`);
       }
       case 'send_template': {
+        if (await this.sendLimits.check(tx, k.contactId, k.now, { lock: false })) return skip('El contacto llegó al tope de mensajes automáticos sin respuesta');
         const [p] = await tx.select({ e164: contactPhones.e164 }).from(contactPhones).where(and(eq(contactPhones.contactId, k.contactId), isNull(contactPhones.deletedAt))).limit(1);
         if (!p) return skip('El contacto no tiene teléfono');
         const params: Record<string, string> = {};

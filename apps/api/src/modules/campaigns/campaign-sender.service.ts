@@ -5,6 +5,7 @@ import { ConflictError, NotFoundError } from '../../errors';
 import { writeAudit } from '../audit';
 import { CustomValuesService, type CustomValues } from '../custom-fields';
 import { OutreachService } from '../outreach';
+import { SendLimitsService } from '../send-limits';
 import { customKeysIn, resolveQuickReply, type ResolveContext } from '../quick-replies';
 import { TemplatesService } from '../templates';
 import { MIN_GAP_QR_S, OFFICIAL_DAILY_CAP } from './campaigns.dto';
@@ -56,6 +57,7 @@ export class CampaignSenderService {
     @Inject(OutreachService) private readonly outreach: OutreachService,
     @Inject(TemplatesService) private readonly templates: TemplatesService,
     @Inject(CustomValuesService) private readonly custom: CustomValuesService,
+    @Inject(SendLimitsService) private readonly sendLimits: SendLimitsService,
   ) {}
 
   /** Una pasada para la empresa del contexto. Devuelve cuántas cosas hizo (solo para el registro). */
@@ -210,7 +212,7 @@ export class CampaignSenderService {
 
   /** Atiende a UN destinatario: lo descarta con su motivo o deja su mensaje en la cola de salida. */
   private async sendOne(tx: TenantTx, c: Campaign, r: typeof campaignRecipients.$inferSelect, now: Date): Promise<'queued' | 'skipped' | 'paused'> {
-    const skip = async (reason: 'revoked' | 'missing_variable' | 'no_phone' | 'out_of_scope', error: string | null = null): Promise<'skipped'> => {
+    const skip = async (reason: 'revoked' | 'missing_variable' | 'no_phone' | 'out_of_scope' | 'frequency_cap', error: string | null = null): Promise<'skipped'> => {
       await tx.update(campaignRecipients).set({ status: 'skipped', skipReason: reason, error, updatedAt: now }).where(eq(campaignRecipients.id, r.id));
       return 'skipped';
     };
@@ -218,6 +220,7 @@ export class CampaignSenderService {
     if (!contact || contact.deletedAt) return skip('out_of_scope');
     if (contact.consent === 'revoked') return skip('revoked'); // la baja manda sobre todo lo demás: jamás se le escribe
     if (!r.phone) return skip('no_phone');
+    if (await this.sendLimits.check(tx, contact.id, now)) return skip('frequency_cap'); // ADR-100
 
     // Las variables (de la plantilla o del texto) con los datos de ESTE contacto; sin el dato, no se manda la llave cruda: se descarta con su motivo
     const isText = c.mode === 'text';

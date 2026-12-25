@@ -1387,6 +1387,13 @@
       "when": 1801200000000,
       "tag": "0197_seguimiento_por_etapa",
       "breakpoints": true
+    },
+    {
+      "idx": 198,
+      "version": "7",
+      "when": 1801300000000,
+      "tag": "0198_tope_mensajes_automaticos",
+      "breakpoints": true
     }
   ]
 }

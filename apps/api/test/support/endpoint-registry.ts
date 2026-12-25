@@ -394,6 +394,8 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/agents/:id/follow-ups/stages', kind: 'tenant', isolationTest: '../../follow-ups/follow-up-stages.test.ts' },
   { route: 'GET /v1/agents/:id/follow-ups/stages/:stageId', kind: 'tenant', isolationTest: '../../follow-ups/follow-up-stages.test.ts' },
   { route: 'PUT /v1/agents/:id/follow-ups/stages/:stageId', kind: 'tenant', isolationTest: '../../follow-ups/follow-up-stages.test.ts' },
+  { route: 'GET /v1/send-limits', kind: 'tenant', isolationTest: '../../follow-ups/follow-ups.test.ts' },
+  { route: 'PUT /v1/send-limits', kind: 'tenant', isolationTest: '../../follow-ups/follow-ups.test.ts' },
   { route: 'GET /v1/follow-ups/summary', kind: 'tenant', isolationTest: '../../follow-ups/follow-up-analytics.test.ts' },
   { route: 'GET /v1/conversations/:id/follow-up', kind: 'tenant', isolationTest: '../../follow-ups/follow-up-state.test.ts' },
   { route: 'POST /v1/conversations/:id/follow-up', kind: 'tenant', isolationTest: '../../follow-ups/follow-up-state.test.ts' },
