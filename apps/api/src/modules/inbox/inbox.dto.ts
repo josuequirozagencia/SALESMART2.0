@@ -142,6 +142,8 @@ export const listConversationsQuerySchema = z
     unread: flag.optional(),
     /** Solo las que ESTA persona destacó con la estrella (v10b, ADR-66; la estrella es personal). */
     favorite: flag.optional(),
+    /** Solo las que lleva un agente de IA (ADR-101). */
+    agent: flag.optional(),
     /** Seguimiento con IA (ADR-87), sobre la cadena VIGENTE de la conversación: `any` = en curso o en pausa; o un estado en concreto. */
     follow_up: z.enum(['any', 'active', 'paused', 'finished_no_reply', 'replied', 'cancelled']).optional(),
     /** El paso que dice el chip (el que sigue si está en curso o en pausa; el que respondió; el último enviado). */

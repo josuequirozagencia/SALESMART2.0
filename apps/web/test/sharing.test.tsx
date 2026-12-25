@@ -237,3 +237,47 @@ describe('Inbox · como colaborador', () => {
     expect(log.getByText('Nota interna · Luis Navas')).toBeInTheDocument();
   });
 });
+
+describe('Inbox · el agente de IA (ADR-101)', () => {
+  const SEAT = person('a1', 'Sofía (IA)', { role: 'ai_agent', is_agent: true, problem: null, open_count: 2 });
+  const OFF = person('a2', 'Bruno (IA)', { role: 'ai_agent', is_agent: true, problem: 'inactive', in_queue: false });
+  const withAgents: TransferOptions = { ...OPTIONS, items: [...OPTIONS.items, SEAT, OFF] };
+
+  it('se le puede transferir (explica que no tiene que aceptar), no compartir; el que no puede atender sale con su motivo', async () => {
+    const w = world({ options: withAgents, onTransfer: () => ({ body: { id: 'c1', status: 'working', owner: { id: 'a1', name: 'Sofía (IA)' }, still_visible: false } }) });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    await pickMore('Transferir');
+    const d = within(await screen.findByRole('dialog', { name: 'Transferir o compartir' }));
+    expect(await d.findByRole('radio', { name: 'Sofía (IA)' })).toBeEnabled();
+    expect(d.getByText('Agente de IA · 2 conversaciones abiertas')).toBeInTheDocument();
+    expect(d.getByRole('radio', { name: 'Bruno (IA)' })).toBeDisabled();
+    expect(d.getByText('Apagado')).toBeInTheDocument();
+    await userEvent.click(d.getByRole('radio', { name: 'Sofía (IA)' }));
+    expect(d.getByText(/pasa al agente de IA sin que nadie la acepte/)).toBeInTheDocument();
+    await userEvent.click(d.getByRole('tab', { name: 'Compartir' }));
+    expect(d.queryByRole('radio', { name: 'Sofía (IA)' })).not.toBeInTheDocument();
+    expect(d.getByRole('button', { name: 'Compartir' })).toBeDisabled();
+    await userEvent.click(d.getByRole('tab', { name: 'Transferir' }));
+    await userEvent.click(d.getByRole('radio', { name: 'Sofía (IA)' }));
+    await userEvent.click(d.getByRole('button', { name: 'Transferir' }));
+    await waitFor(() => expect(w.posts).toEqual([{ method: 'POST', path: '/conversations/c1/transfer', body: { to_user_id: 'a1' } }]));
+  });
+
+  it('la lista marca el chat del agente y deja filtrar por él', async () => {
+    const seen: string[] = [];
+    const c = conv({ owner: { id: 'a1', name: 'Sofía (IA)', is_agent: true }, my_access: 'supervisor' });
+    mockApi({
+      ...server(world({ conv: c })),
+      'GET /conversations': ({ query }) => { seen.push(query.toString()); return { body: { items: [c], next_cursor: null, counts: { working: 1, pending: 0, closed: 0, unread: 0 } } satisfies ConversationList }; },
+      'GET /conversations/options': () => ({ body: { queues: [], channels: [], owners: [{ id: 'u3', name: 'Carolina Vera' }], agents: [{ id: 'a1', name: 'Sofía (IA)' }], tags: [] } }),
+    });
+    renderApp('/inbox');
+    expect(await screen.findByRole('link', { name: /Ana Torres, la atiende un agente de IA/ })).toBeInTheDocument();
+    expect(screen.getByTitle('La atiende el agente de IA Sofía (IA)')).toHaveTextContent('Sofía');
+    await userEvent.click(screen.getByRole('button', { name: /Filtros/ }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Con el agente IA' }));
+    await waitFor(() => expect(seen.some((s) => s.includes('agent=1'))).toBe(true));
+    expect(within(screen.getByRole('combobox', { name: 'Responsable' })).getByRole('option', { name: 'Sofía (IA)' })).toBeInTheDocument();
+  });
+});

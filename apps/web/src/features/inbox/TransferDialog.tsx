@@ -12,6 +12,7 @@ type Mode = 'transfer' | 'share';
 type Permission = 'reply' | 'view';
 
 const PERMISSION_LABEL: Record<Permission, string> = { reply: 'Puede responder', view: 'Solo ver y dejar notas' };
+const AGENT_PROBLEM: Record<NonNullable<PersonOption['problem']>, string> = { inactive: 'Apagado', no_connection: 'No atiende esta conexión', not_member: 'No está en el departamento', no_credits: 'Sin créditos de IA' };
 const KEEP_LABEL: Record<'none' | Permission, string> = { none: 'Dejar de participar', reply: 'Seguir como colaborador: puede responder', view: 'Seguir como colaborador: solo ver y dejar notas' };
 
 function Person({ p, checked, disabled, hint, onPick, name }: { p: PersonOption; checked: boolean; disabled: boolean; hint: string | null; onPick: () => void; name: string }) {
@@ -20,10 +21,10 @@ function Person({ p, checked, disabled, hint, onPick, name }: { p: PersonOption;
       <input type="radio" name={name} checked={checked} disabled={disabled} onChange={onPick} aria-label={personName(p.name)} />
       <span className="grid min-w-0 flex-1 gap-0.5">
         <span className="truncate text-[13.5px] font-semibold">{personName(p.name)}{p.is_self ? ' (tú)' : ''}</span>
-        <span className="text-[12px] text-muted">{ROLE_LABEL[p.role] ?? p.role} · {p.open_count === 1 ? '1 conversación abierta' : `${p.open_count} conversaciones abiertas`}</span>
+        <span className="text-[12px] text-muted">{p.is_agent ? 'Agente de IA' : (ROLE_LABEL[p.role] ?? p.role)} · {p.open_count === 1 ? '1 conversación abierta' : `${p.open_count} conversaciones abiertas`}</span>
       </span>
       {p.in_queue === true ? <Pill kind="ok">En el departamento</Pill> : null}
-      {p.in_queue === false ? <Pill kind="warn">Fuera del departamento</Pill> : null}
+      {p.in_queue === false && !p.is_agent ? <Pill kind="warn">Fuera del departamento</Pill> : null}
       {hint ? <Pill kind="muted">{hint}</Pill> : null}
     </label>
   );
@@ -45,8 +46,10 @@ export function TransferDialog({ c, onClose, onTransferred }: { c: Conversation;
   const [note, setNote] = useState('');
   const [error, setError] = useState<string>();
 
-  const people = options.data?.items ?? [];
+  // Los agentes de IA solo aparecen para transferir: no se les puede compartir
+  const people = (options.data?.items ?? []).filter((p) => mode === 'transfer' || !p.is_agent);
   const chosen = people.find((p) => p.id === pick);
+  const toAgent = mode === 'transfer' && chosen?.is_agent === true;
   const busy = transfer.isPending || share.isPending;
   const queueName = options.data?.queue?.name ?? null;
   const fail = (fallback: string) => (e: unknown) => setError(friendlyError(e, fallback));
@@ -69,7 +72,7 @@ export function TransferDialog({ c, onClose, onTransferred }: { c: Conversation;
         {c.can.share ? <button type="button" role="tab" aria-selected={mode === 'share'} onClick={() => { setMode('share'); setError(undefined); }} className={`rounded-full border px-3 py-1 text-[13px] font-semibold ${mode === 'share' ? 'border-accent bg-accent-soft text-accent' : 'border-line text-muted hover:text-fg'}`}>Compartir</button> : null}
       </div>
       <p className="text-[12.5px] text-muted">
-        {mode === 'transfer' ? 'La conversación (y el lead) pasa a la otra persona, que debe aceptarla. Con ella van el seguimiento y la comisión.' : 'La otra persona accede a la misma conversación sin cambiar quién la lleva: quien la tiene conserva el seguimiento y la comisión.'}
+        {toAgent ? 'La conversación (y el lead) pasa al agente de IA sin que nadie la acepte: contesta lo que el cliente dejó sin respuesta y lo que escriba después.' : mode === 'transfer' ? 'La conversación (y el lead) pasa a la otra persona, que debe aceptarla. Con ella van el seguimiento y la comisión.' : 'La otra persona accede a la misma conversación sin cambiar quién la lleva: quien la tiene conserva el seguimiento y la comisión.'}
       </p>
 
       {options.isPending ? <div className="grid place-items-center py-6 text-muted"><Spinner label="Cargando personas" /></div> : null}
@@ -79,11 +82,12 @@ export function TransferDialog({ c, onClose, onTransferred }: { c: Conversation;
           <legend className="mb-1 text-[12.5px] font-semibold">Persona</legend>
           {people.map((p) => {
             const already = mode === 'share' && p.collaborator !== null ? `Ya participa (${p.collaborator === 'reply' ? 'responde' : 've'})` : null;
-            return <Person key={p.id} p={p} name="persona" checked={pick === p.id} disabled={p.is_owner} hint={p.is_owner ? 'Quien la tiene' : already} onPick={() => setPick(p.id)} />;
+            const blocked = p.problem ? AGENT_PROBLEM[p.problem] : null;
+            return <Person key={p.id} p={p} name="persona" checked={pick === p.id} disabled={p.is_owner || blocked !== null} hint={p.is_owner ? 'Quien la tiene' : (blocked ?? already)} onPick={() => setPick(p.id)} />;
           })}
         </fieldset>
       ) : null}
-      {chosen && chosen.in_queue === false && queueName ? <Alert kind="info">{chosen.name} no está en el departamento «{queueName}». Puedes continuar de todos modos.</Alert> : null}
+      {chosen && !chosen.is_agent && chosen.in_queue === false && queueName ? <Alert kind="info">{chosen.name} no está en el departamento «{queueName}». Puedes continuar de todos modos.</Alert> : null}
 
       {mode === 'transfer' && c.owner ? (
         <fieldset className="grid gap-1 border-0 p-0">

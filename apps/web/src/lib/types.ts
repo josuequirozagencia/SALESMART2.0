@@ -946,7 +946,8 @@ export interface Conversation {
   closed_at: string | null;
   created_at: string;
   contact: { id: string; name: string; phone: string | null };
-  owner: { id: string; name: string } | null;
+  /** `is_agent`: la lleva un agente de IA (ADR-101). */
+  owner: { id: string; name: string; is_agent?: boolean } | null;
   participants: Participant[];
   my_access: MyAccess;
   queue: { id: string; name: string; color: string } | null;
@@ -1097,6 +1098,9 @@ export interface PersonOption {
   is_owner: boolean;
   is_self: boolean;
   collaborator: 'reply' | 'view' | null;
+  /** ADR-101: un agente de IA (solo se le puede transferir) y, si no puede recibirla ahora, por qué. */
+  is_agent?: boolean;
+  problem?: 'inactive' | 'no_connection' | 'not_member' | 'no_credits' | null;
 }
 export interface TransferOptions {
   items: PersonOption[];
@@ -1271,6 +1275,8 @@ export interface InboxOptions {
   channels: Array<{ id: string; name: string; state: 'active' | 'disabled' }>;
   /** Solo para quien ve todas las conversaciones. */
   owners: Array<{ id: string; name: string }>;
+  /** Agentes de IA que integran un departamento o llevan alguna conversación (ADR-101). */
+  agents?: Array<{ id: string; name: string }>;
   tags: ContactTag[];
 }
 export interface InboxFilters {
@@ -1285,6 +1291,8 @@ export interface InboxFilters {
   recent: boolean;
   /** «Destacadas» (v10b, ADR-66): solo las que ESTA persona marcó con la estrella (personal; lo filtra el servidor). */
   favorite: boolean;
+  /** «Con el agente IA» (ADR-101): solo las que lleva un agente de IA. */
+  agent: boolean;
   /** Por el cronómetro de respuesta: `late` vencidas · `risk` en riesgo · `ok` al día; vacío = todas. */
   sla: '' | 'late' | 'risk' | 'ok';
   /** Seguimiento con IA (ADR-87): `any` = en curso o en pausa; o un estado en concreto; vacío = todas. */
