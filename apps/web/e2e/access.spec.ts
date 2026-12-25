@@ -1743,13 +1743,15 @@ test('SLA: el administrador configura objetivo, horario y feriado; el cronómetr
     expect([week[0], week[1], week[6]]).toEqual([[], [[510, 1080]], [[510, 780]]]); // domingo cerrado, lunes 08:30–18:00, sábado 08:30–13:00 (minutos desde la medianoche)
 
     const holidays = page.getByRole('region', { name: 'Feriados' });
-    await holidays.getByLabel('Fecha').fill('2026-12-25');
-    await holidays.getByLabel('Nombre').fill('Navidad');
+    // Lejos de hoy: si el feriado cayera hoy, el cronómetro de más abajo saltaría al día siguiente (la prueba fallaba cada 25 de diciembre)
+    const holiday = new Date(Date.now() + 180 * 86_400_000).toISOString().slice(0, 10);
+    await holidays.getByLabel('Fecha').fill(holiday);
+    await holidays.getByLabel('Nombre').fill('Aniversario');
     await holidays.getByLabel('Se repite cada año').check();
     await holidays.getByRole('button', { name: 'Agregar feriado' }).click();
-    await expect(holidays.getByText('25/12/2026')).toBeVisible();
+    await expect(holidays.getByText(holiday.split('-').reverse().join('/'))).toBeVisible();
     await expect(holidays.getByText('Cada año', { exact: true })).toBeVisible();
-    expect((await db.query(`SELECT to_char(day, 'YYYY-MM-DD') AS day, name, yearly FROM holidays WHERE organization_id = $1 AND deleted_at IS NULL`, [orgId])).rows).toEqual([{ day: '2026-12-25', name: 'Navidad', yearly: true }]);
+    expect((await db.query(`SELECT to_char(day, 'YYYY-MM-DD') AS day, name, yearly FROM holidays WHERE organization_id = $1 AND deleted_at IS NULL`, [orgId])).rows).toEqual([{ day: holiday, name: 'Aniversario', yearly: true }]);
 
     // Para que el resto no dependa de la hora en que corre la prueba, la empresa vuelve a «Abierta siempre»
     await hours.getByRole('radio', { name: 'Abierta siempre' }).check();
