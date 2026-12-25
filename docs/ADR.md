@@ -4319,3 +4319,24 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 **Impacto.** Multi-tenancy: tabla `send_limits` con RLS forzada y prueba A↔B; columnas nuevas en una tabla que ya la tenía. La migración es compatible con el código anterior.
 
 **Sin validar:** volumen real, envío real de la alternativa por Meta o Zernio y la pantalla en un navegador real.
+
+## ADR-101 — El agente de IA como un asesor más del departamento (amplía ADR-07, ADR-53 y ADR-54)
+
+**Estado:** APROBADO el 2026-12-25 con las cuatro recomendaciones de `docs/FASE_A_AGENTE_COMO_ASESOR.md`; precisiones PROPUESTAS. Primera entrega (IA-1). Migración `0199`.
+
+**Decisión.**
+1. Un agente de IA puede ser integrante de un departamento, con peso y activo o inactivo, y recibe conversaciones por el mismo reparto que las personas (partes iguales, ponderado, por carga, tope diario y cartera). El reparto es equitativo en número de conversaciones.
+2. Para poder ser responsable, cada agente tiene un «usuario» con **su mismo identificador**: deshabilitado, con una contraseña que nadie conoce, correo en un dominio inexistente y **sin membresía**. Por eso no entra, no recibe correos ni avisos, no tiene permisos, no aparece en el equipo ni cuenta en el plan, y ninguna asignación manual lo acepta. `users.agent_organization_id` lo marca y el borrado definitivo de la empresa lo incluye. Donde sale como responsable se llama «Nombre (IA)».
+3. En un departamento con un agente como integrante, **el agente contesta sus conversaciones y las que no tienen a nadie**; lo que le toca a una persona es de esa persona, aunque aún no lo haya aceptado. En los departamentos sin agentes nada cambia.
+4. Recibe conversaciones solo si está encendido, vinculado a esa conexión, con créditos, con el departamento abierto (si respeta horario) y con un mensaje del cliente de menos de 50 minutos.
+5. Lo suyo pasa a una persona cuando lo entrega (lo piden, no sabe, herramienta de traspaso), cuando alguien escribe o pulsa «Tomar control» (se queda con el chat), o cuando deja de poder atender (apagado, sin la conexión, fuera del departamento, sin créditos). Se mueve el lead entero; el pase cuenta en la parte de quien lo recibe. Sin nadie queda sin asignar y sin responsable.
+6. Sin cronómetro de respuesta en sus conversaciones (se mide a personas). Si una persona no responde a tiempo, la reasignación puede pasársela al agente.
+7. Ventas, tareas y citas son de personas: la venta de un chat de la IA queda a nombre de quien la registra; quien agenda a mano es quien atiende la cita; la IA agenda en una agenda compartida (con «la del responsable» pasa la conversación a una persona).
+
+**Alternativas.** (a) Un campo aparte en la conversación («la atiende la IA»): todo lo que hoy asume que el responsable es una persona habría que cambiarlo, y un olvido dejaría chats mal contados. (b) Dar al agente una membresía real: heredaría permisos, avisos, cupo de usuarios y pantallas de equipo que habría que excluir una por una. (c) Que la IA cubra mientras el asesor no responde: el reparto dejaría de ser real.
+
+**Desventajas.** Hay filas en `users` que no son personas. En modo «menor carga», las conversaciones de la IA que nadie finaliza siguen contando como abiertas. Formularios, citas y automatizaciones sin conversación no reparten a la IA. Los filtros por responsable aún no listan al agente y no se puede tomar ni transferir hacia la IA (IA-2); el reporte por asesor aún no la incluye (IA-3).
+
+**Impacto.** Multi-tenancy: la única tabla tocada es de identidad; un agente solo entra en departamentos de su empresa (prueba A↔B). Seguridad: la cuenta no puede iniciar sesión (`status = 'disabled'`) ni restablecer contraseña. Sin rutas nuevas. La migración es compatible con el código anterior.
+
+**Sin validar:** OpenAI, Meta y Evolution reales, volumen real, el piloto con clientes y las pantallas en un navegador real.

@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import { isAgentSeat } from '../agent-seats';
 import { auditLogs, contactPhones, contacts, Database, opportunities, touchContacts, type TenantTx } from '../../db';
 import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
@@ -221,7 +222,7 @@ export class ContactsService {
   async update(scope: ContactScope, id: string, input: UpdateContactDto): Promise<ContactView> {
     const sc = this.scope(scope);
     let owner: string | null | undefined;
-    if (input.owner_id !== undefined) owner = await this.ownerFor(sc, input.owner_id, false);
+    if (input.owner_id !== undefined && !(await this.keepsAiOwner(sc, id, input.owner_id))) owner = await this.ownerFor(sc, input.owner_id, false);
     const out = await this.db
       .withTenant(async (tx) => {
       const row = await this.repo.byId(tx, sc, id, true);
@@ -347,6 +348,12 @@ export class ContactsService {
   }
 
   /** El lead cambia de manos (transferir una conversación, M5.5): el contacto pasa a esa persona, la tuviera otra o ninguna. true = cambió; auditado como acción manual (o automática si lo hace la reasignación por SLA). */
+  /** ADR-101: se le quita el contacto a `from` sin dárselo a nadie (un agente de IA lo soltó y no había quién). */
+  async releaseOwner(tx: TenantTx, id: string, from: string): Promise<void> {
+    const rows = await tx.update(contacts).set({ ownerId: null, updatedAt: new Date() }).where(and(eq(contacts.id, id), eq(contacts.ownerId, from), isNull(contacts.deletedAt))).returning({ id: contacts.id });
+    if (rows.length > 0) await writeAudit(tx, { entityType: 'contact', entityId: id, field: 'owner_id', oldValue: from, newValue: null, source: 'automation' });
+  }
+
   async reassignOwner(tx: TenantTx, id: string, userId: string, source: 'manual' | 'automation' = 'manual'): Promise<boolean> {
     const [cur] = await tx.select({ ownerId: contacts.ownerId }).from(contacts).where(and(eq(contacts.id, id), isNull(contacts.deletedAt))).for('update').limit(1);
     if (!cur || cur.ownerId === userId) return false;
@@ -810,6 +817,12 @@ export class ContactsService {
     const userId = TenantContext.current().userId;
     if (!userId) throw new ForbiddenError();
     return { userId, viewAll: s.viewAll };
+  }
+
+  /** ADR-101: la ficha reenvía a quien ya es responsable. Si es un agente de IA se deja como está (no se puede asignar a mano a un agente, pero tampoco debe fallar el guardado). */
+  private async keepsAiOwner(sc: Scope, id: string, requested: string | null): Promise<boolean> {
+    if (!sc.viewAll || requested === null) return false;
+    return this.db.withTenant(async (tx) => (await this.repo.byId(tx, sc, id))?.ownerId === requested && (await isAgentSeat(tx, requested)));
   }
 
   /**

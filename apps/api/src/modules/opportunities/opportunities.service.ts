@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { isAgentSeat } from '../agent-seats';
 import { contactPhones, contacts, Database, opportunities, pipelines, pipelineStages, stageHistory, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
@@ -110,7 +111,7 @@ export class OpportunitiesService {
    * Las de otra persona, las ganadas y las perdidas no se tocan. Dentro de la transacción de quien llama; cada cambio queda auditado (como acción manual salvo que la haga la
    * reasignación automática del SLA, `source: 'automation'`). Devuelve cuántas movió.
    */
-  async reassignOpenOwner(tx: TenantTx, contactId: string, from: string | null, to: string, source: 'manual' | 'automation' = 'manual'): Promise<number> {
+  async reassignOpenOwner(tx: TenantTx, contactId: string, from: string | null, to: string | null, source: 'manual' | 'automation' = 'manual'): Promise<number> {
     const rows = await tx
       .select({ id: opportunities.id, ownerId: opportunities.ownerId })
       .from(opportunities)
@@ -360,7 +361,7 @@ export class OpportunitiesService {
 
   async update(scope: ContactScope, id: string, input: UpdateOpportunityDto): Promise<OpportunityDetail> {
     const sc = this.scope(scope);
-    const owner = input.owner_id === undefined ? undefined : await this.ownerFor(sc, input.owner_id);
+    const owner = input.owner_id === undefined || (await this.keepsAiOwner(sc, id, input.owner_id)) ? undefined : await this.ownerFor(sc, input.owner_id);
     const out = await this.db.withTenant(async (tx) => {
       const cur = await this.lock(tx, sc, id);
       const set: Partial<typeof opportunities.$inferInsert> = {};
@@ -466,6 +467,12 @@ export class OpportunitiesService {
     const [row] = await tx.select().from(opportunities).where(and(eq(opportunities.id, id), isNull(opportunities.deletedAt))).for('update').limit(1);
     if (!row) throw new NotFoundError();
     return row;
+  }
+
+  /** ADR-101: el formulario reenvía al responsable actual; si es un agente de IA se deja como está. */
+  private async keepsAiOwner(sc: Scope, id: string, requested: string | null): Promise<boolean> {
+    if (!sc.viewAll || requested === null) return false;
+    return this.db.withTenant(async (tx) => (await this.lock(tx, sc, id)).ownerId === requested && (await isAgentSeat(tx, requested)));
   }
 
   /** Responsable pedido: sin `view_all`, solo uno mismo; con él, una persona que pueda recibir trabajo (identidad: se consulta FUERA de la transacción). */

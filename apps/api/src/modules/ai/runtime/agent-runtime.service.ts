@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { agents, aiConversationState, conversations, Database, messages, type TenantTx, hasHeldPending, noHeldPending } from '../../../db';
 import { ConflictError } from '../../../errors';
+import { isAgentSeat, queueHasSeat } from '../../agent-seats';
 import type { AppLogger } from '../../../logger';
 import { TenantContext } from '../../../tenant';
 import { AiCreditsService } from '../ai-credits.service';
@@ -18,6 +19,7 @@ import { AgentToolsService } from '../tools/agent-tools.service';
 import { ProductShareService, type PhotoTurn } from '../tools/product-share.service';
 import { AgentMediaService, type MediaImage } from './agent-media.service';
 import { AgentReplyBus } from './agent-reply.bus';
+import { AgentSeatReleaseService } from './agent-seat-release.service';
 import { hasTools } from '../tools/tool-defs';
 import { asksForPerson, HANDOFF_MESSAGE, handoffNote, MAX_AGENT_TURNS, MAX_UNSUPPORTED_STREAK, type HandoffReason } from './handoff';
 
@@ -96,6 +98,7 @@ export class AgentRuntimeService {
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(RealtimeService) private readonly realtime: RealtimeService,
     @Inject(AgentReplyBus) private readonly replyBus: AgentReplyBus,
+    @Inject(AgentSeatReleaseService) private readonly seats: AgentSeatReleaseService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
     @Inject(ProductShareService) private readonly share: ProductShareService,
   ) {}
@@ -104,6 +107,7 @@ export class AgentRuntimeService {
   async runDue(now: Date, batch = AGENT_RUNTIME_BATCH): Promise<number> {
     await this.pauseForHumans(now);
     const dir = await this.directory.current(); // identidad: ANTES de la transacción de negocio
+    await this.seats.releaseDue(now, dir); // ADR-101: lo que el agente ya no puede atender pasa a una persona
     let touched = 0;
     for (let i = 0; i < batch; i++) {
       const job = await this.claim(now);
@@ -129,7 +133,12 @@ export class AgentRuntimeService {
           JOIN conversations c ON c.id = s.conversation_id AND c.organization_id = s.organization_id
           JOIN agent_channels ac ON ac.channel_id = c.channel_account_id AND ac.organization_id = c.organization_id
          WHERE s.status = 'active' AND c.status <> 'closed'
-           AND ((s.resumed_at IS NULL AND c.status NOT IN ('unassigned', 'pending'))
+           AND ((s.resumed_at IS NULL AND c.status NOT IN ('unassigned', 'pending') AND c.owner_id IS DISTINCT FROM s.agent_id)
+                -- ADR-101: en un departamento con un agente como integrante, un chat que le tocó o se le transfirió a una persona es suyo desde ya, aunque no lo haya aceptado
+                OR (s.resumed_at IS NULL AND c.status = 'pending' AND c.owner_id IS DISTINCT FROM s.agent_id
+                    AND NOT EXISTS (SELECT 1 FROM agents o WHERE o.id = c.owner_id AND o.organization_id = c.organization_id)
+                    AND EXISTS (SELECT 1 FROM queue_members qm JOIN agents x ON x.id = qm.user_id AND x.organization_id = qm.organization_id AND x.deleted_at IS NULL
+                                 WHERE qm.organization_id = c.organization_id AND qm.queue_id = c.queue_id AND qm.active))
                 OR EXISTS (SELECT 1 FROM messages h WHERE h.conversation_id = c.id AND h.direction = 'out' AND h.sender_type = 'human' AND h.status <> 'internal' AND h.sent_at > GREATEST(COALESCE(s.resumed_at, '-infinity'::timestamptz), COALESCE(c.assigned_at, '-infinity'::timestamptz), ac.created_at)))
          LIMIT 50
          FOR UPDATE OF s SKIP LOCKED`);
@@ -156,7 +165,13 @@ export class AgentRuntimeService {
           LEFT JOIN ai_conversation_state s ON s.conversation_id = c.id AND s.organization_id = c.organization_id
          WHERE c.status <> 'closed'
            AND (s.conversation_id IS NULL OR (s.status = 'active' AND s.next_attempt_at <= ${now} AND (s.processing_started_at IS NULL OR s.processing_started_at < ${lease})))
-           AND ((s.resumed_at IS NULL AND c.status IN ('unassigned', 'pending')) OR s.resumed_at IS NOT NULL)
+           AND (s.resumed_at IS NOT NULL
+                OR c.owner_id = a.id -- ADR-101: su propio lead
+                OR (c.status IN ('unassigned', 'pending')
+                    AND (c.owner_id IS NULL
+                         -- en un departamento con un agente de IA como integrante, lo de cada persona es suyo: el agente no contesta
+                         OR NOT EXISTS (SELECT 1 FROM queue_members qm JOIN agents x ON x.id = qm.user_id AND x.organization_id = qm.organization_id AND x.deleted_at IS NULL
+                                         WHERE qm.organization_id = c.organization_id AND qm.queue_id = c.queue_id AND qm.active))))
            AND NOT EXISTS (SELECT 1 FROM messages h WHERE h.conversation_id = c.id AND h.direction = 'out' AND h.sender_type = 'human' AND h.status <> 'internal' AND h.sent_at > GREATEST(COALESCE(s.resumed_at, '-infinity'::timestamptz), COALESCE(c.assigned_at, '-infinity'::timestamptz), ac.created_at))
            AND EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.direction = 'in' AND m.sent_at > GREATEST(COALESCE(s.handled_until, '-infinity'::timestamptz), ac.created_at, ${fresh}))
            AND (a.reply_delay_seconds = 0 OR NOT EXISTS (SELECT 1 FROM messages w WHERE w.conversation_id = c.id AND w.direction = 'in' AND w.created_at > ${now}::timestamptz - make_interval(secs => a.reply_delay_seconds)))
@@ -387,7 +402,7 @@ export class AgentRuntimeService {
     const [c] = await tx.select({ status: conversations.status, queueId: conversations.queueId }).from(conversations).where(eq(conversations.id, job.conversationId)).for('update').limit(1);
     if (!c || c.status !== 'unassigned') return;
     if (c.queueId !== route.queueId) await tx.update(conversations).set({ queueId: route.queueId, updatedAt: now }).where(eq(conversations.id, job.conversationId));
-    await this.assignment.assignConversation(tx, job.conversationId, route.ctx);
+    await this.assignment.assignConversation(tx, job.conversationId, route.ctx, { humansOnly: true }); // se pasa a una persona, nunca a otro agente
   }
 
   /** Lo que pasa cuando algo falla: sin créditos pausa; sin clave de IA espera; un fallo pasajero reintenta con espera creciente y, tras 5 intentos, pasa a una persona. */
@@ -435,7 +450,7 @@ export class AgentRuntimeService {
       const agent = agentId ? ((await tx.select({ id: agents.id, name: agents.name, suggestions_enabled: agents.suggestionsEnabled }).from(agents).where(eq(agents.id, agentId)).limit(1))[0] ?? null) : null;
       if (!agent) return { agent: null, state: 'idle', reason: null, outcome: null, resume_blocked: null, can_control: false };
       const open = c.status !== 'closed';
-      const unattended = c.status === 'unassigned' || c.status === 'pending';
+      const unattended = await this.unattended(tx, c, agent.id);
       // Sin fila de estado el agente aún no intervino. Si una persona ya escribió después de la última asignación, la tarea NO lo atenderá: se muestra igual que si estuviera pausado (el mismo criterio de `claim`)
       const blocked = !state && unattended && (await this.humanBlocks(tx, conversationId));
       const effective = (state ? state.status : blocked ? 'paused' : unattended ? 'active' : 'idle') as AgentStatusView['state'];
@@ -452,10 +467,13 @@ export class AgentRuntimeService {
   /** Una persona toma el control: el agente deja de contestar en esta conversación. */
   async pauseByPerson(access: InboxAccess, conversationId: string): Promise<AgentStatusView> {
     const scope = scopeOf(access);
+    const dir = await this.directory.current(); // identidad: ANTES de la transacción de negocio
     await this.db.withTenant(async (tx) => {
       const { c } = await loadConversation(tx, scope, conversationId, true);
       if (c.status === 'closed') throw new ConflictError('CONVERSATION_CLOSED', 'La conversación está finalizada');
       await this.pause(tx, conversationId);
+      // ADR-101: quien toma el control de un lead de la IA se queda con él
+      await this.seats.release(tx, conversationId, new Date(), dir, scope.userId);
     });
     return this.status(access, conversationId);
   }
@@ -505,7 +523,7 @@ export class AgentRuntimeService {
    */
   async startTarget(tx: TenantTx, contactId: string): Promise<{ ok: true; conversationId: string; agentId: string } | { ok: false; reason: 'no_conversation' | 'no_agent' | 'already_active' }> {
     const [conv] = await tx
-      .select({ id: conversations.id, status: conversations.status })
+      .select({ id: conversations.id, status: conversations.status, ownerId: conversations.ownerId, queueId: conversations.queueId })
       .from(conversations)
       .where(and(eq(conversations.contactId, contactId), sql`${conversations.status} <> 'closed'`))
       .orderBy(desc(conversations.lastMessageAt), desc(conversations.createdAt))
@@ -515,7 +533,7 @@ export class AgentRuntimeService {
     if (!agentId) return { ok: false, reason: 'no_agent' };
     const [st] = await tx.select({ status: aiConversationState.status, resumedAt: aiConversationState.resumedAt }).from(aiConversationState).where(eq(aiConversationState.conversationId, conv.id)).limit(1);
     // Ya atiende: está activo y una persona lo reanudó, o nadie trabaja la conversación (sin asignar / pendiente) y no está pausado
-    const unattended = conv.status === 'unassigned' || conv.status === 'pending';
+    const unattended = await this.unattended(tx, conv, agentId);
     if ((!st && unattended) || (st?.status === 'active' && (st.resumedAt !== null || unattended))) return { ok: false, reason: 'already_active' };
     return { ok: true, conversationId: conv.id, agentId };
   }
@@ -527,6 +545,13 @@ export class AgentRuntimeService {
   }
 
   // ------------------------------------------------------------------ interno
+
+  /** ¿El agente atendería esta conversación sin que nadie lo reanude? El mismo criterio de `claim`. */
+  private async unattended(tx: TenantTx, c: { status: string; ownerId: string | null; queueId: string | null }, agentId: string): Promise<boolean> {
+    if (c.ownerId === agentId) return true;
+    if (c.status !== 'unassigned' && c.status !== 'pending') return false;
+    return c.ownerId === null || (await isAgentSeat(tx, c.ownerId)) || !(await queueHasSeat(tx, c.queueId));
+  }
 
   private async ensureState(tx: TenantTx, conversationId: string, agentId: string): Promise<void> {
     await tx.insert(aiConversationState).values({ conversationId, agentId, createdAt: new Date(), updatedAt: new Date() }).onConflictDoNothing();

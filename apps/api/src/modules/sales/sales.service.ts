@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { isAgentSeat } from '../agent-seats';
 import { contacts, conversations, Database, metaEvents, queueProducts, queues, saleChangeRequests, salePayments, sales, saleStatusHistory, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
@@ -286,7 +287,8 @@ export class SalesService {
     const fallback = c.queueId === null ? await channelQueueOf(tx, c.channelAccountId) : null;
     const queueId = c.queueId ?? fallback?.id;
     if (!queueId) throw new ConflictError('SALE_NO_QUEUE', 'La conversación no pertenece a ningún departamento: sin departamento no hay catálogo para vender');
-    return { contactId: c.contactId, conversation: c, queueId, sellerId: c.ownerId, fallback };
+    // ADR-101: la venta de un chat que lleva la IA es de la persona que la registra
+    return { contactId: c.contactId, conversation: c, queueId, sellerId: (await isAgentSeat(tx, c.ownerId)) ? scope.userId : c.ownerId, fallback };
   }
 
   /** Desde el contacto (ADR-85): el departamento se elige y el vendedor es el responsable del contacto. */

@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, gt, isNull } from 'drizzle-orm';
-import { appointments, contacts, type TenantTx } from '../../db';
+import { agents, appointments, contacts, type TenantTx } from '../../db';
 import { whenParts } from '../appointments';
 import { CustomValuesService } from '../custom-fields';
 import type { OrgDirectory } from '../organizations';
@@ -44,13 +44,15 @@ export class MessageVariablesService {
     }
 
     const advisorId = i.advisorId ?? c?.ownerId ?? null;
+    // ADR-101: si quien atiende es un agente de IA, `{{asesor}}` es su nombre (no sale de la identidad porque no es parte del equipo)
+    const advisor = advisorId ? (i.dir.names?.get(advisorId) ?? (used.has('asesor') ? (await tx.select({ name: agents.name }).from(agents).where(eq(agents.id, advisorId)).limit(1))[0]?.name : undefined) ?? null) : null;
     return {
       contactName: c?.name ?? '',
       contactPhone: null,
       agentName: i.agentName ?? '',
       orgName: i.dir.orgName ?? '',
       custom: Object.fromEntries(Object.entries(values).filter(([k]) => keys.has(k))),
-      extras: { asesor: advisorId ? (i.dir.names?.get(advisorId) ?? null) : null, fecha_cita: when?.fecha ?? null, hora_cita: when?.hora ?? null },
+      extras: { asesor: advisor, fecha_cita: when?.fecha ?? null, hora_cita: when?.hora ?? null },
     };
   }
 }

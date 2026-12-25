@@ -247,6 +247,16 @@ describe('registrar una venta', () => {
     expect((await json<Sale>(viaAdmin)).seller).toMatchObject({ id: IDS.carol });
   });
 
+  it('la venta de una conversación que lleva un agente de IA queda a nombre de la persona que la registra (ADR-101)', async () => {
+    const agent = 'f0000000-0000-4000-8000-0000000000a1';
+    await admin.query(`INSERT INTO users(id,email,password_hash,status,full_name,agent_organization_id) VALUES ($1,$2,$3,'disabled','Sofía (IA)',$4) ON CONFLICT (id) DO NOTHING`, [agent, `agent-${agent}@agents.invalid`, hash, ORG_A]);
+    await admin.query(`INSERT INTO agents(id, organization_id, name, model, created_at, updated_at) VALUES ($1, $2, 'Sofía', 'gpt-4o-mini', now(), now())`, [agent, ORG_A]);
+    const c = await mkConv({ owner: agent });
+    const r = await sell(T.alice, { conversation_id: c.conv, product_id: productA, amount: 25 });
+    expect(r.status).toBe(201);
+    expect((await json<Sale>(r)).seller).toMatchObject({ id: IDS.alice });
+  });
+
   it('GET /v1/sales/options trae la cola, los productos activos y la moneda; explica por qué no se puede vender', async () => {
     const ok = await mkConv();
     const o = await json<{ currency: string; queue: { id: string } | null; products: Array<{ name: string; price: string }>; blocked: string | null }>(await call('GET', `/sales/options?conversation_id=${ok.conv}`, T.carol));

@@ -25,6 +25,12 @@ const textareaCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py
 const autoText = (v: string): string | null => (v.trim() === '' ? null : v.replace(/\r\n?/g, '\n').trim());
 
 interface MemberState { active: boolean; weight: string }
+const AGENT_PROBLEM: Record<'inactive' | 'no_connection' | 'no_credits', string> = {
+  inactive: 'Está apagado: no recibirá conversaciones hasta que lo enciendas en Agentes IA.',
+  no_connection: 'No atiende ninguna conexión de este departamento: asígnasela en Agentes IA › Comportamiento.',
+  no_credits: 'La empresa no tiene créditos de IA: no recibirá conversaciones.',
+};
+
 const toMemberState = (q: Queue): Record<string, MemberState> => Object.fromEntries(q.members.map((m) => [m.user_id, { active: m.active, weight: String(m.weight) }]));
 const intIn = (v: string, min: number, max: number): number | null => (/^\d+$/.test(v.trim()) && Number(v) >= min && Number(v) <= max ? Number(v) : null);
 
@@ -173,7 +179,7 @@ export function QueueDialog({ queue, onClose }: { queue: Queue; onClose: () => v
                       <input type="checkbox" aria-label={`${m.name} participa`} checked={st.active} onChange={(e) => setMembers((cur) => ({ ...cur, [m.user_id]: { ...st, active: e.target.checked } }))} />
                       <span className="grid size-7 shrink-0 place-items-center rounded-full bg-accent-soft text-[11px] font-bold text-accent" aria-hidden="true">{initials(m.name)}</span>
                       <span className="truncate font-semibold">{m.name}</span>
-                      <Pill kind="muted">{ROLE_LABEL[m.role] ?? m.role}</Pill>
+                      <Pill kind="muted">{m.is_agent ? 'Agente IA' : (ROLE_LABEL[m.role] ?? m.role)}</Pill>
                     </label>
                     <span className="flex flex-wrap items-center gap-3 text-[12px] text-muted">
                       <span>{m.open_count} abiertas · {m.today_count} hoy</span>
@@ -182,6 +188,7 @@ export function QueueDialog({ queue, onClose }: { queue: Queue; onClose: () => v
                       ) : null}
                       {st.active && totalWeight > 0 ? <span className="w-10 text-right font-mono">{Math.round((weightOf(m.user_id) / totalWeight) * 100)} %</span> : null}
                     </span>
+                    {st.active && m.agent_problem ? <span className="basis-full text-[12px] font-medium text-crit">{AGENT_PROBLEM[m.agent_problem]}</span> : null}
                   </li>
                 );
               })}

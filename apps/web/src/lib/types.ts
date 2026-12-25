@@ -717,6 +717,10 @@ export interface QueueMember {
   user_id: string;
   name: string;
   role: string;
+  /** ADR-101: es un agente de IA. */
+  is_agent?: boolean;
+  /** Por qué el agente no recibiría leads de este departamento ahora; null = puede recibirlos (o es una persona). */
+  agent_problem?: 'inactive' | 'no_connection' | 'no_credits' | null;
   active: boolean;
   weight: number;
   /** Conversaciones abiertas que atiende ahora. */

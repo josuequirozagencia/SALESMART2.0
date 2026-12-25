@@ -16,6 +16,7 @@ import { MetaAppRoutesService } from './meta-app-routes.service';
 import { SocialRoutesService } from './social-routes.service';
 import { OrgDirectoryService } from './org-directory.service';
 import { OrgIdentityProfileService } from './org-identity-profile.service';
+import { AgentSeatAccountsService } from './agent-seat-accounts.service';
 import { OrgMembersService } from './org-members.service';
 import { CompaniesService } from './companies.service';
 import { PlatformAgenciesController } from './platform-agencies.controller';
@@ -32,7 +33,7 @@ import { TrialsService } from './trials.service';
 @Module({
   imports: [AuditModule, PlatformModule, MailModule],
   controllers: [TrialsController, PlatformTrialsController, PlatformPlansController, PlatformCompaniesController, PlatformAgenciesController, AgencyClientsController],
-  providers: [OrgIdentityProfileService, SampleMarkService, TeamMembersService, MemberPhotosService, QrRoutesService, FormRoutesService, TrialsService, TrialExpiryJob, PlansService, CompaniesService, AgencyAccessService, AgenciesService, AgencyClientsService, OrgMembersService, OrgDirectoryService, AttributionEndpointsService, GhlRoutesService, ChannelRoutesService, MetaAppRoutesService, SocialRoutesService],
-  exports: [OrgIdentityProfileService, SampleMarkService, TeamMembersService, MemberPhotosService, QrRoutesService, FormRoutesService, TrialsService, TrialExpiryJob, PlansService, CompaniesService, AgencyAccessService, AgenciesService, OrgMembersService, OrgDirectoryService, AttributionEndpointsService, GhlRoutesService, ChannelRoutesService, MetaAppRoutesService, SocialRoutesService],
+  providers: [AgentSeatAccountsService, OrgIdentityProfileService, SampleMarkService, TeamMembersService, MemberPhotosService, QrRoutesService, FormRoutesService, TrialsService, TrialExpiryJob, PlansService, CompaniesService, AgencyAccessService, AgenciesService, AgencyClientsService, OrgMembersService, OrgDirectoryService, AttributionEndpointsService, GhlRoutesService, ChannelRoutesService, MetaAppRoutesService, SocialRoutesService],
+  exports: [AgentSeatAccountsService, OrgIdentityProfileService, SampleMarkService, TeamMembersService, MemberPhotosService, QrRoutesService, FormRoutesService, TrialsService, TrialExpiryJob, PlansService, CompaniesService, AgencyAccessService, AgenciesService, OrgMembersService, OrgDirectoryService, AttributionEndpointsService, GhlRoutesService, ChannelRoutesService, MetaAppRoutesService, SocialRoutesService],
 })
 export class OrganizationsModule {}

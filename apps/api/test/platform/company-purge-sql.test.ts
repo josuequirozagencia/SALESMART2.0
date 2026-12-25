@@ -303,6 +303,20 @@ describe('purge_company_identity', () => {
     expect((await admin.query(`SELECT count(*)::int AS n FROM users WHERE id = $1`, [staff])).rows[0].n).toBe(0);
   });
 
+  it('borra los «usuarios» de los agentes de IA de la empresa (no tienen membresía; ADR-101) y deja los de otra', async () => {
+    await seedOrg(ORG_A, 'A');
+    const mine = 'f0000000-0000-4000-8000-0000000000a1';
+    const other = 'f0000000-0000-4000-8000-0000000000b1';
+    for (const [id, org] of [[mine, ORG_A], [other, ORG_B]] as const) {
+      await admin.query(`INSERT INTO users(id,email,password_hash,status,full_name,agent_organization_id) VALUES ($1,$2,$3,'disabled','Sofía',$4)`, [id, `agent-${id}@agents.invalid`, HASH, org]);
+    }
+    await markDeleted(ORG_A, DELETION_A);
+    await stepAll(ORG_A);
+    const r = await identityStep(ORG_A);
+    expect(r).toMatchObject({ users: 2, users_anonymized: 0 }); // el dueño exclusivo y el agente
+    expect((await admin.query(`SELECT id FROM users WHERE id IN ($1, $2)`, [mine, other])).rows).toEqual([{ id: other }]);
+  });
+
   it('es idempotente: tras un corte justo antes de cerrar, ambas funciones se pueden repetir sin error ni borrar más (mientras la eliminación siga «purging»)', async () => {
     await seedOrg(ORG_A, 'A');
     await markDeleted(ORG_A, DELETION_A);

@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { ownerOutsideLabel } from '../../lib/format';
 import { ApiError } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
 import { COUNTRIES, normalizePhone } from '../../lib/phone';
@@ -230,7 +231,7 @@ export function ContactDialog({ contact: contactProp, owners, canAssign, canDele
               <select {...p} value={ownerId} onChange={(e) => setOwnerId(e.target.value)} className={selectCls} disabled={disabled}>
                 <option value="">Sin asignar</option>
                 {owners.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
-                {contact?.owner && !owners.some((o) => o.id === contact.owner!.id) ? <option value={contact.owner.id}>{contact.owner.name} (ya no está en el equipo)</option> : null}
+                {contact?.owner && !owners.some((o) => o.id === contact.owner!.id) ? <option value={contact.owner.id}>{ownerOutsideLabel(contact.owner.name)}</option> : null}
               </select>
             )}
           </Field>

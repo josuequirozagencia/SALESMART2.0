@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { friendlyError } from '../../lib/errors';
-import { money, shortDateTime, sourceLabel } from '../../lib/format';
+import { money, shortDateTime, sourceLabel, ownerOutsideLabel } from '../../lib/format';
 import { formatPhone } from '../../lib/phone';
 import type { OpportunityDetail, OwnerOption, Pipeline } from '../../lib/types';
 import { Alert, Button, Spinner } from '../../ui/controls';
@@ -115,7 +115,7 @@ function DrawerBody({ o, pipeline, canWrite, viewAll, owners, onClose, onMove }:
           <select aria-label="Responsable" value={owner} onChange={(e) => changeOwner(e.target.value)} className="rounded-[10px] border border-line bg-surface px-3 py-2 text-[13px] font-normal">
             <option value="">Sin asignar</option>
             {owners.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            {o.owner && !owners.some((p) => p.id === o.owner!.id) ? <option value={o.owner.id}>{o.owner.name} (ya no está en el equipo)</option> : null}
+            {o.owner && !owners.some((p) => p.id === o.owner!.id) ? <option value={o.owner.id}>{ownerOutsideLabel(o.owner.name)}</option> : null}
           </select>
         ) : <span className="text-[13px] font-normal">{o.owner?.name ?? 'Sin asignar'}</span>}
       </label>
