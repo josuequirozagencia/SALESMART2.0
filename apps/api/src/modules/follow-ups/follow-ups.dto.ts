@@ -2,10 +2,13 @@ import { z } from 'zod';
 import { MAX_DELAY_MINUTES, MAX_FILES_PER_STEP, MAX_FIXED_TEXT, MAX_STEPS, MIN_DELAY_MINUTES } from './follow-up-rules';
 
 /** La plantilla de respaldo de un paso para UNA conexión (ADR-94). `params`: los valores de sus variables por su id (`body:1`, `body:nombre`, `button:0:1`). */
+const templateParams = z.record(z.string().max(80), z.string().trim().min(1).max(500));
 export const stepTemplateSchema = z.strictObject({
   channel_id: z.uuid(),
   template_id: z.uuid(),
-  params: z.record(z.string().max(80), z.string().trim().min(1).max(500)),
+  params: templateParams,
+  /** ADR-100: otra plantilla de la MISMA conexión, por si la primera no se puede enviar. */
+  backup: z.strictObject({ template_id: z.uuid(), params: templateParams }).nullable().optional(),
 });
 export type StepTemplateDto = z.infer<typeof stepTemplateSchema>;
 export const MAX_TEMPLATES_PER_STEP = 10;
@@ -77,6 +80,8 @@ export interface FollowUpStepTemplateView {
   category: string;
   params: Record<string, string>;
   available: boolean;
+  /** La alternativa (ADR-100), si el paso la tiene. */
+  backup: { template_id: string; name: string; language: string; params: Record<string, string>; available: boolean } | null;
 }
 
 /** Una conexión del agente que admite plantillas, con las que se pueden usar (aprobadas y sin archivo en el encabezado). */

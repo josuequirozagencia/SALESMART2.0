@@ -69,6 +69,7 @@ export const SKIP_REASON_LABEL: Record<SkipReason, string> = {
   out_of_scope: 'Fuera de tu alcance',
   excluded: 'Desmarcado a mano',
   missing_variable: 'Falta un dato del contacto',
+  frequency_cap: 'Llegó al tope de mensajes automáticos',
   cancelled: 'Campaña cancelada',
 };
 

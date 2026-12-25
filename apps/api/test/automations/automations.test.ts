@@ -476,6 +476,21 @@ describe('motor: disparadores, condiciones y acciones', () => {
     expect(await runsOf(T.alice, r.id)).toHaveLength(1);
   });
 
+  it('ADR-100: con el tope por contacto, el segundo mensaje sin respuesta de una regla se omite', async () => {
+    const ch = (await json<{ id: string }>(await call('POST', '/channels', T.alice, { name: 'Tope', waba_id: '1234567890123', phone_number_id: '1090123456789', access_token: FAKE_WHATSAPP_TOKEN }))).id;
+    expect((await call('PUT', '/send-limits', T.alice, { per_day: 1, per_week: null })).status).toBe(200);
+    const r = await live(T.alice, body('Dos saludos', { type: 'message_received', filter: { channel_id: ch } }, [{ type: 'send_text', text: 'Uno' }, { type: 'send_text', text: 'Dos' }]));
+    const conversations = app.get(ConversationsService, { strict: false });
+    const db = app.get(Database, { strict: false });
+    await TenantContext.run({ organizationId: ORG_A }, () =>
+      db.withTenant((tx) => conversations.ingestInbound(tx, ch, { externalId: 'wamid.tope', from: '+593984217799', fromRaw: '593984217799', profileName: 'Tope', kind: 'text', text: 'Hola', media: null, extra: {}, sentAt: new Date() }, { now: new Date(), timeZone: 'UTC', assignable: new Set<string>() })),
+    );
+    await drain();
+    expect((await admin.query(`SELECT body, meta->>'proactive' AS p FROM messages WHERE direction = 'out'`)).rows).toEqual([{ body: 'Uno', p: 'true' }]);
+    expect((await runsOf(T.alice, r.id))[0]!.steps.map((s) => s.outcome)).toEqual(['done', 'skipped']);
+    expect((await runsOf(T.alice, r.id))[0]!.steps[1]!.detail).toContain('tope');
+  });
+
   it('un mensaje del cliente dispara la regla; enviar un texto solo se puede dentro de la ventana de 24 h y sale como mensaje automático', async () => {
     const ch = (await json<{ id: string }>(await call('POST', '/channels', T.alice, { name: 'Ventas', waba_id: '1234567890123', phone_number_id: '1090123456789', access_token: FAKE_WHATSAPP_TOKEN }))).id;
     const r = await live(T.alice, body('Responder', { type: 'message_received', filter: { channel_id: ch } }, [{ type: 'send_text', text: 'Hola {{primer_nombre}}, enseguida te atendemos' }]));

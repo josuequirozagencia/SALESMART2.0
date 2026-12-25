@@ -86,9 +86,13 @@ export const agentFollowUpStepTemplates = tenantTable(
     channelAccountId: uuid('channel_account_id').notNull(),
     templateId: uuid('template_id').notNull(),
     params: jsonb('params').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+    /** ADR-100: la plantilla alternativa, por si la primera no se puede enviar (pausada, borrada o sin un dato). */
+    backupTemplateId: uuid('backup_template_id'),
+    backupParams: jsonb('backup_params').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
     createdAt: ts('created_at').notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({ name: 'agent_follow_up_step_templates_backup_fk', columns: [t['organizationId']!, t['backupTemplateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
     foreignKey({ name: 'agent_follow_up_step_templates_follow_up_fk', columns: [t['organizationId']!, t['followUpId']!], foreignColumns: [agentFollowUps.organizationId, agentFollowUps.id] }),
     foreignKey({ name: 'agent_follow_up_step_templates_channel_fk', columns: [t['organizationId']!, t['channelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
     foreignKey({ name: 'agent_follow_up_step_templates_template_fk', columns: [t['organizationId']!, t['templateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),

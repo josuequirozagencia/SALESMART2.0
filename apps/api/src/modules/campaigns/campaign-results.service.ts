@@ -87,6 +87,7 @@ const SKIP_LABEL: Record<string, string> = {
   out_of_scope: 'Fuera de tu alcance',
   excluded: 'Excluido a mano',
   missing_variable: 'Falta un dato del contacto',
+  frequency_cap: 'Llegó al tope de mensajes automáticos sin respuesta',
   cancelled: 'Campaña cancelada',
 };
 

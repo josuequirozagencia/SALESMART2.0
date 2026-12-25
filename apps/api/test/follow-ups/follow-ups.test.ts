@@ -4,6 +4,8 @@
 //   POST /v1/agents/:id/follow-ups/files
 //   DELETE /v1/agents/:id/follow-ups/files/:fileId
 //   GET /v1/agents/:id/follow-ups/files/:fileId/url
+//   GET /v1/send-limits
+//   PUT /v1/send-limits
 import 'reflect-metadata';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
@@ -847,6 +849,38 @@ describe('plantillas de respaldo en los pasos (ADR-94)', () => {
     expect((await templateMsgs(c.id)).map((m) => m['channel_account_id'])).toEqual([whatsapp]);
   });
 
+  it('ADR-100: si la primera plantilla no se puede enviar sale la alternativa (pausada o con un dato que falta)', async () => {
+    const tpl = await mkTemplate(channelA);
+    const alt = await mkTemplate(channelA, { name: 'respaldo', body: 'Hola {{1}}, seguimos aquí.' });
+    const backup = { template_id: alt, params: { 'body:1': '{{primer_nombre}}' } };
+    const paused = await armed({ cfg: { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(channelA, tpl, { backup })] }] } });
+    expect((await json<{ steps: Array<{ templates: Array<{ backup: unknown }> }> }>(await getCfg(paused.agent))).steps[0]!.templates[0]!.backup).toMatchObject({ template_id: alt, name: 'respaldo', available: true });
+    await admin.query(`UPDATE message_templates SET status = 'paused', sendable = false WHERE id = $1`, [tpl]);
+    await closeWindow(paused.conv);
+    expect(await followTick(soon())).toBe(1);
+    expect((await templateMsgs(paused.conv)).map((m) => m['body'])).toEqual(['Hola Cliente, seguimos aquí.']);
+
+    // la primera usa un dato que el contacto no tiene (no hay cita): sale la alternativa
+    await admin.query(`UPDATE message_templates SET status = 'approved', sendable = true WHERE id = $1`, [tpl]);
+    const c = await mkConv();
+    expect((await put(paused.agent, { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(channelA, tpl, { params: { 'body:1': '{{fecha_cita}}' }, backup })] }] })).status).toBe(200);
+    await inbound(c.id, '¿Cuánto cuesta?');
+    expect(await tick()).toBe(1);
+    await closeWindow(c.id);
+    expect(await followTick(soon())).toBe(1);
+    expect((await templateMsgs(c.id)).map((m) => m['body'])).toEqual(['Hola Cliente, seguimos aquí.']);
+  });
+
+  it('ADR-100: la alternativa tiene que ser otra, aprobada y de la misma empresa', async () => {
+    const agent = await liveAgent();
+    const tpl = await mkTemplate(channelA);
+    const ofB = await mkTemplate(channelB, { org: ORG_B, name: 'de_b' });
+    for (const id of [tpl, ofB]) {
+      const body = { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai', templates: [withTemplate(channelA, tpl, { backup: { template_id: id, params: { 'body:1': 'Ana' } } })] }] };
+      expect((await put(agent, body)).status).toBe(400);
+    }
+  });
+
   it('a mano: con la ventana cerrada solo se puede activar si algún paso tiene plantilla, y la confirmación dice cuál sale', async () => {
     const agent = await liveAgent();
     const tpl = await mkTemplate(channelA);
@@ -934,5 +968,53 @@ describe('variables, aviso cuando un paso no sale y pasadas simultáneas', () =>
     await Promise.all([followTick(at), followTick(at)]);
     expect((await outMsgs(conv)).filter((m) => m['body'] === '¿Sigues ahí?')).toHaveLength(1);
     expect(await reasons()).toEqual([['sent', null]]);
+  });
+});
+
+// ADR-100: tope de mensajes automáticos sin respuesta por contacto
+describe('tope de mensajes automáticos por contacto', () => {
+  const soon = () => new Date(Date.now() + 6 * MINUTE);
+  const setLimits = (per_day: number | null, per_week: number | null, token = T.alice) => call('PUT', '/send-limits', token, { per_day, per_week });
+
+  it('GET|PUT /v1/send-limits: solo quien administra las conexiones, y cada empresa ve el suyo', async () => {
+    expect(await json(await call('GET', '/send-limits', T.alice))).toEqual({ per_day: null, per_week: null });
+    expect((await setLimits(2, 5)).status).toBe(200);
+    expect(await json(await call('GET', '/send-limits', T.alice))).toEqual({ per_day: 2, per_week: 5 });
+    expect(await json(await call('GET', '/send-limits', T.bob))).toEqual({ per_day: null, per_week: null });
+    expect((await call('GET', '/send-limits', T.carol)).status).toBe(403);
+    expect((await setLimits(1, null, T.carol)).status).toBe(403);
+    for (const bad of [0, 21]) expect((await setLimits(bad, null)).status).toBe(400);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM audit_logs WHERE entity_type = 'send_limits'`)).rows[0]).toMatchObject({ n: 1 });
+  });
+
+  it('con el tope alcanzado el paso siguiente se deja para cuando vuelva a haber cupo, sin gastar créditos', async () => {
+    expect((await setLimits(1, null)).status).toBe(200);
+    const { conv } = await armed({ cfg: { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai' }, { delay_minutes: 60, mode: 'ai' }] } });
+    expect(await followTick(soon())).toBe(1);
+    const before = (await outMsgs(conv)).length;
+    const calls = ai.calls.length;
+    await followTick(new Date(Date.now() + 80 * MINUTE));
+    expect((await outMsgs(conv)).length).toBe(before);
+    expect(ai.calls.length).toBe(calls);
+    const pending = (await runs()).filter((x) => x['status'] === 'pending');
+    expect(pending.map((x) => x['step_position'])).toEqual([2]);
+    expect(new Date(pending[0]!['due_at'] as string).getTime()).toBeGreaterThan(Date.now() + 23 * 60 * MINUTE);
+    // al liberarse el cupo, sale
+    expect(await followTick(new Date(Date.now() + 26 * 60 * MINUTE))).toBe(1);
+  });
+
+  it('lo que el cliente contesta vuelve a poner la cuenta en cero', async () => {
+    expect((await setLimits(1, 1)).status).toBe(200);
+    const { conv } = await armed({ cfg: { enabled: true, steps: [{ delay_minutes: 5, mode: 'ai' }] } });
+    expect(await followTick(soon())).toBe(1);
+    // el envío quedó con la hora simulada de la pasada: se lleva atrás para que la respuesta del cliente sea posterior
+    await admin.query(`UPDATE messages SET sent_at = now() - interval '1 second' WHERE meta->>'proactive' = 'true'`);
+    await inbound(conv, '¿Me repites el precio?');
+    await admin.query('UPDATE conversations SET last_inbound_at = now() WHERE id = $1', [conv]);
+    await admin.query('UPDATE ai_conversation_state SET unsupported_streak = 0 WHERE conversation_id = $1', [conv]); // sin documentos, dos respuestas sin respaldo pasarían el chat a una persona
+    expect(await tick()).toBe(1);
+    const n = (await outMsgs(conv)).length;
+    expect(await followTick(new Date(Date.now() + 12 * MINUTE))).toBe(1);
+    expect((await outMsgs(conv)).length).toBeGreaterThan(n);
   });
 });

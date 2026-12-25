@@ -12,7 +12,7 @@ const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' 
 
 export const CAMPAIGN_STATUSES = ['draft', 'scheduled', 'running', 'paused', 'completed', 'cancelled', 'failed'] as const;
 export const RECIPIENT_STATUSES = ['pending', 'queued', 'sent', 'delivered', 'read', 'replied', 'failed', 'skipped'] as const;
-export const SKIP_REASONS = ['revoked', 'no_consent', 'no_phone', 'duplicate', 'out_of_scope', 'excluded', 'missing_variable', 'cancelled'] as const;
+export const SKIP_REASONS = ['revoked', 'no_consent', 'no_phone', 'duplicate', 'out_of_scope', 'excluded', 'missing_variable', 'cancelled', 'frequency_cap'] as const;
 
 /**
  * Campañas masivas (v17, ADR-72). TABLA DE NEGOCIO (tenant): `organization_id` + RLS FORZADA. Un envío a muchos contactos por UNA conexión: por WhatsApp oficial con una plantilla aprobada
@@ -115,7 +115,7 @@ export const campaignRecipients = tenantTable(
     foreignKey({ name: 'campaign_recipients_conversation_fk', columns: [t['organizationId']!, t['conversationId']!], foreignColumns: [conversations.organizationId, conversations.id] }),
     foreignKey({ name: 'campaign_recipients_message_fk', columns: [t['organizationId']!, t['messageId']!], foreignColumns: [messages.organizationId, messages.id] }),
     check('campaign_recipients_status_valid', sql`${t['status']!} IN ('pending', 'queued', 'sent', 'delivered', 'read', 'replied', 'failed', 'skipped')`),
-    check('campaign_recipients_skip_valid', sql`(${t['status']!} = 'skipped') = (${t['skipReason']!} IS NOT NULL) AND (${t['skipReason']!} IS NULL OR ${t['skipReason']!} IN ('revoked', 'no_consent', 'no_phone', 'duplicate', 'out_of_scope', 'excluded', 'missing_variable', 'cancelled'))`),
+    check('campaign_recipients_skip_valid', sql`(${t['status']!} = 'skipped') = (${t['skipReason']!} IS NOT NULL) AND (${t['skipReason']!} IS NULL OR ${t['skipReason']!} IN ('revoked', 'no_consent', 'no_phone', 'duplicate', 'out_of_scope', 'excluded', 'missing_variable', 'cancelled', 'frequency_cap'))`),
     check('campaign_recipients_variant_valid', sql`${t['variantIndex']!} IS NULL OR ${t['variantIndex']!} BETWEEN 0 AND 10`),
     check('campaign_recipients_error_len', sql`${t['error']!} IS NULL OR length(${t['error']!}) <= 200`),
     uniqueIndex('campaign_recipients_contact_uq').on(t['organizationId']!, t['campaignId']!, t['contactId']!),

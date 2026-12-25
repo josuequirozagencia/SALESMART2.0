@@ -18,6 +18,7 @@ import { OutreachService } from '../outreach';
 import { AssignmentService } from '../queues';
 import { resolveQuickReply } from '../quick-replies';
 import { SendAlertsService } from '../send-alerts';
+import { SendLimitsService } from '../send-limits';
 import { ContactTaggingService } from '../tags';
 import { TaskNoticesService } from '../task-notices';
 import { hostAllowed, parseDestination } from './address-guard';
@@ -102,6 +103,7 @@ export class AutomationActionsService {
     @Inject(AppointmentAssignmentService) private readonly appointmentOwner: AppointmentAssignmentService,
     @Inject(MessageVariablesService) private readonly variables: MessageVariablesService,
     @Inject(SendAlertsService) private readonly alerts: SendAlertsService,
+    @Inject(SendLimitsService) private readonly sendLimits: SendLimitsService,
   ) {}
 
   async execute(tx: TenantTx, a: ActionDef, ctx: ActionContext): Promise<StepOutcome> {
@@ -221,6 +223,7 @@ export class AutomationActionsService {
   private async sendText(tx: TenantTx, text: string, ctx: ActionContext): Promise<StepOutcome> {
     const [c] = await tx.select({ name: contacts.name }).from(contacts).where(and(eq(contacts.id, ctx.contactId), isNull(contacts.deletedAt))).limit(1);
     if (!c) throw new ActionFailed('El contacto ya no existe');
+    await this.assertUnderLimit(tx, ctx);
     const out = resolveQuickReply(text, await this.varsFor(tx, ctx, [text]));
     if (out.missing.length > 0) return this.omitted(tx, ctx, missingDetail(out.missing));
     const r = await this.outreach.sendText(tx, { contactId: ctx.contactId, text: out.text.trim(), now: ctx.now });
@@ -228,6 +231,11 @@ export class AutomationActionsService {
     const why = { revoked: 'El contacto revocó su consentimiento', no_conversation: 'No hay una conversación abierta con el contacto', window_closed: 'Pasaron más de 24 h desde su último mensaje: solo se puede enviar una plantilla', channel_unavailable: 'La conexión no está activa' }[r.reason];
     if (r.reason === 'window_closed' || r.reason === 'no_conversation') return this.omitted(tx, ctx, why);
     throw new ActionSkipped(why);
+  }
+
+  /** ADR-100: con el tope del contacto alcanzado el paso se omite (es a propósito: no deja tarea). Se mira antes de bloquear la conversación. */
+  private async assertUnderLimit(tx: TenantTx, ctx: ActionContext): Promise<void> {
+    if (await this.sendLimits.check(tx, ctx.contactId, ctx.now)) throw new ActionSkipped('El contacto llegó al tope de mensajes automáticos sin respuesta');
   }
 
   /** Los datos del contacto para las variables de estos textos. */
@@ -250,6 +258,7 @@ export class AutomationActionsService {
   private async sendAttachment(tx: TenantTx, assetId: string, text: string, ctx: ActionContext): Promise<StepOutcome> {
     const [c] = await tx.select({ name: contacts.name }).from(contacts).where(and(eq(contacts.id, ctx.contactId), isNull(contacts.deletedAt))).limit(1);
     if (!c) throw new ActionFailed('El contacto ya no existe');
+    await this.assertUnderLimit(tx, ctx);
     const asset = await this.library.forAutomation(tx, assetId);
     if (!asset.ok) throw new ActionFailed(asset.reason === 'unscanned' ? 'El archivo de la biblioteca no pasó por el antivirus y la empresa lo exige' : 'El archivo de la biblioteca ya no está disponible (se archivó o se quitó)');
     const caption = resolveQuickReply(text, await this.varsFor(tx, ctx, [text]));
@@ -270,6 +279,7 @@ export class AutomationActionsService {
   private async sendTemplate(tx: TenantTx, a: Extract<ActionDef, { type: 'send_template' }>, ctx: ActionContext): Promise<StepOutcome> {
     const [c] = await tx.select({ name: contacts.name, ownerId: contacts.ownerId }).from(contacts).where(and(eq(contacts.id, ctx.contactId), isNull(contacts.deletedAt))).limit(1);
     if (!c) throw new ActionFailed('El contacto ya no existe');
+    await this.assertUnderLimit(tx, ctx);
     const [p] = await tx.select({ e164: contactPhones.e164 }).from(contactPhones).where(and(eq(contactPhones.contactId, ctx.contactId), isNull(contactPhones.deletedAt))).orderBy(desc(contactPhones.isPrimary), contactPhones.createdAt).limit(1);
     if (!p) return this.omitted(tx, ctx, 'El contacto no tiene teléfono');
     const vars = await this.varsFor(tx, ctx, Object.values(a.params));

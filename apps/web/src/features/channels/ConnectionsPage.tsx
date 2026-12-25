@@ -5,6 +5,7 @@ import type { Channel } from '../../lib/types';
 import { Alert, Button, Input, Spinner } from '../../ui/controls';
 import { Link } from 'react-router-dom';
 import { Pill, type PillKind } from '../../ui/Pill';
+import { SendLimitsCard } from './SendLimitsCard';
 import { SettingsNav } from '../app/SettingsNav';
 import { useCalendarConnection } from '../calendar/useCalendar';
 import { useGhlConnection } from '../ghl/useGhl';
@@ -196,6 +197,8 @@ export function ConnectionsPage() {
               </ul>
             )}
           </section>
+
+          <SendLimitsCard />
 
           <ConnectionHealth />
 

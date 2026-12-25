@@ -196,7 +196,7 @@ export class OutreachService {
       });
       let n: 1 | 2 = 1;
       if (!captionable && caption !== '') {
-        await this.queue(tx, target.conversationId, target.channelId, 'text', caption, {}, new Date(now.getTime() + 1));
+        await this.queue(tx, target.conversationId, target.channelId, 'text', caption, {}, new Date(now.getTime() + 1), 'automation', false); // el mismo envío que el archivo: cuenta una vez
         n = 2;
       }
       this.realtime.touchHere(target.conversationId, { message: { id: first, kind: 'created' } });
@@ -217,10 +217,10 @@ export class OutreachService {
   }
 
   /** El mensaje de salida automático, en cola; no cambia el estado ni el responsable de la conversación. */
-  private async queue(tx: TenantTx, conversationId: string, channelId: string, kind: 'text' | 'template' | 'image' | 'video' | 'audio' | 'document', body: string | null, meta: Record<string, unknown>, now: Date, senderType: 'automation' | 'campaign' = 'automation'): Promise<string> {
+  private async queue(tx: TenantTx, conversationId: string, channelId: string, kind: 'text' | 'template' | 'image' | 'video' | 'audio' | 'document', body: string | null, meta: Record<string, unknown>, now: Date, senderType: 'automation' | 'campaign' = 'automation', proactive = true): Promise<string> {
     const [m] = await tx
       .insert(messages)
-      .values({ conversationId, channelAccountId: channelId, direction: 'out', senderType, kind, body, meta, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now })
+      .values({ conversationId, channelAccountId: channelId, direction: 'out', senderType, kind, body, meta: proactive ? { ...meta, proactive: true } : meta, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now })
       .returning({ id: messages.id });
     await tx
       .update(conversations)

@@ -675,6 +675,19 @@ describe('envío por WhatsApp oficial (17.3)', () => {
     expect((await dbCamp(c.id)).status).toBe('completed');
   });
 
+  it('ADR-100: quien ya llegó al tope de mensajes automáticos sin respuesta se omite con su motivo', async () => {
+    await people(['Ana']);
+    expect((await call('PUT', '/send-limits', T.alice, { per_day: 1, per_week: null })).status).toBe(200);
+    const first = await mk(T.alice, tplBody({ gap_seconds: 5, daily_cap: 10 }));
+    await ok(await launch(T.alice, first.id), 201);
+    await tick(1000);
+    await admin.query(`UPDATE messages SET status = 'sent' WHERE status = 'queued'`);
+    const second = await mk(T.alice, tplBody({ name: 'Segunda', gap_seconds: 5, daily_cap: 10 }));
+    await ok(await launch(T.alice, second.id), 201);
+    await tick(10_000);
+    expect((await recipients(second.id)).map((r) => [r.status, r.skip_reason, r.message_id])).toEqual([['skipped', 'frequency_cap', null]]);
+  });
+
   it('topes diarios: el de la campaña, el del asesor y el de la empresa (configurable); alcanzado uno, espera sin enviar', async () => {
     await people(['A1', 'A2', 'A3']);
     const c = await mk(T.alice, tplBody({ gap_seconds: 5, daily_cap: 1 }));
