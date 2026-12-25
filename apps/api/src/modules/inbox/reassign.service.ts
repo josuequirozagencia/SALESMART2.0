@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, eq, isNull, lte, sql } from 'drizzle-orm';
+import { liveAgents } from '../agent-seats';
 import { conversations, Database, queues, responseTimers, type TenantTx, hasHeldPending } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
@@ -111,14 +112,15 @@ export class ReassignService {
       await tx.update(responseTimers).set({ reassignAt: new Date(now.getTime() + RETRY_MS) }).where(eq(responseTimers.id, timer.id));
       return 'deferred';
     }
-    const who = (id: string | null): string => (id ? (names.get(id) ?? 'otra persona') : 'nadie');
+    const seats = new Map((await liveAgents(tx)).map((s) => [s.id, `${s.name} (agente de IA)`]));
+    const who = (id: string | null): string => (id ? (names.get(id) ?? seats.get(id) ?? 'otra persona') : 'nadie');
     if (c.rotations >= q.maxRotations) {
       await stopWatching();
       await this.note(tx, c, `Nadie respondió en ${q.reassignMinutes} min de horario laboral y ya se reasignó ${c.rotations} ${c.rotations === 1 ? 'vez' : 'veces'}, el máximo del departamento. Ya no se reasigna: ${who(c.ownerId)} sigue con la conversación.`, now);
       return 'exhausted';
     }
     const exclude = new Set<string>([...c.triedOwners, c.ownerId]);
-    const pick = await this.distribution.assignFor(tx, q.id, ctx, { contactOwnerId: null, exclude });
+    const pick = await this.distribution.assignFor(tx, q.id, ctx, { contactOwnerId: null, exclude, conversation: { id: c.id, channelId: c.channelAccountId, lastInboundAt: c.lastInboundAt } });
     if (pick.reason === 'closed') {
       // La cola respeta el horario y ahora está cerrada: se vuelve a mirar en un rato
       await tx.update(responseTimers).set({ reassignAt: new Date(now.getTime() + RETRY_MS) }).where(eq(responseTimers.id, timer.id));
@@ -132,10 +134,11 @@ export class ReassignService {
     const prev = c.ownerId;
     await tx
       .update(conversations)
-      .set({ ownerId: pick.ownerId, assignedAt: now, assignmentSource: 'distribution', status: 'pending', rotations: sql`${conversations.rotations} + 1`, triedOwners: sql`array_append(${conversations.triedOwners}, ${prev}::uuid)`, updatedAt: now })
+      .set({ ownerId: pick.ownerId, assignedAt: now, assignmentSource: 'distribution', status: pick.seat ? 'working' : 'pending', rotations: sql`${conversations.rotations} + 1`, triedOwners: sql`array_append(${conversations.triedOwners}, ${prev}::uuid)`, updatedAt: now })
       .where(eq(conversations.id, c.id));
     await writeAudit(tx, { entityType: 'conversation', entityId: c.id, field: 'owner_id', oldValue: prev, newValue: pick.ownerId, source: 'automation' });
-    if (c.status !== 'pending') await writeAudit(tx, { entityType: 'conversation', entityId: c.id, field: 'status', oldValue: c.status, newValue: 'pending', source: 'automation' });
+    const newStatus = pick.seat ? 'working' : 'pending';
+    if (c.status !== newStatus) await writeAudit(tx, { entityType: 'conversation', entityId: c.id, field: 'status', oldValue: c.status, newValue: newStatus, source: 'automation' });
     // El cronómetro anterior queda en el historial como «reasignado» y la nueva persona empieza el suyo
     await this.sla.startFirst(tx, { id: c.id, ownerId: pick.ownerId, queueId: q.id }, ctx, 'reassigned');
     // El lead se mueve con la conversación (igual que al transferir): si no, la nueva persona no vería el contacto

@@ -1,11 +1,12 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
-import { channelAccounts, conversations, Database, queueMembers, queues, type TenantTx } from '../../db';
+import { agentChannels, aiWallets, channelAccounts, conversations, Database, queueMembers, queues, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
+import { liveAgents } from '../agent-seats';
 import { writeAudit } from '../audit';
 import { ConnectionQueueService, planConnectionMoves, connectionKindOf, type ConnectionKind } from '../connection-queue';
-import { OrgDirectoryService, OrgMembersService, type OrgPerson } from '../organizations';
+import { AgentSeatAccountsService, OrgDirectoryService, OrgMembersService } from '../organizations';
 import { isOpenAt, SlaConfigService, SlaService, type HoursDto, type WeekView } from '../sla';
 import { AssignmentService } from './assignment.service';
 import { simulate as runSimulation, type DistMode } from './distribution';
@@ -24,6 +25,10 @@ export interface QueueMemberView {
   open_count: number;
   /** Conversaciones que recibió hoy de esta cola. */
   today_count: number;
+  /** ADR-101: es un agente de IA. */
+  is_agent: boolean;
+  /** Por qué un agente de IA no recibiría leads de este departamento ahora; null = puede recibirlos (o es una persona). */
+  agent_problem: 'inactive' | 'no_connection' | 'no_credits' | null;
 }
 
 export interface QueueView {
@@ -119,7 +124,15 @@ export class QueuesService {
     @Inject(SlaService) private readonly sla: SlaService,
     @Inject(SlaConfigService) private readonly slaConfig: SlaConfigService,
     @Inject(ConnectionQueueService) private readonly connectionQueue: ConnectionQueueService,
+    @Inject(AgentSeatAccountsService) private readonly seats: AgentSeatAccountsService,
   ) {}
+
+  /** ADR-101: los agentes de IA de la empresa, con su usuario creado (hace falta para ponerlos en un departamento). Identidad: fuera de toda transacción de negocio. */
+  private async agentSeats(): Promise<Array<{ id: string; name: string; active: boolean }>> {
+    const list = await this.db.withTenant((tx) => liveAgents(tx));
+    await this.seats.ensure(list);
+    return list;
+  }
 
   async list(): Promise<QueueList> {
     return { items: await this.load(), limits: { max_queues: MAX_QUEUES } };
@@ -187,7 +200,7 @@ export class QueuesService {
   /** Quién participa en la cola y con qué peso. Solo personas que pueden recibir trabajo. Quien tenía fila y no aparece queda apagado. */
   async setMembers(id: string, input: SetMembersDto): Promise<QueueView> {
     const people = await this.members.assignable();
-    const ok = new Set(people.map((p) => p.id));
+    const ok = new Set([...people.map((p) => p.id), ...(await this.agentSeats()).map((a) => a.id)]);
     const bad = input.members.findIndex((m) => !ok.has(m.user_id));
     if (bad >= 0) throw new ValidationError([{ path: `members.${bad}.user_id`, code: 'invalid_member', message: 'Esa persona no puede recibir conversaciones en esta empresa' }]);
     await this.db.withTenant(async (tx) => {
@@ -321,15 +334,16 @@ export class QueuesService {
    */
   async simulate(id: string, input: SimulateDto): Promise<SimulationView> {
     const people = await this.members.assignable();
+    const bots = await this.agentSeats();
     const dir = await this.directory.current({ fresh: true });
     const ctx: AssignmentContext = { now: new Date(), timeZone: dir.timeZone, assignable: dir.assignable };
-    const names = new Map(people.map((p) => [p.id, p.name]));
+    const names = new Map([...people.map((p) => [p.id, p.name] as const), ...bots.map((a) => [a.id, a.name] as const)]);
     const count = input.count ?? DEFAULT_SIMULATION;
     const out = await this.db.withTenant(async (tx) => {
       const q = await this.mustGet(tx, id);
       const rules = { mode: (input.mode ?? q.mode) as DistMode, batch: input.batch ?? q.batch, dailyCap: input.daily_cap ?? q.dailyCap };
       const override = input.members?.filter((m) => m.active).map((m) => ({ userId: m.user_id, weight: m.weight }));
-      const candidates = await this.distribution.candidates(tx, id, ctx, rules, override);
+      const candidates = await this.distribution.candidates(tx, id, ctx, rules, override, undefined, new Set(bots.filter((a) => a.active).map((a) => a.id)));
       return runSimulation(candidates, rules, count);
     });
     return {
@@ -379,6 +393,7 @@ export class QueuesService {
   /** Las colas (todas o las indicadas) con sus asesores, conexiones y cifras. Las personas se leen ANTES de la transacción (identidad). */
   private async load(only?: readonly string[]): Promise<QueueView[]> {
     const people = await this.members.assignable();
+    const bots = await this.agentSeats();
     const dir = await this.directory.current({ fresh: true });
     const now = new Date();
     const since = startOfLocalDay(now, dir.timeZone);
@@ -392,7 +407,9 @@ export class QueuesService {
       const ids = rows.map((r) => r.id);
       const memberRows = await tx.select().from(queueMembers).where(inArray(queueMembers.queueId, ids));
       const chans = await tx.select({ id: channelAccounts.id, name: channelAccounts.name, queueId: channelAccounts.queueId, provider: channelAccounts.provider }).from(channelAccounts).where(and(inArray(channelAccounts.queueId, ids), isNull(channelAccounts.deletedAt))).orderBy(asc(channelAccounts.createdAt));
-      const personIds = people.map((p) => p.id);
+      const personIds = [...people.map((p) => p.id), ...bots.map((a) => a.id)];
+      const links = bots.length > 0 ? await tx.select({ agentId: agentChannels.agentId, queueId: channelAccounts.queueId }).from(agentChannels).innerJoin(channelAccounts, eq(channelAccounts.id, agentChannels.channelId)).where(isNull(channelAccounts.deletedAt)) : [];
+      const [wallet] = await tx.select({ balance: aiWallets.balanceCache }).from(aiWallets).limit(1);
       const ownHours = await this.slaConfig.queueHours(tx, ids);
       const cals = await this.sla.calendars(tx, dir.timeZone);
 
@@ -423,10 +440,16 @@ export class QueuesService {
 
       return rows.map((q) => {
         const mine = new Map(memberRows.filter((m) => m.queueId === q.id).map((m) => [m.userId, m]));
-        const members: QueueMemberView[] = people.map((p: OrgPerson) => {
-          const m = mine.get(p.id);
-          return { user_id: p.id, name: p.name, role: p.role, active: m?.active ?? false, weight: m?.weight ?? 1, open_count: open.get(p.id) ?? 0, today_count: today.get(`${q.id}|${p.id}`) ?? 0 };
-        });
+        const row = (id: string, name: string, role: string): Omit<QueueMemberView, 'is_agent' | 'agent_problem'> => {
+          const m = mine.get(id);
+          return { user_id: id, name, role, active: m?.active ?? false, weight: m?.weight ?? 1, open_count: open.get(id) ?? 0, today_count: today.get(`${q.id}|${id}`) ?? 0 };
+        };
+        const problem = (a: { id: string; active: boolean }): QueueMemberView['agent_problem'] =>
+          !a.active ? 'inactive' : !links.some((l) => l.agentId === a.id && l.queueId === q.id) ? 'no_connection' : wallet && wallet.balance <= 0 ? 'no_credits' : null;
+        const members: QueueMemberView[] = [
+          ...people.map((p) => ({ ...row(p.id, p.name, p.role), is_agent: false, agent_problem: null })),
+          ...bots.map((a) => ({ ...row(a.id, a.name, 'ai_agent'), is_agent: true, agent_problem: problem(a) })),
+        ];
         return view(q, members, chans.filter((c) => c.queueId === q.id).map((c) => ({ id: c.id, name: c.name, kind: connectionKindOf(c.provider) })), unassigned.get(q.id) ?? 0, ownHours.get(q.id) ?? null, isOpenAt(cals.forQueue(q.id), now));
       });
     });

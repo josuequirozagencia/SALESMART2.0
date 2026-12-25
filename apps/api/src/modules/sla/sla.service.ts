@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { isAgentSeat } from '../agent-seats';
 import { businessHours, conversations, holidays, queues, responseTimers, slaPolicies, userHours, type TenantTx } from '../../db';
 import { addBusinessMinutes, businessSecondsBetween, isOpenAt, OPEN_ALWAYS, weekFromJson, weekHasOpenTime, type Calendar } from './calendar';
 
@@ -118,6 +119,7 @@ export class SlaService {
    */
   async startFirst(tx: TenantTx, conv: TimerConversation, ctx: TimerContext, replaced: 'transferred' | 'reassigned' = 'transferred'): Promise<void> {
     await this.stopOpen(tx, conv.id, replaced, ctx.now);
+    if (await isAgentSeat(tx, conv.ownerId)) return; // ADR-101: el tiempo de respuesta se mide a personas
     const [policy, cals] = await Promise.all([this.policy(tx), this.calendars(tx, ctx.timeZone)]);
     const cal = cals.forQueue(conv.queueId);
     let reassignAt: Date | null = null;
@@ -131,7 +133,7 @@ export class SlaService {
   /** Empieza el cronómetro de una respuesta POSTERIOR (el cliente volvió a escribir), salvo que ya haya uno abierto (la primera respuesta aún pendiente, o una posterior sin contestar). */
   async startFollowup(tx: TenantTx, conv: TimerConversation, ctx: TimerContext): Promise<void> {
     const [open] = await tx.select({ id: responseTimers.id }).from(responseTimers).where(and(eq(responseTimers.conversationId, conv.id), isNull(responseTimers.stoppedAt))).limit(1);
-    if (open) return;
+    if (open || (await isAgentSeat(tx, conv.ownerId))) return;
     const [policy, cals] = await Promise.all([this.policy(tx), this.calendars(tx, ctx.timeZone)]);
     await tx
       .insert(responseTimers)

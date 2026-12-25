@@ -8,7 +8,7 @@ import { writeAudit } from '../../audit';
 import { AttachmentsService, sniff, StorageError, StorageGateway } from '../../attachments';
 import { ContactsService } from '../../contacts';
 import { CustomValuesService } from '../../custom-fields';
-import { OrgDirectoryService } from '../../organizations';
+import { AgentSeatAccountsService, OrgDirectoryService } from '../../organizations';
 import { AiModelPricesService } from '../../platform';
 import { customKeysIn, type ResolveContext } from '../../quick-replies';
 import { MAX_CHUNKS_PER_AGENT } from '../knowledge/vector-store';
@@ -134,6 +134,7 @@ export class AgentsService {
     @Inject(ContactsService) private readonly contacts: ContactsService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(ProductShareService) private readonly share: ProductShareService,
+    @Inject(AgentSeatAccountsService) private readonly seats: AgentSeatAccountsService,
   ) {}
 
   // ------------------------------------------------------------------ lectura
@@ -338,6 +339,8 @@ export class AgentsService {
       .catch((e: unknown) => {
         throw this.taken(e) ?? e;
       });
+    // ADR-101: el nombre del agente como responsable de chats sigue al del agente
+    if (patch.name !== undefined) await this.seats.ensure([{ id, name: patch.name }]);
     return this.get(id);
   }
 

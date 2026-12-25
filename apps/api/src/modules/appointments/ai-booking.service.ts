@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { humanOwner } from '../agent-seats';
 import { agendas, appointments, appointmentTypes, channelAccounts, contacts, conversations, Database, type TenantTx } from '../../db';
 import { ConflictError, ValidationError } from '../../errors';
 import { instantAt } from '../../time/zone';
@@ -129,7 +130,7 @@ export class AiBookingService {
       if (p.conversationId) {
         const conv = await this.conversation(tx, p.conversationId, false);
         if (!conv) return refused('conversation_closed', 'La conversación ya no está disponible');
-        owner = conv.ownerId;
+        owner = await humanOwner(tx, conv.ownerId); // ADR-101: un agente de IA no tiene agenda personal
         queueId = conv.queueId;
       }
       const target = await this.target(tx, p.agenda, owner, p.conversationId !== null);
@@ -175,7 +176,8 @@ export class AiBookingService {
     if (conv.channelState !== 'active') return refused('channel_off', 'La conexión de esta conversación está desactivada: no se pueden enviar mensajes por ella');
     const type = await this.type(tx, p.typeId, p.allowedTypeIds);
     if ('status' in type) return type;
-    const target = await this.target(tx, p.agenda, conv.ownerId, true);
+    const personId = await humanOwner(tx, conv.ownerId);
+    const target = await this.target(tx, p.agenda, personId, true);
     if ('status' in target) return target;
 
     const duration = p.durationMinutes ?? type.durationMinutes;
@@ -186,7 +188,7 @@ export class AiBookingService {
       .where(and(eq(appointments.contactId, conv.contactId), eq(appointments.typeId, type.id), eq(appointments.status, 'scheduled')));
     if ((active?.n ?? 0) >= type.maxActivePerContact) return refused('max_active', `El cliente ya tiene ${type.maxActivePerContact === 1 ? 'una cita' : `${type.maxActivePerContact} citas`} de «${type.name}» agendada${type.maxActivePerContact === 1 ? '' : 's'}: no se puede agendar otra`);
 
-    const facts: BookingFacts = { conversationId: conv.id, contactId: conv.contactId, ownerId: conv.ownerId, queueId: conv.queueId, channelId: conv.channelId, lastInboundAt: conv.lastInboundAt, provider: conv.provider, source: conv.source };
+    const facts: BookingFacts = { conversationId: conv.id, contactId: conv.contactId, ownerId: personId, queueId: conv.queueId, channelId: conv.channelId, lastInboundAt: conv.lastInboundAt, provider: conv.provider, source: conv.source };
     // Recordatorios del tipo que SÍ pueden salir sin plantilla; los demás se descartan y se le dice a la IA
     const wanted = type.reminderOffsets;
     const offsets = this.appointments.reminderPlan(facts, p.startsAt, wanted, new Date());

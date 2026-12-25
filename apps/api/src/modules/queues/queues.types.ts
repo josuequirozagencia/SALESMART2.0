@@ -18,4 +18,6 @@ export type AssignReason = 'distributed' | 'cartera' | 'off' | 'none_available' 
 export interface Assignment {
   readonly ownerId: string | null;
   readonly reason: AssignReason;
+  /** Le tocó a un agente de IA (ADR-101). */
+  readonly seat?: boolean;
 }

@@ -4,6 +4,7 @@ export { TrialsService, type TrialView, type PlatformTrialList } from './trials.
 export { PlansService, type PlanView } from './plans.service';
 export { CompaniesService, likeEscape } from './companies.service';
 export { AgenciesService, type AgencyItem, type AgencyList, type OwnershipHistoryItem, type AssignAgencyResult } from './agencies.service';
+export { AgentSeatAccountsService } from './agent-seat-accounts.service';
 export { OrgMembersService, pendingPerson, type OrgPerson } from './org-members.service';
 export { MemberPhotosService } from './member-photos.service';
 export { SampleMarkService } from './sample-mark.service';

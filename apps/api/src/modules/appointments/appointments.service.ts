@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional, type OnModuleInit } from '@nestjs/common';
 import { uuidv7 } from '@sales-smart/shared';
 import { and, asc, eq, gte, inArray, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
+import { isAgentSeat } from '../agent-seats';
 import { agendas, appointmentCalendarEvents, appointmentTypes, appointmentReminders, appointments, auditLogs, calendarConnections, channelAccounts, contacts, conversations, Database, messages, messageTemplates, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { AttributionService } from '../attribution';
@@ -218,6 +219,7 @@ export class AppointmentsService implements OnModuleInit {
    * traspaso. Las ya cerradas no se tocan.
    */
   private async followOwner(tx: TenantTx, e: ContactOwnerChanged): Promise<void> {
+    if (await isAgentSeat(tx, e.to)) return; // ADR-101: un agente de IA no atiende citas: las que había siguen con su asesor
     const rows = await tx
       .select({ id: appointments.id, ownerId: appointments.ownerId, conversationId: appointments.conversationId, calendarSync: appointments.calendarSync, startsAt: appointments.startsAt, durationMinutes: appointments.durationMinutes })
       .from(appointments)
@@ -324,8 +326,9 @@ export class AppointmentsService implements OnModuleInit {
       } else {
         const { c } = await this.loadWithSource(tx, scopeOf(access), q.conversation_id!);
         const { agendaId } = await this.resolveBooking(tx, undefined, q.agenda_id ?? null);
-        this.assertBookable(c.ownerId, agendaId, { userId: scope.userId, viewAll: access.viewAll });
-        target = { agendaId, ownerId: c.ownerId, conversationId: c.id, queueId: c.queueId };
+        const ownerId = (await isAgentSeat(tx, c.ownerId)) ? scope.userId : c.ownerId;
+        this.assertBookable(ownerId, agendaId, { userId: scope.userId, viewAll: access.viewAll });
+        target = { agendaId, ownerId, conversationId: c.id, queueId: c.queueId };
       }
       const day = await this.booking.day(tx, { agendaId: target.agendaId, ownerId: target.ownerId, queueId: target.queueId, timeZone }, date, q.duration_minutes, new Date(), excludeId);
       return { timezone: timeZone, ...day };
@@ -349,10 +352,12 @@ export class AppointmentsService implements OnModuleInit {
 
     const { c, channel, contactSource } = await this.loadWithSource(tx, scope, input.conversation_id, true);
     const { type, agendaId } = await this.resolveBooking(tx, input.type_id, input.agenda_id);
-    this.assertBookable(c.ownerId, agendaId, scope);
+    // ADR-101: en un chat de la IA, quien agenda a mano es quien atiende la cita
+    const ownerId = (await isAgentSeat(tx, c.ownerId)) ? scope.userId : c.ownerId;
+    this.assertBookable(ownerId, agendaId, scope);
     if (channel.state !== 'active') throw new ConflictError('CHANNEL_DISABLED', 'La conexión de WhatsApp de esta conversación está desactivada: no se podrían enviar los recordatorios');
 
-    const facts: BookingFacts = { conversationId: c.id, contactId: c.contactId, ownerId: c.ownerId, queueId: c.queueId, channelId: c.channelAccountId, lastInboundAt: c.lastInboundAt, provider: contactSource.provider, source: contactSource.source };
+    const facts: BookingFacts = { conversationId: c.id, contactId: c.contactId, ownerId, queueId: c.queueId, channelId: c.channelAccountId, lastInboundAt: c.lastInboundAt, provider: contactSource.provider, source: contactSource.source };
     const made = await this.bookAs(tx, { kind: 'user', userId: scope.userId }, key, input, facts, { type, agendaId, timeZone: o.timeZone, canForce: o.canForce });
     if (made.twin) {
       this.assertSameRequest(made.twin, scope.userId, input);

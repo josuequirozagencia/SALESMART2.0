@@ -241,6 +241,18 @@ describe('Configurar un departamento', () => {
     expect(s.st.calls.puts).toHaveLength(1);
   });
 
+  it('un agente de IA sale como «Agente IA» y, si no podría recibir conversaciones, dice por qué (ADR-101)', async () => {
+    const s = server([queue({ members: [member('u1', 'Alicia Torres', { active: true }), member('a1', 'Sofía', { role: 'ai_agent', is_agent: true, active: true, agent_problem: 'no_connection' })] })]);
+    mockApi(s.routes);
+    renderApp('/departments');
+    const d = await open('Ventas');
+    expect(d.getByText('Agente IA')).toBeInTheDocument();
+    expect(d.getByText(/No atiende ninguna conexión de este departamento/)).toBeInTheDocument();
+    expect(d.getByLabelText('Sofía participa')).toBeChecked();
+    await userEvent.click(d.getByLabelText('Sofía participa'));
+    expect(d.queryByText(/No atiende ninguna conexión/)).not.toBeInTheDocument();
+  });
+
   it('valida en pantalla antes de enviar: nombre, lote, tope y pesos', async () => {
     const s = server([queue({ mode: 'weighted', members: [member('u1', 'Alicia Torres', { active: true }), member('u2', 'Carolina Vera')] })]);
     mockApi(s.routes);

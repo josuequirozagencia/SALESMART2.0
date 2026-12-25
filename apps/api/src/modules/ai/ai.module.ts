@@ -34,6 +34,7 @@ import { OpenAiProvider } from './openai.provider';
 import { AgentRuntimeJob } from './runtime/agent-runtime.job';
 import { AgentMediaService } from './runtime/agent-media.service';
 import { AgentRuntimeService } from './runtime/agent-runtime.service';
+import { AgentSeatReleaseService } from './runtime/agent-seat-release.service';
 import { AgentReplyBus } from './runtime/agent-reply.bus';
 import { ConversationAiController } from './runtime/conversation-ai.controller';
 import { ReplySuggestionService } from './runtime/reply-suggestion.service';
@@ -51,6 +52,7 @@ export function buildAiProvider(cfg: AppConfig): AIProvider {
   imports: [OrganizationsModule, OpportunitiesModule, PlatformModule, AppointmentsModule, AttachmentsModule, ContactsModule, CustomFieldsModule, RealtimeModule, SlaModule, QueuesModule, TaskNoticesModule, LibraryModule],
   controllers: [AiCreditsController, AiAdminController, KnowledgeController, AgentsController, ConversationAiController],
   providers: [
+    AgentSeatReleaseService,
     AiCreditsService,
     AiAdminService,
     AiGateway,

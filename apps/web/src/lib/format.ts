@@ -59,3 +59,6 @@ export const initials = (name: string): string =>
     .slice(0, 2)
     .map((w) => w[0]!.toUpperCase())
     .join('') || '·';
+
+/** El responsable guardado que no está en la lista de personas: un agente de IA (ADR-101, su nombre termina en «(IA)») o alguien que ya salió del equipo. */
+export const ownerOutsideLabel = (name: string): string => (name.endsWith(' (IA)') ? name : `${name} (ya no está en el equipo)`);

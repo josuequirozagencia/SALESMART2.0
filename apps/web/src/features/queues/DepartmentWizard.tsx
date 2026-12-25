@@ -126,6 +126,7 @@ export function DepartmentWizard({ onClose, onFinished }: { onClose: () => void;
                     <input type="checkbox" aria-label={`${m.name} atiende este departamento`} checked={chosen[m.user_id] ?? false} onChange={(e) => setPicked({ ...chosen, [m.user_id]: e.target.checked })} />
                     <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-full bg-accent-soft text-[11px] font-bold text-accent">{initials(m.name)}</span>
                     <span className="truncate font-semibold">{m.name}</span>
+                    {m.is_agent ? <span className="ml-auto text-[12px] text-muted">Agente IA</span> : null}
                   </label>
                 </li>
               ))}

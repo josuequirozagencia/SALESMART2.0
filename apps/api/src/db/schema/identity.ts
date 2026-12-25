@@ -33,6 +33,8 @@ export const users = identityTable(
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
     deletedAt: ts('deleted_at'),
+    /** ADR-101: marca el «usuario» de un agente de IA (su id es el del agente): existe solo para poder ser responsable de conversaciones. Nunca inicia sesión ni tiene membresía. Null = una persona. */
+    agentOrganizationId: uuid('agent_organization_id').references((): AnyPgColumn => organizations.id),
   },
   (t) => [
     check('users_email_normalized', sql`${t.email} = lower(btrim(${t.email})) AND length(${t.email}) BETWEEN 3 AND 254`),

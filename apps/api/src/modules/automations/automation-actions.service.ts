@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { uuidv7 } from '@sales-smart/shared';
+import { isAgentSeat } from '../agent-seats';
 import { automations, automationSettings, contactPhones, contacts, conversations, tags, tasks, type TenantTx } from '../../db';
 import { AppError } from '../../errors';
 import { writeAudit } from '../audit';
@@ -210,6 +211,7 @@ export class AutomationActionsService {
     if (!c) throw new ActionFailed('El contacto ya no existe');
     const assignee = a.assignee === 'owner' ? c.ownerId : a.assignee;
     if (!assignee) throw new ActionSkipped('El contacto no tiene responsable a quien asignarle la tarea');
+    if (await isAgentSeat(tx, assignee)) throw new ActionSkipped('El contacto lo atiende un agente de IA: no hay una persona a quien asignarle la tarea');
     if (!ctx.dir.assignable.has(assignee)) throw new ActionFailed('Esa persona ya no puede recibir trabajo en la empresa');
     // En una tarea (interna) lo que falte queda a la vista como `{{…}}`: no se omite la tarea por eso
     const title = resolveQuickReply(a.title, await this.varsFor(tx, ctx, [a.title])).text.trim().slice(0, 200) || 'Tarea automática';

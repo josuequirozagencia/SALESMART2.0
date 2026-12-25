@@ -1394,6 +1394,13 @@
       "when": 1801300000000,
       "tag": "0198_tope_mensajes_automaticos",
       "breakpoints": true
+    },
+    {
+      "idx": 199,
+      "version": "7",
+      "when": 1801400000000,
+      "tag": "0199_agente_como_integrante",
+      "breakpoints": true
     }
   ]
 }

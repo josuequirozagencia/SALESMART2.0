@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { humanOwner } from '../../agent-seats';
 import { aiToolCalls, appointmentTypes, contacts, conversations, Database, tasks, type TenantTx } from '../../../db';
 import { ValidationError } from '../../../errors';
 import type { AppLogger } from '../../../logger';
@@ -305,7 +306,7 @@ export class AgentToolsService {
       else {
         const [conv] = await tx.select({ ownerId: conversations.ownerId }).from(conversations).where(eq(conversations.id, conversationId)).limit(1);
         const [ct] = await tx.select({ ownerId: contacts.ownerId, consent: contacts.consent }).from(contacts).where(and(eq(contacts.id, contactId), isNull(contacts.deletedAt))).limit(1);
-        const assignee = conv?.ownerId ?? ct?.ownerId ?? null;
+        const assignee = (await humanOwner(tx, conv?.ownerId ?? null)) ?? (await humanOwner(tx, ct?.ownerId ?? null)); // ADR-101: las tareas son de personas
         if (!ct) r = result(TOOL_CREATE_TASK, 'rejected', 'el contacto no está disponible', { args: saved });
         else if (assignee === null) r = result(TOOL_CREATE_TASK, 'rejected', 'todavía no hay una persona responsable de esta conversación: se le avisará al equipo', { args: saved });
         else {
