@@ -43,7 +43,7 @@ describe('configuración validada', () => {
     expect(loadConfig({ ...good, MAIL_PROVIDER: 'console', CAPTCHA_PROVIDER: 'fake', FRONTEND_BASE_URL: 'http://localhost:5173' }).signup.mailProvider).toBe('console');
   });
   it('WhatsApp (ADR-50): por defecto el adaptador de Meta; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
-    expect(loadConfig(good).channels).toEqual({ whatsappProvider: 'meta', capiProvider: 'meta', ghlProvider: 'ghl', calendarProvider: 'google', qrProvider: 'evolution', socialProvider: 'zernio' });
+    expect(loadConfig(good).channels).toEqual({ whatsappProvider: 'meta', capiProvider: 'meta', ghlProvider: 'ghl', calendarProvider: 'google', qrProvider: 'evolution', socialProvider: 'zernio', paymentProvider: 'none' });
     expect(loadConfig({ ...good, WHATSAPP_PROVIDER: 'fake' }).channels.whatsappProvider).toBe('fake');
     expect(loadConfig({ ...good, NODE_ENV: 'production' }).channels.whatsappProvider).toBe('meta');
     expect(() => loadConfig({ ...good, NODE_ENV: 'production', WHATSAPP_PROVIDER: 'fake' })).toThrow(/WHATSAPP_PROVIDER/);
@@ -55,6 +55,12 @@ describe('configuración validada', () => {
     expect(loadConfig({ ...good, NODE_ENV: 'production' }).channels.socialProvider).toBe('zernio');
     expect(() => loadConfig({ ...good, NODE_ENV: 'production', ZERNIO_PROVIDER: 'fake' })).toThrow(/ZERNIO_PROVIDER/);
     expect(() => loadConfig({ ...good, ZERNIO_PROVIDER: 'late' })).toThrow(/ZERNIO_PROVIDER/);
+  });
+  it('Pasarela de pago (ADR-102): por defecto sin cobro en línea; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
+    expect(loadConfig({ ...good, PAYMENT_PROVIDER: 'fake' }).channels.paymentProvider).toBe('fake');
+    expect(loadConfig({ ...good, NODE_ENV: 'production' }).channels.paymentProvider).toBe('none');
+    expect(() => loadConfig({ ...good, NODE_ENV: 'production', PAYMENT_PROVIDER: 'fake' })).toThrow(/PAYMENT_PROVIDER/);
+    expect(() => loadConfig({ ...good, PAYMENT_PROVIDER: 'stripe' })).toThrow(/PAYMENT_PROVIDER/);
   });
   it('API de Conversiones (ADR-51): por defecto el adaptador de Meta; none apaga el envío; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
     expect(loadConfig({ ...good, CAPI_PROVIDER: 'none' }).channels.capiProvider).toBe('none');

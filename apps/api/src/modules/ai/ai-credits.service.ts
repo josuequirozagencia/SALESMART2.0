@@ -12,7 +12,7 @@ import { creditsFor } from './credits';
 export const AI_HOLD_TTL_MS = 15 * 60_000;
 export const MAX_GRANT_CREDITS = 1_000_000;
 
-export type LedgerKind = 'welcome' | 'grant' | 'use' | 'test' | 'suggest' | 'follow_up' | 'variants';
+export type LedgerKind = 'welcome' | 'grant' | 'purchase' | 'use' | 'test' | 'suggest' | 'follow_up' | 'variants';
 
 /** Lo que ve el CLIENTE de un movimiento: créditos y a qué corresponde. Nunca el costo ni el margen. */
 export interface LedgerItemView {
@@ -118,6 +118,30 @@ export class AiCreditsService {
       await writeAudit(tx, { entityType: 'ai_wallet', entityId: w.id, field: 'credits', oldValue: w.balanceCache, newValue: balance, source: 'manual' });
       return { item: clientItem(row!), balance, replayed: false };
     });
+  }
+
+  // ------------------------------------------------------------------ compra (ADR-102)
+
+  /**
+   * Suma los créditos de un paquete PAGADO en línea, DENTRO de la transacción del cobro (el pago y los créditos se confirman juntos o ninguno). Idempotente por llave (una por orden): si ya se sumaron,
+   * no suma otra vez. `welcome` se lee ANTES de abrir la transacción (`welcomeCredits()`), por si el monedero aún no existe.
+   */
+  async addPurchaseInTx(tx: TenantTx, input: { credits: number; ref: string; idempotencyKey: string; welcome: number }): Promise<{ balance: number; replayed: boolean }> {
+    if (!Number.isInteger(input.credits) || input.credits < 1) throw new ValidationError([{ path: 'credits', code: 'invalid', message: 'Un número entero mayor que cero' }]);
+    const w = await this.lockWallet(tx, input.welcome);
+    const [prior] = await tx.select({ id: aiLedger.id }).from(aiLedger).where(eq(aiLedger.idempotencyKey, input.idempotencyKey)).limit(1);
+    if (prior) return { balance: w.balanceCache, replayed: true };
+    const balance = w.balanceCache + input.credits;
+    const now = new Date();
+    await tx.insert(aiLedger).values({ kind: 'purchase', credits: input.credits, balanceAfter: balance, ref: input.ref.slice(0, 200), idempotencyKey: input.idempotencyKey, createdBy: TenantContext.current().userId ?? null, createdAt: now });
+    await tx.update(aiWallets).set({ balanceCache: balance, updatedAt: now }).where(eq(aiWallets.id, w.id));
+    await writeAudit(tx, { entityType: 'ai_wallet', entityId: w.id, field: 'credits', oldValue: w.balanceCache, newValue: balance, source: 'api' });
+    return { balance, replayed: false };
+  }
+
+  /** Los créditos de bienvenida de la empresa, para `addPurchaseInTx` (se leen fuera de la transacción). */
+  welcomeCredits(): Promise<number> {
+    return this.directory.welcomeCredits();
   }
 
   // ------------------------------------------------------------------ cobro

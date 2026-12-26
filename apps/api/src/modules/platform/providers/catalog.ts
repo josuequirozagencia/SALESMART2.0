@@ -240,8 +240,26 @@ export const PROVIDER_CATALOG: readonly ServiceDef[] = [
     label: 'Pasarela de pago',
     adapter: 'PaymentProvider',
     managed: 'platform',
-    note: 'Decisión abierta: todavía no hay candidatos. Mientras tanto el cobro de los planes es manual (ADR-38).',
-    providers: [],
+    note: 'Kunfu Pay, elegido por el responsable (ADR-102). Las empresas pagan su plan y sus créditos desde Configuración › Plan y pagos; sin pasarela, el plan se sigue asignando a mano (ADR-38).',
+    providers: [
+      {
+        key: 'kunfupay',
+        label: 'Kunfu Pay',
+        maturity: 'candidate',
+        note: 'Funciona con PAYMENT_PROVIDER=kunfupay. Los créditos se cobran con un link de pago (EUR o USD) y los planes con una suscripción (EUR, USD o GBP). Probado solo contra un servidor simulado.',
+        fields: [
+          { key: 'api_key', label: 'Clave de API', masked: true, required: true, hint: 'Empieza por kfp_. Se crea en tu panel de Kunfu Pay, en API Kunfupay › Claves API' },
+          {
+            key: 'webhook_secret',
+            label: 'Secreto de los avisos (webhook)',
+            masked: true,
+            required: true,
+            hint: 'El del webhook que creas en Kunfu Pay › Webhooks, con los eventos payment.* y subscription.*. Sin él no se activa ningún pago',
+          },
+          { key: 'api_base_url', label: 'Dirección de la API', masked: false, required: false, format: 'url', hint: 'Déjalo vacío para usar https://api.kunfupay.com' },
+        ],
+      },
+    ],
   },
 ];
 

@@ -15,6 +15,7 @@ import { AutomationsPage } from './features/automations/AutomationsPage';
 import { FormEditorPage } from './features/forms/FormEditorPage';
 import { FormsPage } from './features/forms/FormsPage';
 import { CreditsPage } from './features/ai/CreditsPage';
+import { BillingPage } from './features/billing/BillingPage';
 import { KnowledgePage } from './features/knowledge/KnowledgePage';
 import { AiCreditsPage } from './features/platform/AiCreditsPage';
 import { AppointmentSettingsPage } from './features/appointments/AppointmentSettingsPage';
@@ -150,6 +151,7 @@ export function App() {
         <Route path="/tasks" element={<TasksPage />} />
         <Route path="/profile" element={<ProfilePage />} />
         <Route path="/settings/company" element={<CompanyProfilePage />} />
+        <Route path="/settings/billing" element={<BillingPage />} />
         <Route path="/settings/fields" element={<CustomFieldsPage />} />
         <Route path="/settings/tags" element={<TagsPage />} />
         <Route path="/settings/attribution" element={<AttributionPage />} />

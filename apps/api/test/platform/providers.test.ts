@@ -142,7 +142,8 @@ describe('lista', () => {
     expect(l.vault).toEqual({ available: true });
     expect(l.services.map((s) => s.key)).toEqual(PROVIDER_CATALOG.map((s) => s.key));
     expect(svc(l, 'text_ai')).toMatchObject({ managed: 'platform', active: null });
-    expect(svc(l, 'payments')).toMatchObject({ managed: 'platform', active: null, providers: [] });
+    // ADR-102: Kunfu Pay es el único candidato de la pasarela
+    expect(svc(l, 'payments')).toMatchObject({ managed: 'platform', active: null, providers: [{ key: 'kunfupay', configured: false }] });
     expect(svc(l, 'auth')).toMatchObject({ managed: 'fixed', active: 'local' });
     expect(svc(l, 'ghl')).toMatchObject({ managed: 'client' });
     expect(svc(l, 'mail')).toMatchObject({ managed: 'env', mode: 'memory', active: null });
@@ -269,7 +270,7 @@ describe('credenciales: todo cifrado, jamás devuelto (solo los últimos 4)', ()
   it('servicio o proveedor inexistentes 404; claves mal formadas 400; servicios que no se configuran aquí 409 (auth, correo, antibots, base vectorial, GHL)', async () => {
     expect((await save('nada', 'openai', { values: { api_key: SECRET } })).status).toBe(404);
     expect((await save('text_ai', 'nada', { values: { api_key: SECRET } })).status).toBe(404);
-    expect((await save('payments', 'stripe', { values: { api_key: SECRET } })).status).toBe(404); // decisión abierta: sin candidatos
+    expect((await save('payments', 'stripe', { values: { api_key: SECRET } })).status).toBe(404); // solo Kunfu Pay (ADR-102)
     expect((await save('Text_AI', 'openai', { values: { api_key: SECRET } })).status).toBe(400);
     expect((await call('PUT', '/platform/providers/text_ai/active', rootToken, { provider: 'OpenAI' })).status).toBe(400);
     for (const [s, p] of [['auth', 'local'], ['mail', 'resend'], ['captcha', 'turnstile'], ['vector', 'pgvector'], ['ghl', 'private_token']] as const) {

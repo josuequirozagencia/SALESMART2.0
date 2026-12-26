@@ -14,6 +14,8 @@ export const RAW_BODY_ROUTES: readonly (string | RegExp)[] = [
   `/${API_PREFIX}/channels/meta/webhook`,
   // Los avisos de Zernio (ADR-82): la firma se calcula sobre el cuerpo exacto
   new RegExp(`^/${API_PREFIX}/integrations/zernio/webhook/?$`, 'i'),
+  // Los avisos de la pasarela de pago (ADR-102)
+  new RegExp(`^/${API_PREFIX}/integrations/payments/webhook/?$`, 'i'),
   // La dirección propia de cada empresa (ADR-80): cualquier identificador se lee crudo, para que uno desconocido responda igual (404) venga como venga
   new RegExp(`^/${API_PREFIX}/channels/meta/webhook/[^/]+/?$`, 'i'),
 ];
