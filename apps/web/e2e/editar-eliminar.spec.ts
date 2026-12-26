@@ -134,8 +134,14 @@ for (const [width, scheme] of [[360, 'dark'], [390, 'light'], [412, 'light']] as
   });
 }
 
+/**
+ * Abre o tumba la sesión del QR de la conversación. No basta con cambiar `state`: la tarea `qr-heartbeat` le pregunta cada minuto al proveedor y corrige lo guardado, así que una instancia
+ * `fake-open-…` volvía a quedar abierta en mitad de la prueba. Caída, la instancia lleva un nombre que el QR de mentira no conoce y el latido también la da por caída.
+ */
 const sessionState = (convId: string, value: 'open' | 'closed') =>
-  withDb((db) => db.query(`UPDATE qr_accounts SET state = $2 WHERE channel_account_id = (SELECT channel_account_id FROM conversations WHERE id = $1)`, [convId, value]));
+  withDb((db) =>
+    db.query(`UPDATE qr_accounts SET state = $2, instance_name = $3 WHERE channel_account_id = (SELECT channel_account_id FROM conversations WHERE id = $1)`, [convId, value, `${value === 'open' ? 'fake-open' : 'e2e-caida'}-${randomBytes(8).toString('hex')}`]),
+  );
 
 for (const [width, height, scheme, mobile] of [[1440, 900, 'dark', false], [360, 800, 'light', true]] as const) {
   test.describe(`con la sesión de WhatsApp caída, ${width} px, ${scheme === 'light' ? 'claro' : 'oscuro'}`, () => {
