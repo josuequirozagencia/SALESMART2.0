@@ -7,6 +7,7 @@ export { CredentialVault, VaultOpenError } from './providers/credential-vault';
 export { AiPricingService, type AiPrice, type AiPricingView } from './ai-pricing.service';
 export { AiLimitsService, DEFAULT_AI_LIMITS, type AiLimits, type AiLimitsView } from './ai-limits.service';
 export { StoragePlansService } from './storage-plans.service';
+export { CreditPacksService, creditPackSchema, creditPackUpdateSchema, type CreditPackDto, type CreditPackUpdateDto, type CreditPackView, type PublicCreditPackView } from './credit-packs.service';
 export { planSchema, planUpdateSchema, requestSchema, grantSchema, revokeSchema, toBytes, type PlanDto, type PlanUpdateDto, type PlanView, type PublicPlanView, type RequestDto, type GrantDto, type RevokeDto, type GrantView, type RequestView } from './storage-plans.dto';
 export { AiModelPricesService, type ModelPrice, type ModelPriceView } from './ai-model-prices.service';
 export { BrandingStore, type AssetRef, type AssetChange, type BrandSnapshot } from './branding/branding.store';

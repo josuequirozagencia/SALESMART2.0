@@ -5,6 +5,8 @@ import { Alert, Button, Spinner } from '../../ui/controls';
 import { Pill } from '../../ui/Pill';
 import { PlanFormDialog } from './PlanFormDialog';
 import { usePlanMutations, usePlans } from './usePlans';
+import { CreditPacksSection } from './CreditPacksSection';
+import { money, PERIOD_LABEL } from '../billing/useBilling';
 
 const limit = (n: number | null): string => (n === null ? 'ilimitados' : n.toLocaleString('es-EC'));
 
@@ -19,6 +21,7 @@ function PlanCard({ plan, catalog, onEdit }: { plan: Plan; catalog: Array<{ key:
         {plan.archived ? <Pill kind="muted">Archivado</Pill> : <Pill kind={plan.companies > 0 ? 'ok' : 'muted'}>{plan.companies} {plan.companies === 1 ? 'empresa' : 'empresas'}</Pill>}
       </div>
       {plan.description ? <p className="text-[12.5px] text-muted">{plan.description}</p> : null}
+      <p className="text-[12.5px]">{plan.price_amount ? <><b>{money(plan.price_amount, plan.currency)}</b> {PERIOD_LABEL[plan.billing_period]} · se paga en línea</> : <span className="text-muted">Sin precio: se asigna a mano</span>}</p>
       <p className="text-[12.5px]"><b>{limit(plan.max_users)}</b> usuarios · <b>{limit(plan.max_connections)}</b> conexiones · <b>{limit(plan.max_queues)}</b> departamentos</p>
       <div className="flex flex-wrap gap-1.5" aria-label={`Módulos de ${plan.name}`}>
         {on.length === 0 ? <span className="text-[12px] text-muted">Ningún módulo encendido</span> : on.map((f) => <Pill key={f.key} kind="accent">{f.label}</Pill>)}
@@ -38,7 +41,7 @@ function PlanCard({ plan, catalog, onEdit }: { plan: Plan; catalog: Array<{ key:
   );
 }
 
-/** Pestaña «Planes»: catálogo de planes (módulos y límites). Los precios se definen aparte (pasarela de pagos por decidir). */
+/** Pestaña «Planes»: catálogo de planes (módulos, límites y precio para pagar en línea) y paquetes de créditos IA a la venta (ADR-102). */
 export function PlansPage() {
   const [archived, setArchived] = useState(false);
   const [editing, setEditing] = useState<Plan | 'new' | null>(null);
@@ -48,7 +51,7 @@ export function PlansPage() {
   return (
     <div className="grid gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-[640px] text-[13px] text-muted">Cada plan enciende o apaga módulos y fija límites. Asígnalo a cada empresa desde «Empresas». Los precios se definen aparte.</p>
+        <p className="max-w-[640px] text-[13px] text-muted">Cada plan enciende o apaga módulos y fija límites. Asígnalo a cada empresa desde «Empresas», o ponle precio para que la empresa lo pague en línea.</p>
         <div className="flex items-center gap-3">
           <label className="flex items-center gap-2 text-[12.5px] text-muted"><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} className="accent-[var(--accent)]" />Mostrar archivados</label>
           <Button variant="primary" disabled={!q.isSuccess} onClick={() => setEditing('new')}>Nuevo plan</Button>
@@ -65,6 +68,8 @@ export function PlansPage() {
           {q.data.items.map((p) => <PlanCard key={p.id} plan={p} catalog={catalog} onEdit={setEditing} />)}
         </ul>
       ) : null}
+
+      <CreditPacksSection />
 
       {editing ? <PlanFormDialog plan={editing === 'new' ? null : editing} catalog={catalog} onClose={() => setEditing(null)} /> : null}
     </div>

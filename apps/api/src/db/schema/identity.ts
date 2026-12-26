@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, check, index, integer, jsonb, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import { bigint, boolean, check, index, integer, jsonb, numeric, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
 import { identityTable } from './helpers';
 
@@ -63,6 +63,11 @@ export const plans = identityTable(
     maxQueues: integer('max_queues'),
     /** Módulos que el plan enciende (clave → booleano). Las claves válidas las fija el servidor (plan-features.ts). */
     features: jsonb('features').notNull().default(sql`'{}'::jsonb`),
+    /** Precio del plan para el cobro en línea (ADR-102). NULL = el plan no se vende en línea (se asigna a mano, como hasta ahora). */
+    priceAmount: numeric('price_amount', { precision: 14, scale: 2 }),
+    currency: text('currency').notNull().default('USD'),
+    /** Cada cuánto se cobra: `monthly` o `yearly`. */
+    billingPeriod: text('billing_period').notNull().default('monthly'),
     archivedAt: ts('archived_at'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
@@ -72,6 +77,9 @@ export const plans = identityTable(
     check('plans_description_len', sql`${t.description} IS NULL OR length(${t.description}) <= 200`),
     check('plans_limits_range', sql`(${t.maxUsers} IS NULL OR ${t.maxUsers} BETWEEN 1 AND 100000) AND (${t.maxConnections} IS NULL OR ${t.maxConnections} BETWEEN 1 AND 100000) AND (${t.maxQueues} IS NULL OR ${t.maxQueues} BETWEEN 1 AND 100000)`),
     check('plans_features_object', sql`jsonb_typeof(${t.features}) = 'object'`),
+    check('plans_price_valid', sql`${t.priceAmount} IS NULL OR (${t.priceAmount} > 0 AND ${t.priceAmount} <= 1000000)`),
+    check('plans_currency_valid', sql`${t.currency} ~ '^[A-Z]{3}$'`),
+    check('plans_billing_period_valid', sql`${t.billingPeriod} IN ('monthly', 'yearly')`),
     uniqueIndex('plans_name_uq').on(sql`lower(btrim(${t.name}))`),
   ],
 );

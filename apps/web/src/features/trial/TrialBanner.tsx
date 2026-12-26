@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { shortDate, timeLeft } from '../../lib/format';
 import { useNow } from '../../lib/useNow';
 import type { Role, Trial } from '../../lib/types';
@@ -24,7 +25,9 @@ export function TrialBanner({ trial, role }: { trial: Trial; role: Role }) {
       </span>
       <span className="flex items-center gap-2">
         {canAsk ? <Button className="!px-3 !py-1.5 !text-[12.5px]" onClick={() => setOpen(true)}>Pedir una extensión</Button> : null}
-        <Button variant="primary" className="!px-3 !py-1.5 !text-[12.5px]" disabled title="Los planes llegan cuando se defina la pasarela de pagos">Elegir plan</Button>
+        {role === 'client_admin' ? (
+          <Link to="/settings/billing" className="inline-flex min-h-9 items-center rounded-[10px] px-3 py-1.5 text-[12.5px] font-semibold text-[color:var(--on-grad)] [background:var(--grad)]">Elegir plan</Link>
+        ) : null}
       </span>
       {open ? <ExtensionDialog days={trial.extension_days} onClose={() => setOpen(false)} /> : null}
     </div>

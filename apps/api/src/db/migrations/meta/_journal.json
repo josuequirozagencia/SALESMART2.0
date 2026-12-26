@@ -1401,6 +1401,13 @@
       "when": 1801400000000,
       "tag": "0199_agente_como_integrante",
       "breakpoints": true
+    },
+    {
+      "idx": 200,
+      "version": "7",
+      "when": 1801500000000,
+      "tag": "0200_pagos_kunfupay",
+      "breakpoints": true
     }
   ]
 }

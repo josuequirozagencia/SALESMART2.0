@@ -13,7 +13,8 @@ describe('Aviso de prueba gratuita', () => {
     const banner = await screen.findByRole('region', { name: 'Prueba gratuita' });
     expect(banner).toHaveTextContent(/te quedan 5 días y \d+ h|te quedan 5 días/);
     expect(within(banner).getByRole('button', { name: 'Pedir una extensión' })).toBeInTheDocument();
-    expect(within(banner).getByRole('button', { name: 'Elegir plan' })).toBeDisabled(); // pasarela de pago por decidir
+    // ADR-102: lleva a «Plan y pagos»
+    expect(within(banner).getByRole('link', { name: 'Elegir plan' })).toHaveAttribute('href', '/settings/billing');
   });
 
   it('el asesor ve el aviso pero NO puede pedir la extensión (solo el administrador)', async () => {
@@ -117,7 +118,7 @@ describe('Prueba vencida (cuenta en pausa)', () => {
     expect(await screen.findByRole('heading', { name: 'Tu prueba gratuita terminó' })).toBeInTheDocument();
     expect(screen.getByText(/los conservamos 30 días/)).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: /Hola/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Elegir un plan' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Elegir un plan' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Pedir 3 días más' })).toBeInTheDocument();
   });
 

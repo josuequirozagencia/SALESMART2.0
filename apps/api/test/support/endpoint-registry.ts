@@ -68,6 +68,8 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/integrations/zernio/connect/callback', kind: 'public' },
   // Avisos de mensajes de Zernio (82.2). Pública: firma HMAC del cuerpo y empresa solo por la cuenta social. Pruebas: test/social/inbound.test.ts (incluye A↔B)
   { route: 'POST /v1/integrations/zernio/webhook', kind: 'public' },
+  // Avisos de la pasarela de pago (ADR-102): públicos, con firma sobre el cuerpo exacto. Pruebas: test/billing/billing.test.ts
+  { route: 'POST /v1/integrations/payments/webhook', kind: 'public' },
   // «Nueva empresa» con invitación (M2.3, ADR-39). Pruebas: test/platform/invitations.test.ts (acceso, A↔B, un solo uso, caducidad, concurrencia, límites)
   { route: 'POST /v1/platform/companies', kind: 'platform', test: '../../platform/invitations.test.ts' },
   { route: 'POST /v1/platform/companies/:id/invitation/resend', kind: 'platform', test: '../../platform/invitations.test.ts' },
@@ -262,6 +264,12 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/platform/storage-plans', kind: 'platform', test: '../../storage/storage.test.ts' },
   { route: 'POST /v1/platform/storage-plans', kind: 'platform', test: '../../storage/storage.test.ts' },
   { route: 'PATCH /v1/platform/storage-plans/:id', kind: 'platform', test: '../../storage/storage.test.ts' },
+  // Cobro en línea (ADR-102)
+  { route: 'GET /v1/billing', kind: 'tenant', isolationTest: '../../billing/billing.test.ts' },
+  { route: 'POST /v1/billing/checkout', kind: 'tenant', isolationTest: '../../billing/billing.test.ts' },
+  { route: 'GET /v1/platform/billing/credit-packs', kind: 'platform', test: '../../billing/billing.test.ts' },
+  { route: 'POST /v1/platform/billing/credit-packs', kind: 'platform', test: '../../billing/billing.test.ts' },
+  { route: 'PATCH /v1/platform/billing/credit-packs/:id', kind: 'platform', test: '../../billing/billing.test.ts' },
   { route: 'GET /v1/platform/storage-requests', kind: 'platform', test: '../../storage/storage.test.ts' },
   { route: 'GET /v1/platform/storage-companies', kind: 'platform', test: '../../storage/storage.test.ts' },
   { route: 'GET /v1/platform/companies/:id/storage-grants', kind: 'platform', test: '../../storage/storage.test.ts' },

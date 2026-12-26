@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { Database, plans } from '../../db';
 import { ConflictError, NotFoundError } from '../../errors';
 import type { AppLogger } from '../../logger';
@@ -18,12 +18,31 @@ export interface PlanView {
   max_connections: number | null;
   max_queues: number | null;
   features: Record<PlanFeatureKey, boolean>;
+  /** Precio del cobro en línea (ADR-102); null = no se vende en línea. */
+  price_amount: string | null;
+  currency: string;
+  billing_period: 'monthly' | 'yearly';
   archived: boolean;
   created_at: string;
   updated_at: string;
   /** Empresas que usan el plan hoy. */
   companies: number;
 }
+
+/** Lo que ve una empresa de un plan que puede pagar en línea (ADR-102): nada de conteos ni del resto del catálogo. */
+export interface PlanForSale {
+  id: string;
+  name: string;
+  description: string | null;
+  price_amount: string;
+  currency: string;
+  billing_period: 'monthly' | 'yearly';
+  features: Record<PlanFeatureKey, boolean>;
+  max_users: number | null;
+  max_connections: number | null;
+  max_queues: number | null;
+}
+const saleView = (p: PlanRow): PlanForSale => ({ id: p.id, name: p.name, description: p.description, price_amount: p.priceAmount!, currency: p.currency, billing_period: p.billingPeriod as 'monthly' | 'yearly', features: normalizeFeatures(p.features), max_users: p.maxUsers, max_connections: p.maxConnections, max_queues: p.maxQueues });
 
 export interface PlanList {
   items: PlanView[];
@@ -49,6 +68,9 @@ const view = (p: PlanRow, companies: number): PlanView => ({
   max_connections: p.maxConnections,
   max_queues: p.maxQueues,
   features: normalizeFeatures(p.features),
+  price_amount: p.priceAmount,
+  currency: p.currency,
+  billing_period: p.billingPeriod as 'monthly' | 'yearly',
   archived: p.archivedAt !== null,
   created_at: p.createdAt.toISOString(),
   updated_at: p.updatedAt.toISOString(),
@@ -56,7 +78,7 @@ const view = (p: PlanRow, companies: number): PlanView => ({
 });
 
 /**
- * Catálogo de planes (M2.2, ADR-38). Solo el Súper Admin (permiso `platform.plans.manage`). Sin precios (se definen aparte).
+ * Catálogo de planes (M2.2, ADR-38). Solo el Súper Admin (permiso `platform.plans.manage`). Desde ADR-102 un plan puede tener precio para el cobro en línea (sin precio, se asigna a mano).
  *  - Un plan en uso NO se archiva (409 con el número de empresas): primero se reasigna.
  *  - Las mutaciones bloquean la fila del plan (`FOR UPDATE`); asignar un plan toma el mismo bloqueo (`FOR SHARE`), así archivar y
  *    asignar a la vez nunca dejan una empresa con un plan archivado.
@@ -88,7 +110,7 @@ export class PlansService {
       row = await this.db.withIdentity(async (tx) => {
         const [p] = await tx
           .insert(plans)
-          .values({ name: dto.name, description: dto.description ?? null, maxUsers: dto.max_users ?? null, maxConnections: dto.max_connections ?? null, maxQueues: dto.max_queues ?? null, features: normalizeFeatures(dto.features) })
+          .values({ name: dto.name, description: dto.description ?? null, maxUsers: dto.max_users ?? null, maxConnections: dto.max_connections ?? null, maxQueues: dto.max_queues ?? null, features: normalizeFeatures(dto.features), priceAmount: dto.price_amount ?? null, ...(dto.currency ? { currency: dto.currency } : {}), ...(dto.billing_period ? { billingPeriod: dto.billing_period } : {}) })
           .returning();
         return p!;
       });
@@ -116,6 +138,9 @@ export class PlansService {
             ...(dto.max_users !== undefined ? { maxUsers: dto.max_users } : {}),
             ...(dto.max_connections !== undefined ? { maxConnections: dto.max_connections } : {}),
             ...(dto.max_queues !== undefined ? { maxQueues: dto.max_queues } : {}),
+            ...(dto.price_amount !== undefined ? { priceAmount: dto.price_amount } : {}),
+            ...(dto.currency !== undefined ? { currency: dto.currency } : {}),
+            ...(dto.billing_period !== undefined ? { billingPeriod: dto.billing_period } : {}),
             features,
             updatedAt: new Date(),
           })
@@ -146,6 +171,20 @@ export class PlansService {
     });
     await this.record(archived ? 'plan.archived' : 'plan.restored', out.row, { name: out.row.name });
     return view(out.row, out.companies);
+  }
+
+  // ------------------------------------------------------------------ cobro en línea (ADR-102)
+
+  /** Los planes que una empresa puede pagar en línea: vigentes y con precio. Lo lee la API de cliente ANTES de abrir su transacción de negocio. */
+  async forSale(): Promise<PlanForSale[]> {
+    const rows = await this.db.withIdentity((tx) => tx.select().from(plans).where(and(isNull(plans.archivedAt), isNotNull(plans.priceAmount))).orderBy(asc(plans.priceAmount), asc(plans.name)));
+    return rows.map(saleView);
+  }
+
+  /** Un plan para cobrarlo: vigente y con precio; si no, null (el cliente no lo distingue de uno que no existe). */
+  async saleItem(id: string): Promise<PlanForSale | null> {
+    const [row] = await this.db.withIdentity((tx) => tx.select().from(plans).where(and(eq(plans.id, id), isNull(plans.archivedAt), isNotNull(plans.priceAmount))).limit(1));
+    return row ? saleView(row) : null;
   }
 
   private async record(action: string, row: PlanRow, details: Record<string, unknown>): Promise<void> {

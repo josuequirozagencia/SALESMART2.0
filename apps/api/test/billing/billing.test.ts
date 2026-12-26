@@ -1,0 +1,318 @@
+// ADR-102 — Cobro en línea (pasarela simulada). Rutas cubiertas (el registro de endpoints exige que este archivo las escriba tal cual):
+//   GET /v1/billing
+//   POST /v1/billing/checkout
+//   GET /v1/platform/billing/credit-packs
+//   POST /v1/platform/billing/credit-packs
+//   PATCH /v1/platform/billing/credit-packs/:id
+//   POST /v1/integrations/payments/webhook
+import 'reflect-metadata';
+import { randomBytes } from 'node:crypto';
+import { Module, type INestApplication } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { Client } from 'pg';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { CoreModule } from '../../src/core.module';
+import { DbModule } from '../../src/db';
+import { configureApp, HttpModule } from '../../src/http';
+import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
+import { addPeriod, BillingModule, FAKE_PAYMENT_SIGNATURE_HEADER, PAYMENT_PROVIDER, signFakePayment, type FakePaymentProvider } from '../../src/modules/billing';
+import { OrganizationsModule } from '../../src/modules/organizations';
+import { PlatformModule } from '../../src/modules/platform';
+import { Argon2idHasher } from '../../src/security';
+import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
+import { requireDb } from '../support/harness';
+
+@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, PlatformModule, BillingModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
+class TestAppModule {}
+
+const info = requireDb();
+const PW = 'Correct-Horse-9!';
+const KEY = randomBytes(32).toString('base64');
+const SECRET = 'secreto-de-avisos-de-prueba-0001';
+const IDS = {
+  platformOrg: '00000000-0000-4000-8000-0000000000f0',
+  alice: 'a0000000-0000-4000-8000-00000000000a', // administradora de A
+  carol: 'c0000000-0000-4000-8000-0000000000c3', // asesora de A
+  bob: 'b0000000-0000-4000-8000-00000000000b', // administrador de B
+  root: 'f0000000-0000-4000-8000-0000000000f1', // Súper Admin
+};
+
+let admin: Client;
+let app: INestApplication;
+let fake: FakePaymentProvider;
+let base = '';
+let hash = '';
+let T: Record<'alice' | 'carol' | 'bob' | 'root', string>;
+const saved = { ...process.env };
+
+async function seed(): Promise<void> {
+  await admin.query(
+    'TRUNCATE payment_events, subscriptions, billing_orders, credit_packs, ai_ledger, ai_holds, ai_wallets, provider_credentials, provider_selection, platform_audit, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users, plans CASCADE',
+  );
+  for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) {
+    await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'UTC')`, [id, kind, name]);
+  }
+  for (const [id, email, name] of [[IDS.alice, 'alice@a.test', 'Alicia Torres'], [IDS.carol, 'carol@a.test', 'Carolina Vera'], [IDS.bob, 'bob@b.test', 'Beto Luna'], [IDS.root, 'root@plat.test', null]] as const) {
+    await admin.query(`INSERT INTO users(id,email,password_hash,status,email_verified_at,full_name) VALUES ($1,$2,$3,'active',now(),$4)`, [id, email, hash, name]);
+  }
+  for (const [u, o, r] of [[IDS.alice, ORG_A, 'client_admin'], [IDS.carol, ORG_A, 'advisor'], [IDS.bob, ORG_B, 'client_admin'], [IDS.root, IDS.platformOrg, 'super_admin']] as const) {
+    await admin.query(`INSERT INTO organization_members(id,user_id,organization_id,role) VALUES (gen_random_uuid(),$1,$2,$3)`, [u, o, r]);
+  }
+}
+
+const json = async <X,>(r: Response): Promise<X> => (await r.json()) as X;
+const call = (method: string, path: string, token?: string, body?: unknown, headers: Record<string, string> = {}) =>
+  fetch(`${base}${path}`, { method, headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+async function login(email: string): Promise<string> {
+  const r = await call('POST', '/auth/login', undefined, { email, password: PW, token_transport: 'body' });
+  expect(r.status, `login ${email}`).toBe(200);
+  return ((await r.json()) as { access_token: string }).access_token;
+}
+
+async function configurePayments(): Promise<void> {
+  expect((await call('PUT', '/platform/providers/payments/kunfupay/credentials', T.root, { values: { api_key: 'clave-de-prueba-0001', webhook_secret: SECRET } })).status).toBe(200);
+  expect((await call('PUT', '/platform/providers/payments/active', T.root, { provider: 'kunfupay' })).status).toBe(200);
+}
+
+interface Pack { id: string; name: string; credits: number; price_amount: string; currency: string; active: boolean }
+interface Order { id: string; kind: string; status: string; checkout_url: string | null; amount: string; currency: string; item_name: string; credits: number | null; failure_reason: string | null }
+interface Overview { payments_available: boolean; plan: { id: string; name: string } | null; subscription: { plan_id: string; status: string; current_period_end: string; plan_applied: boolean } | null; plans: Array<{ id: string; name: string; price_amount: string }>; credit_packs: Pack[]; orders: Order[] }
+
+const mkPack = async (body: Record<string, unknown>): Promise<Pack> => {
+  const r = await call('POST', '/platform/billing/credit-packs', T.root, body);
+  expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
+  return json<Pack>(r);
+};
+const mkPlan = async (name: string, price: string | null, period: 'monthly' | 'yearly' = 'monthly'): Promise<{ id: string }> => {
+  const r = await call('POST', '/platform/plans', T.root, { name, price_amount: price, billing_period: period });
+  expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
+  return json<{ id: string }>(r);
+};
+let n = 0;
+const checkout = (token: string, body: unknown, key = `pago-${(n += 1)}-${Date.now()}`) => call('POST', '/billing/checkout', token, body, { 'idempotency-key': key });
+const overview = (token = T.alice) => call('GET', '/billing', token).then((r) => json<Overview>(r));
+
+/** Un aviso de la pasarela simulada, firmado como ella (o con otra firma). */
+function deliver(events: Record<string, unknown>[], signature?: string) {
+  const body = JSON.stringify({ events });
+  return fetch(`${base}/integrations/payments/webhook`, { method: 'POST', headers: { 'content-type': 'application/json', [FAKE_PAYMENT_SIGNATURE_HEADER]: signature ?? signFakePayment(body, SECRET) }, body });
+}
+const paid = (org: string, order: Order, extra: Record<string, unknown> = {}) => ({ id: `evt_${randomBytes(6).toString('hex')}`, type: 'checkout.paid', reference: `${org}.${order.id}`, amount: order.amount, currency: order.currency, occurred_at: new Date().toISOString(), ...extra });
+/** Los créditos comprados (sin la bienvenida, que se da al crear el monedero). */
+const balanceOf = async (org: string): Promise<number> => Number((await admin.query(`SELECT COALESCE(SUM(credits),0)::int AS n FROM ai_ledger WHERE organization_id = $1 AND kind = 'purchase'`, [org])).rows[0].n);
+
+beforeAll(async () => {
+  admin = new Client({ connectionString: info.adminDbUrl });
+  await admin.connect();
+  hash = await new Argon2idHasher().hash(PW);
+  for (const k of ['FRONTEND_BASE_URL', 'MAIL_PROVIDER', 'CAPTCHA_PROVIDER', 'PAYMENT_PROVIDER']) delete process.env[k];
+  Object.assign(process.env, { NODE_ENV: 'test', LOG_LEVEL: 'silent', DATABASE_URL_APP: info.rwUrl, DATABASE_URL_PLATFORM: info.platformUrl, DATABASE_URL_IDENTITY: info.identityUrl, AUTH_THROTTLE_KEY: TEST_AUTH_KEY, FRONTEND_BASE_URL: 'http://localhost:5173', MAIL_PROVIDER: 'console', CAPTCHA_PROVIDER: 'fake', PAYMENT_PROVIDER: 'fake', PROVIDER_CREDENTIALS_KEY: KEY });
+  delete process.env['DATABASE_URL_OWNER'];
+  app = await NestFactory.create(TestAppModule, { logger: false, abortOnError: false });
+  configureApp(app);
+  await app.listen(0, '127.0.0.1');
+  base = `${await app.getUrl()}/v1`;
+  fake = app.get<FakePaymentProvider>(PAYMENT_PROVIDER);
+});
+afterAll(async () => { await app.close(); await admin.end(); process.env = saved; });
+beforeEach(async () => {
+  await seed();
+  fake.checkouts.length = 0;
+  T = { alice: await login('alice@a.test'), carol: await login('carol@a.test'), bob: await login('bob@b.test'), root: await login('root@plat.test') };
+});
+
+describe('catálogo y permisos', () => {
+  it('solo el Súper Admin administra los paquetes; la empresa ve solo los activos y los planes con precio', async () => {
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    expect(pack).toMatchObject({ credits: 500, price_amount: '10.00', currency: 'USD', active: true });
+    const hidden = await mkPack({ name: 'Oculto', credits: 50, price_amount: '2', active: false });
+    expect((await call('GET', '/platform/billing/credit-packs', T.alice)).status).toBe(403);
+    expect((await call('POST', '/platform/billing/credit-packs', T.alice, { name: 'x', credits: 1, price_amount: '1' })).status).toBe(403);
+    expect((await call('POST', '/platform/billing/credit-packs', T.root, { name: 'x', credits: 0, price_amount: '1' })).status).toBe(400);
+    expect((await call('POST', '/platform/billing/credit-packs', T.root, { name: 'x', credits: 1, price_amount: '0' })).status).toBe(400);
+    const upd = await call('PATCH', `/platform/billing/credit-packs/${hidden.id}`, T.root, { price_amount: '3.5' });
+    expect(await json(upd)).toMatchObject({ price_amount: '3.50', active: false });
+    expect((await call('PATCH', `/platform/billing/credit-packs/${IDS.alice}`, T.root, { active: true })).status).toBe(404);
+    expect((await json<{ items: Pack[] }>(await call('GET', '/platform/billing/credit-packs', T.root))).items).toHaveLength(2);
+
+    const free = await mkPlan('Básico', null);
+    const pro = await mkPlan('Pro', '29.9');
+    const ov = await overview();
+    expect(ov.credit_packs.map((p) => p.id)).toEqual([pack.id]);
+    expect(ov.plans.map((p) => p.id)).toEqual([pro.id]);
+    expect(ov.plans[0]).toMatchObject({ name: 'Pro', price_amount: '29.90' });
+    expect(ov.plans.map((p) => p.id)).not.toContain(free.id);
+    // la asesora no administra la empresa
+    expect((await call('GET', '/billing', T.carol)).status).toBe(403);
+    expect((await checkout(T.carol, { item: 'credits', credit_pack_id: pack.id })).status).toBe(403);
+  });
+
+  it('sin pasarela configurada no se puede pagar (503) y la pantalla lo dice', async () => {
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    expect((await overview()).payments_available).toBe(false);
+    const r = await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id });
+    expect(r.status).toBe(503);
+    expect((await json<{ error: { code: string } }>(r)).error.code).toBe('PAYMENTS_UNAVAILABLE');
+    expect((await admin.query('SELECT count(*)::int AS n FROM billing_orders')).rows[0].n).toBe(0);
+  });
+});
+
+describe('pagar un paquete de créditos', () => {
+  beforeEach(configurePayments);
+
+  it('abre la página de pago con nuestra referencia; la misma llave devuelve la misma orden y otra compra con esa llave da 409', async () => {
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    const other = await mkPack({ name: '1000 créditos', credits: 1000, price_amount: '18' });
+    expect((await call('POST', '/billing/checkout', T.alice, { item: 'credits', credit_pack_id: pack.id })).status).toBe(400); // sin llave
+    expect((await checkout(T.alice, { item: 'credits', credit_pack_id: IDS.alice })).status).toBe(404);
+    const r = await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id }, 'llave-fija-0001');
+    expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
+    const { order, replayed } = await json<{ order: Order; replayed: boolean }>(r);
+    expect(replayed).toBe(false);
+    expect(order).toMatchObject({ kind: 'credits', status: 'pending', amount: '10.00', currency: 'USD', credits: 500, item_name: '500 créditos' });
+    expect(order.checkout_url).toMatch(/^https:\/\//);
+    expect(fake.checkouts).toHaveLength(1);
+    expect(fake.checkouts[0]).toMatchObject({ reference: `${ORG_A}.${order.id}`, mode: 'payment', amount: '10.00', currency: 'USD' });
+    expect(fake.checkouts[0]!.successUrl).toBe('http://localhost:5173/settings/billing?pago=listo');
+    const again = await json<{ order: Order; replayed: boolean }>(await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id }, 'llave-fija-0001'));
+    expect(again).toMatchObject({ replayed: true, order: { id: order.id, checkout_url: order.checkout_url } });
+    expect(fake.checkouts).toHaveLength(1); // no se abrió otro cobro
+    const clash = await checkout(T.alice, { item: 'credits', credit_pack_id: other.id }, 'llave-fija-0001');
+    expect(clash.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(clash)).error.code).toBe('IDEMPOTENCY_MISMATCH');
+    // cambiar el catálogo no reescribe la orden
+    await call('PATCH', `/platform/billing/credit-packs/${pack.id}`, T.root, { price_amount: '99', credits: 1 });
+    expect((await overview()).orders[0]).toMatchObject({ id: order.id, amount: '10.00', credits: 500 });
+  });
+
+  it('el aviso firmado marca la orden pagada y suma los créditos una sola vez, aunque llegue repetido', async () => {
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    const { order } = await json<{ order: Order }>(await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id }));
+    const before = await balanceOf(ORG_A);
+    const event = paid(ORG_A, order);
+    expect((await deliver([event], 'f'.repeat(64))).status).toBe(403); // firma inválida
+    expect((await deliver([event], 'no-es-hex')).status).toBe(403);
+    expect((await overview()).orders[0]!.status).toBe('pending');
+    const ok = await deliver([event]);
+    expect(ok.status, await ok.clone().text()).toBe(200);
+    expect(await deliver([event])).toHaveProperty('status', 200); // repetido
+    await Promise.all([deliver([event]), deliver([event])]); // repetido y a la vez
+    const ov = await overview();
+    expect(ov.orders[0]).toMatchObject({ id: order.id, status: 'paid', checkout_url: null });
+    expect(await balanceOf(ORG_A)).toBe(before + 500);
+    const ledger = (await admin.query(`SELECT kind, credits, idempotency_key FROM ai_ledger WHERE organization_id = $1 AND kind = 'purchase'`, [ORG_A])).rows;
+    expect(ledger).toEqual([{ kind: 'purchase', credits: 500, idempotency_key: `order:${order.id}` }]);
+    expect((await admin.query(`SELECT outcome FROM payment_events WHERE organization_id = $1`, [ORG_A])).rows).toEqual([{ outcome: 'applied' }]);
+    // otro aviso de pago (otro id) para la misma orden no vuelve a sumar
+    expect((await deliver([paid(ORG_A, order)])).status).toBe(200);
+    expect(await balanceOf(ORG_A)).toBe(before + 500);
+    expect((await admin.query(`SELECT count(*)::int AS n FROM audit_logs WHERE organization_id = $1 AND entity_type = 'billing_order' AND field = 'status'`, [ORG_A])).rows[0].n).toBe(1);
+    // el saldo del monedero es el del libro: bienvenida + compra
+    const w = (await admin.query(`SELECT balance_cache FROM ai_wallets WHERE organization_id = $1`, [ORG_A])).rows[0].balance_cache as number;
+    expect(w).toBe(Number((await admin.query(`SELECT COALESCE(SUM(credits),0)::int AS n FROM ai_ledger WHERE organization_id = $1`, [ORG_A])).rows[0].n));
+  });
+
+  it('un importe o una moneda distintos no se aplican; un aviso fallido o vencido cierra la orden pendiente', async () => {
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    const a = (await json<{ order: Order }>(await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id }))).order;
+    const before = await balanceOf(ORG_A);
+    await deliver([paid(ORG_A, a, { amount: '1.00' })]);
+    await deliver([paid(ORG_A, a, { currency: 'EUR' })]);
+    expect((await overview()).orders.find((o) => o.id === a.id)!.status).toBe('pending');
+    expect(await balanceOf(ORG_A)).toBe(before);
+    expect((await admin.query(`SELECT outcome FROM payment_events WHERE order_id = $1 ORDER BY received_at`, [a.id])).rows.map((r: { outcome: string }) => r.outcome)).toEqual(['mismatch', 'mismatch']);
+    await deliver([{ id: 'evt_fallo_1', type: 'checkout.failed', reference: `${ORG_A}.${a.id}` }]);
+    expect((await overview()).orders.find((o) => o.id === a.id)).toMatchObject({ status: 'failed', failure_reason: 'La pasarela no aprobó el pago' });
+    const b = (await json<{ order: Order }>(await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id }))).order;
+    await deliver([{ id: 'evt_vence_1', type: 'checkout.expired', reference: `${ORG_A}.${b.id}` }]);
+    expect((await overview()).orders.find((o) => o.id === b.id)!.status).toBe('expired');
+    // un pago que llega después de vencer la página sí se aplica: la pasarela ya cobró
+    await deliver([paid(ORG_A, b)]);
+    expect((await overview()).orders.find((o) => o.id === b.id)!.status).toBe('paid');
+    expect(await balanceOf(ORG_A)).toBe(before + 500);
+  });
+
+  it('si la pasarela no crea el cobro, la orden queda fallida y la respuesta es 502', async () => {
+    const pack = await mkPack({ name: 'Paquete [fallar]', credits: 10, price_amount: '1' });
+    const r = await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id });
+    expect(r.status).toBe(502);
+    expect((await json<{ error: { code: string } }>(r)).error.code).toBe('PAYMENT_PROVIDER_ERROR');
+    expect((await overview()).orders[0]).toMatchObject({ status: 'failed', checkout_url: null });
+  });
+
+  it('A↔B: cada empresa ve solo sus compras, y un aviso con la empresa equivocada no toca la orden de otra', async () => {
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    const a = (await json<{ order: Order }>(await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id }))).order;
+    expect((await overview(T.bob)).orders).toEqual([]);
+    const aliceBefore = await balanceOf(ORG_A);
+    const bobBefore = await balanceOf(ORG_B);
+    expect((await deliver([paid(ORG_B, a)])).status).toBe(200); // referencia de B con la orden de A: no existe en B
+    expect((await deliver([{ ...paid(ORG_A, a), reference: 'algo-que-no-es-nuestro' }])).status).toBe(200);
+    expect((await overview()).orders[0]!.status).toBe('pending');
+    expect(await balanceOf(ORG_A)).toBe(aliceBefore);
+    expect(await balanceOf(ORG_B)).toBe(bobBefore);
+    expect((await admin.query('SELECT count(*)::int AS n FROM payment_events')).rows[0].n).toBe(0);
+    // la llave de A no choca con la de B
+    expect((await checkout(T.bob, { item: 'credits', credit_pack_id: pack.id }, 'misma-llave-01')).status).toBe(201);
+    expect((await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id }, 'misma-llave-01')).status).toBe(201);
+  });
+});
+
+describe('pagar un plan', () => {
+  beforeEach(configurePayments);
+
+  it('el pago confirmado activa la suscripción y asigna el plan a la empresa; el mismo plan vigente no se vuelve a cobrar', async () => {
+    const pro = await mkPlan('Pro', '29.9', 'yearly');
+    const r = await checkout(T.alice, { item: 'plan', plan_id: pro.id });
+    expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
+    const { order } = await json<{ order: Order }>(r);
+    expect(fake.checkouts[0]).toMatchObject({ mode: 'subscription', interval: 'year', amount: '29.90' });
+    expect((await overview()).plan).toBeNull();
+    const at = new Date('2026-12-26T10:00:00Z');
+    expect((await deliver([paid(ORG_A, order, { occurred_at: at.toISOString(), subscription_id: 'fake_sub_1' })])).status).toBe(200);
+    const ov = await overview();
+    expect(ov.plan).toEqual({ id: pro.id, name: 'Pro' });
+    expect(ov.subscription).toMatchObject({ plan_id: pro.id, status: 'active', plan_applied: true, current_period_end: addPeriod(at, 'yearly').toISOString() });
+    expect((await admin.query('SELECT plan_id FROM organizations WHERE id = $1', [ORG_A])).rows[0].plan_id).toBe(pro.id);
+    expect((await admin.query('SELECT plan_id FROM organizations WHERE id = $1', [ORG_B])).rows[0].plan_id).toBeNull();
+    expect((await admin.query(`SELECT provider_subscription_id FROM subscriptions WHERE organization_id = $1`, [ORG_A])).rows[0].provider_subscription_id).toBe('fake_sub_1');
+    const again = await checkout(T.alice, { item: 'plan', plan_id: pro.id });
+    expect(again.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(again)).error.code).toBe('ALREADY_SUBSCRIBED');
+    expect((await admin.query(`SELECT count(*)::int AS n FROM audit_logs WHERE organization_id = $1 AND entity_type = 'subscription' AND field = 'plan_id'`, [ORG_A])).rows[0].n).toBe(1);
+  });
+
+  it('con la prueba vencida (cuenta en pausa) se puede ver «Plan y pagos» y pagar; el pago saca a la empresa de la pausa', async () => {
+    await admin.query(`INSERT INTO trials(id, organization_id, owner_user_id, started_at, ends_at, status, expired_at) VALUES (gen_random_uuid(),$1,$2, now() - interval '12 days', now() - interval '5 days', 'expired', now() - interval '5 days')`, [ORG_A, IDS.alice]);
+    const pro = await mkPlan('Pro', '29.9');
+    expect((await call('GET', '/billing', T.alice)).status).toBe(200);
+    const { order } = await json<{ order: Order }>(await checkout(T.alice, { item: 'plan', plan_id: pro.id }));
+    expect((await deliver([paid(ORG_A, order)])).status).toBe(200);
+    expect((await overview()).plan).toEqual({ id: pro.id, name: 'Pro' });
+  });
+
+  it('si el plan no se pudo asignar, el siguiente aviso o «Plan y pagos» lo reintentan', async () => {
+    const pro = await mkPlan('Pro', '29.9');
+    const { order } = await json<{ order: Order }>(await checkout(T.alice, { item: 'plan', plan_id: pro.id }));
+    // Simula que el paso de identidad falló: suscripción pagada sin el plan asignado
+    await admin.query(`INSERT INTO billing_orders(id, organization_id, kind, plan_id, item_name, billing_period, amount, currency, status, provider, idempotency_key, paid_at) VALUES (gen_random_uuid(), $1, 'plan', $2, 'Pro', 'monthly', 29.9, 'USD', 'paid', 'fake', 'manual-0001', now())`, [ORG_B, pro.id]);
+    const bOrder = (await admin.query(`SELECT id FROM billing_orders WHERE organization_id = $1`, [ORG_B])).rows[0].id as string;
+    await admin.query(`INSERT INTO subscriptions(id, organization_id, plan_id, status, current_period_end, provider, last_order_id) VALUES (gen_random_uuid(), $1, $2, 'active', now() + interval '20 days', 'fake', $3)`, [ORG_B, pro.id, bOrder]);
+    expect((await overview(T.bob)).plan).toEqual({ id: pro.id, name: 'Pro' });
+    expect((await admin.query('SELECT plan_applied_at FROM subscriptions WHERE organization_id = $1', [ORG_B])).rows[0].plan_applied_at).not.toBeNull();
+    // un plan archivado después de pagar no se asigna (queda para revisión)
+    await admin.query(`UPDATE plans SET archived_at = now() WHERE id = $1`, [pro.id]);
+    expect((await deliver([paid(ORG_A, order)])).status).toBe(200);
+    expect((await admin.query('SELECT plan_id FROM organizations WHERE id = $1', [ORG_A])).rows[0].plan_id).toBeNull();
+    expect((await admin.query('SELECT status, plan_applied_at FROM subscriptions WHERE organization_id = $1', [ORG_A])).rows[0]).toMatchObject({ status: 'active', plan_applied_at: null });
+  });
+});
+
+describe('fin del periodo', () => {
+  it('un mes o un año desde el pago, con el último día del mes cuando no existe ese día', () => {
+    expect(addPeriod(new Date('2026-01-31T12:00:00Z'), 'monthly').toISOString()).toBe('2026-02-28T12:00:00.000Z');
+    expect(addPeriod(new Date('2026-03-15T00:00:00Z'), 'monthly').toISOString()).toBe('2026-04-15T00:00:00.000Z');
+    expect(addPeriod(new Date('2028-02-29T00:00:00Z'), 'yearly').toISOString()).toBe('2029-02-28T00:00:00.000Z');
+    expect(addPeriod(new Date('2026-12-26T10:00:00Z'), 'monthly').toISOString()).toBe('2027-01-26T10:00:00.000Z');
+  });
+});

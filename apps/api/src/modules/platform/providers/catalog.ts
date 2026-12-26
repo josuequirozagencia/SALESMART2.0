@@ -240,8 +240,19 @@ export const PROVIDER_CATALOG: readonly ServiceDef[] = [
     label: 'Pasarela de pago',
     adapter: 'PaymentProvider',
     managed: 'platform',
-    note: 'Decisión abierta: todavía no hay candidatos. Mientras tanto el cobro de los planes es manual (ADR-38).',
-    providers: [],
+    note: 'Kunfu Pay, elegido por el responsable (ADR-102). Las empresas pagan su plan y sus créditos desde Configuración › Plan y pagos; sin pasarela, el plan se sigue asignando a mano (ADR-38).',
+    providers: [
+      {
+        key: 'kunfupay',
+        label: 'Kunfu Pay',
+        maturity: 'candidate',
+        note: 'Falta su documentación (se entrega al activar la API en la cuenta de comercio): hoy solo funciona el modo simulado. No guardes claves reales hasta que esté el adaptador.',
+        fields: [
+          { key: 'api_key', label: 'Clave de API', masked: true, required: true },
+          { key: 'webhook_secret', label: 'Secreto de los avisos (webhook)', masked: true, required: true, hint: 'Con él se comprueba que cada aviso de pago viene de la pasarela. Sin él no se activa ningún pago' },
+        ],
+      },
+    ],
   },
 ];
 
