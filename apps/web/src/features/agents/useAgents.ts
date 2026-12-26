@@ -39,6 +39,9 @@ export interface Agent extends AgentCard {
   tasks_enabled: boolean;
   /** El agente puede poner el nombre que el cliente dice (nunca pisa lo que escribió una persona). */
   update_name_enabled?: boolean;
+  /** ADR-102: el agente marca prospectos calificados; `qualify_notes` aclara qué cuenta en este negocio. */
+  qualify_enabled?: boolean;
+  qualify_notes?: string;
   /** ADR-96: el agente conoce la etapa del cliente y puede avanzarlo a estas etapas. */
   pipeline_enabled?: boolean;
   pipeline_stages?: Array<{ stage_id: string; when: string }>;
@@ -132,6 +135,8 @@ export type AgentPatch = Partial<{
   capture_fields: string[];
   tasks_enabled: boolean;
   update_name_enabled?: boolean;
+  qualify_enabled?: boolean;
+  qualify_notes?: string;
   pipeline_enabled?: boolean;
   pipeline_stages?: Array<{ stage_id: string; when: string }>;
   pipeline_create?: boolean;

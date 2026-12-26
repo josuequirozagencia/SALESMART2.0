@@ -38,6 +38,8 @@ export const updateAgentSchema = z
     tasks_enabled: z.boolean(),
     /** El agente puede poner el nombre que el cliente dice (Tres mejoras · Parte 1): nunca pisa lo que escribió una persona. */
     update_name_enabled: z.boolean(),
+    qualify_enabled: z.boolean(),
+    qualify_notes: z.string().trim().max(300),
     /** El agente conoce la etapa del cliente y puede avanzarlo a las etapas de `pipeline_stages` (ADR-96). */
     pipeline_enabled: z.boolean(),
     pipeline_stages: z.array(z.strictObject({ stage_id: z.uuid(), when: z.string().trim().max(200) })).max(20),

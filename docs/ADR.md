@@ -4380,3 +4380,31 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 **Impacto.** Multi-tenancy: solo lectura, acotada por RLS, con prueba A↔B. Seguridad: mismos permisos.
 
 **Sin validar:** datos reales, volumen real y la pantalla en un navegador real.
+
+## ADR-102 — Calificación de prospectos (amplía ADR-53 y ADR-101)
+
+**Estado:** la definición y el alcance fueron APROBADOS el 2026-12-25 (con las tres recomendaciones de `docs/FASE_A_CALIFICACION_PROSPECTOS.md`); las precisiones de implementación están PROPUESTAS.
+
+**Definición.** Prospecto calificado es quien dice qué área o producto le interesa **y** quiere saber horarios, precios o ambos. Un saludo, «info» a secas, preguntar a qué hora abre el local o mostrar interés sin pedir horarios ni precios no califican.
+
+**Decisión.**
+- Marca el **agente de IA** mientras conversa (herramienta `qualify_prospect`; no suma llamadas al modelo) o **una persona** desde la ficha o el panel del contacto. En los chats que atiende una persona, por ahora solo marca la persona.
+- Tabla de negocio `contact_qualifications` (RLS forzada, sin DELETE): **una vigente por contacto**, con interés, horarios, precios, quién la puso y, si fue la IA, el agente, la conversación y el mensaje que la originó (no se copia el texto). Quitar la marca la conserva como historial.
+- A quien pidió no ser contactado no se le marca (ni la IA ni una persona: `409 CONTACT_OPTED_OUT`).
+- La IA **solo completa**: nunca cambia el interés que ya había ni quita lo que estaba marcado. Lo que escribe una persona reemplaza lo anterior.
+- Si una persona quita la marca, la IA no la vuelve a poner en 30 días (no se le ofrece la herramienta). Una persona sí puede.
+- No vence y es independiente de la etiqueta **Lead**. **No envía nada a Meta.**
+- Por agente y apagado por omisión (`agents.qualify_enabled`), con una aclaración opcional del negocio de hasta 300 caracteres (`agents.qualify_notes`).
+- API `GET|PUT|DELETE /v1/contacts/:id/qualification` con los permisos y el alcance del contacto (el asesor solo los suyos; 404 uniforme). Módulo `qualification`, que usa también el módulo de IA.
+
+**Alternativas.** Una etiqueta del sistema (no guarda qué le interesa ni qué pidió, y no hay historial); columnas en `contacts` (sin historial); clasificar cada chat con una llamada aparte al modelo (cubriría los chats atendidos por personas, pero cuesta créditos en cada conversación).
+
+**Ventajas.** Cuesta lo mismo que hoy, queda el mensaje de origen para revisar y una persona manda sobre la IA.
+
+**Desventajas.** El criterio es del modelo: el servidor comprueba que vengan interés e intención, no que el cliente lo haya dicho. Solo se califica solo donde la IA conversa, y lo conversado antes de encenderlo no se califica.
+
+**Impacto.** Multi-tenancy: tabla con RLS, claves compuestas con la empresa y prueba A↔B por ruta; el borrado definitivo y «Descargar todo» la descubren del catálogo. Migración `0200`.
+
+**Pendiente (entrega 1a-2):** filtro y columna en Contactos (listas, campañas, CSV), marcas en la fila del Inbox y en el tablero, disparador de automatizaciones y aviso en la campana al responsable.
+
+**Probado** en Edge con la IA simulada (`apps/web/e2e/adr102-calificacion.spec.ts`: escritorio y teléfono, claro y oscuro). **Sin validar:** OpenAI real (que el modelo califique con ese criterio), datos reales y teléfonos reales.

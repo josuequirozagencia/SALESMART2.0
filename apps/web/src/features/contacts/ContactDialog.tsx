@@ -9,6 +9,7 @@ import { Alert, Button, Field, Input } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
 import { FieldInput } from '../custom-fields/FieldInput';
 import { AttributionSection, TagBadges } from './AttributionSection';
+import { QualificationSection } from './QualificationSection';
 import { parseRaw, toRaw, type RawValue } from '../custom-fields/fieldValues';
 import { CompanyField } from '../crm/CompanyField';
 import { useLinkCompany } from '../crm/useCrm';
@@ -193,6 +194,11 @@ export function ContactDialog({ contact: contactProp, owners, canAssign, canDele
           {start ? <Button type="button" className="!px-3 !py-1.5 !text-[12.5px] max-md:min-h-11" disabled={!start.allowed} onClick={() => setStarting(true)}>Iniciar conversación</Button> : null}
           {sell ? <Button type="button" className="!px-3 !py-1.5 !text-[12.5px] max-md:min-h-11" disabled={!sell.allowed} onClick={() => setSelling(true)}>Registrar venta</Button> : null}
           {[start?.reason, sell?.reason].filter(Boolean).map((reason) => <span key={reason} className="text-[12px] text-muted">{reason}.</span>)}
+        </section>
+      ) : null}
+      {contact && tab === 'data' ? (
+        <section aria-label="Calificación" className="rounded-xl border border-line px-3 py-2">
+          <QualificationSection key={contact.id} contactId={contact.id} canWrite={!readOnly} revoked={contact.consent === 'revoked'} />
         </section>
       ) : null}
       {contact && selling ? <ContactSaleDialog contactId={contact.id} onClose={() => setSelling(false)} /> : null}

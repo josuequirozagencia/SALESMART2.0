@@ -76,6 +76,10 @@ export const agents = tenantTable(
     pipelineRules: jsonb('pipeline_rules').$type<Array<{ stage_id: string; when: string }>>().notNull().default(sql`'[]'::jsonb`),
     /** Si el contacto no tiene ninguna oportunidad, crearla en la etapa a la que avanza. */
     pipelineCreate: boolean('pipeline_create').notNull().default(false),
+    /** ADR-102: el agente marca como calificado al cliente que dice qué le interesa y pregunta horarios o precios. Apagado por omisión. */
+    qualifyEnabled: boolean('qualify_enabled').notNull().default(false),
+    /** Aclaración del negocio sobre qué cuenta y qué no (opcional). */
+    qualifyNotes: text('qualify_notes').notNull().default(''),
     /** Dato de ejemplo (M10.6, ADR-56 B5): lo crea el sistema al abrir la empresa; se puede editar y borrar como cualquier otro. */
     isSample: boolean('is_sample').notNull().default(false),
     /** Clave estable del ejemplo (única por empresa): hace idempotente su creación. */
@@ -99,6 +103,7 @@ export const agents = tenantTable(
     check('agents_max_tokens_valid', sql`${t['maxTokens']!} BETWEEN 100 AND 2000`),
     check('agents_max_chars_valid', sql`${t['maxChars']!} BETWEEN 100 AND 4000`),
     check('agents_pipeline_rules_valid', sql`jsonb_typeof(${t['pipelineRules']!}) = 'array' AND jsonb_array_length(${t['pipelineRules']!}) <= 20`),
+    check('agents_qualify_notes_len', sql`length(${t['qualifyNotes']!}) <= 300`),
     check('agents_capture_fields_valid', sql`cardinality(${t['captureFields']!}) <= 10`),
     check('agents_blocks_valid', sql`${t['splitBlocks']!} BETWEEN 1 AND 5`),
     check('agents_texts_len', sql`length(${t['personality']!}) <= 4000 AND length(${t['objective']!}) <= 4000 AND length(${t['extraInfo']!}) <= 8000`),
