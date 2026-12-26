@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq } from 'drizzle-orm';
 import { billingOrders, Database, subscriptions, type TenantTx } from '../../db';
@@ -8,8 +9,8 @@ import { TenantContext } from '../../tenant';
 import { APP_CONFIG, APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
 import { CompaniesService, OrgDirectoryService, PlansService, type PlanForSale } from '../organizations';
-import { CreditPacksService, PlatformCredentialsReader, type PublicCreditPackView } from '../platform';
-import { orderReference, PAYMENT_PROVIDER, PaymentProviderError, type PaymentCredentials, type PaymentProvider, type PaymentProviderKey } from './payment.ports';
+import { CreditPacksService, PaymentProductsService, PlatformCredentialsReader, type PublicCreditPackView } from '../platform';
+import { orderReference, PAYMENT_PROVIDER, PaymentProviderError, type PaymentCredentials, type PaymentProvider, type PaymentProviderKey, type ProviderProduct } from './payment.ports';
 
 /** El servicio de «Proveedores» de la pasarela (ADR-102). */
 export const PAYMENT_SERVICE = 'payments';
@@ -99,6 +100,7 @@ export class BillingService {
     @Inject(PlatformCredentialsReader) private readonly platform: PlatformCredentialsReader,
     @Inject(PlansService) private readonly plans: PlansService,
     @Inject(CreditPacksService) private readonly packs: CreditPacksService,
+    @Inject(PaymentProductsService) private readonly products: PaymentProductsService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(CompaniesService) private readonly companies: CompaniesService,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
@@ -143,7 +145,10 @@ export class BillingService {
       }
       if (product.kind === 'plan') {
         const [s] = await tx.select().from(subscriptions).limit(1);
-        if (s && s.planId === product.plan.id && s.status === 'active' && s.currentPeriodEnd > now) throw new ConflictError('ALREADY_SUBSCRIBED', 'Ese plan ya está pagado y vigente');
+        // Un plan pagado y vigente se cobra solo cada periodo: otra compra abriría un segundo cobro recurrente en la pasarela. Cambiar de plan, por ahora, a mano (ADR-102)
+        if (s && s.status === 'active' && s.currentPeriodEnd > now) {
+          throw new ConflictError('ALREADY_SUBSCRIBED', s.planId === product.plan.id ? 'Ese plan ya está pagado y vigente' : 'Ya tienes un plan pagado y vigente. Para cambiarlo, escríbenos');
+        }
       }
       const values: Omit<typeof billingOrders.$inferInsert, 'provider' | 'idempotencyKey'> =
         product.kind === 'plan'
@@ -205,12 +210,30 @@ export class BillingService {
     throw new AppError(404, 'ITEM_NOT_FOUND', 'Ese plan o paquete no está a la venta');
   }
 
+  /**
+   * El producto de la pasarela para el plan de esta orden y su precio: se crea la primera vez y se guarda (plataforma). La llave sale del plan y de su nombre, importe, moneda y periodo, así que
+   * cambiar el precio crea otro producto y repetir no crea dos (la pasarela recibe la misma llave de idempotencia).
+   */
+  private async subscriptionProduct(order: OrderRow, creds: PaymentCredentials): Promise<ProviderProduct> {
+    const provider = this.provider.key as PaymentProviderKey;
+    const planId = order.planId!;
+    const amount = Number(order.amount).toFixed(2);
+    const interval = order.billingPeriod === 'yearly' ? ('year' as const) : ('month' as const);
+    const priceKey = createHash('sha256').update(`${planId}|${order.itemName}|${amount}|${order.currency}|${interval}`).digest('hex').slice(0, 32);
+    const known = await this.products.find(provider, planId, priceKey);
+    if (known) return known;
+    const created = await this.provider.createSubscriptionProduct(creds, { key: `${planId}-${priceKey}`, name: `Sales Smart · ${order.itemName}`, amount, currency: order.currency, interval });
+    return this.products.save(provider, planId, priceKey, created);
+  }
+
   /** Pide la página de pago a la pasarela (fuera de la transacción) y la guarda en la orden. Si la pasarela falla, la orden queda `failed` con el motivo y la respuesta es 502. */
   private async openCheckout(order: OrderRow, creds: PaymentCredentials, base: string): Promise<OrderRow> {
     const organizationId = TenantContext.current().organizationId;
     let result: { providerRef: string; checkoutUrl: string };
     try {
+      const product = order.kind === 'plan' && this.provider.needsSubscriptionProduct ? await this.subscriptionProduct(order, creds) : null;
       result = await this.provider.createCheckout(creds, {
+        ...(product ? { product } : {}),
         reference: orderReference(organizationId, order.id),
         mode: order.kind === 'plan' ? 'subscription' : 'payment',
         amount: Number(order.amount).toFixed(2),

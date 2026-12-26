@@ -32,6 +32,30 @@ export const creditPacks = platformTable(
 );
 
 /**
+ * El producto de suscripción que la pasarela necesita para cobrar un plan (ADR-102; Kunfu Pay cobra suscripciones sobre un producto suyo). TABLA DE PLATAFORMA: solo `app_platform`. Uno por
+ * pasarela, plan y precio (`price_key` = huella del nombre, el importe, la moneda y el periodo): cambiar el precio del plan crea otro producto; lo ya vendido sigue en el suyo. Sin DELETE.
+ */
+export const paymentProducts = platformTable(
+  'payment_products',
+  {
+    id: uuid('id').primaryKey().$defaultFn(uuidv7),
+    provider: text('provider').notNull(),
+    planId: uuid('plan_id')
+      .notNull()
+      .references(() => plans.id),
+    priceKey: text('price_key').notNull(),
+    providerProductId: text('provider_product_id').notNull(),
+    providerPlanId: text('provider_plan_id'),
+    createdAt: ts('created_at').notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('payment_products_uq').on(t.provider, t.planId, t.priceKey),
+    check('payment_products_provider_valid', sql`${t.provider} IN ('kunfupay', 'fake')`),
+    check('payment_products_text_len', sql`length(${t.priceKey}) BETWEEN 8 AND 64 AND length(${t.providerProductId}) BETWEEN 1 AND 200 AND (${t.providerPlanId} IS NULL OR length(${t.providerPlanId}) BETWEEN 1 AND 200)`),
+  ],
+);
+
+/**
  * Una compra en línea de una empresa (ADR-102): un plan o un paquete de créditos. TABLA DE NEGOCIO (RLS forzada), sin DELETE. Guarda una COPIA del nombre, el precio y los créditos al crearla
  * (cambiar el catálogo no reescribe lo vendido). `pending` → `paid` | `failed` | `expired`; solo el aviso firmado de la pasarela la marca pagada. La llave de idempotencia es la del cliente.
  */

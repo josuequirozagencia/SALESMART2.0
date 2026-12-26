@@ -64,6 +64,18 @@ describe('Configuración › Plan y pagos (ADR-102)', () => {
     expect(assign).toHaveBeenCalledWith('https://pagos.example.invalid/checkout/y');
   });
 
+  it('una suscripción con el cobro fallido o cancelada lo explica, con la fecha hasta la que está pagada', async () => {
+    const sub = (status: 'past_due' | 'cancelled') => ({ plan: { id: 'pro', name: 'Pro' }, subscription: { plan_id: 'pro', status, current_period_end: '2027-01-26T10:00:00Z', plan_applied: true } });
+    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview(sub('past_due')) }) });
+    const { unmount } = renderApp('/settings/billing');
+    expect(await screen.findByText(/El último cobro no se pudo hacer/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Pagado hasta el/)).not.toBeInTheDocument();
+    unmount();
+    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview(sub('cancelled')) }) });
+    renderApp('/settings/billing');
+    expect(await screen.findByText(/Cancelaste el cobro automático/)).toBeInTheDocument();
+  });
+
   it('si la pasarela no crea el cobro, muestra el motivo del servidor', async () => {
     mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview() }), 'POST /billing/checkout': () => err(502, 'PAYMENT_PROVIDER_ERROR', 'La pasarela de pago no respondió. Intenta de nuevo en unos minutos') });
     renderApp('/settings/billing');

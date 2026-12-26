@@ -1,4 +1,4 @@
-// ADR-102 — Cobro en línea (pasarela simulada). Rutas cubiertas (el registro de endpoints exige que este archivo las escriba tal cual):
+// ADR-102 — Cobro en línea (pasarela simulada; el adaptador de Kunfu Pay se prueba aparte en kunfupay.provider.test.ts). Rutas cubiertas (el registro de endpoints exige que este archivo las escriba tal cual):
 //   GET /v1/billing
 //   POST /v1/billing/checkout
 //   GET /v1/platform/billing/credit-packs
@@ -47,7 +47,7 @@ const saved = { ...process.env };
 
 async function seed(): Promise<void> {
   await admin.query(
-    'TRUNCATE payment_events, subscriptions, billing_orders, credit_packs, ai_ledger, ai_holds, ai_wallets, provider_credentials, provider_selection, platform_audit, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users, plans CASCADE',
+    'TRUNCATE payment_events, subscriptions, billing_orders, payment_products, credit_packs, ai_ledger, ai_holds, ai_wallets, provider_credentials, provider_selection, platform_audit, audit_logs, access_sessions, sessions, auth_throttle, trials, organization_members, organizations, users, plans CASCADE',
   );
   for (const [id, kind, name] of [[IDS.platformOrg, 'platform', 'Plataforma'], [ORG_A, 'client', 'Barbería Norte'], [ORG_B, 'client', 'Estudio Luna']] as const) {
     await admin.query(`INSERT INTO organizations(id,kind,name,timezone) VALUES ($1,$2,$3,'UTC')`, [id, kind, name]);
@@ -118,6 +118,8 @@ afterAll(async () => { await app.close(); await admin.end(); process.env = saved
 beforeEach(async () => {
   await seed();
   fake.checkouts.length = 0;
+  fake.products.length = 0;
+  fake.needsSubscriptionProduct = false;
   T = { alice: await login('alice@a.test'), carol: await login('carol@a.test'), bob: await login('bob@b.test'), root: await login('root@plat.test') };
 });
 
@@ -305,6 +307,104 @@ describe('pagar un plan', () => {
     expect((await deliver([paid(ORG_A, order)])).status).toBe(200);
     expect((await admin.query('SELECT plan_id FROM organizations WHERE id = $1', [ORG_A])).rows[0].plan_id).toBeNull();
     expect((await admin.query('SELECT status, plan_applied_at FROM subscriptions WHERE organization_id = $1', [ORG_A])).rows[0]).toMatchObject({ status: 'active', plan_applied_at: null });
+  });
+});
+
+describe('cobro recurrente del plan', () => {
+  beforeEach(configurePayments);
+
+  const subOf = async (org = ORG_A) => (await admin.query(`SELECT status, current_period_end, provider_subscription_id FROM subscriptions WHERE organization_id = $1`, [org])).rows[0] as { status: string; current_period_end: Date; provider_subscription_id: string | null };
+  const ev = (type: string, order: Order, extra: Record<string, unknown> = {}) => ({ id: `evt_${randomBytes(6).toString('hex')}`, type, reference: `${ORG_A}.${order.id}`, subscription_id: 'fake_sub_1', occurred_at: new Date().toISOString(), ...extra });
+  async function paidPlan(): Promise<{ order: Order; plan: { id: string }; at: Date }> {
+    const plan = await mkPlan('Pro', '29.9');
+    const { order } = await json<{ order: Order }>(await checkout(T.alice, { item: 'plan', plan_id: plan.id }));
+    const at = new Date(Date.now() - 25 * 86_400_000);
+    expect((await deliver([paid(ORG_A, order, { occurred_at: at.toISOString(), subscription_id: 'fake_sub_1' })])).status).toBe(200);
+    return { order, plan, at };
+  }
+
+  it('una renovación extiende el periodo pagado una sola vez; la falta de pago y la cancelación cambian el estado sin quitar el plan', async () => {
+    const { order, plan, at } = await paidPlan();
+    const firstEnd = addPeriod(at, 'monthly');
+    expect((await subOf()).current_period_end.toISOString()).toBe(firstEnd.toISOString());
+    // el primer cobro sin fecha (el mismo de la activación) no extiende
+    await deliver([ev('subscription.renewed', order, { occurred_at: at.toISOString() })]);
+    expect((await subOf()).current_period_end.toISOString()).toBe(firstEnd.toISOString());
+    // renovación con la fecha de la pasarela
+    const next = addPeriod(firstEnd, 'monthly');
+    const renewal = ev('subscription.renewed', order, { period_end: next.toISOString() });
+    await deliver([renewal]);
+    await deliver([renewal]);
+    await deliver([ev('subscription.renewed', order, { period_end: next.toISOString() })]); // otro aviso con la misma fecha
+    expect(await subOf()).toMatchObject({ status: 'active', current_period_end: next });
+    // un cobro fallido viejo (antes del fin del periodo) no tapa la renovación
+    await deliver([ev('subscription.past_due', order, { occurred_at: firstEnd.toISOString() })]);
+    expect((await subOf()).status).toBe('active');
+    // un cobro fallido al vencer: pago pendiente; el plan sigue asignado
+    await deliver([ev('subscription.past_due', order, { occurred_at: next.toISOString() })]);
+    expect((await subOf()).status).toBe('past_due');
+    expect((await overview()).subscription).toMatchObject({ status: 'past_due' });
+    expect((await admin.query('SELECT plan_id FROM organizations WHERE id = $1', [ORG_A])).rows[0].plan_id).toBe(plan.id);
+    // una renovación posterior la vuelve a activar
+    const later = addPeriod(next, 'monthly');
+    await deliver([ev('subscription.renewed', order, { period_end: later.toISOString() })]);
+    expect(await subOf()).toMatchObject({ status: 'active', current_period_end: later });
+    // cancelada: queda así aunque llegue otro cobro fallido
+    await deliver([ev('subscription.cancelled', order)]);
+    await deliver([ev('subscription.past_due', order, { occurred_at: later.toISOString() })]);
+    expect((await subOf()).status).toBe('cancelled');
+    const audits = (await admin.query(`SELECT field, new_value FROM audit_logs WHERE organization_id = $1 AND entity_type = 'subscription' AND field = 'status' ORDER BY at, id`, [ORG_A])).rows.map((r: { new_value: unknown }) => r.new_value);
+    expect(audits).toEqual(['past_due', 'active', 'cancelled']);
+    // con la suscripción cancelada se puede volver a comprar
+    expect((await checkout(T.alice, { item: 'plan', plan_id: plan.id })).status).toBe(201);
+  });
+
+  it('un aviso de otra suscripción o de otra orden no toca la suscripción vigente; la renovación llegada antes de la activación la paga', async () => {
+    const { order } = await paidPlan();
+    const before = await subOf();
+    await deliver([ev('subscription.cancelled', order, { subscription_id: 'otra_sub' })]);
+    expect((await subOf()).status).toBe('active');
+    // otra orden de plan (de otra compra anterior) no cambia la suscripción vigente
+    const other = await mkPlan('Otro', '10');
+    await admin.query(`INSERT INTO billing_orders(id, organization_id, kind, plan_id, item_name, billing_period, amount, currency, status, provider, idempotency_key, paid_at) VALUES (gen_random_uuid(), $1, 'plan', $2, 'Otro', 'monthly', 10, 'USD', 'paid', 'fake', 'manual-0002', now())`, [ORG_A, other.id]);
+    const oldId = (await admin.query(`SELECT id FROM billing_orders WHERE idempotency_key = 'manual-0002'`)).rows[0].id as string;
+    await deliver([ev('subscription.cancelled', { ...order, id: oldId })]);
+    expect(await subOf()).toMatchObject({ status: 'active', current_period_end: before.current_period_end });
+    // en B: la renovación llega antes que la activación y la orden queda pagada
+    const pro = await mkPlan('Pro B', '20');
+    const { order: b } = await json<{ order: Order }>(await checkout(T.bob, { item: 'plan', plan_id: pro.id }));
+    const end = new Date(Date.now() + 30 * 86_400_000);
+    await deliver([{ ...ev('subscription.renewed', b, { period_end: end.toISOString() }), reference: `${ORG_B}.${b.id}` }]);
+    expect((await overview(T.bob)).orders[0]!.status).toBe('paid');
+    expect(await subOf(ORG_B)).toMatchObject({ status: 'active', current_period_end: end });
+    expect((await subOf()).status).toBe('active'); // A sin cambios
+  });
+
+  it('con un plan pagado y vigente no se puede comprar otro plan (evita un segundo cobro recurrente)', async () => {
+    await paidPlan();
+    const other = await mkPlan('Otro', '10');
+    const r = await checkout(T.alice, { item: 'plan', plan_id: other.id });
+    expect(r.status).toBe(409);
+    expect((await json<{ error: { code: string; message: string } }>(r)).error).toMatchObject({ code: 'ALREADY_SUBSCRIBED', message: 'Ya tienes un plan pagado y vigente. Para cambiarlo, escríbenos' });
+  });
+
+  it('una pasarela que cobra sobre un producto propio lo crea una vez por plan y precio, y otra vez si cambia el precio', async () => {
+    fake.needsSubscriptionProduct = true;
+    const pro = await mkPlan('Pro', '29.9');
+    expect((await checkout(T.alice, { item: 'plan', plan_id: pro.id })).status).toBe(201);
+    expect((await checkout(T.bob, { item: 'plan', plan_id: pro.id })).status).toBe(201);
+    expect(fake.products).toHaveLength(1);
+    expect(fake.products[0]).toMatchObject({ name: 'Sales Smart · Pro', amount: '29.90', currency: 'USD', interval: 'month' });
+    expect(fake.checkouts.map((c) => c.product)).toEqual([{ productId: 'fake_prod_1', planId: 'fake_plan_1' }, { productId: 'fake_prod_1', planId: 'fake_plan_1' }]);
+    expect((await call('PATCH', `/platform/plans/${pro.id}`, T.root, { price_amount: '39' })).status).toBe(200);
+    expect((await checkout(T.alice, { item: 'plan', plan_id: pro.id }, 'otra-compra-0001')).status).toBe(201);
+    expect(fake.products).toHaveLength(2);
+    expect(fake.checkouts[2]!.product).toEqual({ productId: 'fake_prod_2', planId: 'fake_plan_2' });
+    expect((await admin.query('SELECT count(*)::int AS n FROM payment_products')).rows[0].n).toBe(2);
+    // los créditos no piden producto
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    expect((await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id })).status).toBe(201);
+    expect(fake.products).toHaveLength(2);
   });
 });
 

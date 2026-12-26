@@ -1,7 +1,7 @@
 /**
  * Puerto de la pasarela de pago (ADR-102). El núcleo no conoce a Kunfu Pay: solo estos tipos. Las credenciales son de la PLATAFORMA y llegan como argumento (las lee «Proveedores»); ningún adaptador
  * las guarda ni las registra. Los datos de tarjeta NUNCA pasan por nuestro servidor: la empresa paga en la página de la pasarela (`checkoutUrl`) y la pasarela nos avisa por el webhook firmado.
- * El adaptador real de Kunfu Pay se escribe cuando esté su documentación; hasta entonces hay `fake` (desarrollo y pruebas) y `none`.
+ * Adaptadores: `kunfupay` (Kunfu Pay real), `fake` (desarrollo y pruebas) y `none` (sin cobro en línea).
  */
 export const PAYMENT_PROVIDER = Symbol('PAYMENT_PROVIDER');
 
@@ -23,6 +23,24 @@ export interface CheckoutInput {
   readonly interval?: 'month' | 'year';
   readonly successUrl: string;
   readonly cancelUrl: string;
+  /** Para una suscripción en una pasarela que la cobra sobre un producto propio (`needsSubscriptionProduct`): el producto ya creado para este plan y precio. */
+  readonly product?: ProviderProduct;
+}
+
+/** Lo que la pasarela necesita para crear el producto de un plan (una vez por plan y precio). */
+export interface SubscriptionProductInput {
+  /** Llave estable del plan y su precio: la misma llave nunca crea dos productos. */
+  readonly key: string;
+  readonly name: string;
+  readonly amount: string;
+  readonly currency: string;
+  readonly interval: 'month' | 'year';
+}
+
+/** Un producto de suscripción en la pasarela: el producto y el plan de pago que se cobran. */
+export interface ProviderProduct {
+  readonly productId: string;
+  readonly planId: string | null;
 }
 
 export interface CheckoutResult {
@@ -50,6 +68,9 @@ export interface PaymentEvent {
 
 export interface PaymentProvider {
   readonly key: PaymentProviderKey | 'none';
+  /** ¿La suscripción se cobra sobre un producto propio de la pasarela? (Kunfu Pay sí). Entonces `createSubscriptionProduct` se llama antes de la primera venta de cada plan y precio. */
+  readonly needsSubscriptionProduct: boolean;
+  createSubscriptionProduct(creds: PaymentCredentials, input: SubscriptionProductInput): Promise<ProviderProduct>;
   /** Crea la página de pago. Falla con `PaymentProviderError` si la pasarela no responde o rechaza. */
   createCheckout(creds: PaymentCredentials, input: CheckoutInput): Promise<CheckoutResult>;
   /**
@@ -76,6 +97,10 @@ export class PaymentProviderError extends Error {
 /** Sin pasarela: nada se cobra en línea. */
 export class NoPaymentProvider implements PaymentProvider {
   readonly key = 'none' as const;
+  readonly needsSubscriptionProduct = false;
+  createSubscriptionProduct(): Promise<ProviderProduct> {
+    return Promise.reject(new PaymentProviderError('not_configured', 'No hay pasarela de pago'));
+  }
   createCheckout(): Promise<CheckoutResult> {
     return Promise.reject(new PaymentProviderError('not_configured', 'No hay pasarela de pago'));
   }

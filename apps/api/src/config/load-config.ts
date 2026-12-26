@@ -51,7 +51,7 @@ export interface AppConfig {
     /** Facebook, Instagram y WhatsApp por Zernio (ADR-82). */
     readonly socialProvider: 'zernio' | 'none' | 'fake';
     /** Pasarela de pago (ADR-102). */
-    readonly paymentProvider: 'none' | 'fake';
+    readonly paymentProvider: 'none' | 'kunfupay' | 'fake';
   };
   readonly push: {
     /** Notificaciones push (ADR-64). `enabled` = hay adaptador y claves; sin ellas el push queda apagado. */

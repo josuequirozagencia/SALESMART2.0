@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { PAYMENT_EVENT_TYPES, PaymentProviderError, PaymentSignatureError, type CheckoutInput, type CheckoutResult, type PaymentCredentials, type PaymentEvent, type PaymentEventType, type PaymentProvider } from './payment.ports';
+import { PAYMENT_EVENT_TYPES, type ProviderProduct, type SubscriptionProductInput, PaymentProviderError, PaymentSignatureError, type CheckoutInput, type CheckoutResult, type PaymentCredentials, type PaymentEvent, type PaymentEventType, type PaymentProvider } from './payment.ports';
 
 /** Cabecera de la firma del fake: HMAC-SHA256 en hexadecimal del cuerpo exacto, con el secreto de los avisos de «Proveedores». */
 export const FAKE_PAYMENT_SIGNATURE_HEADER = 'x-fake-payment-signature';
@@ -22,7 +22,16 @@ const date = (v: unknown): Date | null => {
  */
 export class FakePaymentProvider implements PaymentProvider {
   readonly key = 'fake' as const;
+  /** Por omisión el fake no pide producto; las pruebas lo encienden para simular una pasarela que sí (como Kunfu Pay). */
+  needsSubscriptionProduct = false;
   readonly checkouts: CheckoutInput[] = [];
+  readonly products: SubscriptionProductInput[] = [];
+
+  createSubscriptionProduct(creds: PaymentCredentials, input: SubscriptionProductInput): Promise<ProviderProduct> {
+    if (!creds.values['webhook_secret']) return Promise.reject(new PaymentProviderError('not_configured', 'Falta el secreto de los avisos'));
+    this.products.push(input);
+    return Promise.resolve({ productId: `fake_prod_${this.products.length}`, planId: `fake_plan_${this.products.length}` });
+  }
 
   createCheckout(creds: PaymentCredentials, input: CheckoutInput): Promise<CheckoutResult> {
     if (!creds.values['webhook_secret']) return Promise.reject(new PaymentProviderError('not_configured', 'Falta el secreto de los avisos'));

@@ -11,6 +11,8 @@ import { BillingService } from './billing.service';
 import { parseOrderReference, PAYMENT_PROVIDER, PaymentSignatureError, type PaymentEvent, type PaymentProvider, type PaymentProviderKey } from './payment.ports';
 
 type OrderRow = typeof billingOrders.$inferSelect;
+type SubscriptionRow = typeof subscriptions.$inferSelect;
+const DAY_MS = 86_400_000;
 type Outcome = 'applied' | 'ignored' | 'mismatch';
 
 export interface WebhookResult {
@@ -37,7 +39,9 @@ export function addPeriod(from: Date, period: 'monthly' | 'yearly'): Date {
  *  - Un importe o moneda que no coincide con la orden NO se aplica (`mismatch`): queda registrado para que alguien lo revise.
  *  - Pago de créditos: la orden y los créditos se confirman juntos. Pago de plan: la orden y la suscripción se confirman juntas y DESPUÉS se asigna el plan (identidad); si eso falla, la respuesta
  *    es 500 y la pasarela repite el aviso, que encuentra el pago ya aplicado y vuelve a intentar solo la asignación.
- *  - Renovar, falta de pago y cancelar de una suscripción se registran pero aún no cambian nada (siguiente entrega).
+ *  - Suscripción: un cobro renovado extiende el periodo pagado (hasta la fecha que dice la pasarela); un cobro fallido o una suspensión la deja «pago pendiente»; una cancelación, «cancelada».
+ *    Solo cambian la suscripción de esa misma orden. El plan asignado NO se quita aquí: qué pasa con el acceso al vencer sin pago es una decisión aparte (ADR-102).
+ *  - Los avisos pueden llegar repetidos y desordenados: un cobro fallido viejo no tapa una renovación posterior (solo cuenta cerca del fin del periodo pagado).
  */
 @Injectable()
 export class PaymentWebhookService {
@@ -75,7 +79,7 @@ export class PaymentWebhookService {
 
   /** Aplica un aviso a su orden (en el contexto de su empresa). Devuelve qué pasó, o null si la orden no existe. */
   private async apply(event: PaymentEvent, orderId: string): Promise<Outcome | null> {
-    const welcome = event.type === 'checkout.paid' ? await this.credits.welcomeCredits() : 0;
+    const welcome = event.type === 'checkout.paid' || event.type === 'subscription.renewed' ? await this.credits.welcomeCredits() : 0;
     const provider = this.provider.key as PaymentProviderKey;
     const res = await this.db.withTenant(async (tx) => {
       const [order] = await tx.select().from(billingOrders).where(eq(billingOrders.id, orderId)).for('update').limit(1);
@@ -115,10 +119,60 @@ export class PaymentWebhookService {
         await writeAudit(tx, { entityType: 'billing_order', entityId: order.id, field: 'status', oldValue: order.status, newValue: status, source: 'api' });
         return 'applied';
       }
+      case 'subscription.renewed':
+        return this.renewed(tx, order, event, welcome);
+      case 'subscription.past_due':
+      case 'subscription.cancelled':
+        return this.subscriptionStatus(tx, order, event);
       default:
-        // Renovaciones, falta de pago y cancelaciones: siguiente entrega (ADR-102)
         return 'ignored';
     }
+  }
+
+  /** La suscripción de ESTA orden (bloqueada), o null si la empresa ya tiene otra (compró otra después) o no la tiene. */
+  private async ownSubscription(tx: TenantTx, order: OrderRow, event: PaymentEvent): Promise<SubscriptionRow | null> {
+    if (order.kind !== 'plan') return null;
+    const [cur] = await tx.select().from(subscriptions).for('update').limit(1);
+    if (!cur || cur.lastOrderId !== order.id) return null;
+    if (event.subscriptionRef && cur.providerSubscriptionId && event.subscriptionRef !== cur.providerSubscriptionId) return null;
+    return cur;
+  }
+
+  /** Un cobro de la suscripción que salió bien: el primero (si llega antes que la activación) o una renovación. */
+  private async renewed(tx: TenantTx, order: OrderRow, event: PaymentEvent, welcome: number): Promise<Outcome> {
+    if (order.kind !== 'plan') return 'ignored';
+    if (order.status !== 'paid') return this.paid(tx, order, event, welcome);
+    const cur = await this.ownSubscription(tx, order, event);
+    if (!cur) return 'ignored';
+    let end = event.periodEnd;
+    if (!end) {
+      // Sin fecha: el primer cobro (el mismo que activó el pago) no extiende; uno posterior suma un periodo al pagado
+      if (order.paidAt && event.occurredAt.getTime() - order.paidAt.getTime() < 2 * DAY_MS) return 'ignored';
+      const from = cur.currentPeriodEnd > event.occurredAt ? cur.currentPeriodEnd : event.occurredAt;
+      end = addPeriod(from, order.billingPeriod === 'yearly' ? 'yearly' : 'monthly');
+    }
+    if (end <= cur.currentPeriodEnd && cur.status === 'active') return 'ignored';
+    const newEnd = end > cur.currentPeriodEnd ? end : cur.currentPeriodEnd;
+    await tx
+      .update(subscriptions)
+      .set({ status: 'active', currentPeriodEnd: newEnd, providerSubscriptionId: cur.providerSubscriptionId ?? event.subscriptionRef, updatedAt: new Date() })
+      .where(eq(subscriptions.id, cur.id));
+    await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'current_period_end', oldValue: cur.currentPeriodEnd.toISOString(), newValue: newEnd.toISOString(), source: 'api' });
+    if (cur.status !== 'active') await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'status', oldValue: cur.status, newValue: 'active', source: 'api' });
+    return 'applied';
+  }
+
+  /** Un cobro fallido o una suspensión (pago pendiente) o una cancelación. */
+  private async subscriptionStatus(tx: TenantTx, order: OrderRow, event: PaymentEvent): Promise<Outcome> {
+    const cur = await this.ownSubscription(tx, order, event);
+    if (!cur) return 'ignored';
+    const next = event.type === 'subscription.cancelled' ? 'cancelled' : 'past_due';
+    if (cur.status === next || cur.status === 'cancelled') return 'ignored';
+    // Un cobro fallido cuenta solo cerca del fin del periodo pagado: si llega tarde, después de una renovación que ya extendió el periodo, se ignora
+    if (next === 'past_due' && event.occurredAt.getTime() < cur.currentPeriodEnd.getTime() - 3 * DAY_MS) return 'ignored';
+    await tx.update(subscriptions).set({ status: next, updatedAt: new Date() }).where(eq(subscriptions.id, cur.id));
+    await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'status', oldValue: cur.status, newValue: next, source: 'api' });
+    return 'applied';
   }
 
   private async paid(tx: TenantTx, order: OrderRow, event: PaymentEvent, welcome: number): Promise<Outcome> {
