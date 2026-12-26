@@ -7,6 +7,7 @@ import { ForbiddenError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
 import { csvFile } from '../contacts';
+import { seatName } from '../agent-seats';
 import { OrgDirectoryService, OrgMembersService, pendingPerson } from '../organizations';
 import { MAX_RANGE_DAYS, MAX_REPORT_ROWS, type WinningMode, type ExportDto, type ExportsQuery, type RangeQuery, type ReportName, type SettingsDto } from './analytics.dto';
 
@@ -72,6 +73,8 @@ export interface ReportView {
   rows: Array<Record<string, unknown>>;
   /** Totales de las columnas numéricas o de dinero (texto con 2 decimales), cuando tienen sentido. */
   totals: Record<string, string | number> | null;
+  /** Aclaración que se muestra bajo la tabla (no va en el CSV). */
+  note?: string;
   /** Había más filas que el máximo: el resultado está recortado. */
   truncated: boolean;
 }
@@ -269,6 +272,68 @@ export class AnalyticsService {
     return { at, id };
   }
 
+  /**
+   * ADR-101 (IA-3): una fila por agente de IA con actividad en el periodo. «Atendió» = le escribió o se lo asignaron; «pasó» = lo entregó o se lo quitaron; citas = las que agendó;
+   * ventas = las de clientes a los que ya les había escrito (participación, no atribución); primera respuesta = solo cuando el primer mensaje que salió en la conversación fue suyo.
+   */
+  private async agentRows(tx: TenantTx, from: string, to: string) {
+    const within = (column: SQL): SQL => sql`${column} >= ${from}::timestamptz AND ${column} < ${to}::timestamptz`;
+    const chat = sql`JOIN conversations cv ON cv.organization_id = m.organization_id AND cv.id = m.conversation_id AND cv.deleted_at IS NULL`;
+    const res = await tx.execute<{ id: string; name: string; leads: number; attended: number; passed: number; appointments: number; sales: number; revenue: string; avg_response: string | null }>(sql`
+      WITH said AS (
+        SELECT (m.meta->>'agent_id')::uuid AS agent_id, cv.id AS conversation_id, cv.contact_id FROM messages m ${chat}
+         WHERE m.sender_type = 'ai' AND m.kind <> 'note' AND m.status <> 'failed' AND m.meta->>'agent_id' IS NOT NULL AND ${within(sql`m.sent_at`)}
+      ),
+      audited AS (
+        SELECT cv.id AS conversation_id, cv.organization_id, cv.contact_id, a.field, a.old_value #>> '{}' AS was, a.new_value #>> '{}' AS became, a.new_value->>'status' AS status
+          FROM audit_logs a JOIN conversations cv ON cv.organization_id = a.organization_id AND cv.id = a.entity_id AND cv.deleted_at IS NULL
+         WHERE a.entity_type = 'conversation' AND a.field IN ('owner_id', 'ai_agent') AND ${within(sql`a.at`)}
+      ),
+      attended AS (
+        SELECT agent_id, contact_id FROM said
+        UNION SELECT g.id, x.contact_id FROM audited x JOIN agents g ON g.id::text = x.became WHERE x.field = 'owner_id'
+      ),
+      passed AS (
+        SELECT g.id AS agent_id, x.contact_id FROM audited x JOIN agents g ON g.id::text = x.was
+         WHERE x.field = 'owner_id' AND x.became IS NOT NULL AND NOT EXISTS (SELECT 1 FROM agents o WHERE o.id::text = x.became)
+        UNION SELECT s.agent_id, x.contact_id FROM audited x JOIN ai_conversation_state s ON s.organization_id = x.organization_id AND s.conversation_id = x.conversation_id
+         WHERE x.field = 'ai_agent' AND x.status = 'handed_off'
+      ),
+      replies AS (
+        SELECT f.agent_id, avg(EXTRACT(EPOCH FROM (f.sent_at - q.asked))) AS seconds
+          FROM (SELECT DISTINCT conversation_id FROM said) c
+          JOIN LATERAL (SELECT (m.meta->>'agent_id')::uuid AS agent_id, m.sender_type, m.sent_at FROM messages m
+                         WHERE m.conversation_id = c.conversation_id AND m.direction = 'out' AND m.sender_type IN ('human', 'ai') AND m.kind <> 'note' AND m.status <> 'failed'
+                         ORDER BY m.sent_at, m.id LIMIT 1) f ON f.sender_type = 'ai' AND ${within(sql`f.sent_at`)}
+          JOIN LATERAL (SELECT min(m.sent_at) AS asked FROM messages m WHERE m.conversation_id = c.conversation_id AND m.direction = 'in' AND m.sent_at <= f.sent_at) q ON q.asked IS NOT NULL
+         GROUP BY f.agent_id
+      ),
+      booked AS (
+        SELECT t.agent_id, count(DISTINCT a.id)::int AS n FROM ai_tool_calls t JOIN appointments a ON a.organization_id = t.organization_id AND a.id = t.entity_id
+         WHERE t.tool = 'book_appointment' AND t.outcome = 'done' AND a.status <> 'cancelled' AND ${within(sql`a.starts_at`)}
+         GROUP BY t.agent_id
+      ),
+      sold AS (
+        SELECT g.id AS agent_id, count(*)::int AS n, sum(s.amount) AS revenue FROM sales s JOIN agents g ON EXISTS (
+                 SELECT 1 FROM messages m ${chat} WHERE cv.organization_id = s.organization_id AND cv.contact_id = s.contact_id AND m.sender_type = 'ai' AND m.status <> 'failed' AND m.meta->>'agent_id' = g.id::text AND m.sent_at <= s.created_at)
+         WHERE s.status = 'active' AND ${within(sql`s.created_at`)}
+         GROUP BY g.id
+      ),
+      x AS (
+        SELECT g.id, g.name,
+               (SELECT count(*)::int FROM contacts c WHERE c.owner_id = g.id AND c.deleted_at IS NULL AND ${within(sql`c.created_at`)}) AS leads,
+               (SELECT count(DISTINCT contact_id)::int FROM attended t WHERE t.agent_id = g.id) AS attended,
+               (SELECT count(DISTINCT contact_id)::int FROM passed t WHERE t.agent_id = g.id) AS passed,
+               COALESCE((SELECT n FROM booked b WHERE b.agent_id = g.id), 0) AS appointments,
+               COALESCE((SELECT n FROM sold v WHERE v.agent_id = g.id), 0) AS sales,
+               COALESCE((SELECT revenue FROM sold v WHERE v.agent_id = g.id), 0)::text AS revenue,
+               (SELECT seconds FROM replies r WHERE r.agent_id = g.id)::text AS avg_response
+          FROM agents g
+      )
+      SELECT * FROM x WHERE leads + attended + passed + appointments + sales > 0 ORDER BY x.name, x.id`);
+    return res.rows;
+  }
+
   private async build(tx: TenantTx, scope: AnalyticsScope, name: ReportName, p: Period, tz: string, currency: string, mode: WinningMode = 'cohort'): Promise<ReportView> {
     const base = { report: name, period: { from: p.from.toISOString(), to: p.to.toISOString() }, timezone: tz, currency };
     const from = p.from.toISOString();
@@ -443,18 +508,32 @@ export class AnalyticsService {
                  (SELECT COALESCE(sum(s.amount), 0)::text FROM sales s WHERE s.seller_id = p.user_id AND s.status = 'active' AND s.created_at >= ${from}::timestamptz AND s.created_at < ${to}::timestamptz) AS revenue,
                  (SELECT COALESCE(avg(t.response_seconds), 0)::text FROM response_timers t WHERE t.owner_id = p.user_id AND t.kind = 'first' AND t.stop_reason = 'human_reply' AND t.stopped_at >= ${from}::timestamptz AND t.stopped_at < ${to}::timestamptz) AS avg_response
             FROM people p
-           WHERE ${own(scope, sql`p.user_id`)}
+           WHERE ${own(scope, sql`p.user_id`)} AND NOT EXISTS (SELECT 1 FROM agents g WHERE g.id = p.user_id)
           ) q ORDER BY q.revenue::numeric DESC, q.user_id`);
-        const rows = res.rows.map((r) => ({ advisor: pendingPerson(r.user_id), leads: r.leads, appointments: r.appointments, sales: r.sales, revenue: money(r.revenue), avg_response: Math.round(num(r.avg_response)) }));
+        const people = res.rows.map((r) => ({ advisor: pendingPerson(r.user_id), leads: r.leads, appointments: r.appointments, sales: r.sales, revenue: money(r.revenue), avg_response: Math.round(num(r.avg_response)) }));
+        // ADR-101: los agentes de IA van aparte y solo para quien ve toda la empresa (un asesor solo ve su fila)
+        const bots = scope.viewAll ? await this.agentRows(tx, from, to) : [];
+        const rows = [
+          ...people.map((r) => (bots.length > 0 ? { ...r, attended: null, passed: null } : r)),
+          ...bots.map((r) => ({ advisor: { id: r.id, name: seatName(r.name) }, leads: r.leads, appointments: r.appointments, sales: r.sales, revenue: money(r.revenue), avg_response: r.avg_response === null ? null : Math.round(num(r.avg_response)), attended: r.attended, passed: r.passed })),
+        ];
+        const withBots = bots.length > 0;
+        const sum = (list: ReadonlyArray<Record<string, unknown>>, key: string): number => list.reduce((a, r) => a + num(r[key]), 0);
         return {
           ...base,
           title: 'Asesores',
           columns: [
-            { key: 'advisor', label: 'Asesor', type: 'person' }, { key: 'leads', label: 'Contactos nuevos', type: 'number' }, { key: 'appointments', label: 'Citas', type: 'number' },
-            { key: 'sales', label: 'Ventas', type: 'number' }, { key: 'revenue', label: 'Ingresos', type: 'money' }, { key: 'avg_response', label: 'Primera respuesta promedio', type: 'duration' },
+            { key: 'advisor', label: 'Asesor', type: 'person' }, { key: 'leads', label: 'Contactos nuevos', type: 'number' }, { key: 'appointments', label: withBots ? 'Citas (IA: las que agendó)' : 'Citas', type: 'number' },
+            { key: 'sales', label: withBots ? 'Ventas (IA: en las que participó)' : 'Ventas', type: 'number' }, { key: 'revenue', label: withBots ? 'Ingresos (IA: de esas ventas)' : 'Ingresos', type: 'money' }, { key: 'avg_response', label: 'Primera respuesta promedio', type: 'duration' },
+            ...(withBots ? [{ key: 'attended', label: 'Clientes que atendió la IA', type: 'number' as const }, { key: 'passed', label: 'Pasó a una persona', type: 'number' as const }] : []),
           ],
           rows,
-          totals: { leads: rows.reduce((a, r) => a + r.leads, 0), appointments: rows.reduce((a, r) => a + r.appointments, 0), sales: rows.reduce((a, r) => a + r.sales, 0), revenue: money(rows.reduce((a, r) => a + num(r.revenue), 0)) },
+          // Las citas y ventas de la IA no se suman: la persona que atiende o vende ya las tiene en su fila. Los contactos sí: cada uno tiene un solo responsable
+          totals: {
+            leads: sum(rows, 'leads'), appointments: sum(people, 'appointments'), sales: sum(people, 'sales'), revenue: money(sum(people, 'revenue')),
+            ...(withBots ? { attended: sum(bots, 'attended'), passed: sum(bots, 'passed') } : {}),
+          },
+          ...(withBots ? { note: 'Las citas, ventas e ingresos de la IA no se suman en el total, para no contar dos veces lo que ya figura en la fila de una persona. La primera respuesta de la IA se mide en tiempo de reloj; la del equipo, en horario de atención.' } : {}),
           truncated: false,
         };
       }

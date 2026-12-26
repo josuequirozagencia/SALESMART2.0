@@ -32,6 +32,7 @@ export interface Report {
   columns: ReportColumn[];
   rows: Array<Record<string, unknown>>;
   totals: Record<string, string | number> | null;
+  note?: string;
   truncated: boolean;
   access: Access;
 }

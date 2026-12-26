@@ -10,6 +10,7 @@ import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AgentRuntimeService, AI_PROVIDER, AiModule, FakeAiProvider, KnowledgeProcessorService } from '../../src/modules/ai';
+import { AnalyticsModule } from '../../src/modules/analytics';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { ContactsModule } from '../../src/modules/contacts';
 import { InboxModule } from '../../src/modules/inbox';
@@ -21,7 +22,7 @@ import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 
-@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, AiModule, QueuesModule, ContactsModule, InboxModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
+@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, AiModule, QueuesModule, ContactsModule, InboxModule, AnalyticsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
 
 const info = requireDb();
@@ -445,5 +446,76 @@ describe('el Inbox y el agente de IA', () => {
     expect((await transfer(c.id, ofB)).status).toBe(400);
     expect((await transfer(c.id, agent, T.bob)).status).toBe(404);
     expect(await ownerOf(c.id)).toMatchObject({ owner_id: IDS.carol, status: 'working' });
+  });
+});
+
+describe('el reporte por asesor y el agente de IA', () => {
+  interface Advisors { columns: Array<{ key: string; label: string }>; rows: Array<Record<string, unknown> & { advisor: { id: string; name: string } }>; totals: Row; note?: string }
+  const advisors = async (token: string): Promise<Advisors> => {
+    const r = await call('GET', '/analytics/reports/advisors', token);
+    expect(r.status).toBe(200);
+    return (await r.json()) as Advisors;
+  };
+
+  /** El agente atiende tres clientes: a uno le toma el chat una persona, otro pide una persona (no hay quien lo reciba) y el tercero se queda con él, con cita y venta. */
+  async function work(): Promise<{ agent: string }> {
+    const agent = await liveAgent();
+    const queue = await department([agent]);
+    const taken = await lead();
+    const kept = await lead();
+    const asked = await lead('Quiero hablar con una persona');
+    await distribute(queue);
+    for (let i = 0; i < 4; i += 1) await tick(new Date(Date.now() + i * 1000));
+    expect(await state(asked.id)).toMatchObject({ status: 'handed_off' });
+    await humanReply(taken.id);
+    await admin.query(`UPDATE messages SET created_by = $1, sent_at = now() + interval '1 second' WHERE sender_type = 'human'`, [IDS.carol]);
+    await tick(new Date(Date.now() + 10_000));
+    expect((await ownerOf(taken.id)).owner_id).toBe(IDS.carol);
+
+    // las pasadas de la prueba usan horas futuras: la respuesta de la IA queda como enviada antes de la venta
+    await admin.query(`UPDATE messages SET sent_at = LEAST(sent_at, now()) WHERE sender_type = 'ai'`);
+    const appointment = (await admin.query(`INSERT INTO appointments(organization_id, id, contact_id, starts_at, kind, status, idempotency_key, created_via) VALUES ($1, gen_random_uuid(), $2, now() - interval '1 minute', 'Visita', 'scheduled', 'ai:cita-del-agente', 'ai') RETURNING id`, [ORG_A, kept.contact])).rows[0].id as string;
+    await admin.query(`INSERT INTO ai_tool_calls(organization_id, id, conversation_id, agent_id, contact_id, tool, outcome, entity_id) VALUES ($1, gen_random_uuid(), $2, $3, $4, 'book_appointment', 'done', $5)`, [ORG_A, kept.id, agent, kept.contact, appointment]);
+    const product = await call('POST', `/queues/${queue}/products`, T.alice, { name: 'Corte', price: '12.50' });
+    expect(product.status).toBe(201);
+    const productId = ((await product.json()) as { id: string }).id;
+    await admin.query(
+      `INSERT INTO sales(organization_id, id, contact_id, queue_id, product_id, product_name, product_kind, quantity, amount, currency, status, seller_id, idempotency_key, created_by, created_at)
+       VALUES ($1, gen_random_uuid(), $2, $3, $4, 'Corte', 'service', 1, 12.50, 'USD', 'active', $5, 'venta-con-ia', $5, now())`,
+      [ORG_A, kept.contact, queue, productId, IDS.carol],
+    );
+    return { agent };
+  }
+
+  it('el agente sale con lo que atendió, pasó, agendó y ayudó a vender, sin contar dos veces en el total', async () => {
+    const { agent } = await work();
+    const r = await advisors(T.alice);
+    const bot = r.rows.find((x) => x.advisor.id === agent)!;
+    expect(bot.advisor.name).toBe('Sofía (IA)');
+    expect(bot).toMatchObject({ attended: 3, passed: 2, leads: 1, appointments: 1, sales: 1, revenue: '12.50' });
+    expect(bot['avg_response']).toEqual(expect.any(Number));
+    const carol = r.rows.find((x) => x.advisor.id === IDS.carol)!;
+    expect(carol).toMatchObject({ sales: 1, revenue: '12.50', attended: null, passed: null });
+    expect(r.rows.filter((x) => x.advisor.id === agent)).toHaveLength(1);
+    expect(r.totals).toMatchObject({ sales: 1, revenue: '12.50', appointments: 0, attended: 3, passed: 2 });
+    expect(r.columns.map((c) => c.key)).toEqual(['advisor', 'leads', 'appointments', 'sales', 'revenue', 'avg_response', 'attended', 'passed']);
+    expect(r.note).toContain('no se suman en el total');
+
+    const csv = await call('POST', '/analytics/export', T.alice, { report: 'advisors' });
+    expect(csv.status).toBe(200);
+    const lines = (await csv.text()).trim().split('\r\n');
+    expect(lines[0]).toContain('Clientes que atendió la IA');
+    expect(lines.some((l) => l.includes('Sofía (IA)'))).toBe(true);
+  });
+
+  it('el asesor solo ve su fila, y otra empresa no ve nada del agente (A↔B)', async () => {
+    const { agent } = await work();
+    const mine = await advisors(T.carol);
+    expect(mine.rows.map((x) => x.advisor.id)).toEqual([IDS.carol]);
+    expect(mine.columns.map((c) => c.key)).not.toContain('attended');
+    expect(mine.note).toBeUndefined();
+    const other = await advisors(T.bob);
+    expect(other.rows.some((x) => x.advisor.id === agent)).toBe(false);
+    expect(other.columns.map((c) => c.key)).not.toContain('attended');
   });
 });

@@ -4335,7 +4335,7 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 
 **Alternativas.** (a) Un campo aparte en la conversación («la atiende la IA»): todo lo que hoy asume que el responsable es una persona habría que cambiarlo, y un olvido dejaría chats mal contados. (b) Dar al agente una membresía real: heredaría permisos, avisos, cupo de usuarios y pantallas de equipo que habría que excluir una por una. (c) Que la IA cubra mientras el asesor no responde: el reparto dejaría de ser real.
 
-**Desventajas.** Hay filas en `users` que no son personas. En modo «menor carga», las conversaciones de la IA que nadie finaliza siguen contando como abiertas. Formularios, citas y automatizaciones sin conversación no reparten a la IA. Los filtros por responsable fuera del Inbox (contactos, tablero) aún no listan al agente; el reporte por asesor aún no la incluye (IA-3).
+**Desventajas.** Hay filas en `users` que no son personas. En modo «menor carga», las conversaciones de la IA que nadie finaliza siguen contando como abiertas. Formularios, citas y automatizaciones sin conversación no reparten a la IA. Los filtros por responsable fuera del Inbox (contactos, tablero) aún no listan al agente; el reporte por asesor la incluye desde la tercera entrega (IA-3).
 
 **Impacto.** Multi-tenancy: la única tabla tocada es de identidad; un agente solo entra en departamentos de su empresa (prueba A↔B). Seguridad: la cuenta no puede iniciar sesión (`status = 'disabled'`) ni restablecer contraseña. Sin rutas nuevas. La migración es compatible con el código anterior.
 
@@ -4358,3 +4358,25 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 **Impacto.** Multi-tenancy: mismas tablas, acotadas por RLS, con prueba A↔B. Seguridad: sin rutas ni permisos nuevos.
 
 **Sin validar:** OpenAI, Meta y Evolution reales, y las pantallas en un navegador real.
+
+### ADR-101, tercera entrega (IA-3): la IA en el reporte por asesor
+
+**Estado:** aprobado construirla el 2026-12-25; precisiones PROPUESTAS. Sin migración ni rutas nuevas.
+
+**Decisión.** En Analítica › Asesores (y su CSV), quien ve toda la empresa tiene una fila por agente de IA con actividad en el periodo:
+- **Contactos nuevos:** igual que las personas (contactos creados en el periodo que siguen a su nombre).
+- **Clientes que atendió la IA:** les escribió o se le asignaron en el periodo.
+- **Pasó a una persona:** lo entregó, o una persona se lo quitó.
+- **Citas:** las que agendó (por fecha de la cita, sin las canceladas).
+- **Ventas e ingresos:** ventas vigentes de clientes a los que la IA ya les había escrito. Es participación, no atribución.
+- **Primera respuesta:** solo en las conversaciones donde el primer mensaje que salió fue suyo, en tiempo de reloj.
+
+Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona que atiende o vende ya los tiene en su fila) y la pantalla lo dice. El asesor sigue viendo solo su fila.
+
+**Alternativa.** Una tabla aparte para los agentes: sin ambigüedad de columnas, pero más difícil de comparar.
+
+**Desventajas.** Las columnas «Citas», «Ventas» e «Ingresos» significan algo distinto en la fila de la IA (el encabezado lo aclara). Las dos primeras respuestas no son comparables de forma exacta: la del equipo se mide en horario de atención. Si una conversación cambió de agente, el pase se anota al último. La nota aclaratoria no viaja en el CSV.
+
+**Impacto.** Multi-tenancy: solo lectura, acotada por RLS, con prueba A↔B. Seguridad: mismos permisos.
+
+**Sin validar:** datos reales, volumen real y la pantalla en un navegador real.
