@@ -24,6 +24,7 @@ import { Tile } from './SheetButton';
 import { Pill } from '../../ui/Pill';
 import { AttributionSection } from '../contacts/AttributionSection';
 import { customText } from '../contacts/columns';
+import { QualificationSection } from '../contacts/QualificationSection';
 import { ContactDialog } from '../contacts/ContactDialog';
 import { useOwners } from '../contacts/useContacts';
 import { NotesPanel } from '../crm/NotesPanel';
@@ -216,6 +217,8 @@ export function ContactSidebar({ c, onClose, actions }: { c: Conversation; onClo
 
       {contact ? (
         <>
+          <Block id="qualification" title="Calificación" st={st}><QualificationSection key={contact.id} contactId={contact.id} canWrite revoked={contact.consent === 'revoked'} conversationId={c.id} /></Block>
+
           <Block id="data" title="Datos" st={st}>
             <dl className="grid gap-1.5 text-[13px]">
               <div><dt className="text-[12px] text-muted">Teléfonos</dt><dd>{contact.phones.length > 0 ? contact.phones.map((p) => p.e164 + (p.primary && contact.phones.length > 1 ? ' (principal)' : '')).join(' · ') : 'Sin teléfono'}</dd></div>

@@ -31,6 +31,7 @@ export { aiWallets, aiLedger, aiHolds, aiPricing, aiLimits, aiOrgPricing } from 
 export { knowledgeDocuments, documentChunks, aiModelPrices } from './ai-knowledge';
 export { agents, agentDocuments, agentAppointmentTypes, agentChannels, agentTestRuns, aiSuggestionRuns, aiMediaRuns } from './ai-agents';
 export { aiConversationState, aiToolCalls } from './ai-runtime';
+export { contactQualifications } from './qualification';
 export { sendLimits } from './send-limits';
 export { agentFollowUps, agentFollowUpSteps, agentFollowUpChains, agentFollowUpRuns, agentFollowUpFiles, agentFollowUpStepTemplates } from './follow-ups';
 export { calendarConnections, appointmentCalendarEvents } from './calendar';

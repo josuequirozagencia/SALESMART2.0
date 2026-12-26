@@ -20,7 +20,9 @@ export const TOOL_CANCEL = 'cancel_appointment';
 export const TOOL_UPDATE_NAME = 'update_contact_name';
 /** ADR-96: la IA avanza la oportunidad del cliente a una etapa permitida. */
 export const TOOL_MOVE_STAGE = 'move_opportunity_stage';
-export const TOOL_NAMES = [TOOL_MOVE_STAGE, TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, TOOL_CHECK_AVAILABILITY, TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL, TOOL_UPDATE_NAME] as const;
+/** ADR-102: la IA marca al cliente como prospecto calificado (interés + horarios o precios). */
+export const TOOL_QUALIFY = 'qualify_prospect';
+export const TOOL_NAMES = [TOOL_MOVE_STAGE, TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, TOOL_CHECK_AVAILABILITY, TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL, TOOL_UPDATE_NAME, TOOL_QUALIFY] as const;
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** Vueltas de «el modelo pide una herramienta → se ejecuta → el modelo sigue» que se permiten en un turno (acota costo y bucles). */
@@ -101,6 +103,10 @@ export interface ToolConfig {
   readonly agenda?: AgendaConfig;
   /** ADR-96: a qué etapas puede mover el agente (lo que configuró el administrador); sin esto, no sabe de etapas. */
   readonly pipeline?: { readonly rules: ReadonlyArray<{ readonly stage_id: string; readonly when: string }>; readonly create: boolean };
+  /** ADR-102: el agente califica prospectos; `notes` es la aclaración del negocio. Sin esto, no se ofrece. */
+  readonly qualify?: { readonly notes: string };
+  /** ADR-102: se arma por conversación: a ESTE contacto ahora no se le puede marcar (pidió no ser contactado, o una persona quitó la marca hace poco). */
+  readonly qualifyBlocked?: boolean;
   /** ADR-96: la etapa de ESTE cliente y a dónde puede avanzar ahora. */
   readonly stage?: StageInfo;
   /** V28 PR 7: las citas ya agendadas de ESTE contacto que el agente puede cambiar (de los tipos que tiene permitidos y cuyas reglas lo admiten). Se arma por conversación. */
@@ -109,6 +115,7 @@ export interface ToolConfig {
 
 const offersName = (c: ToolConfig): boolean => c.nameEnabled === true && c.nameReplaceable !== false;
 const offersPhotos = (c: ToolConfig): boolean => (c.photos?.catalog.length ?? 0) > 0;
+const offersQualify = (c: ToolConfig): boolean => c.qualify !== undefined && c.qualifyBlocked !== true;
 const offersStage = (c: ToolConfig): boolean => (c.stage?.targets.length ?? 0) > 0;
 const knowsStage = (c: ToolConfig): boolean => offersStage(c) || (c.stage?.current ?? null) !== null;
 
@@ -116,7 +123,7 @@ const offersAgenda = (c: ToolConfig): boolean => (c.agenda?.types.length ?? 0) >
 const reschedulable = (c: ToolConfig): readonly ContactAppointmentItem[] => (offersAgenda(c) ? (c.appointments ?? []).filter((a) => a.canReschedule) : []);
 const cancellable = (c: ToolConfig): readonly ContactAppointmentItem[] => (offersAgenda(c) ? (c.appointments ?? []).filter((a) => a.canCancel) : []);
 
-export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled || offersPhotos(c) || offersAgenda(c) || offersName(c) || knowsStage(c);
+export const hasTools = (c: ToolConfig): boolean => c.fields.length > 0 || c.tasksEnabled || c.transferEnabled || offersPhotos(c) || offersAgenda(c) || offersName(c) || offersQualify(c) || knowsStage(c);
 
 const oneLine = (v: string, max: number): string => v.replace(/\s+/g, ' ').trim().slice(0, max);
 
@@ -150,6 +157,22 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
       name: TOOL_MOVE_STAGE,
       description: 'Avanza al cliente a otra etapa de venta cuando en la conversación se cumple con claridad su condición. Es información interna: no lo menciones al cliente.',
       parameters: { type: 'object', properties: { stage: { type: 'string', enum: c.stage!.targets.map((t) => t.code), description: 'Código de la etapa (E1, E2…)' } }, required: ['stage'], additionalProperties: false },
+    });
+  }
+  if (offersQualify(c)) {
+    out.push({
+      name: TOOL_QUALIFY,
+      description: 'Marca al cliente como prospecto calificado cuando ÉL dijo qué área o producto le interesa Y quiere saber horarios, precios o ambos. Es información interna: no lo menciones al cliente.',
+      parameters: {
+        type: 'object',
+        properties: {
+          interest: { type: 'string', maxLength: 120, description: 'El área o producto que le interesa, en pocas palabras' },
+          wants_schedule: { type: 'boolean', description: 'Quiere saber horarios disponibles' },
+          wants_price: { type: 'boolean', description: 'Quiere saber precios' },
+        },
+        required: ['interest', 'wants_schedule', 'wants_price'],
+        additionalProperties: false,
+      },
     });
   }
   if (c.fields.length > 0) {
@@ -279,6 +302,10 @@ export function toolGuidance(c: ToolConfig): string {
   if (offersName(c)) lines.push('- Si el cliente te dice su nombre, guárdalo con la herramienta del nombre. Solo el nombre que él dijo: nunca uno que sacaste de un documento o de tus suposiciones, y no lo cambies si no te lo corrige claramente. Si te dicen que no se pudo guardar, sigue la conversación sin insistir.');
   if (c.tasksEnabled) lines.push('- Crea una tarea solo cuando el cliente pida algo que una persona deba hacer después (llamarlo, enviarle una cotización). No crees tareas por cada mensaje.');
   if (c.transferEnabled) lines.push('- Pasa a una persona si el cliente la pide o si lo que necesita no puedes resolverlo con tus documentos.');
+  if (offersQualify(c)) {
+    lines.push('- Marca al cliente como prospecto calificado solo cuando se cumplan las DOS cosas: dijo qué área o producto le interesa y pregunta o quiere saber horarios, precios o ambos. Un saludo, «info» a secas o preguntar a qué hora abre el local NO califican. Si el anuncio por el que escribió deja claro el producto, puedes usarlo como su interés. No lo menciones al cliente y no lo marques por suposiciones.');
+    if (c.qualify!.notes.trim() !== '') lines.push(`  Aclaración del negocio sobre qué cuenta: ${oneLine(c.qualify!.notes, 300)}`);
+  }
   const blocks = [lines.join('\n')];
   if (knowsStage(c)) blocks.push(stageGuidance(c.stage!));
   if (offersPhotos(c)) blocks.push(catalogGuidance(c.photos!.catalog, c.photos!.currency));
