@@ -3,6 +3,7 @@ import type { AppConfig } from '../../config';
 import { APP_CONFIG } from '../../tokens';
 import { AttachmentsModule } from '../attachments';
 import { ContactsModule } from '../contacts';
+import { QualificationModule } from '../qualification';
 import { CustomFieldsModule } from '../custom-fields';
 import { LibraryModule } from '../library';
 import { RealtimeModule } from '../realtime';
@@ -49,7 +50,7 @@ export function buildAiProvider(cfg: AppConfig): AIProvider {
 
 /** IA (M8, ADR-53): créditos (M8.1), conocimiento (M8.2), agentes (M8.3), simulador de prueba (M8.4) y agente en vivo en el Inbox (M8.5). */
 @Module({
-  imports: [OrganizationsModule, OpportunitiesModule, PlatformModule, AppointmentsModule, AttachmentsModule, ContactsModule, CustomFieldsModule, RealtimeModule, SlaModule, QueuesModule, TaskNoticesModule, LibraryModule],
+  imports: [OrganizationsModule, OpportunitiesModule, PlatformModule, AppointmentsModule, AttachmentsModule, ContactsModule, CustomFieldsModule, RealtimeModule, SlaModule, QueuesModule, TaskNoticesModule, LibraryModule, QualificationModule],
   controllers: [AiCreditsController, AiAdminController, KnowledgeController, AgentsController, ConversationAiController],
   providers: [
     AgentSeatReleaseService,

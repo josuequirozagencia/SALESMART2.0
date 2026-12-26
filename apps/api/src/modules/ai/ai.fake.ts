@@ -85,7 +85,15 @@ export class FakeAiProvider implements AIProvider {
 
   /** Marca para las pruebas en navegador (no pueden programar el fake): «[fotos:P1]» en el último mensaje del cliente hace que pida las fotos de ese producto, si tiene la herramienta. */
   private marked(request: ChatRequest): { text?: string; toolCalls?: ToolCall[] } | undefined {
-    return this.markedAgenda(request) ?? this.markedPhotos(request) ?? this.markedName(request);
+    return this.markedAgenda(request) ?? this.markedPhotos(request) ?? this.markedName(request) ?? this.markedQualify(request);
+  }
+
+  /** «[calificar:Curso de barbería]» en el último mensaje del cliente hace que pida marcarlo como prospecto calificado (horarios y precios), si el agente tiene la herramienta (pruebas en navegador). */
+  private markedQualify(request: ChatRequest): { text?: string; toolCalls?: ToolCall[] } | undefined {
+    const lastUser = [...request.messages].reverse().find((m) => m.role === 'user');
+    const interest = lastUser ? /\[calificar:([^\]]{1,120})\]/.exec(messageText(lastUser))?.[1] : undefined;
+    if (!interest || !request.tools?.some((t) => t.name === 'qualify_prospect')) return undefined;
+    return request.messages.some((m) => m.role === 'tool') ? { text: 'Con gusto te paso los horarios y precios.' } : { toolCalls: [{ id: 'fake_qualify', name: 'qualify_prospect', arguments: JSON.stringify({ interest, wants_schedule: true, wants_price: true }) }] };
   }
 
   /** «[nombre:Juan Pérez]» en el último mensaje del cliente hace que pida guardar ese nombre, si el agente tiene la herramienta (pruebas en navegador). */

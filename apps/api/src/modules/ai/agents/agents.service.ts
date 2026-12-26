@@ -60,6 +60,8 @@ export interface AgentDetail extends AgentCard {
   capture_fields: string[];
   tasks_enabled: boolean;
   update_name_enabled: boolean;
+  qualify_enabled: boolean;
+  qualify_notes: string;
   pipeline_enabled: boolean;
   pipeline_stages: Array<{ stage_id: string; when: string }>;
   pipeline_create: boolean;
@@ -307,6 +309,8 @@ export class AgentsService {
         }
         if (patch.tasks_enabled !== undefined) note('tasks_enabled', cur.tasksEnabled, patch.tasks_enabled, () => (set.tasksEnabled = patch.tasks_enabled!));
         if (patch.update_name_enabled !== undefined) note('update_name_enabled', cur.updateNameEnabled, patch.update_name_enabled, () => (set.updateNameEnabled = patch.update_name_enabled!));
+        if (patch.qualify_enabled !== undefined) note('qualify_enabled', cur.qualifyEnabled, patch.qualify_enabled, () => (set.qualifyEnabled = patch.qualify_enabled!));
+        longText('qualify_notes', cur.qualifyNotes, patch.qualify_notes, (v) => (set.qualifyNotes = v));
         if (patch.pipeline_enabled !== undefined) note('pipeline_enabled', cur.pipelineEnabled, patch.pipeline_enabled, () => (set.pipelineEnabled = patch.pipeline_enabled!));
         if (patch.pipeline_create !== undefined) note('pipeline_create', cur.pipelineCreate, patch.pipeline_create, () => (set.pipelineCreate = patch.pipeline_create!));
         if (patch.pipeline_stages !== undefined) {
@@ -522,9 +526,9 @@ export class AgentsService {
   }
 
   /** Los ajustes que necesita el simulador (y, después, el agente en vivo): modelo, límites y cómo dividir. 404 si no existe. */
-  async runtimeSettings(id: string): Promise<{ id: string; name: string; model: string; temperature: number; maxTokens: number; maxChars: number; splitEnabled: boolean; splitBlocks: number; transferEnabled: boolean; audioFallbackText: string | null; alwaysOn: boolean; captureFields: string[]; tasksEnabled: boolean; updateNameEnabled: boolean; pipelineEnabled: boolean; pipelineRules: Array<{ stage_id: string; when: string }>; pipelineCreate: boolean; suggestionsEnabled: boolean; readImages: boolean; transcribeAudio: boolean; transferQueueId: string | null; shareProductsEnabled: boolean; sharePrices: boolean; agendaEnabled: boolean; agendaMode: 'owner' | 'shared'; agendaId: string | null; appointmentTypeIds: string[] }> {
+  async runtimeSettings(id: string): Promise<{ id: string; name: string; model: string; temperature: number; maxTokens: number; maxChars: number; splitEnabled: boolean; splitBlocks: number; transferEnabled: boolean; audioFallbackText: string | null; alwaysOn: boolean; captureFields: string[]; tasksEnabled: boolean; updateNameEnabled: boolean; qualifyEnabled: boolean; qualifyNotes: string; pipelineEnabled: boolean; pipelineRules: Array<{ stage_id: string; when: string }>; pipelineCreate: boolean; suggestionsEnabled: boolean; readImages: boolean; transcribeAudio: boolean; transferQueueId: string | null; shareProductsEnabled: boolean; sharePrices: boolean; agendaEnabled: boolean; agendaMode: 'owner' | 'shared'; agendaId: string | null; appointmentTypeIds: string[] }> {
     const { r, typeIds } = await this.db.withTenant(async (tx) => ({ r: await this.byId(tx, id, false), typeIds: await this.typeIdsOf(tx, id) }));
-    return { id: r.id, name: r.name, model: r.model, temperature: Number(r.temperature), maxTokens: r.maxTokens, maxChars: r.maxChars, splitEnabled: r.splitEnabled, splitBlocks: r.splitBlocks, transferEnabled: r.transferEnabled, audioFallbackText: r.audioFallbackText, alwaysOn: r.alwaysOn, captureFields: r.captureFields, tasksEnabled: r.tasksEnabled, updateNameEnabled: r.updateNameEnabled, pipelineEnabled: r.pipelineEnabled, pipelineRules: r.pipelineRules, pipelineCreate: r.pipelineCreate, suggestionsEnabled: r.suggestionsEnabled, readImages: r.readImages, transcribeAudio: r.transcribeAudio, transferQueueId: r.transferQueueId, shareProductsEnabled: r.shareProductsEnabled, sharePrices: r.sharePrices, agendaEnabled: r.agendaEnabled, agendaMode: r.agendaMode as 'owner' | 'shared', agendaId: r.agendaId, appointmentTypeIds: typeIds };
+    return { id: r.id, name: r.name, model: r.model, temperature: Number(r.temperature), maxTokens: r.maxTokens, maxChars: r.maxChars, splitEnabled: r.splitEnabled, splitBlocks: r.splitBlocks, transferEnabled: r.transferEnabled, audioFallbackText: r.audioFallbackText, alwaysOn: r.alwaysOn, captureFields: r.captureFields, tasksEnabled: r.tasksEnabled, updateNameEnabled: r.updateNameEnabled, qualifyEnabled: r.qualifyEnabled, qualifyNotes: r.qualifyNotes, pipelineEnabled: r.pipelineEnabled, pipelineRules: r.pipelineRules, pipelineCreate: r.pipelineCreate, suggestionsEnabled: r.suggestionsEnabled, readImages: r.readImages, transcribeAudio: r.transcribeAudio, transferQueueId: r.transferQueueId, shareProductsEnabled: r.shareProductsEnabled, sharePrices: r.sharePrices, agendaEnabled: r.agendaEnabled, agendaMode: r.agendaMode as 'owner' | 'shared', agendaId: r.agendaId, appointmentTypeIds: typeIds };
   }
 
   // ------------------------------------------------------------------ interno
@@ -570,6 +574,8 @@ export class AgentsService {
       capture_fields: r.captureFields,
       tasks_enabled: r.tasksEnabled,
       update_name_enabled: r.updateNameEnabled,
+      qualify_enabled: r.qualifyEnabled,
+      qualify_notes: r.qualifyNotes,
       pipeline_enabled: r.pipelineEnabled,
       pipeline_stages: r.pipelineRules,
       pipeline_create: r.pipelineCreate,

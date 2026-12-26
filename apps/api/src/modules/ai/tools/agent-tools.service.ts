@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { humanOwner } from '../../agent-seats';
-import { aiToolCalls, appointmentTypes, contacts, conversations, Database, tasks, type TenantTx } from '../../../db';
+import { aiToolCalls, appointmentTypes, contacts, conversations, Database, messages, tasks, type TenantTx } from '../../../db';
 import { ValidationError } from '../../../errors';
 import type { AppLogger } from '../../../logger';
 import { APP_LOGGER } from '../../../tokens';
@@ -11,12 +11,13 @@ import { writeAudit } from '../../audit';
 import { canAiReplaceName, ContactsService, MAX_AI_NAME_CHANGES, validateContactName } from '../../contacts';
 import { CustomValuesService } from '../../custom-fields';
 import { OpportunitiesService } from '../../opportunities';
+import { MAX_INTEREST, QualificationService, type AiBlocked } from '../../qualification';
 import { AiLimitsService } from '../../platform';
 import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
-import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_MOVE_STAGE, TOOL_NAMES, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type StageTargetItem, type ToolConfig, type ToolName } from './tool-defs';
+import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_MOVE_STAGE, TOOL_NAMES, TOOL_QUALIFY, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type StageTargetItem, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
   readonly agentId: string;
@@ -66,6 +67,12 @@ const short = (v: unknown): string => {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
   return s.length > 80 ? `${s.slice(0, 79)}…` : s;
 };
+const wanted = (schedule: boolean, price: boolean): string => (schedule && price ? 'quiere horarios y precios' : schedule ? 'quiere horarios' : 'quiere precios');
+const QUALIFY_BLOCKED_TEXT: Readonly<Record<AiBlocked, string>> = {
+  unavailable: 'el contacto no está disponible',
+  opted_out: 'el contacto pidió no recibir mensajes: no se modifica su ficha',
+  removed_recently: 'una persona del equipo quitó la calificación hace poco: no la vuelvas a poner',
+};
 const result = (tool: string, outcome: ToolOutcome, detail: string, extra: Partial<Pick<ToolResult, 'args' | 'transfer' | 'summary'>> = {}): ToolResult => ({ tool, outcome, detail, args: extra.args ?? {}, transfer: extra.transfer ?? false, summary: extra.summary ?? null });
 
 /**
@@ -87,6 +94,7 @@ export class AgentToolsService {
     @Inject(AiBookingService) private readonly booking: AiBookingService,
     @Inject(ContactsService) private readonly contactsSvc: ContactsService,
     @Inject(OpportunitiesService) private readonly opportunitiesSvc: OpportunitiesService,
+    @Inject(QualificationService) private readonly qualification: QualificationService,
   ) {}
 
   /** Qué puede hacer el agente: sus campos permitidos que siguen existiendo y activos, y sus interruptores. */
@@ -94,7 +102,7 @@ export class AgentToolsService {
     const s = await this.agents.runtimeSettings(agentId);
     const fields = s.captureFields.length > 0 ? await this.db.withTenant((tx) => this.custom.contactFields(tx, s.captureFields)) : [];
     const agenda = await this.agendaConfig(s);
-    return { fields, tasksEnabled: s.tasksEnabled, transferEnabled: s.transferEnabled, nameEnabled: s.updateNameEnabled, ...(agenda ? { agenda } : {}), ...(s.pipelineEnabled ? { pipeline: { rules: s.pipelineRules, create: s.pipelineCreate } } : {}) };
+    return { fields, tasksEnabled: s.tasksEnabled, transferEnabled: s.transferEnabled, nameEnabled: s.updateNameEnabled, ...(s.qualifyEnabled ? { qualify: { notes: s.qualifyNotes } } : {}), ...(agenda ? { agenda } : {}), ...(s.pipelineEnabled ? { pipeline: { rules: s.pipelineRules, create: s.pipelineCreate } } : {}) };
   }
 
   /** La etapa de ESTE cliente y a dónde puede avanzarlo el agente ahora (ADR-96). Se arma por conversación; sin contacto (simulador) se ofrecen todas las etapas permitidas. */
@@ -114,6 +122,13 @@ export class AgentToolsService {
     if (cfg.nameEnabled !== true || contactId === null) return cfg;
     const [c] = await this.db.withTenant((tx) => tx.select({ name: contacts.name, nameSource: contacts.nameSource, consent: contacts.consent }).from(contacts).where(and(eq(contacts.id, contactId), isNull(contacts.deletedAt))).limit(1));
     return { ...cfg, nameReplaceable: c !== undefined && c.consent !== 'revoked' && canAiReplaceName(c.nameSource, c.name) };
+  }
+
+  /** ADR-102: no se ofrece la herramienta de calificar si a ESTE contacto ahora no se le puede marcar. Sin contacto (simulador) se ofrece y se prueba en seco. */
+  async qualifyFor(cfg: ToolConfig, contactId: string | null): Promise<ToolConfig> {
+    if (!cfg.qualify || contactId === null) return cfg;
+    const blocked = await this.db.withTenant((tx) => this.qualification.aiBlockedIn(tx, contactId));
+    return { ...cfg, qualifyBlocked: blocked !== null };
   }
 
   /** Los tipos de cita que el agente puede agendar HOY: los que tiene vinculados, siguen vigentes y permiten que la IA agende. Sin ninguno, no hay herramientas de agenda. */
@@ -152,6 +167,8 @@ export class AgentToolsService {
       switch (tool) {
         case TOOL_MOVE_STAGE:
           return await this.moveStage(cfg, ctx, args);
+        case TOOL_QUALIFY:
+          return await this.qualify(cfg, ctx, args);
         case TOOL_UPDATE_FIELDS:
           return await this.updateFields(cfg, ctx, args);
         case TOOL_UPDATE_NAME:
@@ -175,6 +192,36 @@ export class AgentToolsService {
       this.log.error({ err: e, tool, conversation_id: ctx.conversationId }, 'falló una herramienta del agente de IA'); // sin el contenido de la conversación
       return this.finish(ctx, tool, result(tool, 'error', 'no se pudo completar'));
     }
+  }
+
+  // ------------------------------------------------------------------ calificación del prospecto (ADR-102)
+
+  private async qualify(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
+    if (!cfg.qualify) return this.finish(ctx, TOOL_QUALIFY, result(TOOL_QUALIFY, 'rejected', 'este agente no puede calificar prospectos'));
+    const interest = clean(args['interest'], MAX_INTEREST);
+    const wantsSchedule = args['wants_schedule'] === true;
+    const wantsPrice = args['wants_price'] === true;
+    if (interest === '') return this.finish(ctx, TOOL_QUALIFY, result(TOOL_QUALIFY, 'rejected', 'falta el área o producto que le interesa'));
+    if (!wantsSchedule && !wantsPrice) return this.finish(ctx, TOOL_QUALIFY, result(TOOL_QUALIFY, 'rejected', 'todavía no califica: no pidió horarios ni precios'));
+    const saved = { interest, wants_schedule: wantsSchedule, wants_price: wantsPrice };
+    if (ctx.dryRun || ctx.contactId === null || ctx.conversationId === null) {
+      return result(TOOL_QUALIFY, 'simulated', `marcaría como prospecto calificado: «${interest}» (${wanted(wantsSchedule, wantsPrice)})`, { args: saved });
+    }
+    const { contactId, conversationId } = ctx;
+    return this.db.withTenant(async (tx) => {
+      const blocked = await this.qualification.aiBlockedIn(tx, contactId, ctx.now);
+      let r: ToolResult;
+      if (blocked) r = result(TOOL_QUALIFY, 'rejected', QUALIFY_BLOCKED_TEXT[blocked], { args: saved });
+      else {
+        const [last] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.conversationId, conversationId), eq(messages.direction, 'in'))).orderBy(desc(messages.sentAt), desc(messages.id)).limit(1);
+        const out = await this.qualification.markByAiIn(tx, { contactId, agentId: ctx.agentId, conversationId, messageId: last?.id ?? null, interest, wantsSchedule, wantsPrice, now: ctx.now });
+        const what = `«${out.interest}» (${wanted(out.wantsSchedule, out.wantsPrice)})`;
+        const summary = out.status === 'created' ? `marcó como prospecto calificado: ${what}` : out.status === 'updated' ? `completó la calificación: ${what}` : null;
+        r = result(TOOL_QUALIFY, out.status === 'unchanged' ? 'unchanged' : 'done', out.status === 'unchanged' ? 'ya estaba marcado' : `calificado: ${what}`, { args: saved, summary });
+      }
+      await this.record(tx, ctx, conversationId, contactId, r, null);
+      return r;
+    });
   }
 
   // ------------------------------------------------------------------ etapa de venta (ADR-96)
