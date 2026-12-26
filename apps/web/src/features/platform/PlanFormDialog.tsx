@@ -21,7 +21,7 @@ type Errors = { name?: string; max_users?: string; max_connections?: string; max
 const PRICE_RE = /^\d{1,7}(\.\d{1,2})?$/;
 const LIMIT_ERR = `Un número entre 1 y ${LIMIT_MAX.toLocaleString('es-EC')}, o déjalo vacío para ilimitado`;
 
-/** Crear o editar un plan: nombre, descripción, límites (vacío = ilimitado), precio para pagar en línea (ADR-102; vacío = se asigna a mano) y los módulos que enciende. */
+/** Crear o editar un plan: nombre, descripción, límites (vacío = ilimitado), precio para pagar en línea (ADR-103; vacío = se asigna a mano) y los módulos que enciende. */
 export function PlanFormDialog({ plan, catalog, onClose }: { plan: Plan | null; catalog: Array<{ key: string; label: string }>; onClose: () => void }) {
   const [name, setName] = useState(plan?.name ?? '');
   const [description, setDescription] = useState(plan?.description ?? '');

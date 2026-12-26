@@ -16,7 +16,7 @@ const date = (v: unknown): Date | null => {
 };
 
 /**
- * Pasarela simulada (ADR-102): solo desarrollo y pruebas (`PAYMENT_PROVIDER=fake`; rechazada en producción). Crea una página de pago ficticia y lee avisos con la forma
+ * Pasarela simulada (ADR-103): solo desarrollo y pruebas (`PAYMENT_PROVIDER=fake`; rechazada en producción). Crea una página de pago ficticia y lee avisos con la forma
  * `{ "events": [{ "id", "type", "reference", "checkout_id", "subscription_id", "amount", "currency", "period_end", "occurred_at" }] }`, firmados con `X-Fake-Payment-Signature`.
  * Una descripción con `[fallar]` simula que la pasarela rechaza el cobro.
  */

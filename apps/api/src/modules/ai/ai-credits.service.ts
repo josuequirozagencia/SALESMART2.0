@@ -120,7 +120,7 @@ export class AiCreditsService {
     });
   }
 
-  // ------------------------------------------------------------------ compra (ADR-102)
+  // ------------------------------------------------------------------ compra (ADR-103)
 
   /**
    * Suma los créditos de un paquete PAGADO en línea, DENTRO de la transacción del cobro (el pago y los créditos se confirman juntos o ninguno). Idempotente por llave (una por orden): si ya se sumaron,

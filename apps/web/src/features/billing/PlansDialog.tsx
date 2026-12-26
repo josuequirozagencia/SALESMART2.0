@@ -4,7 +4,7 @@ import { Modal } from '../../ui/Modal';
 import { PlanChoices } from './PlanChoices';
 import { useBilling } from './useBilling';
 
-/** Elegir y pagar un plan desde la pantalla de la prueba vencida (ADR-102): la cuenta está en pausa, pero «Plan y pagos» sigue disponible. */
+/** Elegir y pagar un plan desde la pantalla de la prueba vencida (ADR-103): la cuenta está en pausa, pero «Plan y pagos» sigue disponible. */
 export function PlansDialog({ onClose }: { onClose: () => void }) {
   const q = useBilling();
   return (

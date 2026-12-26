@@ -6,7 +6,7 @@ import { goToCheckout, money, PERIOD_LABEL, useCheckout, type BillingOverview, t
 const limit = (n: number | null, one: string, many: string): string => (n === null ? `${many} ilimitados` : `${n} ${n === 1 ? one : many}`);
 
 /**
- * Los planes que la empresa puede pagar en línea (ADR-102) con su botón «Pagar». Lo usan «Plan y pagos» y la pantalla de la prueba vencida.
+ * Los planes que la empresa puede pagar en línea (ADR-103) con su botón «Pagar». Lo usan «Plan y pagos» y la pantalla de la prueba vencida.
  * Pagar lleva a la página de la pasarela; el plan se activa cuando la pasarela confirma el pago.
  */
 export function PlanChoices({ data }: { data: BillingOverview }) {

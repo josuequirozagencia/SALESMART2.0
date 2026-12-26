@@ -1,4 +1,4 @@
-// ADR-102 — Adaptador de Kunfu Pay probado contra un servidor SIMULADO (no hay red real): rutas, cabeceras, cuerpos, idempotencia, errores, lectura de avisos y que la clave no se filtre.
+// ADR-103 — Adaptador de Kunfu Pay probado contra un servidor SIMULADO (no hay red real): rutas, cabeceras, cuerpos, idempotencia, errores, lectura de avisos y que la clave no se filtre.
 // El contract test común (fake y Kunfu Pay) está en payment.contract.ts.
 import { createHmac } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';

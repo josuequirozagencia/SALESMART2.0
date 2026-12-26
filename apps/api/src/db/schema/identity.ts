@@ -63,7 +63,7 @@ export const plans = identityTable(
     maxQueues: integer('max_queues'),
     /** Módulos que el plan enciende (clave → booleano). Las claves válidas las fija el servidor (plan-features.ts). */
     features: jsonb('features').notNull().default(sql`'{}'::jsonb`),
-    /** Precio del plan para el cobro en línea (ADR-102). NULL = el plan no se vende en línea (se asigna a mano, como hasta ahora). */
+    /** Precio del plan para el cobro en línea (ADR-103). NULL = el plan no se vende en línea (se asigna a mano, como hasta ahora). */
     priceAmount: numeric('price_amount', { precision: 14, scale: 2 }),
     currency: text('currency').notNull().default('USD'),
     /** Cada cuánto se cobra: `monthly` o `yearly`. */

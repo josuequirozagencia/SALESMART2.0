@@ -26,7 +26,7 @@ function OrderRow({ o }: { o: Order }) {
   );
 }
 
-/** Configuración › Plan y pagos (ADR-102): el plan de la empresa, los planes y paquetes de créditos que se pagan en línea y las compras recientes. Solo quien administra la empresa. */
+/** Configuración › Plan y pagos (ADR-103): el plan de la empresa, los planes y paquetes de créditos que se pagan en línea y las compras recientes. Solo quien administra la empresa. */
 export function BillingPage() {
   const q = useBilling();
   const [params] = useSearchParams();

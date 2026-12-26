@@ -13,7 +13,7 @@ describe('Aviso de prueba gratuita', () => {
     const banner = await screen.findByRole('region', { name: 'Prueba gratuita' });
     expect(banner).toHaveTextContent(/te quedan 5 días y \d+ h|te quedan 5 días/);
     expect(within(banner).getByRole('button', { name: 'Pedir una extensión' })).toBeInTheDocument();
-    // ADR-102: lleva a «Plan y pagos»
+    // ADR-103: lleva a «Plan y pagos»
     expect(within(banner).getByRole('link', { name: 'Elegir plan' })).toHaveAttribute('href', '/settings/billing');
   });
 

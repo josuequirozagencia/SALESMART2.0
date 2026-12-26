@@ -239,6 +239,9 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const [capture, setCapture] = useState<string[]>(a.capture_fields ?? []);
   const [tasks, setTasks] = useState(a.tasks_enabled ?? false);
   const [updateName, setUpdateName] = useState(a.update_name_enabled ?? false);
+  // ADR-102: calificar prospectos
+  const [qualify, setQualify] = useState(a.qualify_enabled ?? false);
+  const [qualifyNotes, setQualifyNotes] = useState(a.qualify_notes ?? '');
   // ADR-96: etapas de venta
   const [stagesOn, setStagesOn] = useState(a.pipeline_enabled ?? false);
   const [rules, setRules] = useState<Array<{ stage_id: string; when: string }>>(a.pipeline_stages ?? []);
@@ -283,7 +286,7 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
       return;
     }
     try {
-      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, update_name_enabled: updateName, pipeline_enabled: stagesOn, pipeline_create: createOpp, pipeline_stages: rules.filter((r) => stageIds.has(r.stage_id)), suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices, agenda_enabled: agendaOn, agenda_mode: agendaMode, agenda_id: agendaMode === 'shared' ? agendaId : null } });
+      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: capture, tasks_enabled: tasks, update_name_enabled: updateName, qualify_enabled: qualify, qualify_notes: qualifyNotes.trim(), pipeline_enabled: stagesOn, pipeline_create: createOpp, pipeline_stages: rules.filter((r) => stageIds.has(r.stage_id)), suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices, agenda_enabled: agendaOn, agenda_mode: agendaMode, agenda_id: agendaMode === 'shared' ? agendaId : null } });
       // Los tipos de cita solo se mandan si cambiaron (V28 PR 6)
       if (JSON.stringify([...typeIds].sort()) !== JSON.stringify([...(a.appointment_type_ids ?? [])].sort())) await m.setAppointmentTypes.mutateAsync({ id: a.id, ids: typeIds });
       // Solo se mandan conexiones que existen y están vivas (las de `options`): una eliminada nunca debe viajar en el guardado (V29)
@@ -337,6 +340,18 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
           <input type="checkbox" checked={updateName} onChange={(e) => setUpdateName(e.target.checked)} className="mt-1" />
           <span>Actualizar el nombre del contacto<span className="block text-[12px] font-normal text-muted">Solo cuando el cliente te dice su nombre y no lo escribió una persona.</span></span>
         </label>
+      </section>
+      <section aria-label="Calificación de prospectos" className="grid gap-2">
+        <h3 className="text-[13.5px] font-bold">Calificación de prospectos</h3>
+        <label className="flex items-start gap-2 text-[13.5px] font-semibold">
+          <input type="checkbox" role="switch" aria-label="Calificar prospectos" checked={qualify} onChange={(e) => setQualify(e.target.checked)} className="mt-1" />
+          <span>Calificar prospectos<span className="block text-[12px] font-normal text-muted">Marca como «Prospecto calificado» a quien dice qué área o producto le interesa y quiere saber horarios, precios o ambos.</span></span>
+        </label>
+        {qualify ? (
+          <Field label="Qué cuenta en este negocio (opcional)" hint="Por ejemplo: «Cuentan los cursos y las becas; no cuentan las consultas de empleo».">
+            {(f) => <textarea {...f} rows={2} maxLength={300} value={qualifyNotes} onChange={(e) => setQualifyNotes(e.target.value)} className="w-full rounded-[10px] border border-line bg-surface px-3 py-2 text-[13.5px] font-normal" />}
+          </Field>
+        ) : null}
       </section>
       <section aria-label="Etapas de venta" className="grid gap-2">
         <h3 className="text-[13.5px] font-bold">Etapas de venta</h3>

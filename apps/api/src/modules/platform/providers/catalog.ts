@@ -240,7 +240,7 @@ export const PROVIDER_CATALOG: readonly ServiceDef[] = [
     label: 'Pasarela de pago',
     adapter: 'PaymentProvider',
     managed: 'platform',
-    note: 'Kunfu Pay, elegido por el responsable (ADR-102). Las empresas pagan su plan y sus créditos desde Configuración › Plan y pagos; sin pasarela, el plan se sigue asignando a mano (ADR-38).',
+    note: 'Kunfu Pay, elegido por el responsable (ADR-103). Las empresas pagan su plan y sus créditos desde Configuración › Plan y pagos; sin pasarela, el plan se sigue asignando a mano (ADR-38).',
     providers: [
       {
         key: 'kunfupay',

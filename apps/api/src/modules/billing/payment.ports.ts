@@ -1,5 +1,5 @@
 /**
- * Puerto de la pasarela de pago (ADR-102). El núcleo no conoce a Kunfu Pay: solo estos tipos. Las credenciales son de la PLATAFORMA y llegan como argumento (las lee «Proveedores»); ningún adaptador
+ * Puerto de la pasarela de pago (ADR-103). El núcleo no conoce a Kunfu Pay: solo estos tipos. Las credenciales son de la PLATAFORMA y llegan como argumento (las lee «Proveedores»); ningún adaptador
  * las guarda ni las registra. Los datos de tarjeta NUNCA pasan por nuestro servidor: la empresa paga en la página de la pasarela (`checkoutUrl`) y la pasarela nos avisa por el webhook firmado.
  * Adaptadores: `kunfupay` (Kunfu Pay real), `fake` (desarrollo y pruebas) y `none` (sin cobro en línea).
  */

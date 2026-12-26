@@ -75,7 +75,7 @@ const EVENT_MAP: Readonly<Record<string, PaymentEventType>> = {
 };
 
 /**
- * Adaptador de Kunfu Pay (ADR-102), según su documentación de la API externa (leída el 2026-12-26 en el panel del comercio). Probado solo contra un servidor simulado.
+ * Adaptador de Kunfu Pay (ADR-103), según su documentación de la API externa (leída el 2026-12-26 en el panel del comercio). Probado solo contra un servidor simulado.
  *  - Créditos: «link de pago simple» (`POST /api/v1/external/checkout/sessions`), importe en unidades mayores, solo EUR y USD.
  *  - Planes: un producto de suscripción por plan y precio (`POST /api/v1/external/subscriptions/products`, importe en unidades menores) y una sesión por compra
  *    (`POST /api/v1/external/subscriptions/create`).

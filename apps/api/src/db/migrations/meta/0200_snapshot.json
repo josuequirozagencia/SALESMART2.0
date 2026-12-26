@@ -1,5 +1,5 @@
 {
-  "id": "d06ced01-3c95-4f3d-9b30-979cf02d785c",
+  "id": "afe4b0ee-a10f-4a36-a142-e2f3ce308c8b",
   "prevId": "11edbaec-899d-4677-ad09-562c9d280d58",
   "version": "7",
   "dialect": "postgresql",
@@ -3114,6 +3114,20 @@
           "notNull": true,
           "default": false
         },
+        "qualify_enabled": {
+          "name": "qualify_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "qualify_notes": {
+          "name": "qualify_notes",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
         "is_sample": {
           "name": "is_sample",
           "type": "boolean",
@@ -3340,6 +3354,10 @@
         "agents_pipeline_rules_valid": {
           "name": "agents_pipeline_rules_valid",
           "value": "jsonb_typeof(\"agents\".\"pipeline_rules\") = 'array' AND jsonb_array_length(\"agents\".\"pipeline_rules\") <= 20"
+        },
+        "agents_qualify_notes_len": {
+          "name": "agents_qualify_notes_len",
+          "value": "length(\"agents\".\"qualify_notes\") <= 300"
         },
         "agents_capture_fields_valid": {
           "name": "agents_capture_fields_valid",
@@ -3868,11 +3886,11 @@
       "checkConstraints": {
         "ai_ledger_kind_valid": {
           "name": "ai_ledger_kind_valid",
-          "value": "\"ai_ledger\".\"kind\" IN ('welcome', 'grant', 'purchase', 'use', 'test', 'suggest', 'follow_up', 'variants')"
+          "value": "\"ai_ledger\".\"kind\" IN ('welcome', 'grant', 'use', 'test', 'suggest', 'follow_up', 'variants')"
         },
         "ai_ledger_sign_by_kind": {
           "name": "ai_ledger_sign_by_kind",
-          "value": "(\"ai_ledger\".\"kind\" IN ('welcome', 'grant', 'purchase') AND \"ai_ledger\".\"credits\" > 0) OR (\"ai_ledger\".\"kind\" IN ('use', 'test', 'suggest', 'follow_up', 'variants') AND \"ai_ledger\".\"credits\" < 0)"
+          "value": "(\"ai_ledger\".\"kind\" IN ('welcome', 'grant') AND \"ai_ledger\".\"credits\" > 0) OR (\"ai_ledger\".\"kind\" IN ('use', 'test', 'suggest', 'follow_up', 'variants') AND \"ai_ledger\".\"credits\" < 0)"
         },
         "ai_ledger_balance_valid": {
           "name": "ai_ledger_balance_valid",
@@ -4762,7 +4780,7 @@
       "checkConstraints": {
         "ai_tool_calls_tool_valid": {
           "name": "ai_tool_calls_tool_valid",
-          "value": "\"ai_tool_calls\".\"tool\" IN ('update_contact_fields', 'create_task', 'transfer_to_person', 'share_product_photos', 'check_availability', 'book_appointment', 'reschedule_appointment', 'cancel_appointment', 'update_contact_name', 'move_opportunity_stage')"
+          "value": "\"ai_tool_calls\".\"tool\" IN ('update_contact_fields', 'create_task', 'transfer_to_person', 'share_product_photos', 'check_availability', 'book_appointment', 'reschedule_appointment', 'cancel_appointment', 'update_contact_name', 'move_opportunity_stage', 'qualify_prospect')"
         },
         "ai_tool_calls_outcome_valid": {
           "name": "ai_tool_calls_outcome_valid",
@@ -7594,313 +7612,6 @@
         "automations_shape": {
           "name": "automations_shape",
           "value": "jsonb_typeof(\"automations\".\"trigger_filter\") = 'object' AND jsonb_typeof(\"automations\".\"conditions\") = 'array' AND jsonb_typeof(\"automations\".\"actions\") = 'array' AND jsonb_array_length(\"automations\".\"conditions\") <= 10 AND jsonb_array_length(\"automations\".\"actions\") <= 10"
-        }
-      },
-      "isRLSEnabled": true
-    },
-    "public.billing_orders": {
-      "name": "billing_orders",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "app_org()"
-        },
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "plan_id": {
-          "name": "plan_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "credit_pack_id": {
-          "name": "credit_pack_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "item_name": {
-          "name": "item_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "credits": {
-          "name": "credits",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "billing_period": {
-          "name": "billing_period",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "amount": {
-          "name": "amount",
-          "type": "numeric(14, 2)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "currency": {
-          "name": "currency",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'pending'"
-        },
-        "provider": {
-          "name": "provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "provider_ref": {
-          "name": "provider_ref",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "checkout_url": {
-          "name": "checkout_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "failure_reason": {
-          "name": "failure_reason",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "idempotency_key": {
-          "name": "idempotency_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_by": {
-          "name": "created_by",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "paid_at": {
-          "name": "paid_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "billing_orders_org_key_uq": {
-          "name": "billing_orders_org_key_uq",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "idempotency_key",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "billing_orders_provider_ref_uq": {
-          "name": "billing_orders_provider_ref_uq",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "provider",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "provider_ref",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"billing_orders\".\"provider_ref\" IS NOT NULL",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "billing_orders_recent_idx": {
-          "name": "billing_orders_recent_idx",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "created_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "billing_orders_plan_id_plans_id_fk": {
-          "name": "billing_orders_plan_id_plans_id_fk",
-          "tableFrom": "billing_orders",
-          "tableTo": "plans",
-          "columnsFrom": [
-            "plan_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "billing_orders_credit_pack_id_credit_packs_id_fk": {
-          "name": "billing_orders_credit_pack_id_credit_packs_id_fk",
-          "tableFrom": "billing_orders",
-          "tableTo": "credit_packs",
-          "columnsFrom": [
-            "credit_pack_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "billing_orders_created_by_users_id_fk": {
-          "name": "billing_orders_created_by_users_id_fk",
-          "tableFrom": "billing_orders",
-          "tableTo": "users",
-          "columnsFrom": [
-            "created_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "billing_orders_org_id_uq": {
-          "name": "billing_orders_org_id_uq",
-          "nullsNotDistinct": false,
-          "columns": [
-            "organization_id",
-            "id"
-          ]
-        }
-      },
-      "policies": {
-        "billing_orders_tenant_isolation": {
-          "name": "billing_orders_tenant_isolation",
-          "as": "PERMISSIVE",
-          "for": "ALL",
-          "to": [
-            "public"
-          ],
-          "using": "organization_id = app_org()",
-          "withCheck": "organization_id = app_org()"
-        }
-      },
-      "checkConstraints": {
-        "billing_orders_kind_valid": {
-          "name": "billing_orders_kind_valid",
-          "value": "\"billing_orders\".\"kind\" IN ('plan', 'credits')"
-        },
-        "billing_orders_shape": {
-          "name": "billing_orders_shape",
-          "value": "(\"billing_orders\".\"kind\" = 'plan' AND \"billing_orders\".\"plan_id\" IS NOT NULL AND \"billing_orders\".\"credit_pack_id\" IS NULL AND \"billing_orders\".\"credits\" IS NULL AND \"billing_orders\".\"billing_period\" IN ('monthly', 'yearly')) OR (\"billing_orders\".\"kind\" = 'credits' AND \"billing_orders\".\"credit_pack_id\" IS NOT NULL AND \"billing_orders\".\"plan_id\" IS NULL AND \"billing_orders\".\"credits\" > 0 AND \"billing_orders\".\"billing_period\" IS NULL)"
-        },
-        "billing_orders_status_valid": {
-          "name": "billing_orders_status_valid",
-          "value": "\"billing_orders\".\"status\" IN ('pending', 'paid', 'failed', 'expired')"
-        },
-        "billing_orders_paid_consistent": {
-          "name": "billing_orders_paid_consistent",
-          "value": "(\"billing_orders\".\"status\" = 'paid') = (\"billing_orders\".\"paid_at\" IS NOT NULL)"
-        },
-        "billing_orders_amount_valid": {
-          "name": "billing_orders_amount_valid",
-          "value": "\"billing_orders\".\"amount\" > 0 AND \"billing_orders\".\"amount\" <= 1000000"
-        },
-        "billing_orders_currency_valid": {
-          "name": "billing_orders_currency_valid",
-          "value": "\"billing_orders\".\"currency\" ~ '^[A-Z]{3}$'"
-        },
-        "billing_orders_provider_valid": {
-          "name": "billing_orders_provider_valid",
-          "value": "\"billing_orders\".\"provider\" IN ('kunfupay', 'fake')"
-        },
-        "billing_orders_text_len": {
-          "name": "billing_orders_text_len",
-          "value": "length(btrim(\"billing_orders\".\"item_name\")) BETWEEN 1 AND 80 AND length(\"billing_orders\".\"idempotency_key\") BETWEEN 8 AND 100 AND (\"billing_orders\".\"provider_ref\" IS NULL OR length(\"billing_orders\".\"provider_ref\") <= 200) AND (\"billing_orders\".\"checkout_url\" IS NULL OR length(\"billing_orders\".\"checkout_url\") <= 2000) AND (\"billing_orders\".\"failure_reason\" IS NULL OR length(\"billing_orders\".\"failure_reason\") <= 200)"
         }
       },
       "isRLSEnabled": true
@@ -11128,6 +10839,278 @@
       },
       "isRLSEnabled": true
     },
+    "public.contact_qualifications": {
+      "name": "contact_qualifications",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "app_org()"
+        },
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "contact_id": {
+          "name": "contact_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "interest": {
+          "name": "interest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "wants_schedule": {
+          "name": "wants_schedule",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "wants_price": {
+          "name": "wants_price",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "marked_by": {
+          "name": "marked_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "agent_id": {
+          "name": "agent_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "conversation_id": {
+          "name": "conversation_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "message_id": {
+          "name": "message_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "removed_at": {
+          "name": "removed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "removed_by": {
+          "name": "removed_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "contact_qualifications_live_uq": {
+          "name": "contact_qualifications_live_uq",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "contact_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"contact_qualifications\".\"removed_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "contact_qualifications_recent_idx": {
+          "name": "contact_qualifications_recent_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "contact_qualifications_marked_by_users_id_fk": {
+          "name": "contact_qualifications_marked_by_users_id_fk",
+          "tableFrom": "contact_qualifications",
+          "tableTo": "users",
+          "columnsFrom": [
+            "marked_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "contact_qualifications_removed_by_users_id_fk": {
+          "name": "contact_qualifications_removed_by_users_id_fk",
+          "tableFrom": "contact_qualifications",
+          "tableTo": "users",
+          "columnsFrom": [
+            "removed_by"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "contact_qualifications_contact_fk": {
+          "name": "contact_qualifications_contact_fk",
+          "tableFrom": "contact_qualifications",
+          "tableTo": "contacts",
+          "columnsFrom": [
+            "organization_id",
+            "contact_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "contact_qualifications_agent_fk": {
+          "name": "contact_qualifications_agent_fk",
+          "tableFrom": "contact_qualifications",
+          "tableTo": "agents",
+          "columnsFrom": [
+            "organization_id",
+            "agent_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "contact_qualifications_conversation_fk": {
+          "name": "contact_qualifications_conversation_fk",
+          "tableFrom": "contact_qualifications",
+          "tableTo": "conversations",
+          "columnsFrom": [
+            "organization_id",
+            "conversation_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "contact_qualifications_message_fk": {
+          "name": "contact_qualifications_message_fk",
+          "tableFrom": "contact_qualifications",
+          "tableTo": "messages",
+          "columnsFrom": [
+            "organization_id",
+            "message_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "contact_qualifications_org_id_uq": {
+          "name": "contact_qualifications_org_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {
+        "contact_qualifications_tenant_isolation": {
+          "name": "contact_qualifications_tenant_isolation",
+          "as": "PERMISSIVE",
+          "for": "ALL",
+          "to": [
+            "public"
+          ],
+          "using": "organization_id = app_org()",
+          "withCheck": "organization_id = app_org()"
+        }
+      },
+      "checkConstraints": {
+        "contact_qualifications_interest_len": {
+          "name": "contact_qualifications_interest_len",
+          "value": "length(btrim(\"contact_qualifications\".\"interest\")) BETWEEN 1 AND 120"
+        },
+        "contact_qualifications_wants_something": {
+          "name": "contact_qualifications_wants_something",
+          "value": "\"contact_qualifications\".\"wants_schedule\" OR \"contact_qualifications\".\"wants_price\""
+        },
+        "contact_qualifications_source_valid": {
+          "name": "contact_qualifications_source_valid",
+          "value": "\"contact_qualifications\".\"source\" IN ('ai', 'manual')"
+        }
+      },
+      "isRLSEnabled": true
+    },
     "public.contact_request_settings": {
       "name": "contact_request_settings",
       "schema": "",
@@ -12755,95 +12738,6 @@
         }
       },
       "isRLSEnabled": true
-    },
-    "public.credit_packs": {
-      "name": "credit_packs",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "credits": {
-          "name": "credits",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "price_amount": {
-          "name": "price_amount",
-          "type": "numeric(14, 2)",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "currency": {
-          "name": "currency",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'USD'"
-        },
-        "active": {
-          "name": "active",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": true
-        },
-        "sort": {
-          "name": "sort",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "credit_packs_name_len": {
-          "name": "credit_packs_name_len",
-          "value": "length(btrim(\"credit_packs\".\"name\")) BETWEEN 1 AND 80"
-        },
-        "credit_packs_credits_valid": {
-          "name": "credit_packs_credits_valid",
-          "value": "\"credit_packs\".\"credits\" BETWEEN 1 AND 10000000"
-        },
-        "credit_packs_price_valid": {
-          "name": "credit_packs_price_valid",
-          "value": "\"credit_packs\".\"price_amount\" > 0 AND \"credit_packs\".\"price_amount\" <= 1000000"
-        },
-        "credit_packs_currency_valid": {
-          "name": "credit_packs_currency_valid",
-          "value": "\"credit_packs\".\"currency\" ~ '^[A-Z]{3}$'"
-        }
-      },
-      "isRLSEnabled": false
     },
     "public.custom_field_definitions": {
       "name": "custom_field_definitions",
@@ -22289,146 +22183,6 @@
       },
       "isRLSEnabled": false
     },
-    "public.payment_events": {
-      "name": "payment_events",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "app_org()"
-        },
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "provider": {
-          "name": "provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "event_id": {
-          "name": "event_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "type": {
-          "name": "type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "order_id": {
-          "name": "order_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "outcome": {
-          "name": "outcome",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "received_at": {
-          "name": "received_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "payment_events_org_event_uq": {
-          "name": "payment_events_org_event_uq",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "provider",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "event_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "payment_events_order_fk": {
-          "name": "payment_events_order_fk",
-          "tableFrom": "payment_events",
-          "tableTo": "billing_orders",
-          "columnsFrom": [
-            "organization_id",
-            "order_id"
-          ],
-          "columnsTo": [
-            "organization_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "payment_events_org_id_uq": {
-          "name": "payment_events_org_id_uq",
-          "nullsNotDistinct": false,
-          "columns": [
-            "organization_id",
-            "id"
-          ]
-        }
-      },
-      "policies": {
-        "payment_events_tenant_isolation": {
-          "name": "payment_events_tenant_isolation",
-          "as": "PERMISSIVE",
-          "for": "ALL",
-          "to": [
-            "public"
-          ],
-          "using": "organization_id = app_org()",
-          "withCheck": "organization_id = app_org()"
-        }
-      },
-      "checkConstraints": {
-        "payment_events_provider_valid": {
-          "name": "payment_events_provider_valid",
-          "value": "\"payment_events\".\"provider\" IN ('kunfupay', 'fake')"
-        },
-        "payment_events_outcome_valid": {
-          "name": "payment_events_outcome_valid",
-          "value": "\"payment_events\".\"outcome\" IN ('applied', 'ignored', 'mismatch')"
-        },
-        "payment_events_text_len": {
-          "name": "payment_events_text_len",
-          "value": "length(\"payment_events\".\"event_id\") BETWEEN 1 AND 200 AND length(\"payment_events\".\"type\") BETWEEN 1 AND 60"
-        }
-      },
-      "isRLSEnabled": true
-    },
     "public.permissions": {
       "name": "permissions",
       "schema": "",
@@ -22884,26 +22638,6 @@
           "notNull": true,
           "default": "'{}'::jsonb"
         },
-        "price_amount": {
-          "name": "price_amount",
-          "type": "numeric(14, 2)",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "currency": {
-          "name": "currency",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'USD'"
-        },
-        "billing_period": {
-          "name": "billing_period",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'monthly'"
-        },
         "archived_at": {
           "name": "archived_at",
           "type": "timestamp with time zone",
@@ -22962,18 +22696,6 @@
         "plans_features_object": {
           "name": "plans_features_object",
           "value": "jsonb_typeof(\"plans\".\"features\") = 'object'"
-        },
-        "plans_price_valid": {
-          "name": "plans_price_valid",
-          "value": "\"plans\".\"price_amount\" IS NULL OR (\"plans\".\"price_amount\" > 0 AND \"plans\".\"price_amount\" <= 1000000)"
-        },
-        "plans_currency_valid": {
-          "name": "plans_currency_valid",
-          "value": "\"plans\".\"currency\" ~ '^[A-Z]{3}$'"
-        },
-        "plans_billing_period_valid": {
-          "name": "plans_billing_period_valid",
-          "value": "\"plans\".\"billing_period\" IN ('monthly', 'yearly')"
         }
       },
       "isRLSEnabled": false
@@ -28602,166 +28324,6 @@
         "storage_requests_resolved_consistent": {
           "name": "storage_requests_resolved_consistent",
           "value": "(\"storage_requests\".\"status\" = 'open') = (\"storage_requests\".\"resolved_at\" IS NULL)"
-        }
-      },
-      "isRLSEnabled": true
-    },
-    "public.subscriptions": {
-      "name": "subscriptions",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "app_org()"
-        },
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "plan_id": {
-          "name": "plan_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "status": {
-          "name": "status",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "current_period_end": {
-          "name": "current_period_end",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "provider": {
-          "name": "provider",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "provider_subscription_id": {
-          "name": "provider_subscription_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_order_id": {
-          "name": "last_order_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "plan_applied_at": {
-          "name": "plan_applied_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "subscriptions_org_uq": {
-          "name": "subscriptions_org_uq",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "subscriptions_plan_id_plans_id_fk": {
-          "name": "subscriptions_plan_id_plans_id_fk",
-          "tableFrom": "subscriptions",
-          "tableTo": "plans",
-          "columnsFrom": [
-            "plan_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "subscriptions_last_order_fk": {
-          "name": "subscriptions_last_order_fk",
-          "tableFrom": "subscriptions",
-          "tableTo": "billing_orders",
-          "columnsFrom": [
-            "organization_id",
-            "last_order_id"
-          ],
-          "columnsTo": [
-            "organization_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "subscriptions_org_id_uq": {
-          "name": "subscriptions_org_id_uq",
-          "nullsNotDistinct": false,
-          "columns": [
-            "organization_id",
-            "id"
-          ]
-        }
-      },
-      "policies": {
-        "subscriptions_tenant_isolation": {
-          "name": "subscriptions_tenant_isolation",
-          "as": "PERMISSIVE",
-          "for": "ALL",
-          "to": [
-            "public"
-          ],
-          "using": "organization_id = app_org()",
-          "withCheck": "organization_id = app_org()"
-        }
-      },
-      "checkConstraints": {
-        "subscriptions_status_valid": {
-          "name": "subscriptions_status_valid",
-          "value": "\"subscriptions\".\"status\" IN ('active', 'past_due', 'cancelled', 'expired')"
-        },
-        "subscriptions_provider_valid": {
-          "name": "subscriptions_provider_valid",
-          "value": "\"subscriptions\".\"provider\" IN ('kunfupay', 'fake')"
-        },
-        "subscriptions_ref_len": {
-          "name": "subscriptions_ref_len",
-          "value": "\"subscriptions\".\"provider_subscription_id\" IS NULL OR length(\"subscriptions\".\"provider_subscription_id\") <= 200"
         }
       },
       "isRLSEnabled": true

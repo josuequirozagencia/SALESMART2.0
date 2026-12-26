@@ -1,4 +1,4 @@
--- ADR-102 «Cobro en línea con Kunfu Pay detrás de PaymentProvider»: precio en los planes, paquetes de créditos (plataforma), órdenes de pago, suscripción y avisos aplicados de la pasarela (negocio), y el tipo «purchase» en el libro de créditos.
+-- ADR-103 «Cobro en línea con Kunfu Pay detrás de PaymentProvider»: precio en los planes, paquetes de créditos (plataforma), órdenes de pago, suscripción y avisos aplicados de la pasarela (negocio), y el tipo «purchase» en el libro de créditos.
 -- Compatible con el código anterior (solo añade y amplía), así que puede aplicarse antes de desplegar.
 CREATE TABLE "billing_orders" (
 	"organization_id" uuid DEFAULT app_org() NOT NULL,

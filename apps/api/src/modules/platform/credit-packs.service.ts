@@ -45,7 +45,7 @@ const view = (r: Row): CreditPackView => ({ id: r.id, name: r.name, credits: r.c
 const publicView = (p: CreditPackView): PublicCreditPackView => ({ id: p.id, name: p.name, credits: p.credits, price_amount: p.price_amount, currency: p.currency });
 
 /**
- * Paquetes de créditos IA que se venden en línea (ADR-102). Tabla de PLATAFORMA: el Súper Admin los administra (`platform.plans.manage`); la empresa solo recibe el precio de lista de los ACTIVOS.
+ * Paquetes de créditos IA que se venden en línea (ADR-103). Tabla de PLATAFORMA: el Súper Admin los administra (`platform.plans.manage`); la empresa solo recibe el precio de lista de los ACTIVOS.
  * Sin DELETE: un paquete se desactiva, y lo ya vendido no cambia (cada orden guarda su propia copia).
  */
 @Injectable()

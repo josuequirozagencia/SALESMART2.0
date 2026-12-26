@@ -68,7 +68,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/integrations/zernio/connect/callback', kind: 'public' },
   // Avisos de mensajes de Zernio (82.2). Pública: firma HMAC del cuerpo y empresa solo por la cuenta social. Pruebas: test/social/inbound.test.ts (incluye A↔B)
   { route: 'POST /v1/integrations/zernio/webhook', kind: 'public' },
-  // Avisos de la pasarela de pago (ADR-102): públicos, con firma sobre el cuerpo exacto. Pruebas: test/billing/billing.test.ts
+  // Avisos de la pasarela de pago (ADR-103): públicos, con firma sobre el cuerpo exacto. Pruebas: test/billing/billing.test.ts
   { route: 'POST /v1/integrations/payments/webhook', kind: 'public' },
   // «Nueva empresa» con invitación (M2.3, ADR-39). Pruebas: test/platform/invitations.test.ts (acceso, A↔B, un solo uso, caducidad, concurrencia, límites)
   { route: 'POST /v1/platform/companies', kind: 'platform', test: '../../platform/invitations.test.ts' },
@@ -123,6 +123,9 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   // El Lead a mano (2026-11-23): el asesor coloca o quita la etiqueta del sistema «Lead» y al colocarla sale el Lead a Meta. Mismas pruebas.
   { route: 'PUT /v1/contacts/:id/lead', kind: 'tenant', isolationTest: '../../attribution/attribution.test.ts' },
   { route: 'DELETE /v1/contacts/:id/lead', kind: 'tenant', isolationTest: '../../attribution/attribution.test.ts' },
+  { route: 'GET /v1/contacts/:id/qualification', kind: 'tenant', isolationTest: '../../contacts/qualification.test.ts' },
+  { route: 'PUT /v1/contacts/:id/qualification', kind: 'tenant', isolationTest: '../../contacts/qualification.test.ts' },
+  { route: 'DELETE /v1/contacts/:id/qualification', kind: 'tenant', isolationTest: '../../contacts/qualification.test.ts' },
   { route: 'POST /v1/attribution/ctwa/:endpointId', kind: 'public' },
   // Importar y exportar contactos (M3.5, ADR-47). Pruebas: test/imports/imports.test.ts
   { route: 'POST /v1/contacts/export', kind: 'tenant', isolationTest: '../../imports/imports.test.ts' },
@@ -264,7 +267,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/platform/storage-plans', kind: 'platform', test: '../../storage/storage.test.ts' },
   { route: 'POST /v1/platform/storage-plans', kind: 'platform', test: '../../storage/storage.test.ts' },
   { route: 'PATCH /v1/platform/storage-plans/:id', kind: 'platform', test: '../../storage/storage.test.ts' },
-  // Cobro en línea (ADR-102)
+  // Cobro en línea (ADR-103)
   { route: 'GET /v1/billing', kind: 'tenant', isolationTest: '../../billing/billing.test.ts' },
   { route: 'POST /v1/billing/checkout', kind: 'tenant', isolationTest: '../../billing/billing.test.ts' },
   { route: 'GET /v1/platform/billing/credit-packs', kind: 'platform', test: '../../billing/billing.test.ts' },

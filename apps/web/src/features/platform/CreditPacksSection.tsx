@@ -76,7 +76,7 @@ function PackDialog({ pack, onClose }: { pack: Pack | null; onClose: () => void 
   );
 }
 
-/** Paquetes de créditos IA que las empresas compran en línea (ADR-102). Sin borrar: un paquete se desactiva. */
+/** Paquetes de créditos IA que las empresas compran en línea (ADR-103). Sin borrar: un paquete se desactiva. */
 export function CreditPacksSection() {
   const q = usePacks();
   const { update } = usePackMutations();

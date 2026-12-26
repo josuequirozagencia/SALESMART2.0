@@ -56,7 +56,7 @@ describe('configuración validada', () => {
     expect(() => loadConfig({ ...good, NODE_ENV: 'production', ZERNIO_PROVIDER: 'fake' })).toThrow(/ZERNIO_PROVIDER/);
     expect(() => loadConfig({ ...good, ZERNIO_PROVIDER: 'late' })).toThrow(/ZERNIO_PROVIDER/);
   });
-  it('Pasarela de pago (ADR-102): por defecto sin cobro en línea; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
+  it('Pasarela de pago (ADR-103): por defecto sin cobro en línea; el fake solo fuera de producción; un valor desconocido se rechaza', () => {
     expect(loadConfig({ ...good, PAYMENT_PROVIDER: 'fake' }).channels.paymentProvider).toBe('fake');
     expect(loadConfig({ ...good, NODE_ENV: 'production' }).channels.paymentProvider).toBe('none');
     expect(() => loadConfig({ ...good, NODE_ENV: 'production', PAYMENT_PROVIDER: 'fake' })).toThrow(/PAYMENT_PROVIDER/);

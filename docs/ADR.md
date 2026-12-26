@@ -4381,9 +4381,37 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 
 **Sin validar:** datos reales, volumen real y la pantalla en un navegador real.
 
-## ADR-102 — Cobro en línea de planes y créditos con Kunfu Pay detrás de `PaymentProvider` (cierra el punto abierto «pasarela de pago»; amplía ADR-19, ADR-38 y ADR-53)
+## ADR-102 — Calificación de prospectos (amplía ADR-53 y ADR-101)
 
-**Estado:** la pasarela la **eligió el responsable el 2026-12-26** («quiero integrar Kunfu Pay como pasarela de pago… para que las empresas puedan comprar suscripción y créditos dentro de Sale Smart»); el 2026-12-26 aprobó empezar con una pasarela simulada en una rama aparte. Precisiones PROPUESTAS. Primera entrega (pasos 1 a 3 del plan: decisión, precios y paquetes, pago y activación por aviso firmado). Migración `0200`. **Sin el adaptador real de Kunfu Pay**: su documentación (API, firma de los avisos, entorno de pruebas) solo se entrega cuando activan la API en la cuenta de comercio, y no se escribe un adaptador sobre suposiciones.
+**Estado:** la definición y el alcance fueron APROBADOS el 2026-12-25 (con las tres recomendaciones de `docs/FASE_A_CALIFICACION_PROSPECTOS.md`); las precisiones de implementación están PROPUESTAS.
+
+**Definición.** Prospecto calificado es quien dice qué área o producto le interesa **y** quiere saber horarios, precios o ambos. Un saludo, «info» a secas, preguntar a qué hora abre el local o mostrar interés sin pedir horarios ni precios no califican.
+
+**Decisión.**
+- Marca el **agente de IA** mientras conversa (herramienta `qualify_prospect`; no suma llamadas al modelo) o **una persona** desde la ficha o el panel del contacto. En los chats que atiende una persona, por ahora solo marca la persona.
+- Tabla de negocio `contact_qualifications` (RLS forzada, sin DELETE): **una vigente por contacto**, con interés, horarios, precios, quién la puso y, si fue la IA, el agente, la conversación y el mensaje que la originó (no se copia el texto). Quitar la marca la conserva como historial.
+- A quien pidió no ser contactado no se le marca (ni la IA ni una persona: `409 CONTACT_OPTED_OUT`).
+- La IA **solo completa**: nunca cambia el interés que ya había ni quita lo que estaba marcado. Lo que escribe una persona reemplaza lo anterior.
+- Si una persona quita la marca, la IA no la vuelve a poner en 30 días (no se le ofrece la herramienta). Una persona sí puede.
+- No vence y es independiente de la etiqueta **Lead**. **No envía nada a Meta.**
+- Por agente y apagado por omisión (`agents.qualify_enabled`), con una aclaración opcional del negocio de hasta 300 caracteres (`agents.qualify_notes`).
+- API `GET|PUT|DELETE /v1/contacts/:id/qualification` con los permisos y el alcance del contacto (el asesor solo los suyos; 404 uniforme). Módulo `qualification`, que usa también el módulo de IA.
+
+**Alternativas.** Una etiqueta del sistema (no guarda qué le interesa ni qué pidió, y no hay historial); columnas en `contacts` (sin historial); clasificar cada chat con una llamada aparte al modelo (cubriría los chats atendidos por personas, pero cuesta créditos en cada conversación).
+
+**Ventajas.** Cuesta lo mismo que hoy, queda el mensaje de origen para revisar y una persona manda sobre la IA.
+
+**Desventajas.** El criterio es del modelo: el servidor comprueba que vengan interés e intención, no que el cliente lo haya dicho. Solo se califica solo donde la IA conversa, y lo conversado antes de encenderlo no se califica.
+
+**Impacto.** Multi-tenancy: tabla con RLS, claves compuestas con la empresa y prueba A↔B por ruta; el borrado definitivo y «Descargar todo» la descubren del catálogo. Migración `0200`.
+
+**Pendiente (entrega 1a-2):** filtro y columna en Contactos (listas, campañas, CSV), marcas en la fila del Inbox y en el tablero, disparador de automatizaciones y aviso en la campana al responsable.
+
+**Probado** en Edge con la IA simulada (`apps/web/e2e/adr102-calificacion.spec.ts`: escritorio y teléfono, claro y oscuro). **Sin validar:** OpenAI real (que el modelo califique con ese criterio), datos reales y teléfonos reales.
+
+## ADR-103 — Cobro en línea de planes y créditos con Kunfu Pay detrás de `PaymentProvider` (cierra el punto abierto «pasarela de pago»; amplía ADR-19, ADR-38 y ADR-53)
+
+**Estado:** la pasarela la **eligió el responsable el 2026-12-26** («quiero integrar Kunfu Pay como pasarela de pago… para que las empresas puedan comprar suscripción y créditos dentro de Sale Smart»); el 2026-12-26 aprobó empezar con una pasarela simulada en una rama aparte. Precisiones PROPUESTAS. Primera entrega (pasos 1 a 3 del plan: decisión, precios y paquetes, pago y activación por aviso firmado). Migración `0201`. **Sin el adaptador real de Kunfu Pay**: su documentación (API, firma de los avisos, entorno de pruebas) solo se entrega cuando activan la API en la cuenta de comercio, y no se escribe un adaptador sobre suposiciones.
 
 **Lo que se sabe de Kunfu Pay (su web pública, leída el 2026-12-26; sin validar):** pasarela española para creadores que se presenta como *Merchant of Record* (vendedor legal ante el cliente final; maneja impuestos y facturas por país); cobros únicos con página de pago (`POST /v1/charges` → `checkout_url`, ejemplo ilustrativo), suscripciones con renovaciones, reintentos, cambios de plan y cancelación, avisos firmados, entorno de prueba y en vivo, idempotencia, y un paquete MCP. No publica la lista de países: **falta confirmar que acepta compradores de Ecuador** y con qué medios de pago.
 
@@ -4406,7 +4434,7 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 
 **Sin validar:** todo lo de Kunfu Pay (API, firma, eventos, países, entorno de pruebas, *Merchant of Record*); el envío de una página de pago real y su vuelta; navegador real y lector de pantalla.
 
-**Segunda entrega (2026-12-26) — el adaptador real de Kunfu Pay** (precisiones PROPUESTAS; migración `0201`, con el `when` del diario fijado a mano en `1801600000000`; **aplicar en staging y producción solo con el OK del responsable**). Hecha con la documentación de la API externa que el responsable abrió en su panel del comercio el 2026-12-26 (resumida aquí con palabras propias; nunca se copió una clave).
+**Segunda entrega (2026-12-26) — el adaptador real de Kunfu Pay** (precisiones PROPUESTAS; migración `0202`, con el `when` del diario fijado a mano en `1801700000000`; **aplicar en staging y producción solo con el OK del responsable**). Hecha con la documentación de la API externa que el responsable abrió en su panel del comercio el 2026-12-26 (resumida aquí con palabras propias; nunca se copió una clave).
 1. **`KunfuPayProvider`** (`PAYMENT_PROVIDER=kunfupay`; cabecera `X-API-Key`; base `https://api.kunfupay.com` o la que se guarde en Proveedores, siempre https de `kunfupay.com`). **Créditos**: «link de pago simple» (`POST /api/v1/external/checkout/sessions`, importe en unidades mayores, solo EUR y USD). **Planes**: Kunfu Pay cobra una suscripción sobre un producto suyo, así que se crea UN producto por plan y precio (`POST /api/v1/external/subscriptions/products`, importe en unidades menores, mínimo 0,99; EUR, USD o GBP) y una sesión por compra (`POST /api/v1/external/subscriptions/create`). Cada creación lleva `Idempotency-Key` derivada de la orden o del plan (un reintento devuelve lo mismo). La página de pago debe ser https de `kunfupay.com`. Los errores no llevan la clave, la dirección ni el cuerpo; un 429 o 5xx es «no pudo atender ahora».
 2. **`payment_products`** (tabla de PLATAFORMA, solo `app_platform`, sin DELETE): el producto y el plan de pago de Kunfu Pay por plan y huella del precio (nombre, importe, moneda y periodo). Cambiar el precio crea otro producto; lo vendido sigue en el suyo. El puerto gana `needsSubscriptionProduct` y `createSubscriptionProduct`; el fake no lo pide salvo en las pruebas.
 3. **Avisos**: uno por entrega `{ eventId, eventType, payload, timestamp }` firmado en `X-Webhook-Signature` (`sha256=` + HMAC del cuerpo exacto). `payment.completed|failed` → pagado o fallido; `subscription.activated` → pagado; `subscription.payment_succeeded` → renovado (con el fin de periodo de la pasarela); `subscription.payment_failed` y `subscription.suspended` → pago pendiente; `subscription.canceled` → cancelada. Reembolsos, disputas y pagos de productos sueltos se ignoran por ahora. En suscripciones el importe y la moneda pueden ser los locales del comprador: no se comparan (se compara la sesión de pago).

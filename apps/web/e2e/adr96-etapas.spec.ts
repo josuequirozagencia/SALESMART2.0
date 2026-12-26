@@ -46,6 +46,8 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, {
     await page.getByRole('button', { name: 'Guardar', exact: true }).click();
     await expect(page.getByText('Cambios guardados.')).toBeVisible();
     await page.reload();
+    // Que la página recargada termine de abrir la sesión antes de navegar otra vez: el token de refresco es de un solo uso y una navegación a medias lo puede perder
+    await expect(page.getByText('Vendedora').first()).toBeVisible();
     await openBehaviour(page);
     await expect(on).toBeChecked();
     await expect(zone.getByRole('textbox', { name: 'Cuándo avanzar a «Calificado»' })).toHaveValue('Ya dijo su presupuesto y para cuándo lo necesita');

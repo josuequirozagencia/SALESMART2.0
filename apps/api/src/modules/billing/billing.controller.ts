@@ -20,7 +20,7 @@ function keyOf(raw: string | undefined): string {
 }
 
 /**
- * «Plan y pagos» de la empresa (ADR-102): ver su plan, los planes y paquetes a la venta y sus compras, y abrir la página de pago. Solo quien administra la empresa (`billing.manage`).
+ * «Plan y pagos» de la empresa (ADR-103): ver su plan, los planes y paquetes a la venta y sus compras, y abrir la página de pago. Solo quien administra la empresa (`billing.manage`).
  * También con la cuenta en pausa (prueba vencida): pagar es justo lo que la saca de la pausa. `no-store`.
  */
 @AllowWhenPaused()
@@ -43,7 +43,7 @@ export class BillingController {
   }
 }
 
-/** Catálogo de paquetes de créditos que se venden en línea (ADR-102). Solo el Súper Admin, con el permiso de los planes. */
+/** Catálogo de paquetes de créditos que se venden en línea (ADR-103). Solo el Súper Admin, con el permiso de los planes. */
 @PlatformOnly()
 @RequirePermission('platform.plans.manage')
 @Controller('platform/billing/credit-packs')
@@ -74,7 +74,7 @@ const SIGNATURE_FAILURE_LIMIT = 30;
 const WINDOW_MS = 60_000;
 
 /**
- * La entrada de los avisos de la pasarela (ADR-102). PÚBLICA: no hay sesión; la credencial es la firma sobre el cuerpo exacto (la ruta lo lee crudo en `configureApp`). Tras 30 firmas inválidas en un
+ * La entrada de los avisos de la pasarela (ADR-103). PÚBLICA: no hay sesión; la credencial es la firma sobre el cuerpo exacto (la ruta lo lee crudo en `configureApp`). Tras 30 firmas inválidas en un
  * minuto desde una IP, responde 429. Responde 200 aunque el aviso no corresponda a ninguna orden (sin decir nada); 500 si algo falló, para que la pasarela lo repita.
  */
 @Public()

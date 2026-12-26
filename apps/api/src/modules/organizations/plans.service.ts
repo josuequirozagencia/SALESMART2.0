@@ -18,7 +18,7 @@ export interface PlanView {
   max_connections: number | null;
   max_queues: number | null;
   features: Record<PlanFeatureKey, boolean>;
-  /** Precio del cobro en línea (ADR-102); null = no se vende en línea. */
+  /** Precio del cobro en línea (ADR-103); null = no se vende en línea. */
   price_amount: string | null;
   currency: string;
   billing_period: 'monthly' | 'yearly';
@@ -29,7 +29,7 @@ export interface PlanView {
   companies: number;
 }
 
-/** Lo que ve una empresa de un plan que puede pagar en línea (ADR-102): nada de conteos ni del resto del catálogo. */
+/** Lo que ve una empresa de un plan que puede pagar en línea (ADR-103): nada de conteos ni del resto del catálogo. */
 export interface PlanForSale {
   id: string;
   name: string;
@@ -78,7 +78,7 @@ const view = (p: PlanRow, companies: number): PlanView => ({
 });
 
 /**
- * Catálogo de planes (M2.2, ADR-38). Solo el Súper Admin (permiso `platform.plans.manage`). Desde ADR-102 un plan puede tener precio para el cobro en línea (sin precio, se asigna a mano).
+ * Catálogo de planes (M2.2, ADR-38). Solo el Súper Admin (permiso `platform.plans.manage`). Desde ADR-103 un plan puede tener precio para el cobro en línea (sin precio, se asigna a mano).
  *  - Un plan en uso NO se archiva (409 con el número de empresas): primero se reasigna.
  *  - Las mutaciones bloquean la fila del plan (`FOR UPDATE`); asignar un plan toma el mismo bloqueo (`FOR SHARE`), así archivar y
  *    asignar a la vez nunca dejan una empresa con un plan archivado.
@@ -173,7 +173,7 @@ export class PlansService {
     return view(out.row, out.companies);
   }
 
-  // ------------------------------------------------------------------ cobro en línea (ADR-102)
+  // ------------------------------------------------------------------ cobro en línea (ADR-103)
 
   /** Los planes que una empresa puede pagar en línea: vigentes y con precio. Lo lee la API de cliente ANTES de abrir su transacción de negocio. */
   async forSale(): Promise<PlanForSale[]> {

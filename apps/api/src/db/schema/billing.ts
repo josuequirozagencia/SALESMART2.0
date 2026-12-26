@@ -7,7 +7,7 @@ import { plans, users } from './identity';
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' });
 
 /**
- * Paquetes de créditos IA que se venden en línea (ADR-102). TABLA DE PLATAFORMA: solo `app_platform` la lee y la escribe; la API de cliente expone solo el precio de lista de los activos.
+ * Paquetes de créditos IA que se venden en línea (ADR-103). TABLA DE PLATAFORMA: solo `app_platform` la lee y la escribe; la API de cliente expone solo el precio de lista de los activos.
  * Sin DELETE: un paquete se desactiva. Lo ya vendido no cambia al editarlo, porque cada orden guarda su propia copia (`billing_orders`).
  */
 export const creditPacks = platformTable(
@@ -32,7 +32,7 @@ export const creditPacks = platformTable(
 );
 
 /**
- * El producto de suscripción que la pasarela necesita para cobrar un plan (ADR-102; Kunfu Pay cobra suscripciones sobre un producto suyo). TABLA DE PLATAFORMA: solo `app_platform`. Uno por
+ * El producto de suscripción que la pasarela necesita para cobrar un plan (ADR-103; Kunfu Pay cobra suscripciones sobre un producto suyo). TABLA DE PLATAFORMA: solo `app_platform`. Uno por
  * pasarela, plan y precio (`price_key` = huella del nombre, el importe, la moneda y el periodo): cambiar el precio del plan crea otro producto; lo ya vendido sigue en el suyo. Sin DELETE.
  */
 export const paymentProducts = platformTable(
@@ -56,7 +56,7 @@ export const paymentProducts = platformTable(
 );
 
 /**
- * Una compra en línea de una empresa (ADR-102): un plan o un paquete de créditos. TABLA DE NEGOCIO (RLS forzada), sin DELETE. Guarda una COPIA del nombre, el precio y los créditos al crearla
+ * Una compra en línea de una empresa (ADR-103): un plan o un paquete de créditos. TABLA DE NEGOCIO (RLS forzada), sin DELETE. Guarda una COPIA del nombre, el precio y los créditos al crearla
  * (cambiar el catálogo no reescribe lo vendido). `pending` → `paid` | `failed` | `expired`; solo el aviso firmado de la pasarela la marca pagada. La llave de idempotencia es la del cliente.
  */
 export const billingOrders = tenantTable(
@@ -104,7 +104,7 @@ export const billingOrders = tenantTable(
 );
 
 /**
- * La suscripción de la empresa a un plan pagado en línea (ADR-102). TABLA DE NEGOCIO (RLS forzada), una por empresa, sin DELETE. `plan_applied_at` dice si el plan ya quedó asignado a la empresa
+ * La suscripción de la empresa a un plan pagado en línea (ADR-103). TABLA DE NEGOCIO (RLS forzada), una por empresa, sin DELETE. `plan_applied_at` dice si el plan ya quedó asignado a la empresa
  * (eso vive en identidad y se hace después de confirmar el pago; si falla, el siguiente aviso o la siguiente consulta lo reintenta). Renovar y cancelar llegan en la siguiente entrega.
  */
 export const subscriptions = tenantTable(
@@ -133,7 +133,7 @@ export const subscriptions = tenantTable(
 );
 
 /**
- * Cada aviso de la pasarela que se aplicó a la empresa (ADR-102): la defensa contra los avisos repetidos. TABLA DE NEGOCIO (RLS forzada), SOLO INSERCIÓN. No guarda el cuerpo del aviso.
+ * Cada aviso de la pasarela que se aplicó a la empresa (ADR-103): la defensa contra los avisos repetidos. TABLA DE NEGOCIO (RLS forzada), SOLO INSERCIÓN. No guarda el cuerpo del aviso.
  */
 export const paymentEvents = tenantTable(
   'payment_events',

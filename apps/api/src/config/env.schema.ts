@@ -61,7 +61,7 @@ export const envSchema = z.object({
   CALENDAR_PROVIDER: z.enum(['google', 'none', 'fake']).default('google'),
   /** Facebook, Instagram y WhatsApp por Zernio (ADR-82): `zernio` = con la clave que el Súper Admin guarda en Proveedores; `none` = sin esta vía; `fake` solo desarrollo y pruebas (no se permite en producción). */
   ZERNIO_PROVIDER: z.enum(['zernio', 'none', 'fake']).default('zernio'),
-  /** Pasarela de pago (ADR-102): `none` por omisión (sin cobro en línea; el plan se asigna a mano); `kunfupay` = Kunfu Pay, con su clave y el secreto del webhook en «Proveedores»; `fake` solo desarrollo y pruebas (no se permite en producción). */
+  /** Pasarela de pago (ADR-103): `none` por omisión (sin cobro en línea; el plan se asigna a mano); `kunfupay` = Kunfu Pay, con su clave y el secreto del webhook en «Proveedores»; `fake` solo desarrollo y pruebas (no se permite en producción). */
   PAYMENT_PROVIDER: z.enum(['none', 'kunfupay', 'fake']).default('none'),
   /** Notificaciones push del navegador (v6 fase E, ADR-64): `webpush` = Web Push con las claves VAPID (si faltan, el push queda apagado y la pantalla lo dice); `none` = apagado; `fake` solo desarrollo y pruebas (no se permite en producción). */
   PUSH_PROVIDER: z.enum(['webpush', 'none', 'fake']).default('webpush'),

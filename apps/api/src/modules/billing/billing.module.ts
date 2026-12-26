@@ -12,7 +12,7 @@ import { FakePaymentProvider } from './payment.fake';
 import { NoPaymentProvider, PAYMENT_PROVIDER, type PaymentProvider } from './payment.ports';
 
 /**
- * Cobro en línea (ADR-102): planes y paquetes de créditos pagados en la página de la pasarela, activados por su aviso firmado. El adaptador es `kunfupay` (Kunfu Pay), `none` (sin cobro en línea) o
+ * Cobro en línea (ADR-103): planes y paquetes de créditos pagados en la página de la pasarela, activados por su aviso firmado. El adaptador es `kunfupay` (Kunfu Pay), `none` (sin cobro en línea) o
  * `fake` (desarrollo y pruebas).
  */
 @Module({

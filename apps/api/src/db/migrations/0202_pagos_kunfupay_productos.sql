@@ -1,4 +1,4 @@
--- ADR-102 (Kunfu Pay real): el producto de suscripción que la pasarela necesita para cobrar cada plan, uno por pasarela, plan y precio. TABLA DE PLATAFORMA (solo app_platform; sin DELETE).
+-- ADR-103 (Kunfu Pay real): el producto de suscripción que la pasarela necesita para cobrar cada plan, uno por pasarela, plan y precio. TABLA DE PLATAFORMA (solo app_platform; sin DELETE).
 -- Solo añade, así que puede aplicarse antes de desplegar el código que la usa.
 CREATE TABLE "payment_products" (
 	"id" uuid PRIMARY KEY NOT NULL,

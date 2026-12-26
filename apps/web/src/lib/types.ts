@@ -76,7 +76,7 @@ export interface Plan {
   max_connections: number | null;
   max_queues: number | null;
   features: Record<string, boolean>;
-  /** Precio del cobro en línea (ADR-102); null = no se vende en línea. */
+  /** Precio del cobro en línea (ADR-103); null = no se vende en línea. */
   price_amount: string | null;
   currency: string;
   billing_period: 'monthly' | 'yearly';

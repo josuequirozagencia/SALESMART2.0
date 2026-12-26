@@ -43,7 +43,7 @@ Fecha: 2026-10-03 · Estado: **aprobado (2026-10-03)**; los valores marcados PRO
 | Auth | `LocalAuthProvider` (Argon2id) detrás de `AuthProvider` | ADR-01 |
 | Archivos | S3-compatible tras `StorageAdapter`, prefijo `org/{id}/`, URLs firmadas | |
 | Correo transaccional | **[ABIERTO]** (Resend/SES/Postmark) tras `MailProvider` | Necesario para verificación y avisos de prueba |
-| Pagos | Kunfu Pay (ADR-102) tras `PaymentProvider`, página de pago de la pasarela (sin datos de tarjeta en el servidor) | Adaptador real pendiente de su documentación; hoy `none` o `fake` |
+| Pagos | Kunfu Pay (ADR-103) tras `PaymentProvider`, página de pago de la pasarela (sin datos de tarjeta en el servidor) | Adaptador real pendiente de su documentación; hoy `none` o `fake` |
 | Observabilidad | Logs estructurados (pino) con `org_id`, `request_id`, redacción de PII · OpenTelemetry · Sentry | |
 | Hosting/región | **Railway para dev/staging/piloto (ADR-30, aprobado 2026-10-05)**; producción y región se revalidan antes del piloto (latencia a Ecuador, residencia de grabaciones) | Bloquea el hito M0 solo para el despliegue, no para desarrollo local |
 
@@ -380,7 +380,7 @@ Tras el PoC Retell vs. Vapi.
 | 1 | Hosting y región | PARCIAL: Railway aprobado para staging/piloto (ADR-30); producción por revalidar | Despliegue (M0 staging) |
 | 2 | ORM y `SET LOCAL` para RLS (spike 1 día) | ABIERTO | M0 |
 | 3 | Proveedor de correo transaccional | **RESUELTO: Resend (ADR-37, 2026-10-11)**; falta validar el envío real y el DNS de `growthconsulting.digital` | Despliegue |
-| 4 | Pasarela de pago | **Kunfu Pay, elegida por el responsable (ADR-102, 2026-12-26)**; adaptador real pendiente de su documentación | Billing, recarga de créditos |
+| 4 | Pasarela de pago | **Kunfu Pay, elegida por el responsable (ADR-103, 2026-12-26)**; adaptador real pendiente de su documentación | Billing, recarga de créditos |
 | 5 | PoC Retell vs. Vapi | ABIERTO | M12 |
 | 6 | Retención de grabaciones y transcripciones | ABIERTO | Telefonía |
 | 7 | Prueba real en Events Manager: ¿se puede retirar un evento? | ABIERTO | M6 |

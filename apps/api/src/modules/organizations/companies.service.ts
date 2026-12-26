@@ -203,7 +203,7 @@ export class CompaniesService {
   }
 
   /**
-   * Asigna el plan que la empresa PAGÓ en línea (ADR-102). Lo llama el cobro después de confirmar el pago, sin un Súper Admin detrás: no escribe en la auditoría de la plataforma (la empresa lo deja en
+   * Asigna el plan que la empresa PAGÓ en línea (ADR-103). Lo llama el cobro después de confirmar el pago, sin un Súper Admin detrás: no escribe en la auditoría de la plataforma (la empresa lo deja en
    * su propia auditoría, junto al pago). Una empresa eliminada o un plan archivado no se tocan (`applied: false`). Idempotente: si ya tiene ese plan, no cambia nada.
    */
   async applyPaidPlan(orgId: string, planId: string): Promise<{ applied: boolean; from: string | null }> {

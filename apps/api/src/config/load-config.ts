@@ -50,7 +50,7 @@ export interface AppConfig {
     readonly qrProvider: 'evolution' | 'none' | 'fake';
     /** Facebook, Instagram y WhatsApp por Zernio (ADR-82). */
     readonly socialProvider: 'zernio' | 'none' | 'fake';
-    /** Pasarela de pago (ADR-102). */
+    /** Pasarela de pago (ADR-103). */
     readonly paymentProvider: 'none' | 'kunfupay' | 'fake';
   };
   readonly push: {

@@ -76,7 +76,7 @@ export class OrgDirectoryService {
     return normalizeFeatures(row.features)[key];
   }
 
-  /** El plan asignado a la empresa del contexto (o null: está en su prueba). Para «Plan y pagos» (ADR-102). Se lee ANTES de la transacción de negocio. */
+  /** El plan asignado a la empresa del contexto (o null: está en su prueba). Para «Plan y pagos» (ADR-103). Se lee ANTES de la transacción de negocio. */
   async currentPlan(): Promise<{ id: string; name: string } | null> {
     const org = TenantContext.current().organizationId;
     const [row] = await this.db.withIdentity((tx) => tx.select({ id: plans.id, name: plans.name }).from(organizations).innerJoin(plans, eq(plans.id, organizations.planId)).where(eq(organizations.id, org)).limit(1));

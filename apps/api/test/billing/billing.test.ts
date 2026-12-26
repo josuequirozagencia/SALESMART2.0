@@ -1,4 +1,4 @@
-// ADR-102 — Cobro en línea (pasarela simulada; el adaptador de Kunfu Pay se prueba aparte en kunfupay.provider.test.ts). Rutas cubiertas (el registro de endpoints exige que este archivo las escriba tal cual):
+// ADR-103 — Cobro en línea (pasarela simulada; el adaptador de Kunfu Pay se prueba aparte en kunfupay.provider.test.ts). Rutas cubiertas (el registro de endpoints exige que este archivo las escriba tal cual):
 //   GET /v1/billing
 //   POST /v1/billing/checkout
 //   GET /v1/platform/billing/credit-packs

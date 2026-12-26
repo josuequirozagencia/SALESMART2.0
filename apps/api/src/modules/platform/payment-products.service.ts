@@ -12,7 +12,7 @@ export interface StoredPaymentProduct {
 }
 
 /**
- * Los productos de suscripción de la pasarela por plan y precio (ADR-102). La compra de una empresa corre en su contexto; esta tabla es de la plataforma, así que se cruza como «el sistema».
+ * Los productos de suscripción de la pasarela por plan y precio (ADR-103). La compra de una empresa corre en su contexto; esta tabla es de la plataforma, así que se cruza como «el sistema».
  * Solo guarda identificadores de la pasarela: nada de la empresa que compra.
  */
 @Injectable()

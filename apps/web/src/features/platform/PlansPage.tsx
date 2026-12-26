@@ -41,7 +41,7 @@ function PlanCard({ plan, catalog, onEdit }: { plan: Plan; catalog: Array<{ key:
   );
 }
 
-/** Pestaña «Planes»: catálogo de planes (módulos, límites y precio para pagar en línea) y paquetes de créditos IA a la venta (ADR-102). */
+/** Pestaña «Planes»: catálogo de planes (módulos, límites y precio para pagar en línea) y paquetes de créditos IA a la venta (ADR-103). */
 export function PlansPage() {
   const [archived, setArchived] = useState(false);
   const [editing, setEditing] = useState<Plan | 'new' | null>(null);

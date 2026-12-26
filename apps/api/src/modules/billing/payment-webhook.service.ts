@@ -33,14 +33,14 @@ export function addPeriod(from: Date, period: 'monthly' | 'yearly'): Date {
 }
 
 /**
- * Los avisos de la pasarela (ADR-102). La ÚNICA vía por la que una orden pasa a pagada. PÚBLICA (sin sesión): la credencial es la firma sobre el cuerpo exacto, que comprueba el adaptador.
+ * Los avisos de la pasarela (ADR-103). La ÚNICA vía por la que una orden pasa a pagada. PÚBLICA (sin sesión): la credencial es la firma sobre el cuerpo exacto, que comprueba el adaptador.
  *  - La empresa y la orden salen de NUESTRA referencia dentro del aviso (`<empresa>.<orden>`), nunca de la dirección. Una referencia que no corresponde a una orden se ignora (200).
  *  - Cada aviso se aplica una sola vez por empresa (`payment_events`, único por proveedor e id); la orden se bloquea, así dos copias simultáneas del mismo aviso se ponen en fila.
  *  - Un importe o moneda que no coincide con la orden NO se aplica (`mismatch`): queda registrado para que alguien lo revise.
  *  - Pago de créditos: la orden y los créditos se confirman juntos. Pago de plan: la orden y la suscripción se confirman juntas y DESPUÉS se asigna el plan (identidad); si eso falla, la respuesta
  *    es 500 y la pasarela repite el aviso, que encuentra el pago ya aplicado y vuelve a intentar solo la asignación.
  *  - Suscripción: un cobro renovado extiende el periodo pagado (hasta la fecha que dice la pasarela); un cobro fallido o una suspensión la deja «pago pendiente»; una cancelación, «cancelada».
- *    Solo cambian la suscripción de esa misma orden. El plan asignado NO se quita aquí: qué pasa con el acceso al vencer sin pago es una decisión aparte (ADR-102).
+ *    Solo cambian la suscripción de esa misma orden. El plan asignado NO se quita aquí: qué pasa con el acceso al vencer sin pago es una decisión aparte (ADR-103).
  *  - Los avisos pueden llegar repetidos y desordenados: un cobro fallido viejo no tapa una renovación posterior (solo cuenta cerca del fin del periodo pagado).
  */
 @Injectable()

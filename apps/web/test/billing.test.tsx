@@ -24,7 +24,7 @@ const overview = (over: Partial<BillingOverview> = {}): BillingOverview => ({
   ...over,
 });
 
-describe('Configuración › Plan y pagos (ADR-102)', () => {
+describe('Configuración › Plan y pagos (ADR-103)', () => {
   it('lista planes y paquetes; «Pagar» abre la página de la pasarela con una llave de idempotencia', async () => {
     const api = mockApi({
       ...authed(ME_ADMIN),
@@ -85,7 +85,7 @@ describe('Configuración › Plan y pagos (ADR-102)', () => {
   });
 });
 
-describe('Prueba vencida: elegir un plan (ADR-102)', () => {
+describe('Prueba vencida: elegir un plan (ADR-103)', () => {
   it('«Elegir un plan» abre los planes y permite pagar aunque la cuenta esté en pausa', async () => {
     mockApi({ ...authed(ME_ADMIN, trial({ status: 'expired', ends_at: new Date(Date.now() - 86_400_000).toISOString() })), 'GET /billing': () => ({ body: overview() }) });
     renderApp('/');

@@ -12,7 +12,7 @@ import { CompaniesService, OrgDirectoryService, PlansService, type PlanForSale }
 import { CreditPacksService, PaymentProductsService, PlatformCredentialsReader, type PublicCreditPackView } from '../platform';
 import { orderReference, PAYMENT_PROVIDER, PaymentProviderError, type PaymentCredentials, type PaymentProvider, type PaymentProviderKey, type ProviderProduct } from './payment.ports';
 
-/** El servicio de «Proveedores» de la pasarela (ADR-102). */
+/** El servicio de «Proveedores» de la pasarela (ADR-103). */
 export const PAYMENT_SERVICE = 'payments';
 /** Cuántas compras recientes se muestran en «Plan y pagos». */
 const RECENT_ORDERS = 10;
@@ -86,7 +86,7 @@ function uniqueViolation(e: unknown): boolean {
 const sameItem = (o: OrderRow, item: CheckoutItem): boolean => (item.item === 'plan' ? o.kind === 'plan' && o.planId === item.plan_id : o.kind === 'credits' && o.creditPackId === item.credit_pack_id);
 
 /**
- * El cobro en línea de una empresa (ADR-102): ver «Plan y pagos» y pagar un plan o un paquete de créditos en la página de la pasarela. Nada se activa aquí: solo el aviso firmado de la pasarela
+ * El cobro en línea de una empresa (ADR-103): ver «Plan y pagos» y pagar un plan o un paquete de créditos en la página de la pasarela. Nada se activa aquí: solo el aviso firmado de la pasarela
  * (`PaymentWebhookService`) marca una orden pagada. Los datos de tarjeta nunca pasan por nuestro servidor.
  *  - Precio, nombre y créditos se COPIAN a la orden al crearla (cambiar el catálogo no reescribe lo vendido).
  *  - La llave de idempotencia es obligatoria: un doble clic devuelve la misma orden y la misma página de pago.
@@ -145,7 +145,7 @@ export class BillingService {
       }
       if (product.kind === 'plan') {
         const [s] = await tx.select().from(subscriptions).limit(1);
-        // Un plan pagado y vigente se cobra solo cada periodo: otra compra abriría un segundo cobro recurrente en la pasarela. Cambiar de plan, por ahora, a mano (ADR-102)
+        // Un plan pagado y vigente se cobra solo cada periodo: otra compra abriría un segundo cobro recurrente en la pasarela. Cambiar de plan, por ahora, a mano (ADR-103)
         if (s && s.status === 'active' && s.currentPeriodEnd > now) {
           throw new ConflictError('ALREADY_SUBSCRIBED', s.planId === product.plan.id ? 'Ese plan ya está pagado y vigente' : 'Ya tienes un plan pagado y vigente. Para cambiarlo, escríbenos');
         }
@@ -176,7 +176,7 @@ export class BillingService {
   }
 
   /**
-   * Asigna a la empresa el plan de su suscripción pagada si aún no quedó asignado (ADR-102). El plan vive en identidad, así que va DESPUÉS de confirmar el pago: si este paso falla, lo reintenta el
+   * Asigna a la empresa el plan de su suscripción pagada si aún no quedó asignado (ADR-103). El plan vive en identidad, así que va DESPUÉS de confirmar el pago: si este paso falla, lo reintenta el
    * siguiente aviso de la pasarela o la siguiente vez que se abre «Plan y pagos». Idempotente.
    */
   async ensurePlanApplied(now = new Date()): Promise<boolean> {

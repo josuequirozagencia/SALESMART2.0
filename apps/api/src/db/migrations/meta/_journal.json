@@ -1406,14 +1406,21 @@
       "idx": 200,
       "version": "7",
       "when": 1801500000000,
-      "tag": "0200_pagos_kunfupay",
+      "tag": "0200_calificacion_prospectos",
       "breakpoints": true
     },
     {
       "idx": 201,
       "version": "7",
       "when": 1801600000000,
-      "tag": "0201_pagos_kunfupay_productos",
+      "tag": "0201_pagos_kunfupay",
+      "breakpoints": true
+    },
+    {
+      "idx": 202,
+      "version": "7",
+      "when": 1801700000000,
+      "tag": "0202_pagos_kunfupay_productos",
       "breakpoints": true
     }
   ]

@@ -5,7 +5,7 @@ const limit = z.number().int().min(1).max(100_000).nullable();
 const name = z.string().trim().min(2).max(60).refine((v) => !/\p{Cc}/u.test(v), 'caracteres no permitidos');
 const description = z.string().trim().max(200).nullable();
 /** Solo las claves del catálogo; cualquier otra se rechaza (no se guarda basura en el plan). */
-/** Precio para el cobro en línea (ADR-102): un importe como 29 o 29.90; null = el plan no se vende en línea. */
+/** Precio para el cobro en línea (ADR-103): un importe como 29 o 29.90; null = el plan no se vende en línea. */
 const price = z.string().trim().regex(/^\d{1,7}(\.\d{1,2})?$/, 'Un importe como 29 o 29.90').refine((v) => Number(v) > 0 && Number(v) <= 1_000_000, 'Mayor que 0 y hasta 1 000 000').nullable();
 const currency = z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/, 'Tres letras, como USD');
 const billingPeriod = z.enum(['monthly', 'yearly']);
