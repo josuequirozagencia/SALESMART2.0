@@ -4335,8 +4335,26 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 
 **Alternativas.** (a) Un campo aparte en la conversación («la atiende la IA»): todo lo que hoy asume que el responsable es una persona habría que cambiarlo, y un olvido dejaría chats mal contados. (b) Dar al agente una membresía real: heredaría permisos, avisos, cupo de usuarios y pantallas de equipo que habría que excluir una por una. (c) Que la IA cubra mientras el asesor no responde: el reparto dejaría de ser real.
 
-**Desventajas.** Hay filas en `users` que no son personas. En modo «menor carga», las conversaciones de la IA que nadie finaliza siguen contando como abiertas. Formularios, citas y automatizaciones sin conversación no reparten a la IA. Los filtros por responsable aún no listan al agente y no se puede tomar ni transferir hacia la IA (IA-2); el reporte por asesor aún no la incluye (IA-3).
+**Desventajas.** Hay filas en `users` que no son personas. En modo «menor carga», las conversaciones de la IA que nadie finaliza siguen contando como abiertas. Formularios, citas y automatizaciones sin conversación no reparten a la IA. Los filtros por responsable fuera del Inbox (contactos, tablero) aún no listan al agente; el reporte por asesor aún no la incluye (IA-3).
 
 **Impacto.** Multi-tenancy: la única tabla tocada es de identidad; un agente solo entra en departamentos de su empresa (prueba A↔B). Seguridad: la cuenta no puede iniciar sesión (`status = 'disabled'`) ni restablecer contraseña. Sin rutas nuevas. La migración es compatible con el código anterior.
 
 **Sin validar:** OpenAI, Meta y Evolution reales, volumen real, el piloto con clientes y las pantallas en un navegador real.
+
+### ADR-101, segunda entrega (IA-2): el Inbox y el agente
+
+**Estado:** aprobado construirla el 2026-12-25; precisiones PROPUESTAS. Sin migración.
+
+**Decisión.**
+1. Cada conversación que lleva un agente lo dice (`owner.is_agent`): marca «Agente IA» en la fila, filtro «Con el agente IA» (`GET /v1/conversations?agent=1`) y los agentes en el filtro de responsable (`options.agents`, solo para quien ve todo).
+2. **Tomar** un chat del agente es el «Tomar control» que ya existía: se queda con quien lo pulsa.
+3. **Transferir hacia un agente** (`inbox.transfer`; el dueño o quien ve todo): aparece en el mismo selector con su motivo si no puede (apagado, sin la conexión, fuera del departamento, sin créditos). Queda «trabajando», sin aceptar y sin cronómetro; se mueve el lead; el agente queda activo y contesta lo que el cliente dejó sin respuesta (de la última hora) y lo que escriba después. No se puede compartir con un agente. Una transferencia a mano no consume el tope diario ni exige mensaje reciente.
+4. **Transferir desde un agente** a una persona pausa al agente en ese chat, aunque antes lo hubieran reanudado.
+
+**Alternativa.** Exigir que el agente también «acepte»: nadie lo haría y el chat quedaría sin atender.
+
+**Desventajas.** Si la ventana de 24 h de WhatsApp está cerrada, el agente espera a que el cliente escriba. Quien no ve todo deja de ver el chat al pasarlo al agente, salvo que se quede como colaborador (y si responde, el chat vuelve a ser suyo).
+
+**Impacto.** Multi-tenancy: mismas tablas, acotadas por RLS, con prueba A↔B. Seguridad: sin rutas ni permisos nuevos.
+
+**Sin validar:** OpenAI, Meta y Evolution reales, y las pantallas en un navegador real.

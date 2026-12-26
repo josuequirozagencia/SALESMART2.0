@@ -12,6 +12,7 @@ import { configureApp, HttpModule } from '../../src/http';
 import { AgentRuntimeService, AI_PROVIDER, AiModule, FakeAiProvider, KnowledgeProcessorService } from '../../src/modules/ai';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { ContactsModule } from '../../src/modules/contacts';
+import { InboxModule } from '../../src/modules/inbox';
 import { QueuesModule } from '../../src/modules/queues';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
 import { AiModelPricesService, AiPricingService } from '../../src/modules/platform';
@@ -20,7 +21,7 @@ import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 
-@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, AiModule, QueuesModule, ContactsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
+@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, AiModule, QueuesModule, ContactsModule, InboxModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
 
 const info = requireDb();
@@ -46,7 +47,7 @@ let channelB = '';
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE response_timers, sla_policies, queue_distribution_state, queue_members, queues, sales, opportunities, tasks, ai_conversation_state, agent_test_runs, agent_channels, agent_documents, agents, document_chunks, knowledge_documents, messages, conversations, contact_phones, contacts, channel_accounts, ai_holds, ai_ledger, ai_wallets, ai_org_pricing, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE response_timers, sla_policies, queue_distribution_state, queue_members, queues, sales, opportunities, pipeline_stages, pipelines, tasks, ai_conversation_state, agent_test_runs, agent_channels, agent_documents, agents, document_chunks, knowledge_documents, messages, conversations, contact_phones, contacts, channel_accounts, ai_holds, ai_ledger, ai_wallets, ai_org_pricing, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
   await admin.query(`UPDATE ai_pricing SET usd_per_credit = 0.01, global_margin_pct = 100`);
   await admin.query(`UPDATE ai_model_prices SET usd_per_1m_input = 0.02, usd_per_1m_output = 0 WHERE model = 'text-embedding-3-small'`);
   await admin.query(`UPDATE ai_model_prices SET usd_per_1m_input = 0.15, usd_per_1m_output = 0.60 WHERE model = 'gpt-4o-mini'`);
@@ -350,5 +351,99 @@ describe('reparto y atención', () => {
     expect(await ownerOf(l.id)).toMatchObject({ owner_id: IDS.carol, status: 'pending' });
     await tick();
     expect(await aiMessages(l.id)).toHaveLength(1);
+  });
+});
+
+interface Person { id: string; name: string; role: string; is_agent?: boolean; problem?: string | null; open_count: number }
+interface Row2 { id: string; status: string; owner: { id: string; name: string; is_agent?: boolean } | null }
+const options = async (conv: string, token = T.alice) => (await (await call('GET', `/conversations/${conv}/transfer-options`, token)).json()) as { items: Person[] };
+const transfer = (conv: string, to: string, token = T.alice) => call('POST', `/conversations/${conv}/transfer`, token, { to_user_id: to });
+const listed = async (query: string, token = T.alice) => ((await (await call('GET', `/conversations?${query}`, token)).json()) as { items: Row2[] }).items;
+
+describe('el Inbox y el agente de IA', () => {
+  it('marca los chats del agente, los filtra y lo ofrece como responsable; otra empresa no ve nada', async () => {
+    const agent = await liveAgent();
+    const queue = await department([agent]);
+    const mine = await lead();
+    await distribute(queue);
+    const person = await mkConv({ status: 'working', owner: IDS.carol });
+
+    const all = await listed('tab=working');
+    expect(all.find((c) => c.id === mine.id)?.owner).toEqual({ id: agent, name: 'Sofía (IA)', is_agent: true });
+    expect(all.find((c) => c.id === person.id)?.owner).toEqual({ id: IDS.carol, name: 'Carolina Vera' });
+    expect((await listed('tab=working&agent=1')).map((c) => c.id)).toEqual([mine.id]);
+    expect((await listed(`tab=working&owner=${agent}`)).map((c) => c.id)).toEqual([mine.id]);
+    const o = (await (await call('GET', '/conversations/options', T.alice)).json()) as { agents: Array<{ id: string; name: string }>; owners: Array<{ id: string }> };
+    expect(o.agents).toEqual([{ id: agent, name: 'Sofía (IA)' }]);
+    expect(o.owners.some((x) => x.id === agent)).toBe(false);
+    // un asesor no ve los chats del agente ni la lista de agentes
+    expect(await listed('tab=working&agent=1', T.carol)).toEqual([]);
+    expect(((await (await call('GET', '/conversations/options', T.carol)).json()) as { agents: unknown[] }).agents).toEqual([]);
+    // otra empresa
+    expect(await listed('tab=working&agent=1', T.bob)).toEqual([]);
+    expect(((await (await call('GET', '/conversations/options', T.bob)).json()) as { agents: unknown[] }).agents).toEqual([]);
+  });
+
+  it('transferir un chat al agente: queda a cargo sin aceptar, se mueve el lead, sin cronómetro, y contesta lo que el cliente dejó sin respuesta', async () => {
+    const agent = await liveAgent();
+    await department([IDS.carol, agent]);
+    const c = await mkConv({ status: 'pending', owner: IDS.carol });
+    const queueId = (await admin.query(`SELECT queue_id FROM channel_accounts WHERE id = $1`, [channelA])).rows[0].queue_id as string;
+    await admin.query(`UPDATE conversations SET queue_id = $2 WHERE id = $1`, [c.id, queueId]);
+    await inbound(c.id, '¿Tienen turno mañana?');
+    await admin.query(`INSERT INTO response_timers(id, organization_id, conversation_id, kind, owner_id, started_at, due_at) VALUES (gen_random_uuid(), $1, $2, 'first', $3, now(), now() + interval '1 hour')`, [ORG_A, c.id, IDS.carol]);
+
+    expect((await options(c.id, T.carol)).items.find((p) => p.id === agent)).toMatchObject({ name: 'Sofía (IA)', role: 'ai_agent', is_agent: true, problem: null });
+    const r = await transfer(c.id, agent, T.carol);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ status: 'working', owner: { id: agent, name: 'Sofía (IA)' }, still_visible: false });
+    expect(await ownerOf(c.id)).toMatchObject({ owner_id: agent, status: 'working' });
+    expect(await contactOwner(c.contact)).toBe(agent);
+    expect((await admin.query(`SELECT 1 FROM response_timers WHERE conversation_id = $1 AND stopped_at IS NULL`, [c.id])).rowCount).toBe(0);
+    expect(await state(c.id)).toMatchObject({ status: 'active', agent_id: agent });
+    expect(await notes(c.id)).toContain('Carolina Vera transfirió la conversación a Sofía (IA).');
+
+    await tick(new Date(Date.now() + 2_000));
+    expect((await aiMessages(c.id)).map((m) => m['body'])).toEqual(['Con gusto te ayudo']);
+    expect(await ownerOf(c.id)).toMatchObject({ owner_id: agent });
+  });
+
+  it('transferir un chat del agente a una persona lo apaga ahí, aunque antes lo hubieran reanudado', async () => {
+    const agent = await liveAgent();
+    const queue = await department([agent]);
+    const l = await lead();
+    await distribute(queue);
+    await tick();
+    expect((await call('POST', `/conversations/${l.id}/ai/resume`, T.alice)).status).toBe(200);
+
+    const r = await transfer(l.id, IDS.dan);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toMatchObject({ status: 'pending', owner: { id: IDS.dan } });
+    expect(await contactOwner(l.contact)).toBe(IDS.dan);
+    expect(await state(l.id)).toMatchObject({ status: 'paused', reason: 'human_took' });
+    expect(await notes(l.id)).toContain('Alicia Torres transfirió la conversación de Sofía (IA) a Daniel Paz.');
+    const before = (await aiMessages(l.id)).length;
+    await inbound(l.id, '¿Sigue ahí?');
+    await tick(new Date(Date.now() + 2_000));
+    expect((await aiMessages(l.id)).length).toBe(before);
+    expect(await ownerOf(l.id)).toMatchObject({ owner_id: IDS.dan, status: 'pending' });
+  });
+
+  it('no deja transferir a un agente que no puede atender ni compartir con él; A↔B', async () => {
+    const agent = await liveAgent();
+    const queue = await department([IDS.carol]);
+    const c = await mkConv({ status: 'working', owner: IDS.carol });
+    await admin.query(`UPDATE conversations SET queue_id = $2 WHERE id = $1`, [c.id, queue]);
+    expect((await options(c.id)).items.find((p) => p.id === agent)).toMatchObject({ problem: 'not_member' });
+    const r = await transfer(c.id, agent);
+    expect(r.status).toBe(400);
+    expect(((await r.json()) as { error: { code: string; message: string } }).error).toMatchObject({ code: 'TRANSFER_TARGET_NOT_ALLOWED', message: 'El agente no está en el departamento de esta conversación: no puede recibir esta conversación' });
+    expect((await call('POST', `/conversations/${c.id}/share`, T.alice, { user_id: agent, permission: 'reply' })).status).toBe(400);
+
+    const ofB = await liveAgent({ token: T.bob, channel: channelB });
+    expect((await options(c.id)).items.some((p) => p.id === ofB)).toBe(false);
+    expect((await transfer(c.id, ofB)).status).toBe(400);
+    expect((await transfer(c.id, agent, T.bob)).status).toBe(404);
+    expect(await ownerOf(c.id)).toMatchObject({ owner_id: IDS.carol, status: 'working' });
   });
 });

@@ -1,5 +1,6 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { agentChannels, agents, aiConversationState, aiWallets, queueMembers, type TenantTx } from '../../db';
+import { writeAudit } from '../audit';
 
 /**
  * ADR-101: un agente de IA puede integrar un departamento. Su «asiento» es un usuario con SU MISMO id (deshabilitado y sin membresía), así que `owner_id`, `queue_members` y el reparto lo tratan
@@ -65,4 +66,60 @@ export async function queueHasSeat(tx: TenantTx, queueId: string | null): Promis
     .where(and(eq(queueMembers.queueId, queueId), eq(queueMembers.active, true)))
     .limit(1);
   return r !== undefined;
+}
+
+/** Cómo se muestra un agente entre las personas; es también el nombre de su «usuario» (`users.full_name` admite hasta 100 caracteres). El «(IA)» deja claro que es un agente. */
+export const seatName = (name: string): string => `${name.trim().slice(0, 95)} (IA)`;
+
+/** De esos responsables, cuáles son agentes de IA (para marcarlos en la bandeja). */
+export async function agentIdsAmong(tx: TenantTx, ids: ReadonlyArray<string | null>): Promise<Set<string>> {
+  const wanted = [...new Set(ids.filter((i): i is string => i !== null))];
+  if (wanted.length === 0) return new Set();
+  const rows = await tx.select({ id: agents.id }).from(agents).where(inArray(agents.id, wanted));
+  return new Set(rows.map((r) => r.id));
+}
+
+/** Por qué un agente no puede recibir ahora una conversación que alguien le quiere transferir (`null` = puede). */
+export type SeatProblem = 'inactive' | 'no_connection' | 'not_member' | 'no_credits';
+
+export const SEAT_PROBLEM_TEXT: Readonly<Record<SeatProblem, string>> = {
+  inactive: 'El agente está apagado',
+  no_connection: 'El agente no atiende la conexión de esta conversación',
+  not_member: 'El agente no está en el departamento de esta conversación',
+  no_credits: 'No hay créditos de IA',
+};
+
+/**
+ * Los agentes que tienen que ver con esta conversación (atienden su conexión o integran su departamento) y si pueden recibirla. Exige lo mismo que la mantiene en sus manos (si no,
+ * `AgentSeatReleaseService` se la quitaría enseguida): encendido, vinculado a la conexión, integrante activo del departamento y con créditos.
+ */
+export async function transferableSeats(tx: TenantTx, conv: { channelId: string; queueId: string | null }): Promise<Array<{ id: string; name: string; inQueue: boolean; problem: SeatProblem | null }>> {
+  const all = await liveAgents(tx);
+  if (all.length === 0) return [];
+  const linked = new Set((await tx.select({ id: agentChannels.agentId }).from(agentChannels).where(eq(agentChannels.channelId, conv.channelId))).map((r) => r.id));
+  const members = new Set(conv.queueId ? (await tx.select({ id: queueMembers.userId }).from(queueMembers).where(and(eq(queueMembers.queueId, conv.queueId), eq(queueMembers.active, true)))).map((r) => r.id) : []);
+  const [wallet] = await tx.select({ balance: aiWallets.balanceCache }).from(aiWallets).limit(1);
+  const broke = wallet !== undefined && wallet.balance <= 0;
+  return all
+    .filter((a) => linked.has(a.id) || members.has(a.id))
+    .map((a) => ({ id: a.id, name: seatName(a.name), inQueue: members.has(a.id), problem: !a.active ? 'inactive' : !linked.has(a.id) ? 'no_connection' : !members.has(a.id) ? 'not_member' : broke ? 'no_credits' : null }));
+}
+
+/** Guarda el estado del agente en una conversación que cambia de manos (la crea si el agente aún no había intervenido), con su auditoría. La nota la escribe quien hace el traspaso. */
+async function saveState(tx: TenantTx, conversationId: string, agentId: string, patch: Partial<typeof aiConversationState.$inferInsert> & { status: 'active' | 'paused'; reason: 'human_took' | null }, now: Date): Promise<void> {
+  const [cur] = await tx.select({ status: aiConversationState.status, reason: aiConversationState.reason, version: aiConversationState.version }).from(aiConversationState).where(eq(aiConversationState.conversationId, conversationId)).for('update').limit(1);
+  const values = { ...patch, agentId, emptyReplies: 0, lastOutcome: null, processingStartedAt: null, updatedAt: now };
+  if (cur) await tx.update(aiConversationState).set({ ...values, version: cur.version + 1 }).where(eq(aiConversationState.conversationId, conversationId));
+  else await tx.insert(aiConversationState).values({ ...values, conversationId, createdAt: now });
+  await writeAudit(tx, { entityType: 'conversation', entityId: conversationId, field: 'ai_agent', oldValue: cur ? { status: cur.status, reason: cur.reason } : null, newValue: { status: patch.status, reason: patch.reason }, source: 'manual' });
+}
+
+/** Una persona le quita el chat al agente: queda pausado ahí (nadie más que una persona lo reanuda) y lo que estuviera pensando se descarta. */
+export async function stopSeat(tx: TenantTx, conversationId: string, agentId: string, now: Date): Promise<void> {
+  await saveState(tx, conversationId, agentId, { status: 'paused', reason: 'human_took' }, now);
+}
+
+/** Una persona le transfiere el chat al agente: queda activo y contesta lo que el cliente dejó sin respuesta (y lo que escriba después). */
+export async function startSeat(tx: TenantTx, conversationId: string, agentId: string, handledUntil: Date | null, now: Date): Promise<void> {
+  await saveState(tx, conversationId, agentId, { status: 'active', reason: null, resumedAt: now, handledUntil, turns: 0, unsupportedStreak: 0, attempts: 0, nextAttemptAt: now }, now);
 }

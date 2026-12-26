@@ -37,7 +37,8 @@ export interface ConversationView {
   closed_at: string | null;
   created_at: string;
   contact: { id: string; name: string; phone: string | null };
-  owner: { id: string; name: string } | null;
+  /** `is_agent`: la lleva un agente de IA (ADR-101). */
+  owner: { id: string; name: string; is_agent?: true } | null;
   /** Quienes la comparten con su dueño (colaboradores con acceso vigente). */
   participants: ParticipantView[];
   /** Cómo se relaciona quien consulta con ella: dueño, colaborador (con o sin permiso de responder) o supervisor (la ve porque ve todo). */
@@ -156,7 +157,7 @@ export interface ConversationParts {
   channelNetwork: SocialNetwork | null;
   qrState: string | null;
   queue: { id: string; name: string; color: string } | null;
-  owner: { id: string; name: string } | null;
+  owner: { id: string; name: string; is_agent?: true } | null;
   participants: ParticipantView[];
   /** Si quien consulta no es la dueña, su permiso como colaboradora. */
   collab: Collab;

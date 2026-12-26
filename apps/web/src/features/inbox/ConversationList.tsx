@@ -64,6 +64,7 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
       onError: (e) => onNotice({ kind: 'error', text: e instanceof ApiError && e.status === 409 ? (verb === 'accept' ? 'Esta conversación ya fue aceptada por otra persona' : 'Esta conversación ya fue tomada por otra persona') : friendlyError(e, verb === 'accept' ? `No pudimos aceptar la conversación de ${c.contact.name}.` : `No pudimos asignarte la conversación de ${c.contact.name}.`) }),
     });
   };
+  const ai = c.owner?.is_agent === true;
   const starLabel = c.favorite ? `Quitar de destacadas la conversación de ${c.contact.name}` : `Destacar la conversación de ${c.contact.name}`;
   return (
     <li className="group relative overflow-hidden">
@@ -80,7 +81,7 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
         style={g.style}
         {...g.handlers}
         aria-current={active ? 'true' : undefined}
-        aria-label={`${c.contact.name}${unread ? `, ${c.unread_count} sin leer` : ''}${c.favorite ? ', destacada' : ''}${chip ? `, ${chip.label}` : ''}`}
+        aria-label={`${c.contact.name}${unread ? `, ${c.unread_count} sin leer` : ''}${c.favorite ? ', destacada' : ''}${ai ? ', la atiende un agente de IA' : ''}${chip ? `, ${chip.label}` : ''}`}
         aria-describedby={`row-chan-${c.id}`}
         className={`grid gap-2.5 border-b border-line px-3 hover:bg-surface2 ${mobile ? 'min-h-[76px] grid-cols-[48px_minmax(0,1fr)] gap-3 py-[14px] active:bg-accent-soft' : 'grid-cols-[42px_minmax(0,1fr)] py-2.5'} ${active ? 'bg-accent-soft' : mobile ? 'relative bg-surface' : ''}`}
       >
@@ -110,7 +111,12 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
               </span>
             ) : null}
             {mobile ? null : c.queue ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{c.queue.name}</span> : null}
-            {mobile ? null : c.owner ? <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{firstName(c.owner.name)}</span> : null}
+            {ai && c.owner ? (
+              <span title={`La atiende el agente de IA ${c.owner.name}`} data-ai-owner className="inline-flex shrink-0 items-center gap-1 rounded bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent">
+                <Icon name="bot" size={12} />
+                {mobile ? 'Agente IA' : firstName(c.owner.name)}
+              </span>
+            ) : mobile || !c.owner ? null : <span className="rounded bg-surface2 px-1.5 py-0.5 text-[11px] font-semibold text-muted">{firstName(c.owner.name)}</span>}
             {c.my_access === 'collaborator_reply' || c.my_access === 'collaborator_view' ? <span className="rounded bg-info-soft px-1.5 py-0.5 text-[11px] font-semibold text-info" title="Te la compartieron: la ves como colaborador">Compartida</span> : null}
             <TagRow tags={c.tags} className={mobile ? 'flex-[1_1_0%]' : 'flex-[1_1_7rem]'} />
           </span>
@@ -185,6 +191,7 @@ function FilterFields({ filters, set, opts, filtered, onClear, unreadCount }: { 
         <QuickChip on={filters.unread} onClick={() => set({ unread: !filters.unread })}>No leídas{unreadCount > 0 ? ` · ${unreadCount}` : ''}</QuickChip>
         <QuickChip on={filters.recent} onClick={() => set({ recent: !filters.recent })} hint="Las que tuvieron un mensaje en las últimas 24 horas">Recientes</QuickChip>
         <QuickChip on={filters.favorite} onClick={() => set({ favorite: !filters.favorite })} hint="Las que marcaste con la estrella">Destacadas</QuickChip>
+        {opts?.agents?.length ? <QuickChip on={filters.agent} onClick={() => set({ agent: !filters.agent })} hint="Las que lleva un agente de IA">Con el agente IA</QuickChip> : null}
         <QuickChip on={filters.followUp === 'any'} onClick={() => set({ followUp: filters.followUp === 'any' ? '' : 'any' })} hint="Las que tienen un seguimiento con IA en curso o en pausa">Con seguimiento</QuickChip>
       </div>
       {opts && opts.owners.length > 0 ? (
@@ -192,6 +199,11 @@ function FilterFields({ filters, set, opts, filtered, onClear, unreadCount }: { 
           <select aria-label="Responsable" value={filters.owner} onChange={(e) => set({ owner: e.target.value })} className={`${selectCls} font-normal`}>
             <option value="">Todos</option>
             {opts.owners.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+            {opts.agents?.length ? (
+              <optgroup label="Agentes de IA">
+                {opts.agents.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+              </optgroup>
+            ) : null}
           </select>
         </label>
       ) : null}

@@ -1,7 +1,8 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, desc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
-import { agentFollowUpChains, channelAccounts, contactPhones, contactTags, contacts, conversationFavorites, conversationParticipants, conversations, Database, messageAttachments, messages, qrAccounts, queueMembers, queues, responseTimers, type TenantTx } from '../../db';
+import { agentFollowUpChains, agents, channelAccounts, contactPhones, contactTags, contacts, conversationFavorites, conversationParticipants, conversations, Database, messageAttachments, messages, qrAccounts, queueMembers, queues, responseTimers, type TenantTx } from '../../db';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
+import { agentIdsAmong, liveAgents, seatName } from '../agent-seats';
 import { writeAudit } from '../audit';
 import { AttachmentsService } from '../attachments';
 import { HeldMessagesService } from './held-messages.service';
@@ -41,6 +42,8 @@ export interface InboxOptions {
   channels: Array<{ id: string; name: string; state: 'active' | 'disabled' }>;
   /** Solo para quien ve todas las conversaciones: a quién se puede filtrar. */
   owners: Array<{ id: string; name: string }>;
+  /** Los agentes de IA que integran un departamento o llevan alguna conversación (ADR-101); vacío para quien no ve todo. */
+  agents: Array<{ id: string; name: string }>;
   tags: TagView[];
 }
 
@@ -84,7 +87,7 @@ interface Row {
 }
 
 /** Lo que la transacción reúne de cada conversación; los nombres (identidad) se ponen después, fuera de ella. */
-type Hydrated = Omit<ConversationParts, 'owner' | 'participants'> & { participantRows: Array<{ userId: string; permission: string; addedBy: string | null; addedAt: Date }> };
+type Hydrated = Omit<ConversationParts, 'owner' | 'participants'> & { ownerIsAgent: boolean; participantRows: Array<{ userId: string; permission: string; addedBy: string | null; addedAt: Date }> };
 
 /**
  * La bandeja de conversaciones (M5.4, ADR-16/50): listado con pestañas, filtros y conteos; detalle; hilo de mensajes; y las acciones de estado (aceptar, tomar,
@@ -193,7 +196,8 @@ export class InboxService {
     }));
     const tagList = (await this.tags.list()).items;
     const owners = scope.viewAll ? (await this.members.assignable()).map((p) => ({ id: p.id, name: p.name })) : [];
-    return { queues: base.queues, channels: base.channels.map((c) => ({ id: c.id, name: c.name, state: c.status === 'disabled' ? ('disabled' as const) : ('active' as const) })), owners, tags: tagList };
+    const agentList = scope.viewAll ? await this.db.withTenant((tx) => this.seatedAgents(tx)) : [];
+    return { queues: base.queues, channels: base.channels.map((c) => ({ id: c.id, name: c.name, state: c.status === 'disabled' ? ('disabled' as const) : ('active' as const) })), owners, agents: agentList, tags: tagList };
   }
 
   // ── acciones de estado ────────────────────────────────────────────────────
@@ -369,6 +373,8 @@ export class InboxService {
     const visible = visibleTo(scope);
     if (visible) where.push(visible);
     if (q.owner) where.push(eq(conversations.ownerId, q.owner));
+    // ADR-101: las que lleva un agente de IA
+    if (q.agent) where.push(exists(tx.select({ one: sql`1` }).from(agents).where(and(eq(agents.organizationId, conversations.organizationId), eq(agents.id, conversations.ownerId)))));
     if (q.queue) where.push(eq(conversations.queueId, q.queue));
     if (q.channel) where.push(eq(conversations.channelAccountId, q.channel));
     if (q.sla) where.push(slaCondition(q.sla, sla.now, sla.riskMinutes));
@@ -391,6 +397,15 @@ export class InboxService {
       where.push(or(sql`${contacts.name} ILIKE ${like} ESCAPE '!'`, byPhone) as SQL);
     }
     return where;
+  }
+
+  /** Los agentes que hoy pueden aparecer como responsables: integrantes de un departamento o con alguna conversación. */
+  private async seatedAgents(tx: TenantTx): Promise<Array<{ id: string; name: string }>> {
+    const res = await tx.execute(sql`SELECT a.id FROM agents a WHERE EXISTS (SELECT 1 FROM queue_members qm WHERE qm.organization_id = a.organization_id AND qm.user_id = a.id AND qm.active)
+      OR EXISTS (SELECT 1 FROM conversations c WHERE c.organization_id = a.organization_id AND c.owner_id = a.id AND c.deleted_at IS NULL)`);
+    const seated = new Set((res.rows as Array<{ id: string }>).map((r) => r.id));
+    if (seated.size === 0) return [];
+    return (await liveAgents(tx)).filter((a) => seated.has(a.id)).map((a) => ({ id: a.id, name: seatName(a.name) }));
   }
 
   private tabCondition(tab: InboxTab): SQL {
@@ -454,6 +469,7 @@ export class InboxService {
         .from(agentFollowUpChains)
         .where(and(inArray(agentFollowUpChains.conversationId, convIds), eq(agentFollowUpChains.isCurrent, true)))).map((r) => [r.conversationId, markOf(r)] as const),
     );
+    const seats = await agentIdsAmong(tx, rows.map((r) => r.c.ownerId));
     const participants = new Map<string, Hydrated['participantRows']>();
     for (const p of partRows) participants.set(p.conversationId, [...(participants.get(p.conversationId) ?? []), { userId: p.userId, permission: p.permission, addedBy: p.addedBy, addedAt: p.addedAt }]);
     return rows.map((r) => ({
@@ -468,6 +484,7 @@ export class InboxService {
       queue: r.c.queueId && r.queueName !== null ? { id: r.c.queueId, name: r.queueName, color: r.queueColor ?? '#7c5cfa' } : null,
       tags: tagsByContact.get(r.c.contactId) ?? [],
       favorite: starred.has(r.c.id),
+      ownerIsAgent: r.c.ownerId !== null && seats.has(r.c.ownerId),
       last: last.get(r.c.id) ?? null,
       sla: slaViews.get(r.c.id) ?? null,
       followUp: chains.get(r.c.id) ?? null,
@@ -490,7 +507,7 @@ export class InboxService {
     const who = (id: string): { id: string; name: string } => labels.get(id) ?? { id, name: 'Persona desconocida' };
     return parts.map((p) => {
       const participants: ParticipantView[] = p.participantRows.map((r) => ({ user: who(r.userId), permission: r.permission === 'reply' ? 'reply' : 'view', added_by: r.addedBy ? who(r.addedBy) : null, added_at: r.addedAt.toISOString() }));
-      return conversationView({ ...p, owner: p.c.ownerId ? who(p.c.ownerId) : null, participants }, scope, now);
+      return conversationView({ ...p, owner: p.c.ownerId ? { ...who(p.c.ownerId), ...(p.ownerIsAgent ? { is_agent: true as const } : {}) } : null, participants }, scope, now);
     });
   }
 }

@@ -3,11 +3,10 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { Database, users } from '../../db';
 import { TenantContext } from '../../tenant';
+import { seatName } from '../agent-seats';
 
 /** Un hash con la forma que exige la tabla, de bytes al azar: ninguna contraseña lo cumple. Además el estado `disabled` impide entrar. */
 const unusableHash = (): string => `$argon2id$v=19$m=19456,t=2,p=1$${randomBytes(16).toString('base64url')}$${randomBytes(32).toString('base64url')}`;
-/** El «(IA)» hace que, donde salga como responsable (bandeja, contactos, tablero), se vea que es un agente. `users.full_name` admite hasta 100 caracteres. */
-const seatName = (name: string): string => `${name.trim().slice(0, 95)} (IA)`;
 
 /**
  * ADR-101: crea (o pone al día el nombre de) el usuario de cada agente de IA para que pueda ser responsable de conversaciones. Mismo id que el agente, correo en un dominio que no existe

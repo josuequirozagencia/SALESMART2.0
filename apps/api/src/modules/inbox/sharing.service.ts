@@ -2,6 +2,7 @@ import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { conversationParticipants, conversations, Database, messages, queueMembers, queues, type TenantTx } from '../../db';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
+import { agentIdsAmong, SEAT_PROBLEM_TEXT, startSeat, stopSeat, transferableSeats, type SeatProblem } from '../agent-seats';
 import { writeAudit } from '../audit';
 import { ContactsService } from '../contacts';
 import { OpportunitiesService } from '../opportunities';
@@ -27,6 +28,10 @@ export interface PersonOption {
   is_self: boolean;
   /** Si ya tiene acceso como colaboradora, con qué permiso. */
   collaborator: 'reply' | 'view' | null;
+  /** ADR-101: un agente de IA. Solo se le puede transferir (no compartir) y no tiene que aceptar. */
+  is_agent?: true;
+  /** Por qué el agente no puede recibir ahora esta conversación (solo agentes; `null` = puede). */
+  problem?: SeatProblem | null;
 }
 export interface TransferOptions {
   items: PersonOption[];
@@ -94,7 +99,12 @@ export class SharingService {
         for (const r of rows) if (r.userId) open.set(r.userId, r.n);
       }
       const collabs = new Map((await tx.select({ userId: conversationParticipants.userId, permission: conversationParticipants.permission }).from(conversationParticipants).where(and(eq(conversationParticipants.conversationId, id), isNull(conversationParticipants.revokedAt)))).map((r) => [r.userId, r.permission === 'reply' ? ('reply' as const) : ('view' as const)]));
-      return { c, can, queue, inQueue, open, collabs };
+      const seats = can.transfer ? await transferableSeats(tx, { channelId: c.channelAccountId, queueId: c.queueId }) : [];
+      if (seats.length > 0) {
+        const rows = await tx.select({ userId: conversations.ownerId, n: sql<number>`count(*)::int` }).from(conversations).where(and(inArray(conversations.ownerId, seats.map((s) => s.id)), inArray(conversations.status, [...OPEN]))).groupBy(conversations.ownerId);
+        for (const r of rows) if (r.userId) open.set(r.userId, r.n);
+      }
+      return { c, can, queue, inQueue, open, collabs, seats };
     });
     const items: PersonOption[] = people.map((p) => ({
       id: p.id,
@@ -106,6 +116,7 @@ export class SharingService {
       is_self: p.id === scope.userId,
       collaborator: data.collabs.get(p.id) ?? null,
     }));
+    for (const s of data.seats) items.push({ id: s.id, name: s.name, role: 'ai_agent', open_count: data.open.get(s.id) ?? 0, in_queue: data.queue ? s.inQueue : null, is_owner: s.id === data.c.ownerId, is_self: false, collaborator: null, is_agent: true, problem: s.problem });
     return { items, queue: data.queue, can: { transfer: data.can.transfer, share: data.can.share } };
   }
 
@@ -113,48 +124,58 @@ export class SharingService {
     const scope = scopeOf(access);
     if (!scope.canTransfer) throw new ForbiddenError();
     const { people, names } = await this.people(scope);
-    const target = people.get(dto.to_user_id);
-    if (!target) {
-      await this.mustSee(scope, id); // lo que la persona no ve responde 404 antes que cualquier otro motivo (también con un destino de otra empresa)
-      throw new AppError(400, 'TRANSFER_TARGET_NOT_ALLOWED', 'Esa persona no puede recibir conversaciones en esta empresa');
-    }
-    const nameOf = (uid: string): string => people.get(uid)?.name ?? names.get(uid)?.name ?? 'otra persona';
+    const person = people.get(dto.to_user_id);
     const now = new Date();
     const timeZone = (await this.directory.current({ fresh: true })).timeZone;
     // ADR-83: lo que esperaba su cuenta atrás sale antes de que la conversación cambie de manos
     const release = await this.held.releaseContext();
     let released: string[] = [];
     const prev = await this.db.withTenant(async (tx) => {
+      // lo que la persona no ve responde 404 antes que cualquier otro motivo (también con un destino de otra empresa)
       const { c, channel, collab } = await loadConversation(tx, scope, id, true);
       if (!abilities(scope, c, channel.state, collab).transfer) throw this.notAllowed(c, 'transferirla');
+      // ADR-101: el destino puede ser un agente de IA del departamento; no hace falta que acepte
+      const seat = person ? null : ((await transferableSeats(tx, { channelId: c.channelAccountId, queueId: c.queueId })).find((s) => s.id === dto.to_user_id) ?? null);
+      if (seat?.problem) throw new AppError(400, 'TRANSFER_TARGET_NOT_ALLOWED', `${SEAT_PROBLEM_TEXT[seat.problem]}: no puede recibir esta conversación`);
+      const target: { id: string; name: string } | undefined = person ?? seat ?? undefined;
+      if (!target) throw new AppError(400, 'TRANSFER_TARGET_NOT_ALLOWED', 'Esa persona no puede recibir conversaciones en esta empresa');
+      const status = seat ? ('working' as const) : ('pending' as const);
       if (c.ownerId === target.id) throw new ConflictError('ALREADY_OWNER', 'Esa persona ya es quien tiene asignada la conversación');
       const before = c.ownerId;
+      const fromSeat = before !== null && (await agentIdsAmong(tx, [before])).has(before) ? before : null;
+      const agentNames = fromSeat ? new Map((await transferableSeats(tx, { channelId: c.channelAccountId, queueId: c.queueId })).map((s) => [s.id, s.name])) : new Map<string, string>();
+      const nameOf = (uid: string): string => people.get(uid)?.name ?? names.get(uid)?.name ?? agentNames.get(uid) ?? (uid === fromSeat ? 'el agente de IA' : 'otra persona');
       released = await this.held.releaseForConversation(tx, id, release, now, 'conversation_changed');
       const statusBefore = released.length > 0 ? 'waiting' : c.status;
       // Quien recibe la conversación deja de ser colaborador: ahora es la dueña
       await this.revokeActive(tx, id, target.id, scope.userId, now);
-      await tx.update(conversations).set({ ownerId: target.id, assignedAt: now, assignmentSource: 'manual', status: 'pending', rotations: 0, triedOwners: [], updatedAt: now }).where(eq(conversations.id, id));
+      await tx.update(conversations).set({ ownerId: target.id, assignedAt: now, assignmentSource: 'manual', status, rotations: 0, triedOwners: [], updatedAt: now }).where(eq(conversations.id, id));
+      if (seat) {
+        // contesta lo que el cliente dejó sin respuesta (lo posterior a lo último que se le escribió)
+        const [last] = await tx.select({ at: sql<Date | string | null>`max(${messages.sentAt})` }).from(messages).where(and(eq(messages.conversationId, id), eq(messages.direction, 'out'), sql`${messages.status} <> 'internal'`));
+        await startSeat(tx, id, seat.id, last?.at ? new Date(last.at) : null, now);
+      } else if (fromSeat) await stopSeat(tx, id, fromSeat, now);
       // El SLA pasa a la nueva persona: la medición anterior queda en el historial y su cronómetro de primera respuesta corre desde ahora
       await this.sla.startFirst(tx, { id, ownerId: target.id, queueId: c.queueId }, { now, timeZone }, 'transferred');
       await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'owner_id', oldValue: before, newValue: target.id });
-      if (statusBefore !== 'pending') await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'status', oldValue: statusBefore, newValue: 'pending' });
+      if (statusBefore !== status) await writeAudit(tx, { entityType: 'conversation', entityId: id, field: 'status', oldValue: statusBefore, newValue: status });
       // El anterior dueño puede seguir como colaborador (solo si todavía es de la empresa)
       const keep = dto.keep_as && before && people.has(before) ? dto.keep_as : null;
       if (keep && before) await this.setParticipant(tx, id, before, keep, scope.userId, now);
       // El lead se mueve con la conversación
       await this.contacts.reassignOwner(tx, c.contactId, target.id);
       // Si el contacto ya era de esa persona, una cita sin asesor no se habría movido con el traspaso
-      await this.owned?.publish(tx, { conversationId: id, contactId: c.contactId, userId: target.id, how: 'transferred', queueId: c.queueId, timeZone });
+      if (!seat) await this.owned?.publish(tx, { conversationId: id, contactId: c.contactId, userId: target.id, how: 'transferred', queueId: c.queueId, timeZone });
       await this.opportunities.reassignOpenOwner(tx, c.contactId, before, target.id);
       const actor = nameOf(scope.userId);
       let text = before === null ? `${actor} asignó la conversación a ${target.name}.` : before === scope.userId ? `${actor} transfirió la conversación a ${target.name}.` : `${actor} transfirió la conversación de ${nameOf(before)} a ${target.name}.`;
       if (keep && before) text += ` ${nameOf(before)} sigue como colaborador (${permText(keep)}).`;
       if (dto.note) text += ` Nota: ${dto.note}`;
       await this.systemNote(tx, c, scope.userId, text, now);
-      return { before, kept: keep !== null };
+      return { before, kept: keep !== null, status, owner: { id: target.id, name: target.name } };
     });
     await this.held.dispatch(released);
-    return { id, status: 'pending', owner: { id: target.id, name: target.name }, still_visible: scope.viewAll || scope.userId === target.id || (prev.kept && prev.before === scope.userId) };
+    return { id, status: prev.status, owner: prev.owner, still_visible: scope.viewAll || scope.userId === prev.owner.id || (prev.kept && prev.before === scope.userId) };
   }
 
   async share(access: InboxAccess, id: string, dto: ShareDto): Promise<ConversationView> {
