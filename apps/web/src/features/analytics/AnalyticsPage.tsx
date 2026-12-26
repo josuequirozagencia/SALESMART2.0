@@ -231,6 +231,7 @@ export function AnalyticsPage() {
               <p className="text-[12.5px] text-muted">{q.data.rows.length} fila(s) · hora de {q.data.timezone}</p>
               {q.data.truncated ? <Alert kind="info">El reporte tiene más filas de las que se muestran; descarga el CSV o acorta el periodo.</Alert> : null}
               {q.data.rows.length === 0 ? <p className="py-8 text-center text-[13.5px] text-muted">No hay datos en este periodo.</p> : <ReportTable r={q.data} />}
+              {q.data.note ? <p className="text-[12px] text-muted">{q.data.note}</p> : null}
             </>
           ) : null}
         </>

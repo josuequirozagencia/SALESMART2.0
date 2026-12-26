@@ -122,6 +122,23 @@ describe('Analítica', () => {
     expect(foot.getByText(/350,00/)).toBeInTheDocument();
   });
 
+  it('en «Asesores» muestra al agente de IA, deja un guion donde no aplica y explica cómo se cuenta', async () => {
+    const report: Report = {
+      ...REPORT, report: 'advisors', title: 'Asesores', note: 'Las citas, ventas e ingresos de la IA no se suman en el total.',
+      columns: [{ key: 'advisor', label: 'Asesor', type: 'person' }, { key: 'sales', label: 'Ventas (IA: en las que participó)', type: 'number' }, { key: 'attended', label: 'Clientes que atendió la IA', type: 'number' }],
+      rows: [{ advisor: { id: 'u3', name: 'Carolina Vera' }, sales: 2, attended: null }, { advisor: { id: 'a1', name: 'Sofía (IA)' }, sales: 1, attended: 7 }],
+      totals: { sales: 2, attended: 7 },
+    };
+    mockApi({ ...server(world()), 'GET /analytics/reports/advisors': () => ({ body: report }) });
+    renderApp('/analytics');
+    await screen.findByRole('table', { name: 'Ventas' });
+    await userEvent.click(screen.getByRole('tab', { name: 'Asesores' }));
+    const table = await screen.findByRole('table', { name: 'Asesores' });
+    expect(within(within(table).getByText('Carolina Vera').closest('tr')!).getByText('—')).toBeInTheDocument();
+    expect(within(within(table).getByText('Sofía (IA)').closest('tr')!).getByText('7')).toBeInTheDocument();
+    expect(screen.getByText('Las citas, ventas e ingresos de la IA no se suman en el total.')).toBeInTheDocument();
+  });
+
   it('cambiar de pestaña pide ese reporte', async () => {
     const w = world();
     mockApi(server(w));
