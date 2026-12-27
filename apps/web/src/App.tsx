@@ -47,6 +47,8 @@ import { PlatformShell } from './features/platform/PlatformShell';
 import { TrialsPage } from './features/platform/TrialsPage';
 import { TrialExpiredScreen } from './features/trial/TrialExpiredScreen';
 import { useTrial } from './features/trial/useTrial';
+import { PaymentPausedScreen } from './features/billing/PaymentPausedScreen';
+import { usePaymentStatus } from './features/billing/usePaymentStatus';
 import type { Me } from './lib/types';
 import { useSession } from './lib/session';
 import { ForgotScreen } from './screens/ForgotScreen';
@@ -105,6 +107,7 @@ function AppGate() {
   const { state, logout } = useSession();
   const clientOrg = state.status === 'authed' && state.me.organization.kind === 'client';
   const trial = useTrial(clientOrg);
+  const payment = usePaymentStatus(clientOrg);
   const { pathname } = useLocation();
   if (state.status === 'loading') return <Splash />;
   if (state.status === 'anon') return <Navigate to="/login" replace />;
@@ -113,11 +116,14 @@ function AppGate() {
   const profile = pathname === '/profile';
   if (state.me.role === 'super_admin' && state.me.organization.kind === 'platform') return profile ? <PlatformShell me={state.me} onLogout={out}><Outlet /></PlatformShell> : <Navigate to="/platform/companies" replace />;
   if (state.me.organization.kind === 'agency') return profile ? <AgencyShell me={state.me} onLogout={out}><Outlet /></AgencyShell> : <Navigate to="/agency/clients" replace />;
-  if (clientOrg && trial.isPending) return <Splash />;
+  if (clientOrg && (trial.isPending || payment.isPending)) return <Splash />;
   const t = trial.data ?? null;
   // La pantalla de «vencida» es del propio cliente; una agencia o el Súper Admin que entra ve la empresa en SOLO LECTURA (con su banner)
   if (t?.status === 'expired' && !state.me.acting_as) return <TrialExpiredScreen trial={t} role={state.me.role} onLogout={out} />;
-  return <AppShell me={state.me} trial={t} onLogout={out}><Outlet /></AppShell>;
+  // Cobro del plan sin pagar pasados los 3 días de gracia (ADR-103): la misma pausa, con su propia pantalla para pagar
+  const pay = payment.data ?? null;
+  if (pay?.paused && !state.me.acting_as) return <PaymentPausedScreen status={pay} onLogout={out} />;
+  return <AppShell me={state.me} trial={t} payment={pay} onLogout={out}><Outlet /></AppShell>;
 }
 
 export function App() {

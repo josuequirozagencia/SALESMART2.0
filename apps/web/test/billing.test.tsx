@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BillingOverview } from '../src/features/billing/useBilling';
-import { authed, err, ME_ADMIN, mockApi, renderApp, resetWorld, trial } from './helpers';
+import { authed, err, ME_ADMIN, ME_ADVISOR, ME_ROOT_IN_CLIENT, mockApi, renderApp, resetWorld, trial } from './helpers';
 
 const assign = vi.fn();
 const original = window.location;
@@ -92,5 +92,48 @@ describe('Prueba vencida: elegir un plan (ADR-103)', () => {
     await userEvent.setup().click(await screen.findByRole('button', { name: 'Elegir un plan' }));
     const dlg = await screen.findByRole('dialog', { name: 'Elige tu plan' });
     expect(within(dlg).getByRole('button', { name: 'Pagar Pro' })).toBeEnabled();
+  });
+});
+
+describe('cobro del plan que no pasó (ADR-103)', () => {
+  const due = (paused: boolean, can_pay = true) => ({ body: { due_since: '2026-12-26T10:00:00Z', pause_at: '2026-12-29T10:00:00Z', paused, can_pay } });
+
+  it('durante los 3 días de gracia la empresa sigue trabajando con un aviso; quien administra tiene «Pagar ahora»', async () => {
+    mockApi({ ...authed(ME_ADMIN, null), 'GET /organization/payment-status': () => due(false) });
+    renderApp('/');
+    const region = await screen.findByRole('region', { name: 'Cobro del plan pendiente' });
+    expect(within(region).getByText(/No pudimos cobrar tu plan/)).toBeInTheDocument();
+    expect(within(region).getByRole('link', { name: 'Pagar ahora' })).toHaveAttribute('href', '/settings/billing');
+  });
+
+  it('quien no administra ve el aviso sin botón y se le pide avisar', async () => {
+    mockApi({ ...authed(ME_ADVISOR, null), 'GET /organization/payment-status': () => due(false, false) });
+    renderApp('/');
+    const region = await screen.findByRole('region', { name: 'Cobro del plan pendiente' });
+    expect(within(region).getByText(/Avisa a quien administra la cuenta/)).toBeInTheDocument();
+    expect(within(region).queryByRole('link', { name: 'Pagar ahora' })).not.toBeInTheDocument();
+  });
+
+  it('pasada la gracia, la cuenta queda en pausa; «Pagar ahora» abre los planes', async () => {
+    mockApi({ ...authed(ME_ADMIN, null), 'GET /organization/payment-status': () => due(true), 'GET /billing': () => ({ body: overview() }) });
+    renderApp('/');
+    expect(await screen.findByRole('heading', { name: 'Tu cuenta está en pausa' })).toBeInTheDocument();
+    expect(screen.getByText(/no se borró nada/)).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Pagar ahora' }));
+    expect(await screen.findByRole('dialog', { name: 'Elige tu plan' })).toBeInTheDocument();
+  });
+
+  it('en pausa, quien no administra ve a quién pedirle el pago', async () => {
+    mockApi({ ...authed(ME_ADVISOR, null), 'GET /organization/payment-status': () => due(true, false) });
+    renderApp('/');
+    expect(await screen.findByText(/Pide a quien administra la cuenta que pague/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Pagar ahora' })).not.toBeInTheDocument();
+  });
+
+  it('el soporte entra a la empresa en pausa en solo lectura, con el aviso', async () => {
+    mockApi({ ...authed(ME_ROOT_IN_CLIENT, null), 'GET /organization/payment-status': () => due(true, false) });
+    renderApp('/');
+    const region = await screen.findByRole('region', { name: 'Cobro del plan pendiente' });
+    expect(within(region).getByText(/Cuenta en pausa por falta de pago/)).toBeInTheDocument();
   });
 });

@@ -47,7 +47,7 @@ export function BillingPage() {
               <p className="text-[20px] font-bold">{d.plan ? d.plan.name : 'Prueba gratuita'}</p>
               {d.subscription?.status === 'active' ? <p className="text-[13px] text-muted">Pagado hasta el {day(d.subscription.current_period_end)}</p> : null}
               {d.subscription?.status === 'past_due' ? (
-                <p className="text-[13px] text-warn">El último cobro no se pudo hacer. Revisa tu medio de pago en Kunfu Pay; tu plan sigue pagado hasta el {day(d.subscription.current_period_end)}.</p>
+                <p className="text-[13px] text-warn">El último cobro no se pudo hacer. Paga tu plan de nuevo aquí abajo para no quedar en pausa; no se borra nada y la cuenta se reactiva sola al pagar.</p>
               ) : null}
               {d.subscription?.status === 'cancelled' ? <p className="text-[13px] text-muted">Cancelaste el cobro automático. Tu plan quedó pagado hasta el {day(d.subscription.current_period_end)}.</p> : null}
             </div>
