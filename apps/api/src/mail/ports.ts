@@ -121,6 +121,19 @@ export interface AccessResetNoticeMail {
   reason: string;
 }
 
+/**
+ * Aviso a quien administra la facturación de una empresa: no se pudo cobrar su plan (ADR-103). `failed` sale el día del cobro que no pasó y `reminder` el día 2. `pauseWhen` es la fecha y hora en
+ * que la cuenta queda en pausa, ya escrita en la zona horaria de la empresa. Sin importes ni datos de tarjeta.
+ */
+export interface PaymentFailedMail {
+  to: string;
+  organizationName: string;
+  stage: 'failed' | 'reminder';
+  pauseWhen: string;
+  /** Enlace COMPLETO a Configuración › Plan y pagos (`<FRONTEND_BASE_URL>/settings/billing`; pide sesión). `null` = sin dirección pública: el correo indica la ruta en palabras. */
+  payUrl: string | null;
+}
+
 export interface MailProvider {
   /** false = no hay proveedor configurado: el registro responde 503 en lugar de fingir que envió. */
   readonly available: boolean;
@@ -135,4 +148,5 @@ export interface MailProvider {
   sendCalendarReconnect(mail: CalendarReconnectMail): Promise<void>;
   sendAccessReset(mail: AccessResetMail): Promise<void>;
   sendAccessResetNotice(mail: AccessResetNoticeMail): Promise<void>;
+  sendPaymentFailed(mail: PaymentFailedMail): Promise<void>;
 }

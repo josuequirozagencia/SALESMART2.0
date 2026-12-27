@@ -27,12 +27,13 @@ import { SampleMarkService } from './sample-mark.service';
 import { TeamMembersService } from './team-members.service';
 import { TrialExpiryJob } from './trial-expiry.job';
 import { TrialsController } from './trials.controller';
+import { PaymentStatusController } from './payment-status.controller';
 import { TrialsService } from './trials.service';
 
 /** Organizaciones y pruebas gratuitas (M1.5). Usa `withIdentity` (ADR-25, lint P12 permite este módulo). */
 @Module({
   imports: [AuditModule, PlatformModule, MailModule],
-  controllers: [TrialsController, PlatformTrialsController, PlatformPlansController, PlatformCompaniesController, PlatformAgenciesController, AgencyClientsController],
+  controllers: [TrialsController, PaymentStatusController, PlatformTrialsController, PlatformPlansController, PlatformCompaniesController, PlatformAgenciesController, AgencyClientsController],
   providers: [AgentSeatAccountsService, OrgIdentityProfileService, SampleMarkService, TeamMembersService, MemberPhotosService, QrRoutesService, FormRoutesService, TrialsService, TrialExpiryJob, PlansService, CompaniesService, AgencyAccessService, AgenciesService, AgencyClientsService, OrgMembersService, OrgDirectoryService, AttributionEndpointsService, GhlRoutesService, ChannelRoutesService, MetaAppRoutesService, SocialRoutesService],
   exports: [AgentSeatAccountsService, OrgIdentityProfileService, SampleMarkService, TeamMembersService, MemberPhotosService, QrRoutesService, FormRoutesService, TrialsService, TrialExpiryJob, PlansService, CompaniesService, AgencyAccessService, AgenciesService, OrgMembersService, OrgDirectoryService, AttributionEndpointsService, GhlRoutesService, ChannelRoutesService, MetaAppRoutesService, SocialRoutesService],
 })

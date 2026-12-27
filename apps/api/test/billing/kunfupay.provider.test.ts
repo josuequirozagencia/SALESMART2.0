@@ -20,6 +20,7 @@ const json = (res: ServerResponse, status: number, body: unknown) => {
 const kunfu = (req: IncomingMessage, res: ServerResponse) => {
   if (req.url === '/api/v1/external/checkout/sessions') return json(res, 201, { id: 'chk_1', checkoutUrl: 'https://store.kunfupay.com/simple-abc/chk_1', status: 'pending', expiresAt: Date.now() + 86_400_000 });
   if (req.url === '/api/v1/external/subscriptions/products') return json(res, 201, { id: 'prod_1', name: 'Sales Smart · Pro', paymentPlans: [{ id: 'pp_1', price: 29.9, currency: 'USD', billingInterval: { unit: 'month', count: 1 } }] });
+  if (req.url === '/api/v1/external/subscriptions/sub_contract_1/cancel') return json(res, 200, { id: 'sub_contract_1', status: 'canceled' });
   if (req.url === '/api/v1/external/subscriptions/create') return json(res, 201, { id: 'subsess_1', checkoutUrl: 'https://store.kunfupay.com/subscribe/subsess_1', status: 'pending' });
   return json(res, 404, { code: 'NOT_FOUND' });
 };
@@ -98,6 +99,21 @@ describe('cobros', () => {
     };
     expect(await provider().createSubscriptionProduct(CREDS, { key: 'k-0001', name: 'X', amount: '5', currency: 'USD', interval: 'month' })).toEqual({ productId: 'prod_9', planId: 'pp_9' });
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(['POST /api/v1/external/subscriptions/products', 'GET /api/v1/external/products/prod_9']);
+  });
+
+  it('cancela una suscripción: ya cancelada o inexistente no es un error; una caída sí, y un id raro ni se envía', async () => {
+    await provider().cancelSubscription(CREDS, 'sub_contract_1');
+    expect(seen[0]).toMatchObject({ method: 'POST', url: '/api/v1/external/subscriptions/sub_contract_1/cancel', idem: 'ss-cancel-sub_contract_1' });
+    for (const status of [404, 409]) {
+      reply = (_q, res) => json(res, status, { code: 'SUBSCRIPTION_ALREADY_CANCELED' });
+      await provider().cancelSubscription(CREDS, 'sub_x');
+    }
+    reply = (_q, res) => json(res, 503, {});
+    expect((await fail(provider().cancelSubscription(CREDS, 'sub_x'))).code).toBe('unavailable');
+    reply = kunfu;
+    const before = seen.length;
+    expect((await fail(provider().cancelSubscription(CREDS, '../otra/ruta'))).code).toBe('rejected');
+    expect(seen).toHaveLength(before);
   });
 
   it('rechaza antes de llamar: moneda que Kunfu Pay no cobra, precio bajo el mínimo o suscripción sin producto', async () => {

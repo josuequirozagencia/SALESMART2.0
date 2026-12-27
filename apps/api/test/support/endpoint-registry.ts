@@ -31,6 +31,8 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'POST /v1/auth/password', kind: 'self', test: '../../auth/password.test.ts' },
   // Pruebas gratuitas (M1.5). Pruebas: test/trials/trials.test.ts (A↔B, una sola extensión, concurrencia, pausa, job SKIP LOCKED)
   { route: 'GET /v1/trials/me', kind: 'self', test: '../../trials/trials.test.ts' },
+  // Estado del cobro del plan (ADR-103): la empresa sale del principal; no acepta ids. Pruebas: test/billing/payment-grace.test.ts
+  { route: 'GET /v1/organization/payment-status', kind: 'self', test: '../../billing/payment-grace.test.ts' },
   { route: 'POST /v1/trials/me/extension', kind: 'tenant', isolationTest: '../../trials/trials.test.ts' },
   { route: 'GET /v1/platform/branding', kind: 'platform', test: '../../platform/branding.test.ts' },
   { route: 'PUT /v1/platform/branding', kind: 'platform', test: '../../platform/branding.test.ts' },

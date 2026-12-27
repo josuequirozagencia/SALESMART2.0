@@ -17,6 +17,8 @@ export type Principal =
       sessionId?: string;
       /** true = cuenta en pausa por prueba vencida (ADR-23 #5): el guard solo deja pasar rutas @AllowWhenPaused y @SelfService. */
       paused?: boolean;
+      /** Por qué está en pausa: la prueba venció (`trial`) o el plan tiene un cobro sin pagar pasados los 3 días de gracia (`payment`, ADR-103). */
+      pausedReason?: 'trial' | 'payment';
       /** Soporte: super admin / agencia actuando dentro de la organización (queda auditado). */
       actingAs?: 'super_admin' | 'agency';
       actingOrgId?: string;

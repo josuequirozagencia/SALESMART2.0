@@ -5,7 +5,7 @@ import { Database, type IdentityTx, organizations, sessions, trials, users, view
 import type { AppConfig } from '../../config';
 import { isAccessLevel, isViewAsRole, viewAsOptions, type AccessLevel, type ViewAsRole } from '../../rbac';
 import { APP_CONFIG } from '../../tokens';
-import { isTrialExpired } from '../organizations';
+import { isPaymentPaused, isTrialExpired } from '../organizations';
 import { newToken, parseToken, sameHash } from './tokens';
 
 /** Quién actúa dentro de una organización que no es la suya (ADR-41): el Súper Admin (soporte) o una persona de agencia en un cliente de su cartera. */
@@ -39,6 +39,8 @@ export interface AuthContext {
   overrides: { grant: string[]; deny: string[] };
   /** Prueba gratuita vencida (por la hora, no por el estado materializado): la cuenta está en pausa (ADR-23 #5). */
   trialExpired: boolean;
+  /** Cobro del plan sin pagar pasados los 3 días de gracia (ADR-103): la cuenta está en pausa hasta pagar. Solo empresas cliente. */
+  paymentPaused: boolean;
   /** Quien actúa en una empresa en pausa o con nivel «lectura» solo puede ver (ADR-41); también mientras se «ve como» otro rol (M10.5). */
   readOnly: boolean;
   /** «Ver como» (M10.5, ADR-56 B4): el rol cuya vista se mira AHORA (solo si la sesión sigue teniendo derecho a ella); null = ninguno. */
@@ -174,6 +176,7 @@ export class SessionService {
         orgKind: organizations.kind,
         orgName: organizations.name,
         orgPlanId: organizations.planId,
+        orgPaymentDueAt: organizations.paymentDueAt,
         // Subconsultas correlacionadas (una sola ida a la BD): drizzle tipa como never el leftJoin sobre IdentityTx.
         // Membresía VIGENTE en la organización activa: si se revoca, la sesión deja de valer al instante (ADR-40).
         memberRole: sql<string | null>`(SELECT m.role FROM organization_members m WHERE m.user_id = ${sessions.userId} AND m.organization_id = ${sessions.activeOrgId} AND m.revoked_at IS NULL LIMIT 1)`,
@@ -215,10 +218,13 @@ export class SessionService {
   private ctx(r: NonNullable<Awaited<ReturnType<SessionService['load']>>> & { role: string }, now: Date): AuthContext {
     // Con un plan asignado la empresa ya no depende de la prueba (ADR-38): no se pausa aunque su prueba haya vencido
     const trialExpired = r.orgPlanId === null && r.trialStatus !== null && r.trialEndsAt !== null && isTrialExpired({ status: r.trialStatus, endsAt: r.trialEndsAt }, now);
+    // Cobro del plan sin pagar y vencidos los 3 días de gracia (ADR-103): misma pausa que la prueba vencida; no borra nada y se quita en cuanto se paga
+    const paymentPaused = r.orgKind === 'client' && !trialExpired && isPaymentPaused(r.orgPaymentDueAt, now);
+    const paused = trialExpired || paymentPaused;
     const actingAs = actingFor(r.role, r.orgKind);
     const accessLevel = isAccessLevel(r.memberLevel) ? r.memberLevel : null;
     // Quien actúa solo lee si su nivel es «lectura» (un nivel desconocido se trata como lectura: falla hacia lo seguro) o si la empresa está en pausa
-    const baseReadOnly = actingAs === 'agency' ? accessLevel === null || accessLevel === 'read' || trialExpired : actingAs === 'super_admin' ? r.orgKind === 'client' && trialExpired : false;
+    const baseReadOnly = actingAs === 'agency' ? accessLevel === null || accessLevel === 'read' || paused : actingAs === 'super_admin' ? r.orgKind === 'client' && paused : false;
     // «Ver como»: solo vale si el rol sigue entre los que esta sesión puede elegir AHORA (si se retiró el acceso o bajó el nivel, se corta en esta misma petición)
     const options = viewAsOptions({ role: r.role, orgKind: r.orgKind, actingAs, accessLevel });
     const viewingAs = isViewAsRole(r.s.viewAsRole) && options.includes(r.s.viewAsRole) ? r.s.viewAsRole : null;
@@ -239,6 +245,7 @@ export class SessionService {
       },
       home: { id: r.s.homeOrgId, name: r.homeName ?? '', kind: (r.homeKind ?? 'client') as AuthContext['home']['kind'] },
       trialExpired,
+      paymentPaused,
       readOnly,
       viewingAs,
       viewAsOptions: options,

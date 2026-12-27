@@ -77,6 +77,11 @@ export interface PaymentProvider {
    * Comprueba la firma del aviso sobre el cuerpo EXACTO y lo lee. Firma inválida ⇒ `PaymentSignatureError` (nunca se lee un cuerpo sin firma válida). Un evento que no entendemos se omite.
    */
   parseWebhook(creds: PaymentCredentials, rawBody: Buffer, headers: Readonly<Record<string, string | undefined>>): PaymentEvent[];
+  /**
+   * Cancela en la pasarela una suscripción que ya no se usa (p. ej., la vieja con el cobro pendiente cuando la empresa pagó una nueva), para que no se vuelva a cobrar. Que ya esté cancelada no es un
+   * error. Falla con `PaymentProviderError`.
+   */
+  cancelSubscription(creds: PaymentCredentials, subscriptionRef: string): Promise<void>;
 }
 
 export class PaymentSignatureError extends Error {
@@ -89,6 +94,8 @@ export class PaymentProviderError extends Error {
   constructor(
     readonly code: 'unavailable' | 'rejected' | 'not_configured',
     message: string,
+    /** El código HTTP de la pasarela, cuando hubo respuesta (solo para decidir; nunca se muestra). */
+    readonly status?: number,
   ) {
     super(message);
   }
@@ -106,6 +113,9 @@ export class NoPaymentProvider implements PaymentProvider {
   }
   parseWebhook(): PaymentEvent[] {
     throw new PaymentSignatureError();
+  }
+  cancelSubscription(): Promise<void> {
+    return Promise.reject(new PaymentProviderError('not_configured', 'No hay pasarela de pago'));
   }
 }
 

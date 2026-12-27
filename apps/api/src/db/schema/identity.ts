@@ -110,6 +110,8 @@ export const organizations = identityTable(
     ownerUserId: uuid('owner_user_id').references((): AnyPgColumn => users.id),
     /** Nivel con el que el personal de la agencia entra a ESTE cliente (M2.5, ADR-41): read | advisor | admin. Solo tiene efecto si hay `parent_agency_id`. */
     agencyAccessLevel: text('agency_access_level').notNull().default('admin'),
+    /** Desde cuándo la empresa tiene un cobro de su plan que no pasó (ADR-103): con esto se calcula el aviso y la pausa a los 3 días. Nulo = al día. Lo pone y lo quita el cobro en línea (`billing`). */
+    paymentDueAt: ts('payment_due_at'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
     deletedAt: ts('deleted_at'),

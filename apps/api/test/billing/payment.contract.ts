@@ -34,6 +34,8 @@ export async function paymentProviderContract(provider: PaymentProvider, paidDel
     ...(product ? { product } : {}),
   });
   expect(sub.checkoutUrl).toMatch(/^https:\/\//);
+  // 2b) cancelar una suscripción que ya no se usa no falla
+  await provider.cancelSubscription(CREDS, 'sub_contract_1');
   // 3) un aviso bien firmado se lee con nuestra referencia, el cobro y el importe
   const d = paidDelivery(REFERENCE, one.providerRef, '10.00', 'USD');
   const events = provider.parseWebhook(CREDS, d.body, d.headers);

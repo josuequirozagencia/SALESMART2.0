@@ -217,6 +217,21 @@ export class CompaniesService {
     });
   }
 
+  /**
+   * Marca (o quita, con `null`) el cobro pendiente del plan de la empresa (ADR-103). Lo llama el cobro en línea DESPUÉS de confirmar su transacción, y su tarea periódica lo vuelve a poner al día si
+   * eso falló. Con una fecha, se conserva la más antigua (repetir no alarga la gracia). Devuelve el valor que quedó; nada si la empresa no es un cliente vivo.
+   */
+  async setPaymentDue(orgId: string, dueAt: Date | null): Promise<{ changed: boolean; dueAt: Date | null } | null> {
+    return this.db.withIdentity(async (tx) => {
+      const [org] = await tx.select({ id: organizations.id, kind: organizations.kind, status: organizations.status, dueAt: organizations.paymentDueAt }).from(organizations).where(eq(organizations.id, orgId)).for('update').limit(1);
+      if (!org || org.kind !== 'client' || org.status === 'deleted') return null;
+      const next = dueAt === null ? null : org.dueAt !== null && org.dueAt <= dueAt ? org.dueAt : dueAt;
+      if ((next?.getTime() ?? null) === (org.dueAt?.getTime() ?? null)) return { changed: false, dueAt: org.dueAt };
+      await tx.update(organizations).set({ paymentDueAt: next, updatedAt: new Date() }).where(eq(organizations.id, org.id));
+      return { changed: true, dueAt: next };
+    });
+  }
+
   /** Cambia el tope de espacio de la biblioteca de archivos de la empresa (V21, ADR-75). No borra nada: si el uso queda por encima, solo se rechazan las subidas nuevas. Auditado en la plataforma. */
   async setStorageQuota(orgId: string, bytes: number): Promise<{ id: string; storage_quota_bytes: number }> {
     const out = await this.db.withIdentity(async (tx) => {

@@ -8,12 +8,17 @@ import { APP_LOGGER } from '../../tokens';
 import { AiCreditsService } from '../ai';
 import { writeAudit } from '../audit';
 import { BillingService } from './billing.service';
-import { parseOrderReference, PAYMENT_PROVIDER, PaymentSignatureError, type PaymentEvent, type PaymentProvider, type PaymentProviderKey } from './payment.ports';
+import { PaymentDunningService } from './payment-dunning.service';
+import { parseOrderReference, PAYMENT_PROVIDER, PaymentProviderError, PaymentSignatureError, type PaymentEvent, type PaymentProvider, type PaymentProviderKey } from './payment.ports';
 
 type OrderRow = typeof billingOrders.$inferSelect;
 type SubscriptionRow = typeof subscriptions.$inferSelect;
 const DAY_MS = 86_400_000;
 type Outcome = 'applied' | 'ignored' | 'mismatch';
+/** Lo que queda por hacer fuera de la transacción del aviso: cancelar en la pasarela la suscripción vieja que la empresa reemplazó al pagar una nueva. */
+interface AfterCommit {
+  cancelRef: string | null;
+}
 
 export interface WebhookResult {
   received: number;
@@ -50,6 +55,7 @@ export class PaymentWebhookService {
     @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
     @Inject(BillingService) private readonly billing: BillingService,
     @Inject(AiCreditsService) private readonly credits: AiCreditsService,
+    @Inject(PaymentDunningService) private readonly dunning: PaymentDunningService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
   ) {}
 
@@ -81,6 +87,7 @@ export class PaymentWebhookService {
   private async apply(event: PaymentEvent, orderId: string): Promise<Outcome | null> {
     const welcome = event.type === 'checkout.paid' || event.type === 'subscription.renewed' ? await this.credits.welcomeCredits() : 0;
     const provider = this.provider.key as PaymentProviderKey;
+    const after: AfterCommit = { cancelRef: null };
     const res = await this.db.withTenant(async (tx) => {
       const [order] = await tx.select().from(billingOrders).where(eq(billingOrders.id, orderId)).for('update').limit(1);
       if (!order) return null;
@@ -90,7 +97,7 @@ export class PaymentWebhookService {
         .where(and(eq(paymentEvents.provider, provider), eq(paymentEvents.eventId, event.eventId)))
         .limit(1);
       if (seen) return { outcome: 'duplicate' as const, order };
-      const outcome = await this.effect(tx, order, event, welcome);
+      const outcome = await this.effect(tx, order, event, welcome, after);
       await tx.insert(paymentEvents).values({ provider, eventId: event.eventId, type: event.type, orderId: order.id, outcome, receivedAt: new Date() });
       return { outcome, order };
     });
@@ -100,14 +107,33 @@ export class PaymentWebhookService {
     }
     if (res.outcome === 'mismatch') this.log.warn({ order_id: res.order.id, event_type: event.type }, 'aviso de pago con importe, moneda o cobro distinto al de la orden: no se aplicó');
     // Un plan pagado (también al repetirse el aviso) termina de asignarse fuera de la transacción del pago
-    if (res.order.kind === 'plan') await this.billing.ensurePlanApplied();
+    if (res.order.kind === 'plan') {
+      await this.billing.ensurePlanApplied();
+      // El cobro pendiente vive también en la empresa (identidad): se pone al día ya confirmado el aviso. Si falla, lo arregla la tarea periódica.
+      try {
+        await this.dunning.sync();
+      } catch (e) {
+        this.log.warn({ order_id: res.order.id, err: e instanceof Error ? e.name : 'desconocido' }, 'no se pudo poner al día el cobro pendiente de la empresa');
+      }
+      if (after.cancelRef) await this.cancelOld(after.cancelRef, res.order.id);
+    }
     return res.outcome === 'duplicate' ? 'ignored' : res.outcome;
   }
 
-  private async effect(tx: TenantTx, order: OrderRow, event: PaymentEvent, welcome: number): Promise<Outcome> {
+  /** Cancela en la pasarela la suscripción vieja (con un cobro pendiente) que la empresa reemplazó al pagar otra, para que no se le cobre dos veces. Un fallo se registra para revisarlo a mano. */
+  private async cancelOld(subscriptionRef: string, orderId: string): Promise<void> {
+    try {
+      const creds = await this.billing.credentials();
+      if (creds) await this.provider.cancelSubscription(creds, subscriptionRef);
+    } catch (e) {
+      this.log.warn({ order_id: orderId, err: e instanceof PaymentProviderError ? e.code : e instanceof Error ? e.name : 'desconocido' }, 'no se pudo cancelar en la pasarela la suscripción anterior: revisarla a mano');
+    }
+  }
+
+  private async effect(tx: TenantTx, order: OrderRow, event: PaymentEvent, welcome: number, after: AfterCommit): Promise<Outcome> {
     switch (event.type) {
       case 'checkout.paid':
-        return this.paid(tx, order, event, welcome);
+        return this.paid(tx, order, event, welcome, after);
       case 'checkout.failed':
       case 'checkout.expired': {
         if (order.status !== 'pending') return 'ignored';
@@ -120,7 +146,7 @@ export class PaymentWebhookService {
         return 'applied';
       }
       case 'subscription.renewed':
-        return this.renewed(tx, order, event, welcome);
+        return this.renewed(tx, order, event, welcome, after);
       case 'subscription.past_due':
       case 'subscription.cancelled':
         return this.subscriptionStatus(tx, order, event);
@@ -139,9 +165,9 @@ export class PaymentWebhookService {
   }
 
   /** Un cobro de la suscripción que salió bien: el primero (si llega antes que la activación) o una renovación. */
-  private async renewed(tx: TenantTx, order: OrderRow, event: PaymentEvent, welcome: number): Promise<Outcome> {
+  private async renewed(tx: TenantTx, order: OrderRow, event: PaymentEvent, welcome: number, after: AfterCommit): Promise<Outcome> {
     if (order.kind !== 'plan') return 'ignored';
-    if (order.status !== 'paid') return this.paid(tx, order, event, welcome);
+    if (order.status !== 'paid') return this.paid(tx, order, event, welcome, after);
     const cur = await this.ownSubscription(tx, order, event);
     if (!cur) return 'ignored';
     let end = event.periodEnd;
@@ -155,7 +181,8 @@ export class PaymentWebhookService {
     const newEnd = end > cur.currentPeriodEnd ? end : cur.currentPeriodEnd;
     await tx
       .update(subscriptions)
-      .set({ status: 'active', currentPeriodEnd: newEnd, providerSubscriptionId: cur.providerSubscriptionId ?? event.subscriptionRef, updatedAt: new Date() })
+      // Al día otra vez: se quita el cobro pendiente y sus avisos (la cuenta se reactiva sola)
+      .set({ status: 'active', currentPeriodEnd: newEnd, providerSubscriptionId: cur.providerSubscriptionId ?? event.subscriptionRef, pastDueAt: null, failedNoticeAt: null, reminderAt: null, updatedAt: new Date() })
       .where(eq(subscriptions.id, cur.id));
     await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'current_period_end', oldValue: cur.currentPeriodEnd.toISOString(), newValue: newEnd.toISOString(), source: 'api' });
     if (cur.status !== 'active') await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'status', oldValue: cur.status, newValue: 'active', source: 'api' });
@@ -170,12 +197,14 @@ export class PaymentWebhookService {
     if (cur.status === next || cur.status === 'cancelled') return 'ignored';
     // Un cobro fallido cuenta solo cerca del fin del periodo pagado: si llega tarde, después de una renovación que ya extendió el periodo, se ignora
     if (next === 'past_due' && event.occurredAt.getTime() < cur.currentPeriodEnd.getTime() - 3 * DAY_MS) return 'ignored';
-    await tx.update(subscriptions).set({ status: next, updatedAt: new Date() }).where(eq(subscriptions.id, cur.id));
+    // Un cobro que no pasó empieza la gracia de 3 días (ADR-103); una cancelación conserva el cobro pendiente que hubiera (la pausa sigue hasta pagar)
+    const pastDueAt = next === 'past_due' ? (cur.pastDueAt ?? (event.occurredAt.getTime() < Date.now() ? event.occurredAt : new Date())) : cur.pastDueAt;
+    await tx.update(subscriptions).set({ status: next, pastDueAt, updatedAt: new Date() }).where(eq(subscriptions.id, cur.id));
     await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'status', oldValue: cur.status, newValue: next, source: 'api' });
     return 'applied';
   }
 
-  private async paid(tx: TenantTx, order: OrderRow, event: PaymentEvent, welcome: number): Promise<Outcome> {
+  private async paid(tx: TenantTx, order: OrderRow, event: PaymentEvent, welcome: number, after: AfterCommit): Promise<Outcome> {
     if (order.status === 'paid') return 'ignored';
     const amountOk = event.amount === null || Number(event.amount).toFixed(2) === Number(order.amount).toFixed(2);
     const currencyOk = event.currency === null || event.currency === order.currency;
@@ -189,8 +218,10 @@ export class PaymentWebhookService {
       return 'applied';
     }
     const periodEnd = event.periodEnd && event.periodEnd > paidAt ? event.periodEnd : addPeriod(paidAt, order.billingPeriod === 'yearly' ? 'yearly' : 'monthly');
-    const values = { planId: order.planId!, status: 'active', currentPeriodEnd: periodEnd, provider: order.provider, providerSubscriptionId: event.subscriptionRef, lastOrderId: order.id, planAppliedAt: null, updatedAt: new Date() };
+    const values = { planId: order.planId!, status: 'active', currentPeriodEnd: periodEnd, provider: order.provider, providerSubscriptionId: event.subscriptionRef, lastOrderId: order.id, planAppliedAt: null, pastDueAt: null, failedNoticeAt: null, reminderAt: null, updatedAt: new Date() };
     const [cur] = await tx.select().from(subscriptions).for('update').limit(1);
+    // La suscripción que esta reemplaza (p. ej., la del cobro que no pasó) se cancela en la pasarela después de confirmar, para que no se vuelva a cobrar
+    if (cur && cur.lastOrderId !== order.id && cur.status !== 'cancelled' && cur.providerSubscriptionId && cur.providerSubscriptionId !== event.subscriptionRef) after.cancelRef = cur.providerSubscriptionId;
     if (cur) await tx.update(subscriptions).set(values).where(eq(subscriptions.id, cur.id));
     else await tx.insert(subscriptions).values({ ...values, createdAt: new Date() });
     return 'applied';

@@ -141,6 +141,17 @@ export class KunfuPayProvider implements PaymentProvider {
     return { providerRef: id, checkoutUrl: url };
   }
 
+  /** `POST /api/v1/external/subscriptions/:id/cancel` (inmediato). Una suscripción ya cancelada o que Kunfu Pay no encuentra (409/404) no es un error: no queda nada que cobrar. */
+  async cancelSubscription(creds: PaymentCredentials, subscriptionRef: string): Promise<void> {
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(subscriptionRef)) throw new PaymentProviderError('rejected', 'La suscripción de Kunfu Pay no es válida');
+    try {
+      await this.call(creds, 'POST', `/api/v1/external/subscriptions/${encodeURIComponent(subscriptionRef)}/cancel`, {}, `ss-cancel-${subscriptionRef}`);
+    } catch (e) {
+      if (e instanceof PaymentProviderError && e.code === 'rejected' && (e.status === 404 || e.status === 409)) return;
+      throw e;
+    }
+  }
+
   parseWebhook(creds: PaymentCredentials, rawBody: Buffer, headers: Readonly<Record<string, string | undefined>>): PaymentEvent[] {
     const secret = creds.values['webhook_secret'] ?? '';
     const given = headers[KUNFUPAY_SIGNATURE_HEADER]?.trim() ?? '';
@@ -200,7 +211,7 @@ export class KunfuPayProvider implements PaymentProvider {
     if (res.status === 401 || res.status === 403) throw new PaymentProviderError('not_configured', 'Kunfu Pay rechazó la clave de API');
     if (res.status === 429 || res.status >= 500) throw new PaymentProviderError('unavailable', 'Kunfu Pay no pudo atender la solicitud ahora');
     const json: unknown = await res.json().catch(() => null);
-    if (!res.ok) throw new PaymentProviderError('rejected', `Kunfu Pay rechazó la solicitud${codeOf(json)}`);
+    if (!res.ok) throw new PaymentProviderError('rejected', `Kunfu Pay rechazó la solicitud${codeOf(json)}`, res.status);
     if (!isObj(json)) throw new PaymentProviderError('unavailable', 'Kunfu Pay devolvió una respuesta que no se pudo leer');
     return json;
   }

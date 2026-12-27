@@ -120,6 +120,11 @@ export const subscriptions = tenantTable(
     providerSubscriptionId: text('provider_subscription_id'),
     lastOrderId: uuid('last_order_id').notNull(),
     planAppliedAt: ts('plan_applied_at'),
+    /** Cuándo empezó el cobro pendiente actual (ADR-103): nulo mientras la suscripción está al día. La gracia de 3 días se cuenta desde aquí. */
+    pastDueAt: ts('past_due_at'),
+    /** Cuándo salió el correo del cobro fallido (día 0) y el recordatorio (día 2) de este cobro pendiente. Se vacían al volver a estar al día. */
+    failedNoticeAt: ts('failed_notice_at'),
+    reminderAt: ts('reminder_at'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
@@ -128,6 +133,7 @@ export const subscriptions = tenantTable(
     foreignKey({ name: 'subscriptions_last_order_fk', columns: [t['organizationId']!, t['lastOrderId']!], foreignColumns: [billingOrders.organizationId, billingOrders.id] }),
     check('subscriptions_status_valid', sql`${t['status']!} IN ('active', 'past_due', 'cancelled', 'expired')`),
     check('subscriptions_provider_valid', sql`${t['provider']!} IN ('kunfupay', 'fake')`),
+    check('subscriptions_notices_need_past_due', sql`(${t['failedNoticeAt']!} IS NULL AND ${t['reminderAt']!} IS NULL) OR ${t['pastDueAt']!} IS NOT NULL`),
     check('subscriptions_ref_len', sql`${t['providerSubscriptionId']!} IS NULL OR length(${t['providerSubscriptionId']!}) <= 200`),
   ],
 );

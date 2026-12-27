@@ -30,14 +30,14 @@ export class PermissionService {
    *  - con la empresa en pausa (prueba vencida) → solo los de lectura, para ambos.
    * Nunca se incluyen permisos de plataforma ni de la consola de agencia dentro de un cliente.
    */
-  async forContext(c: { role: string; orgKind: string; accessLevel: AccessLevel | null; actingAs: ActingAs | null; trialExpired: boolean; overrides?: { grant: readonly string[]; deny: readonly string[] }; viewingAs?: ViewAsRole | null }, now = Date.now()): Promise<ReadonlySet<PermissionKey>> {
+  async forContext(c: { role: string; orgKind: string; accessLevel: AccessLevel | null; actingAs: ActingAs | null; trialExpired: boolean; paymentPaused?: boolean; overrides?: { grant: readonly string[]; deny: readonly string[] }; viewingAs?: ViewAsRole | null }, now = Date.now()): Promise<ReadonlySet<PermissionKey>> {
     const own = await this.ownPermissions(c, now);
     // «Ver como» (M10.5, ADR-56 B4): solo REDUCE. Lo que tiene quien mira ∩ la plantilla BASE del rol visto (sin ajustes personales de nadie) ∩ solo lectura
     if (c.viewingAs) return narrowToViewAs(own, await this.forRole(c.viewingAs, now), c.viewingAs);
     return own;
   }
 
-  private async ownPermissions(c: { role: string; orgKind: string; accessLevel: AccessLevel | null; actingAs: ActingAs | null; trialExpired: boolean; overrides?: { grant: readonly string[]; deny: readonly string[] } }, now: number): Promise<ReadonlySet<PermissionKey>> {
+  private async ownPermissions(c: { role: string; orgKind: string; accessLevel: AccessLevel | null; actingAs: ActingAs | null; trialExpired: boolean; paymentPaused?: boolean; overrides?: { grant: readonly string[]; deny: readonly string[] } }, now: number): Promise<ReadonlySet<PermissionKey>> {
     if (!c.actingAs) {
       const base = await this.forRole(c.role, now);
       // Ajustes por persona (M10.3, ADR-56): solo para los roles de una empresa, y siempre dentro del techo de su rol (un dato indebido no concede nada)
@@ -50,7 +50,7 @@ export class PermissionService {
     if (c.actingAs === 'super_admin' && c.orgKind === 'agency') return this.forRole('agency', now);
     const base = { clientAdmin: await this.forRole('client_admin', now), advisor: await this.forRole('advisor', now) };
     const level: AccessLevel = c.actingAs === 'agency' ? (c.accessLevel as AccessLevel) : 'admin';
-    return accessLevelPermissions(level, base, c.trialExpired);
+    return accessLevelPermissions(level, base, c.trialExpired || (c.paymentPaused ?? false));
   }
 
   invalidate(): void {

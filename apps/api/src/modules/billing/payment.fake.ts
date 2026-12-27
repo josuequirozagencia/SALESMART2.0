@@ -26,6 +26,7 @@ export class FakePaymentProvider implements PaymentProvider {
   needsSubscriptionProduct = false;
   readonly checkouts: CheckoutInput[] = [];
   readonly products: SubscriptionProductInput[] = [];
+  readonly cancelled: string[] = [];
 
   createSubscriptionProduct(creds: PaymentCredentials, input: SubscriptionProductInput): Promise<ProviderProduct> {
     if (!creds.values['webhook_secret']) return Promise.reject(new PaymentProviderError('not_configured', 'Falta el secreto de los avisos'));
@@ -39,6 +40,12 @@ export class FakePaymentProvider implements PaymentProvider {
     this.checkouts.push(input);
     const id = `fake_chk_${randomBytes(9).toString('hex')}`;
     return Promise.resolve({ providerRef: id, checkoutUrl: `https://pagos.example.invalid/checkout/${id}` });
+  }
+
+  cancelSubscription(creds: PaymentCredentials, subscriptionRef: string): Promise<void> {
+    if (!creds.values['webhook_secret']) return Promise.reject(new PaymentProviderError('not_configured', 'Falta el secreto de los avisos'));
+    this.cancelled.push(subscriptionRef);
+    return Promise.resolve();
   }
 
   parseWebhook(creds: PaymentCredentials, rawBody: Buffer, headers: Readonly<Record<string, string | undefined>>): PaymentEvent[] {
