@@ -50,8 +50,9 @@ export interface CheckoutResult {
   readonly checkoutUrl: string;
 }
 
-export type PaymentEventType = 'checkout.paid' | 'checkout.failed' | 'checkout.expired' | 'subscription.renewed' | 'subscription.past_due' | 'subscription.cancelled';
-export const PAYMENT_EVENT_TYPES: readonly PaymentEventType[] = ['checkout.paid', 'checkout.failed', 'checkout.expired', 'subscription.renewed', 'subscription.past_due', 'subscription.cancelled'];
+/** `payment.reversed` = un reembolso, una disputa o un contracargo: no cambia nada solo, pero queda registrado y avisado para revisarlo a mano (el dinero ya no está). */
+export type PaymentEventType = 'checkout.paid' | 'checkout.failed' | 'checkout.expired' | 'subscription.renewed' | 'subscription.past_due' | 'subscription.cancelled' | 'payment.reversed';
+export const PAYMENT_EVENT_TYPES: readonly PaymentEventType[] = ['checkout.paid', 'checkout.failed', 'checkout.expired', 'subscription.renewed', 'subscription.past_due', 'subscription.cancelled', 'payment.reversed'];
 
 /** Un aviso de la pasarela, ya leído. Lo que la pasarela no manda queda en null. */
 export interface PaymentEvent {

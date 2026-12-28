@@ -16,6 +16,7 @@ import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { addPeriod, BillingModule, FAKE_PAYMENT_SIGNATURE_HEADER, PAYMENT_PROVIDER, signFakePayment, type FakePaymentProvider } from '../../src/modules/billing';
+import { CHECKOUT_LIMIT } from '../../src/modules/billing/billing.service';
 import { OrganizationsModule } from '../../src/modules/organizations';
 import { PlatformModule } from '../../src/modules/platform';
 import { Argon2idHasher } from '../../src/security';
@@ -98,6 +99,8 @@ function deliver(events: Record<string, unknown>[], signature?: string) {
   return fetch(`${base}/integrations/payments/webhook`, { method: 'POST', headers: { 'content-type': 'application/json', [FAKE_PAYMENT_SIGNATURE_HEADER]: signature ?? signFakePayment(body, SECRET) }, body });
 }
 const paid = (org: string, order: Order, extra: Record<string, unknown> = {}) => ({ id: `evt_${randomBytes(6).toString('hex')}`, type: 'checkout.paid', reference: `${org}.${order.id}`, amount: order.amount, currency: order.currency, occurred_at: new Date().toISOString(), ...extra });
+/** La sesión de pago que la pasarela dio a una orden. */
+const sessionOf = async (orderId: string): Promise<string> => (await admin.query('SELECT provider_ref FROM billing_orders WHERE id = $1', [orderId])).rows[0].provider_ref as string;
 /** Los créditos comprados (sin la bienvenida, que se da al crear el monedero). */
 const balanceOf = async (org: string): Promise<number> => Number((await admin.query(`SELECT COALESCE(SUM(credits),0)::int AS n FROM ai_ledger WHERE organization_id = $1 AND kind = 'purchase'`, [org])).rows[0].n);
 
@@ -232,6 +235,23 @@ describe('pagar un paquete de créditos', () => {
     await deliver([paid(ORG_A, b)]);
     expect((await overview()).orders.find((o) => o.id === b.id)!.status).toBe('paid');
     expect(await balanceOf(ORG_A)).toBe(before + 500);
+  });
+
+  it('sin importe o sin moneda no se suman créditos, tampoco con un aviso de suscripción; un reembolso queda registrado sin cambiar nada', async () => {
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    const { order } = await json<{ order: Order }>(await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id }));
+    const session = await sessionOf(order.id);
+    await deliver([paid(ORG_A, order, { amount: undefined, checkout_id: session })]);
+    await deliver([paid(ORG_A, order, { currency: undefined, checkout_id: session })]);
+    await deliver([{ ...paid(ORG_A, order, { amount: undefined, currency: undefined, checkout_id: session }), type: 'subscription.renewed' }]);
+    expect((await overview()).orders[0]!.status).toBe('pending');
+    expect(await balanceOf(ORG_A)).toBe(0);
+    await deliver([paid(ORG_A, order, { checkout_id: session })]);
+    expect(await balanceOf(ORG_A)).toBe(500);
+    expect((await deliver([{ ...paid(ORG_A, order), type: 'payment.reversed' }])).status).toBe(200);
+    expect(await balanceOf(ORG_A)).toBe(500);
+    expect((await overview()).orders[0]!.status).toBe('paid');
+    expect((await admin.query(`SELECT outcome FROM payment_events WHERE type = 'payment.reversed'`)).rows).toEqual([{ outcome: 'ignored' }]);
   });
 
   it('si la pasarela no crea el cobro, la orden queda fallida y la respuesta es 502', async () => {
@@ -375,9 +395,21 @@ describe('cobro recurrente del plan', () => {
     const { order: b } = await json<{ order: Order }>(await checkout(T.bob, { item: 'plan', plan_id: pro.id }));
     const end = new Date(Date.now() + 30 * 86_400_000);
     await deliver([{ ...ev('subscription.renewed', b, { period_end: end.toISOString() }), reference: `${ORG_B}.${b.id}` }]);
+    expect((await overview(T.bob)).orders[0]!.status).toBe('pending'); // sin la sesión de pago ni el importe no hay con qué comprobarlo
+    await deliver([{ ...ev('subscription.renewed', b, { period_end: end.toISOString(), checkout_id: await sessionOf(b.id) }), reference: `${ORG_B}.${b.id}` }]);
     expect((await overview(T.bob)).orders[0]!.status).toBe('paid');
     expect(await subOf(ORG_B)).toMatchObject({ status: 'active', current_period_end: end });
     expect((await subOf()).status).toBe('active'); // A sin cambios
+  });
+
+  it('un aviso con la sesión de pago de otra orden no activa el plan', async () => {
+    const pro = await mkPlan('Pro', '29.9');
+    const { order } = await json<{ order: Order }>(await checkout(T.alice, { item: 'plan', plan_id: pro.id }));
+    await deliver([ev('checkout.paid', order, { checkout_id: 'fake_chk_de_otra_orden' })]);
+    expect((await overview()).orders[0]!.status).toBe('pending');
+    expect((await overview()).plan).toBeNull();
+    await deliver([ev('checkout.paid', order, { checkout_id: await sessionOf(order.id) })]);
+    expect((await overview()).plan).toEqual({ id: pro.id, name: 'Pro' });
   });
 
   it('con un plan pagado y vigente no se puede comprar otro plan (evita un segundo cobro recurrente)', async () => {
@@ -405,6 +437,17 @@ describe('cobro recurrente del plan', () => {
     const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
     expect((await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id })).status).toBe(201);
     expect(fake.products).toHaveLength(2);
+  });
+});
+
+describe('tope de compras', () => {
+  it('una empresa no puede abrir cobros sin límite (429), y no afecta a otra', async () => {
+    await configurePayments();
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    let last = 201;
+    for (let i = 0; i <= CHECKOUT_LIMIT && last !== 429; i++) last = (await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id })).status;
+    expect(last).toBe(429);
+    expect((await checkout(T.bob, { item: 'credits', credit_pack_id: pack.id })).status).toBe(201);
   });
 });
 

@@ -29,10 +29,13 @@ const money = (v: unknown): string | null => {
   return Number.isFinite(n) && n >= 0 && n <= 100_000_000 ? n.toFixed(2) : null;
 };
 const currency = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z]{3}$/.test(v) ? v.toUpperCase() : null);
-/** Las fechas de Kunfu Pay llegan en milisegundos Unix. */
+const MIN_DATE = Date.UTC(2020, 0, 1);
+const MAX_DATE = Date.UTC(2100, 0, 1);
+/** Las fechas de Kunfu Pay llegan en milisegundos Unix (si llegaran en segundos, también se entienden). Una fecha absurda es null: nunca decide un periodo pagado. */
 const msDate = (v: unknown): Date | null => {
-  const n = typeof v === 'number' ? v : typeof v === 'string' && /^\d{10,14}$/.test(v) ? Number(v) : Number.NaN;
-  return Number.isFinite(n) && n > 0 ? new Date(n) : null;
+  const raw = typeof v === 'number' ? v : typeof v === 'string' && /^\d{10,14}$/.test(v) ? Number(v) : Number.NaN;
+  const n = raw < 100_000_000_000 ? raw * 1000 : raw;
+  return Number.isFinite(n) && n >= MIN_DATE && n <= MAX_DATE ? new Date(n) : null;
 };
 
 /** La dirección de la API, de «Proveedores» (opcional, por si el entorno de pruebas usa otra): solo https y un dominio de Kunfu Pay. */
@@ -63,7 +66,9 @@ const checkoutUrlOk = (v: string): boolean => {
   }
 };
 
-/** Un aviso de Kunfu Pay que entendemos, y qué significa para nosotros. Los reembolsos, disputas y pagos de productos sueltos no se usan todavía. */
+/** Un reembolso, una disputa o un contracargo, se llame como se llame el aviso: se registra para revisarlo a mano. */
+const REVERSAL_RE = /refund|dispute|chargeback/i;
+/** Un aviso de Kunfu Pay que entendemos, y qué significa para nosotros. Los pagos de productos sueltos no se usan. */
 const EVENT_MAP: Readonly<Record<string, PaymentEventType>> = {
   'payment.completed': 'checkout.paid',
   'payment.failed': 'checkout.failed',
@@ -165,11 +170,12 @@ export class KunfuPayProvider implements PaymentProvider {
     }
     if (!isObj(body)) return [];
     const eventId = str(body['eventId']);
-    const type = typeof body['eventType'] === 'string' ? EVENT_MAP[body['eventType']] : undefined;
+    const name = typeof body['eventType'] === 'string' ? body['eventType'] : '';
+    const type: PaymentEventType | undefined = Object.hasOwn(EVENT_MAP, name) ? EVENT_MAP[name] : REVERSAL_RE.test(name) ? 'payment.reversed' : undefined;
     const p = body['payload'];
     if (!eventId || !type || !isObj(p)) return [];
     const meta = isObj(p['metadata']) ? p['metadata'] : {};
-    const subscription = body['eventType'] !== 'payment.completed' && body['eventType'] !== 'payment.failed';
+    const subscription = name.startsWith('subscription.');
     return [
       {
         eventId,

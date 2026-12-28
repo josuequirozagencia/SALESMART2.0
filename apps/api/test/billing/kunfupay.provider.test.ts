@@ -178,8 +178,17 @@ describe('avisos', () => {
     expect(parse(delivery('subscription.canceled', base))[0]!.type).toBe('subscription.cancelled');
   });
 
-  it('reembolsos, disputas y eventos que no conocemos no se aplican; un cuerpo roto o sin id tampoco', () => {
-    for (const t of ['refund.completed', 'dispute.opened', 'productPayment.completed', 'algo.nuevo']) expect(parse(delivery(t, { externalReference: REFERENCE }))).toEqual([]);
+  it('un reembolso, una disputa o un contracargo se leen como «revertido»; las fechas en segundos se entienden y una absurda no decide nada', () => {
+    for (const t of ['refund.completed', 'dispute.opened', 'payment.refunded', 'payment.chargeback']) expect(parse(delivery(t, { externalReference: REFERENCE }))[0], t).toMatchObject({ type: 'payment.reversed', reference: REFERENCE });
+    const base = { subscriptionSessionId: 'subsess_1', externalReference: REFERENCE };
+    expect(parse(delivery('subscription.activated', { ...base, currentPeriodEnd: 1800900000 }, 'evt_1', 1798300000))[0]).toMatchObject({ periodEnd: new Date(1800900000000), occurredAt: new Date(1798300000000) });
+    const odd = parse(delivery('subscription.activated', { ...base, currentPeriodEnd: 9e15 }, 'evt_1', 5))[0]!;
+    expect(odd.periodEnd).toBeNull();
+    expect(Math.abs(odd.occurredAt.getTime() - Date.now())).toBeLessThan(60_000);
+  });
+
+  it('los eventos que no conocemos no se aplican; un cuerpo roto o sin id tampoco', () => {
+    for (const t of ['productPayment.completed', 'algo.nuevo', 'constructor', 'toString']) expect(parse(delivery(t, { externalReference: REFERENCE }))).toEqual([]);
     const noId = JSON.stringify({ eventType: 'payment.completed', payload: { externalReference: REFERENCE } });
     expect(p.parseWebhook(CREDS, Buffer.from(noId), { [KUNFUPAY_SIGNATURE_HEADER]: sign(noId) })).toEqual([]);
     expect(p.parseWebhook(CREDS, Buffer.from('{roto'), { [KUNFUPAY_SIGNATURE_HEADER]: sign('{roto') })).toEqual([]);

@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, count, desc, eq, gt } from 'drizzle-orm';
 import { billingOrders, Database, subscriptions, type TenantTx } from '../../db';
-import { AppError, ConflictError, ServiceUnavailableError } from '../../errors';
+import { AppError, ConflictError, ServiceUnavailableError, TooManyAttemptsError } from '../../errors';
 import type { AppConfig } from '../../config';
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
@@ -14,6 +14,9 @@ import { orderReference, PAYMENT_PROVIDER, PaymentProviderError, type PaymentCre
 
 /** El servicio de «Proveedores» de la pasarela (ADR-103). */
 export const PAYMENT_SERVICE = 'payments';
+/** Compras nuevas que una empresa puede abrir en 10 minutos: cada una abre un cobro en la pasarela, y así una cuenta no la inunda. Se cuenta en la base (vale para todas las instancias). */
+export const CHECKOUT_LIMIT = 20;
+const CHECKOUT_WINDOW_MS = 10 * 60_000;
 /** Cuántas compras recientes se muestran en «Plan y pagos». */
 const RECENT_ORDERS = 10;
 
@@ -128,7 +131,7 @@ export class BillingService {
 
   /**
    * Crea (o devuelve, con la misma llave) la orden y su página de pago. 503 `PAYMENTS_UNAVAILABLE` sin pasarela; 404 `ITEM_NOT_FOUND` con un plan o paquete que no se vende; 409
-   * `IDEMPOTENCY_MISMATCH` con la llave de otra compra; 409 `ALREADY_SUBSCRIBED` si ese plan ya está pagado y vigente; 502 `PAYMENT_PROVIDER_ERROR` si la pasarela no crea el cobro.
+   * `IDEMPOTENCY_MISMATCH` con la llave de otra compra; 409 `ALREADY_SUBSCRIBED` si ese plan ya está pagado y vigente; 429 con demasiadas compras en 10 minutos; 502 `PAYMENT_PROVIDER_ERROR` si la pasarela no crea el cobro.
    */
   async checkout(item: CheckoutItem, idempotencyKey: string): Promise<{ order: OrderView; replayed: boolean }> {
     const creds = await this.credentials();
@@ -150,6 +153,8 @@ export class BillingService {
           throw new ConflictError('ALREADY_SUBSCRIBED', s.planId === product.plan.id ? 'Ese plan ya está pagado y vigente' : 'Ya tienes un plan pagado y vigente. Para cambiarlo, escríbenos');
         }
       }
+      const [recent] = await tx.select({ n: count() }).from(billingOrders).where(gt(billingOrders.createdAt, new Date(now.getTime() - CHECKOUT_WINDOW_MS)));
+      if ((recent?.n ?? 0) >= CHECKOUT_LIMIT) throw new TooManyAttemptsError(CHECKOUT_WINDOW_MS / 1000);
       const values: Omit<typeof billingOrders.$inferInsert, 'provider' | 'idempotencyKey'> =
         product.kind === 'plan'
           ? { kind: 'plan', planId: product.plan.id, itemName: product.plan.name, billingPeriod: product.plan.billing_period, amount: product.plan.price_amount, currency: product.plan.currency }
