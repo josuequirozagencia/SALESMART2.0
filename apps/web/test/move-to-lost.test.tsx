@@ -33,26 +33,14 @@ describe('acción «mover de etapa» a perdida', () => {
     expect(cleanAction({ type: 'move_stage', stage_id: 's1' })).toEqual({ type: 'move_stage', stage_id: 's1' });
   });
 
-  it('«crear si no tiene»: se marca en una etapa abierta, se guarda y desaparece en «perdida»', async () => {
-    const created: unknown[] = [];
-    mockApi(server(created));
+  it('la casilla de crear ya no se ofrece en una regla nueva (la sustituye «Crear o actualizar oportunidad»)', async () => {
+    mockApi(server([]));
     renderApp('/automations/new');
-    await userEvent.type(await screen.findByLabelText(/^Nombre/), 'Calificado');
-    await userEvent.click(screen.getByRole('button', { name: 'Agregar acción' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Agregar acción' }));
     await userEvent.selectOptions(screen.getByLabelText('Acción 1: qué hacer'), 'Mover la oportunidad de etapa');
-    const select = screen.getByLabelText('Acción 1: etapa');
-    const box = 'Acción 1: crear la oportunidad si no tiene';
-    expect(screen.queryByLabelText(box)).toBeNull();
-    await userEvent.selectOptions(select, 'Nuevo');
-    await userEvent.click(screen.getByLabelText(box));
-    await userEvent.selectOptions(select, 'Perdida (cierra)');
-    expect(screen.queryByLabelText(box)).toBeNull();
-    await userEvent.selectOptions(select, 'Nuevo');
-    expect(screen.getByLabelText(box)).not.toBeChecked();
-    await userEvent.click(screen.getByLabelText(box));
-    await userEvent.click(screen.getByRole('button', { name: 'Guardar como borrador' }));
-    await waitFor(() => expect(created).toHaveLength(1));
-    expect(created[0]).toMatchObject({ actions: [{ type: 'move_stage', stage_id: 's1', create_if_missing: true }] });
+    await userEvent.selectOptions(screen.getByLabelText('Acción 1: etapa'), 'Nuevo');
+    expect(screen.queryByLabelText('Acción 1: crear la oportunidad si no tiene')).toBeNull();
+    expect(cleanAction({ type: 'move_stage', stage_id: 's1', create_if_missing: true })).toEqual({ type: 'move_stage', stage_id: 's1', create_if_missing: true });
   });
 
   it('el editor ofrece «perdida» (no «ganada»), propone el motivo y lo quita al volver a una etapa abierta', async () => {

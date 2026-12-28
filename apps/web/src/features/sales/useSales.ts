@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { newKey, useIdempotencyKey } from '../../lib/idempotency';
+import { dateParams, type DateFilter } from '../contacts/contactDates';
 
 export type PaymentMethod = 'cash' | 'transfer' | 'card' | 'other';
 export { newKey, useIdempotencyKey };
@@ -66,7 +67,7 @@ export interface ContactSaleOptions {
   can_negotiate: boolean;
   blocked: 'no_products' | 'no_seller' | null;
 }
-export interface SaleFilters { status: '' | 'active' | 'cancelled'; collected: '' | 'yes' | 'no' }
+export interface SaleFilters { status: '' | 'active' | 'cancelled'; collected: '' | 'yes' | 'no'; sold: DateFilter }
 export interface RequestRow extends ChangeRequest { sale: { id: string; contact: string; amount: string; currency: string } }
 
 const idem = (key: string): Record<string, string> => ({ 'idempotency-key': key });
@@ -87,6 +88,7 @@ export function useSales(f: SaleFilters) {
       const p = new URLSearchParams({ limit: '50' });
       if (f.status) p.set('status', f.status);
       if (f.collected) p.set('collected', f.collected);
+      for (const [k, v] of dateParams('sold', f.sold)) p.set(k, v);
       return api<SaleList>(`/sales?${p.toString()}`);
     },
   });

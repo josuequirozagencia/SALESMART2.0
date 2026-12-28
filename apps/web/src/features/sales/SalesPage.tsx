@@ -7,6 +7,8 @@ import { Modal } from '../../ui/Modal';
 import { Pill } from '../../ui/Pill';
 import { METHOD_LABEL, useAddPayment, useIdempotencyKey, useCancelSale, useChangeRequests, useCorrectPayment, useRequestChange, useResolveRequest, useSale, useSales, useSalesSettings, useSetCurrency, type PaymentMethod, type Sale, type SaleFilters } from './useSales';
 import { PAGE_TITLE } from '../../ui/PageHeader';
+import { DateRangeFilter } from '../contacts/DateRangeFilter';
+import { isActiveDate, NO_DATE } from '../contacts/contactDates';
 import { SaleConversationButton, SaleConversationIcon } from './SaleConversationAction';
 
 const SMALL = '!px-3 !py-1.5 !text-[12.5px]';
@@ -220,7 +222,8 @@ export function SalesPage() {
   const { state } = useSession();
   const role = state.status === 'authed' ? state.me.role : 'advisor';
   const admin = role === 'client_admin' || role === 'agency' || role === 'super_admin';
-  const [filters, setFilters] = useState<SaleFilters>({ status: '', collected: '' });
+  const [filters, setFilters] = useState<SaleFilters>({ status: '', collected: '', sold: NO_DATE });
+  const filtered = filters.status !== '' || filters.collected !== '' || isActiveDate(filters.sold);
   const [open, setOpen] = useState<string>();
   const q = useSales(filters);
   const items = q.data?.items ?? [];
@@ -246,10 +249,11 @@ export function SalesPage() {
             <option value="yes">Cobradas</option>
           </select>
         </label>
+        <DateRangeFilter label="Fecha de la venta" value={filters.sold} onChange={(sold) => setFilters({ ...filters, sold })} />
       </div>
       {q.isPending ? <div className="grid place-items-center py-10 text-muted"><Spinner label="Cargando ventas" /></div> : null}
       {q.isError ? <Alert>{friendlyError(q.error, 'No se pudieron cargar las ventas')}</Alert> : null}
-      {q.isSuccess && items.length === 0 ? <p className="py-8 text-center text-[13.5px] text-muted">Todavía no hay ventas. Se registran desde una conversación, con «Registrar venta».</p> : null}
+      {q.isSuccess && items.length === 0 ? <p className="py-8 text-center text-[13.5px] text-muted">{filtered ? 'No hay ventas con estos filtros.' : 'Todavía no hay ventas. Se registran desde una conversación, con «Registrar venta».'}</p> : null}
       {items.length > 0 ? (
         <ul className="grid gap-2" aria-label="Ventas">
           {items.map((s) => (

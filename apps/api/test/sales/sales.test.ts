@@ -791,3 +791,24 @@ describe('precio negociable (2026-12-16)', () => {
     expect((await json<{ can_negotiate: boolean }>(await call('GET', `/sales/options?conversation_id=${conv}`, T.carol))).can_negotiate).toBe(false);
   });
 });
+
+describe('filtro por fecha de la venta', () => {
+  it('se combina con el de cobro, respeta el alcance y un rango inválido es 400', async () => {
+    const a = await mkConv();
+    const b = await mkConv();
+    const old = await mk(a.conv);
+    const recent = await mk(b.conv);
+    await admin.query(`UPDATE sales SET created_at = '2026-01-10T12:00:00Z' WHERE id = $1`, [old.id]);
+    await admin.query(`UPDATE sales SET created_at = '2026-03-02T12:00:00Z' WHERE id = $1`, [recent.id]);
+    const ids = async (qs: string, token = T.alice) => (await json<{ items: Array<{ id: string }> }>(await call('GET', `/sales?${qs}`, token))).items.map((s) => s.id);
+    expect(await ids('sold_from=2026-03-01&sold_to=2026-03-31')).toEqual([recent.id]);
+    expect(await ids('sold_to=2026-01-31')).toEqual([old.id]);
+    expect(await ids('sold_from=2026-01-01')).toEqual([recent.id, old.id]);
+    expect(await ids('sold_from=2026-03-01&collected=yes')).toEqual([]);
+    expect(await ids('sold_from=2026-03-01&collected=no')).toEqual([recent.id]);
+    expect(await ids('sold_from=2026-01-01', T.bob)).toEqual([]);
+    for (const qs of ['sold_from=2026-03-10&sold_to=2026-03-01', 'sold_preset=today&sold_to=2026-03-01', 'sold_from=ayer']) {
+      expect((await call('GET', `/sales?${qs}`, T.alice)).status, qs).toBe(400);
+    }
+  });
+});

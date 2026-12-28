@@ -313,6 +313,17 @@ export class AutomationsService {
           if (s && s.kind !== 'open' && a.create_if_missing) add(`${p}.create_if_missing`, 'Solo se crea la oportunidad en una etapa abierta', 'not_open');
           break;
         }
+        case 'upsert_opportunity': {
+          const s = await exists.stage(a.stage_id);
+          const [first] = a.pipeline_id === undefined ? await tx.select({ id: pipelines.id }).from(pipelines).where(isNull(pipelines.deletedAt)).orderBy(asc(pipelines.position), asc(pipelines.id)).limit(1) : [];
+          const pipelineId = a.pipeline_id ?? first?.id;
+          if (a.pipeline_id !== undefined && !(await exists.pipeline(a.pipeline_id))) add(`${p}.pipeline_id`, 'El pipeline no existe');
+          else if (!s) add(`${p}.stage_id`, 'La etapa no existe');
+          else if (s.pipelineId !== pipelineId) add(`${p}.stage_id`, 'La etapa debe ser del pipeline elegido', 'invalid_stage');
+          else if (s.kind !== 'open') add(`${p}.stage_id`, 'Elige una etapa abierta', 'not_open');
+          else if (s.isHidden) add(`${p}.stage_id`, 'La etapa está oculta', 'hidden');
+          break;
+        }
         case 'set_field':
           for (const e of validate({ [a.field]: a.value })) issues.push({ ...e, path: `${p}.value` });
           break;

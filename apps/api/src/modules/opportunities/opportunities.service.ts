@@ -1,12 +1,13 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL, gte, lt } from 'drizzle-orm';
 import { isAgentSeat } from '../agent-seats';
 import { contactPhones, contacts, Database, opportunities, pipelines, pipelineStages, stageHistory, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { DomainEventBus } from '../events';
 import { writeAudit } from '../audit';
-import { ContactsService, type ContactScope } from '../contacts';
+import { ContactsService, type ContactScope, type DateContext } from '../contacts';
+import { resolveDateFilter } from '../../time/date-filter';
 import { OrgMembersService } from '../organizations';
 import { PipelinesService } from '../pipelines';
 import { SystemTagsService, type TagView } from '../tags';
@@ -20,7 +21,7 @@ interface Scope {
   readonly userId: string;
   readonly viewAll: boolean;
 }
-type Filters = Pick<ListOpportunitiesQuery, 'contact' | 'status' | 'q' | 'owner' | 'source' | 'tag' | 'min' | 'follow_up'>;
+type Filters = Pick<ListOpportunitiesQuery, 'contact' | 'status' | 'q' | 'owner' | 'source' | 'tag' | 'min' | 'follow_up' | 'created_preset' | 'created_from' | 'created_to' | 'entered_preset' | 'entered_from' | 'entered_to'>;
 
 export interface OpportunityContact {
   id: string;
@@ -247,25 +248,34 @@ export class OpportunitiesService {
   /**
    * Una automatización mueve la oportunidad ABIERTA más reciente del contacto en el pipeline de la etapa a esa etapa (M9.3, ADR-54). Solo etapas visibles: ganar tiene su propio proceso (la venta) y no se hace aquí.
    * Mover a «perdida» (ADR-87) CIERRA la oportunidad con su motivo (sin uno, «Sin respuesta»). Historial con origen `automation` y auditoría; anuncia el cambio de etapa (con el origen de la cadena, para cortar ciclos). Devuelve qué pasó.
-   * Con `createIfMissing`, si no hay ninguna abierta en ese pipeline la crea en una etapa abierta, a nombre del responsable del contacto y en cero.
+   * Con `createIfMissing`, si no hay ninguna abierta en ese pipeline la crea en una etapa abierta, a nombre del responsable del contacto y en cero. Con `forwardOnly`, una que ya está en una etapa posterior no se mueve.
    */
-  async moveByRule(tx: TenantTx, contactId: string, stageId: string, opts: { lostReason?: string | undefined; createIfMissing?: boolean } = {}): Promise<'moved' | 'created' | 'lost' | 'same' | 'no_opportunity' | 'invalid_stage'> {
-    const { lostReason, createIfMissing = false } = opts;
+  async moveByRule(tx: TenantTx, contactId: string, stageId: string, opts: { lostReason?: string | undefined; createIfMissing?: boolean; forwardOnly?: boolean } = {}): Promise<'moved' | 'created' | 'lost' | 'same' | 'ahead' | 'no_opportunity' | 'invalid_stage'> {
+    const { lostReason, createIfMissing = false, forwardOnly = false } = opts;
     const [target] = await tx.select().from(pipelineStages).where(and(eq(pipelineStages.id, stageId), isNull(pipelineStages.deletedAt))).limit(1);
     if (!target || target.isHidden || target.kind === 'won') return 'invalid_stage';
-    const [opp] = await tx
-      .select()
-      .from(opportunities)
-      .where(and(eq(opportunities.contactId, contactId), eq(opportunities.pipelineId, target.pipelineId), eq(opportunities.status, 'open'), isNull(opportunities.deletedAt)))
-      .orderBy(desc(opportunities.createdAt))
-      .limit(1)
-      .for('update');
+    const openOne = async () =>
+      (
+        await tx
+          .select()
+          .from(opportunities)
+          .where(and(eq(opportunities.contactId, contactId), eq(opportunities.pipelineId, target.pipelineId), eq(opportunities.status, 'open'), isNull(opportunities.deletedAt)))
+          .orderBy(desc(opportunities.createdAt))
+          .limit(1)
+          .for('update')
+      )[0];
+    let opp = await openOne();
     if (!opp) {
       if (!createIfMissing || target.kind !== 'open') return 'no_opportunity';
-      await this.createByRule(tx, contactId, target.pipelineId, target.id);
-      return 'created';
+      if (await this.createByRule(tx, contactId, target.pipelineId, target.id)) return 'created';
+      opp = await openOne(); // alguien la creó a la vez: se trata como existente
+      if (!opp) return 'no_opportunity';
     }
     if (opp.stageId === target.id) return 'same';
+    if (forwardOnly) {
+      const [current] = await tx.select({ position: pipelineStages.position }).from(pipelineStages).where(eq(pipelineStages.id, opp.stageId)).limit(1);
+      if (current && current.position > target.position) return 'ahead';
+    }
     const now = new Date();
     const status = target.kind === 'lost' ? 'lost' : 'open';
     const closing = status === 'lost' ? { status, lostReason: lostReason ?? DEFAULT_LOST_REASON, closedAt: now } : {};
@@ -276,13 +286,15 @@ export class OpportunitiesService {
     return status === 'lost' ? 'lost' : 'moved';
   }
 
-  private async createByRule(tx: TenantTx, contactId: string, pipelineId: string, stageId: string): Promise<void> {
+  private async createByRule(tx: TenantTx, contactId: string, pipelineId: string, stageId: string): Promise<boolean> {
     const [contact] = await tx.select({ ownerId: contacts.ownerId }).from(contacts).where(eq(contacts.id, contactId)).limit(1);
     const ownerId = contact?.ownerId ?? null;
-    const [row] = await tx.insert(opportunities).values({ pipelineId, stageId, contactId, amount: '0.00', ownerId, status: 'open', createdBy: null }).returning({ id: opportunities.id });
-    await tx.insert(stageHistory).values({ opportunityId: row!.id, fromStageId: null, toStageId: stageId, userId: null, origin: 'automation' });
-    await writeAudit(tx, { entityType: AUDIT, entityId: row!.id, newValue: { contact_id: contactId, pipeline_id: pipelineId, stage_id: stageId, amount: '0.00', owner_id: ownerId }, source: 'automation' });
-    await this.events?.emit(tx, { type: 'opportunity_created', contactId, key: `opportunity_created:${row!.id}`, opportunityId: row!.id, pipelineId, stageId });
+    const [row] = await tx.insert(opportunities).values({ pipelineId, stageId, contactId, amount: '0.00', ownerId, status: 'open', createdBy: null }).onConflictDoNothing().returning({ id: opportunities.id });
+    if (!row) return false; // ya hay una abierta (una sola por contacto y pipeline)
+    await tx.insert(stageHistory).values({ opportunityId: row.id, fromStageId: null, toStageId: stageId, userId: null, origin: 'automation' });
+    await writeAudit(tx, { entityType: AUDIT, entityId: row.id, newValue: { contact_id: contactId, pipeline_id: pipelineId, stage_id: stageId, amount: '0.00', owner_id: ownerId }, source: 'automation' });
+    await this.events?.emit(tx, { type: 'opportunity_created', contactId, key: `opportunity_created:${row.id}`, opportunityId: row.id, pipelineId, stageId });
+    return true;
   }
 
   /**
@@ -305,8 +317,9 @@ export class OpportunitiesService {
 
   async list(scope: ContactScope, q: ListOpportunitiesQuery): Promise<{ items: OpportunityView[]; next_cursor: string | null }> {
     const sc = this.scope(scope);
+    const dates = await this.contactsSvc.dateContext(); // la zona es de identidad: se lee antes de la transacción
     const page = await this.db.withTenant(async (tx) => {
-      const where = [...this.where(sc, q)];
+      const where = [...this.where(sc, q, dates)];
       if (q.pipeline) where.push(eq(opportunities.pipelineId, q.pipeline));
       if (q.stage) where.push(eq(opportunities.stageId, q.stage));
       if (q.cursor) {
@@ -330,6 +343,7 @@ export class OpportunitiesService {
   /** Cuántas oportunidades y cuánto valen en cada etapa del pipeline, con los mismos filtros del tablero. */
   async summary(scope: ContactScope, pipelineId: string, q: SummaryQuery): Promise<{ items: StageSummary[] }> {
     const sc = this.scope(scope);
+    const dates = await this.contactsSvc.dateContext();
     return this.db.withTenant(async (tx) => {
       const [p] = await tx.select({ id: pipelines.id }).from(pipelines).where(and(eq(pipelines.id, pipelineId), isNull(pipelines.deletedAt))).limit(1);
       if (!p) throw new NotFoundError();
@@ -337,7 +351,7 @@ export class OpportunitiesService {
         .select({ stageId: opportunities.stageId, n: sql<number>`count(*)::int`, total: sql<string>`coalesce(sum(${opportunities.amount}), 0)::text` })
         .from(opportunities)
         .innerJoin(contacts, and(eq(contacts.organizationId, opportunities.organizationId), eq(contacts.id, opportunities.contactId)))
-        .where(and(...this.where(sc, q), eq(opportunities.pipelineId, pipelineId)))
+        .where(and(...this.where(sc, q, dates), eq(opportunities.pipelineId, pipelineId)))
         .groupBy(opportunities.stageId);
       return { items: rows.map((r) => ({ stage_id: r.stageId, count: r.n, total: Number(r.total).toFixed(2) })) };
     });
@@ -446,8 +460,17 @@ export class OpportunitiesService {
   // ── helpers ──────────────────────────────────────────────────────────────
 
   /** Condiciones comunes del listado y del resumen: vigentes, alcance de la persona y filtros. */
-  private where(sc: Scope, f: Filters): SQL[] {
+  private where(sc: Scope, f: Filters, dates?: DateContext): SQL[] {
     const w: SQL[] = [isNull(opportunities.deletedAt), isNull(contacts.deletedAt)];
+    if (dates) {
+      for (const [column, range] of [
+        [opportunities.createdAt, resolveDateFilter({ preset: f.created_preset, from: f.created_from, to: f.created_to }, dates.zone, dates.now)],
+        [opportunities.stageEnteredAt, resolveDateFilter({ preset: f.entered_preset, from: f.entered_from, to: f.entered_to }, dates.zone, dates.now)],
+      ] as const) {
+        if (range.from) w.push(gte(column, range.from));
+        if (range.to) w.push(lt(column, range.to));
+      }
+    }
     if (!sc.viewAll) w.push(eq(opportunities.ownerId, sc.userId));
     if (f.contact) w.push(eq(opportunities.contactId, f.contact));
     if (f.status) w.push(eq(opportunities.status, f.status));

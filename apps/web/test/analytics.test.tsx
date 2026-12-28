@@ -139,6 +139,23 @@ describe('Analítica', () => {
     expect(screen.getByText('Las citas, ventas e ingresos de la IA no se suman en el total.')).toBeInTheDocument();
   });
 
+  it('el periodo admite un rango libre y «Últimos 90 días», con el mismo selector que Contactos', async () => {
+    const w = world();
+    mockApi(server(w));
+    renderApp('/analytics');
+    const select = await screen.findByLabelText('Periodo: periodo');
+    expect(within(select).queryByRole('option', { name: 'Cualquier fecha' })).toBeNull();
+    const last = () => w.reportCalls.at(-1)!.query;
+    const days = () => (Date.parse(last().get('to')!) - Date.parse(last().get('from')!)) / 86_400_000;
+    await userEvent.selectOptions(select, 'last_90d');
+    await waitFor(() => expect(days()).toBe(90));
+    await userEvent.selectOptions(select, 'custom');
+    await userEvent.type(screen.getByLabelText('Periodo: desde'), '2026-03-01');
+    await userEvent.type(screen.getByLabelText('Periodo: hasta'), '2026-03-10');
+    await waitFor(() => expect(days()).toBe(10));
+    expect(last().get('from')!.startsWith('2026-03-01')).toBe(true);
+  });
+
   it('cambiar de pestaña pide ese reporte', async () => {
     const w = world();
     mockApi(server(w));

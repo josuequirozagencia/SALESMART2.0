@@ -9,7 +9,7 @@ const CUSTOM = 'custom';
  * Los días son los de la zona horaria de la empresa (los cuenta el servidor). Un rango que no se puede aplicar (Hasta antes de Desde, fecha fuera de 2000–2100)
  * se queda como borrador con su aviso y NO se envía: la lista nunca se pide con un rango que el servidor rechazaría.
  */
-export function DateRangeFilter({ label, value, onChange }: { label: string; value: DateFilter; onChange: (f: DateFilter) => void }) {
+export function DateRangeFilter({ label, value, onChange, allowAny = true }: { label: string; value: DateFilter; onChange: (f: DateFilter) => void; allowAny?: boolean }) {
   const id = useId();
   const [custom, setCustom] = useState(value.preset === '' && (value.from !== '' || value.to !== ''));
   const [draft, setDraft] = useState({ from: value.from, to: value.to });
@@ -45,7 +45,7 @@ export function DateRangeFilter({ label, value, onChange }: { label: string; val
       <legend className="mb-1 p-0 text-[12px] font-semibold">{label}</legend>
       <div className="flex flex-wrap items-end gap-2">
         <select aria-label={`${label}: periodo`} value={selected} onChange={(e) => pick(e.target.value)} className={fieldCls}>
-          <option value="">Cualquier fecha</option>
+          {allowAny ? <option value="">Cualquier fecha</option> : null}
           {DATE_PRESETS.map((p) => <option key={p} value={p}>{PRESET_LABEL[p]}</option>)}
           <option value={CUSTOM}>Rango de fechas…</option>
         </select>

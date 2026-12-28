@@ -4,7 +4,7 @@
  * fechas de calendario «AAAA-MM-DD».
  */
 
-export const DATE_PRESETS = ['today', 'yesterday', 'last_7d', 'last_30d', 'this_month', 'last_month'] as const;
+export const DATE_PRESETS = ['today', 'yesterday', 'last_7d', 'last_30d', 'last_90d', 'this_month', 'last_month'] as const;
 export type DatePreset = (typeof DATE_PRESETS)[number];
 
 export const PRESET_LABEL: Record<DatePreset, string> = {
@@ -12,6 +12,7 @@ export const PRESET_LABEL: Record<DatePreset, string> = {
   yesterday: 'Ayer',
   last_7d: 'Últimos 7 días',
   last_30d: 'Últimos 30 días',
+  last_90d: 'Últimos 90 días',
   this_month: 'Este mes',
   last_month: 'Mes pasado',
 };
@@ -65,7 +66,7 @@ export function describeDate(f: DateFilter): string {
 }
 
 /** Los parámetros de la petición para un filtro de fecha (`created` → `created_preset`, `created_from`, `created_to`). */
-export function dateParams(name: 'created' | 'updated' | 'qualified', f: DateFilter): Array<[string, string]> {
+export function dateParams(name: 'created' | 'updated' | 'qualified' | 'entered' | 'sold', f: DateFilter): Array<[string, string]> {
   if (f.preset) return [[`${name}_preset`, f.preset]];
   const out: Array<[string, string]> = [];
   if (f.from) out.push([`${name}_from`, f.from]);

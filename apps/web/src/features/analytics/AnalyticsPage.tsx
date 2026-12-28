@@ -1,16 +1,20 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { saveBlob } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
 import { durationHms, money, shortDate, shortDateTime } from '../../lib/format';
 import { Alert, Button, Spinner } from '../../ui/controls';
-import { exportReport, PERIODS, useAdvisorExport, useExportsLog, usePeriod, useRefreshExports, useReport, useSetAdvisorExport, type Report, type ReportColumn, type ReportName, type WinningMode } from './useAnalytics';
+import { exportReport, useAdvisorExport, useExportsLog, useRefreshExports, useReport, useSetAdvisorExport, type Report, type ReportColumn, type ReportName, type WinningMode } from './useAnalytics';
 import { PAGE_TITLE } from '../../ui/PageHeader';
+import { useNow } from '../../lib/useNow';
+import type { DateFilter } from '../contacts/contactDates';
+import { DateRangeFilter } from '../contacts/DateRangeFilter';
+import { useCompanyProfile } from '../organization/useCompanyProfile';
+import { MAX_PERIOD_DAYS, periodRange } from './periodRange';
 import { CampaignsSummaryCard } from '../campaigns/CampaignsSummaryCard';
 import { useAdCreatives } from '../contacts/useAdCreatives';
 import { AiTeamCard } from './AiTeamCard';
 import { FollowUpsSummaryCard } from './FollowUpsSummaryCard';
 
-const selectCls = 'rounded-[10px] border border-line bg-surface px-3 py-[9px] text-[13.5px] font-normal text-fg';
 type TabName = ReportName | 'downloads';
 const TABS: ReadonlyArray<{ name: ReportName; label: string }> = [
   { name: 'sales', label: 'Ventas' },
@@ -161,9 +165,12 @@ function Downloads() {
  */
 export function AnalyticsPage() {
   const [tab, setTab] = useState<TabName>('sales');
-  const [days, setDays] = useState(30);
+  const [dates, setDates] = useState<DateFilter>({ preset: 'last_30d', from: '', to: '' });
   const [mode, setMode] = useState<WinningMode>('cohort');
-  const period = usePeriod(days);
+  const zone = useCompanyProfile().data?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const now = useNow(60_000);
+  const { from, to, cut } = periodRange(dates, zone, now);
+  const period = useMemo(() => ({ from, to }), [from, to]);
   const report: ReportName = tab === 'downloads' ? 'sales' : tab;
   const q = useReport(report, period, mode);
   const canExport = q.data?.access.export === true;
@@ -187,11 +194,7 @@ export function AnalyticsPage() {
         <h1 className={PAGE_TITLE}>Analítica</h1>
         {tab !== 'downloads' ? (
           <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-2 text-[13px]">Periodo
-              <select value={days} onChange={(e) => setDays(Number(e.target.value))} className={selectCls}>
-                {PERIODS.map((p) => <option key={p.days} value={p.days}>{p.label}</option>)}
-              </select>
-            </label>
+            <DateRangeFilter label="Periodo" value={dates} onChange={setDates} allowAny={false} />
             {canExport ? <Button loading={exporting === report} disabled={exporting !== null} onClick={() => download(report)}>Descargar CSV</Button> : null}
           </div>
         ) : null}
@@ -206,6 +209,7 @@ export function AnalyticsPage() {
       </div>
       {tab === 'downloads' ? <Downloads /> : (
         <>
+          {cut ? <Alert>El periodo puede ser de hasta un año: se muestran los últimos {MAX_PERIOD_DAYS} días del rango.</Alert> : null}
           <AiTeamCard period={period} />
           <CampaignsSummaryCard period={period} />
           <FollowUpsSummaryCard period={period} onDownload={canExport ? () => download('follow_ups') : undefined} downloading={exporting === 'follow_ups'} />

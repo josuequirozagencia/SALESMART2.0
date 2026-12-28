@@ -234,6 +234,21 @@ describe('Oportunidades · filtros', () => {
     expect(screen.getByRole('button', { name: 'Filtros' })).toBeInTheDocument();
   });
 
+  it('filtra por fecha de creación y por «en su etapa desde», junto a los demás filtros', async () => {
+    const w = await open();
+    await userEvent.click(screen.getByRole('button', { name: 'Filtros' }));
+    const panel = within(screen.getByRole('group', { name: 'Filtros de oportunidades' }));
+    await userEvent.selectOptions(panel.getByLabelText('Creada: periodo'), 'last_90d');
+    await userEvent.selectOptions(panel.getByLabelText('En su etapa desde: periodo'), 'this_month');
+    await userEvent.type(panel.getByLabelText('Buscar oportunidades'), 'ana');
+    await waitFor(() => expect(w.calls['list']!.at(-1)!.query.get('q')).toBe('ana'));
+    for (const call of [w.calls['list']!.at(-1)!, w.calls['summary']!.at(-1)!]) {
+      expect(call.query.get('created_preset')).toBe('last_90d');
+      expect(call.query.get('entered_preset')).toBe('this_month');
+    }
+    expect(screen.getByRole('button', { name: 'Filtros · 3' })).toBeInTheDocument();
+  });
+
   it('el asesor no ve el filtro de responsable', async () => {
     await open('advisor');
     await userEvent.click(screen.getByRole('button', { name: 'Filtros' }));
