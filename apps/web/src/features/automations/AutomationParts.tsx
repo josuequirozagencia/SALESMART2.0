@@ -117,6 +117,17 @@ export function TriggerEditor({ trigger, onChange, o }: { trigger: Trigger; onCh
           </Field>
         </div>
       ) : null}
+      {trigger.type === 'contact_qualified' ? (
+        <Field label="Quién lo marcó (opcional)" hint="La regla actúa la primera vez que un contacto queda calificado.">
+          {(f) => (
+            <Select {...f} value={String(trigger.filter['by'] ?? '')} onChange={(v) => set('by', v)}>
+              <option value="">Cualquiera</option>
+              <option value="ai">El agente de IA</option>
+              <option value="manual">Una persona del equipo</option>
+            </Select>
+          )}
+        </Field>
+      ) : null}
       {trigger.type === 'follow_up_step_sent' ? (
         <Field label="Paso (opcional)" hint="Déjalo en «Cualquier paso» para que la regla actúe cada vez que sale uno.">
           {(f) => (

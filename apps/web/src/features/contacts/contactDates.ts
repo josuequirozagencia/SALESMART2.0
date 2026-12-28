@@ -65,7 +65,7 @@ export function describeDate(f: DateFilter): string {
 }
 
 /** Los parámetros de la petición para un filtro de fecha (`created` → `created_preset`, `created_from`, `created_to`). */
-export function dateParams(name: 'created' | 'updated', f: DateFilter): Array<[string, string]> {
+export function dateParams(name: 'created' | 'updated' | 'qualified', f: DateFilter): Array<[string, string]> {
   if (f.preset) return [[`${name}_preset`, f.preset]];
   const out: Array<[string, string]> = [];
   if (f.from) out.push([`${name}_from`, f.from]);
@@ -74,7 +74,7 @@ export function dateParams(name: 'created' | 'updated', f: DateFilter): Array<[s
 }
 
 /** Lee un filtro de fecha de unos parámetros (de la URL o de una lista guardada), descartando lo que no sea válido en lugar de romper la pantalla. */
-export function dateFromParams(get: (key: string) => string | null | undefined, name: 'created' | 'updated'): DateFilter {
+export function dateFromParams(get: (key: string) => string | null | undefined, name: 'created' | 'updated' | 'qualified'): DateFilter {
   const preset = get(`${name}_preset`) ?? '';
   if (isDatePreset(preset)) return { preset, from: '', to: '' };
   const from = get(`${name}_from`) ?? '';

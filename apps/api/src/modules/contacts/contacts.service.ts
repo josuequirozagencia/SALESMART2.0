@@ -21,6 +21,7 @@ import { channelOf, CONTACT_CHANNELS, type ContactChannel } from './contact-chan
 import { canAiReplaceName } from './contact-name';
 import { ContactsRepository, type ContactRow, type IdentityKind, type PhoneRow, type Scope } from './contacts.repository';
 import { followUpSummaries, type FollowUpSummary } from '../../db/follow-up-summary';
+import { qualificationSummaries, type QualificationSummary } from '../../db/qualification-summary';
 
 export interface ContactView {
   id: string;
@@ -44,6 +45,8 @@ export interface ContactView {
   channel: ContactChannel;
   /** Seguimiento de la IA de sus conversaciones abiertas (ADR-87); null si no tiene. */
   follow_up: FollowUpSummary | null;
+  /** Prospecto calificado (ADR-102); null si no lo está. */
+  qualification: QualificationSummary | null;
   created_at: string;
   updated_at: string;
 }
@@ -85,6 +88,7 @@ interface Extras {
   /** Empresas vigentes del contacto (M3.6). */
   companies: Map<string, Array<{ id: string; name: string }>>;
   followUps: Map<string, FollowUpSummary>;
+  qualified: Map<string, QualificationSummary>;
 }
 /** Lo leído para una exportación, aún sin los nombres de los responsables (esos viven en identidad y se resuelven FUERA de la transacción del tenant). */
 export interface ExportBundle {
@@ -679,7 +683,7 @@ export class ContactsService {
    */
   async exportRowsIn(tx: TenantTx, scope: ContactScope, q: ExportDto, dates: DateContext): Promise<ExportBundle> {
     const sc = this.scope(scope);
-    const out: ExportBundle = { rows: [], phones: new Map(), extras: { custom: new Map(), tags: new Map(), capi: new Map(), companies: new Map(), followUps: new Map() } };
+    const out: ExportBundle = { rows: [], phones: new Map(), extras: { custom: new Map(), tags: new Map(), capi: new Map(), companies: new Map(), followUps: new Map(), qualified: new Map() } };
     const push = async (rows: ContactRow[]) => {
       const ids = rows.map((r) => r.id);
       const phones = await this.repo.phonesOf(tx, ids);
@@ -690,6 +694,8 @@ export class ContactsService {
       for (const [k, v] of x.tags) out.extras.tags.set(k, v);
       for (const [k, v] of x.capi) out.extras.capi.set(k, v);
       for (const [k, v] of x.companies) out.extras.companies.set(k, v);
+      for (const [k, v] of x.followUps) out.extras.followUps.set(k, v);
+      for (const [k, v] of x.qualified) out.extras.qualified.set(k, v);
     };
     if (q.scope === 'selection') {
       const visible = await this.repo.visibleIds(tx, sc, q.ids ?? []);
@@ -703,6 +709,10 @@ export class ContactsService {
       ...(q.consent ? { consent: q.consent } : {}),
       ...(q.company ? { company: q.company } : {}),
       ...(q.follow_up ? { follow_up: q.follow_up } : {}),
+      ...(q.qualified ? { qualified: q.qualified } : {}),
+      ...(q.qualified_preset ? { qualified_preset: q.qualified_preset } : {}),
+      ...(q.qualified_from ? { qualified_from: q.qualified_from } : {}),
+      ...(q.qualified_to ? { qualified_to: q.qualified_to } : {}),
       ...(q.tag && q.tag.length > 0 ? { tag: q.tag } : {}),
       ...(q.cf && q.cf.length > 0 ? { cf: q.cf } : {}),
       ...(q.list ? { list: q.list } : {}),
@@ -769,6 +779,10 @@ export class ContactsService {
       ...(q.consent ? { consent: q.consent } : {}),
       ...(q.company ? { company: q.company } : {}),
       ...(q.follow_up ? { follow_up: q.follow_up } : {}),
+      ...(q.qualified ? { qualified: q.qualified } : {}),
+      ...(q.qualified_preset ? { qualified_preset: q.qualified_preset } : {}),
+      ...(q.qualified_from ? { qualified_from: q.qualified_from } : {}),
+      ...(q.qualified_to ? { qualified_to: q.qualified_to } : {}),
       ...(q.tag && q.tag.length > 0 ? { tag: q.tag } : {}),
       ...(q.cf && q.cf.length > 0 ? { cf: q.cf } : {}),
       ...(q.created_preset ? { created_preset: q.created_preset } : {}),
@@ -786,7 +800,8 @@ export class ContactsService {
       else filters = mergeFilters(savedFilters(l), filters);
     }
     const cf = await this.resolveCf(tx, filters.cf ?? []);
-    return this.repo.page(tx, sc, { sort: q.sort, order: q.order, limit: q.limit, cursor: q.cursor, q: filters.q, owner: filters.owner, source: filters.source, consent: filters.consent, company: filters.company, followUp: filters.follow_up, tag: filters.tag,
+    return this.repo.page(tx, sc, { sort: q.sort, order: q.order, limit: q.limit, cursor: q.cursor, q: filters.q, owner: filters.owner, source: filters.source, consent: filters.consent, company: filters.company, followUp: filters.follow_up, qualified: filters.qualified, tag: filters.tag,
+      qualifiedAt: resolveDateFilter({ preset: filters.qualified_preset, from: filters.qualified_from, to: filters.qualified_to }, dates.zone, dates.now),
       created: resolveDateFilter({ preset: filters.created_preset, from: filters.created_from, to: filters.created_to }, dates.zone, dates.now),
       updated: resolveDateFilter({ preset: filters.updated_preset, from: filters.updated_from, to: filters.updated_to }, dates.zone, dates.now),
     }, { cf, memberOf });
@@ -808,7 +823,7 @@ export class ContactsService {
   }
 
   private async extras(tx: TenantTx, ids: readonly string[]): Promise<Extras> {
-    return { custom: await this.custom.valuesFor(tx, 'contact', ids), tags: await this.systemTags.forContacts(tx, ids), capi: await this.repo.lastPurchaseEvents(tx, ids), companies: await this.companies.forContacts(tx, ids), followUps: await followUpSummaries(tx, ids) };
+    return { custom: await this.custom.valuesFor(tx, 'contact', ids), tags: await this.systemTags.forContacts(tx, ids), capi: await this.repo.lastPurchaseEvents(tx, ids), companies: await this.companies.forContacts(tx, ids), followUps: await followUpSummaries(tx, ids), qualified: await qualificationSummaries(tx, ids) };
   }
 
   // ── helpers ──────────────────────────────────────────────────────────────
@@ -889,6 +904,7 @@ export class ContactsService {
       attribution: attributionOf(r, x.capi.get(r.id)),
       channel: asChannel(r.channel),
       follow_up: x.followUps.get(r.id) ?? null,
+      qualification: x.qualified.get(r.id) ?? null,
       created_at: iso(r.createdAt),
       updated_at: iso(r.updatedAt),
     }));

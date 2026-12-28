@@ -1,14 +1,18 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { agents, contactQualifications, contacts, Database, type TenantTx } from '../../db';
 import { touchContacts } from '../../db/contact-touch';
 import { ConflictError, NotFoundError } from '../../errors';
+import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
+import { APP_LOGGER } from '../../tokens';
 import { seatName } from '../agent-seats';
 import { writeAudit } from '../audit';
 import { ContactsService, type ContactScope } from '../contacts';
+import { DomainEventBus } from '../events';
 import { OrgMembersService, pendingPerson } from '../organizations';
 import type { MarkQualificationDto } from './qualification.dto';
+import { QualificationNoticesService } from './qualification-notices.service';
 
 /** Si una persona quita la marca, la IA no la vuelve a poner durante este tiempo. Una persona sí puede. */
 export const AI_REMARK_BLOCK_DAYS = 30;
@@ -46,6 +50,9 @@ export class QualificationService {
     @Inject(Database) private readonly db: Database,
     @Inject(ContactsService) private readonly contactsSvc: ContactsService,
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
+    @Inject(DomainEventBus) private readonly events: DomainEventBus,
+    @Inject(QualificationNoticesService) private readonly notices: QualificationNoticesService,
+    @Inject(APP_LOGGER) private readonly log: AppLogger,
   ) {}
 
   // ------------------------------------------------------------------ personas (con su alcance: 404 uniforme si no ven el contacto)
@@ -69,9 +76,10 @@ export class QualificationService {
       const next = { interest: dto.interest, wantsSchedule: dto.wants_schedule, wantsPrice: dto.wants_price };
       if (cur && cur.interest === next.interest && cur.wantsSchedule === next.wantsSchedule && cur.wantsPrice === next.wantsPrice) return this.viewIn(tx, contactId);
       if (cur) await tx.update(contactQualifications).set({ ...next, source: 'manual', markedBy: userId, agentId: null, updatedAt: now }).where(eq(contactQualifications.id, cur.id));
-      else await tx.insert(contactQualifications).values({ contactId, ...next, source: 'manual', markedBy: userId, createdAt: now, updatedAt: now });
+      const [created] = cur ? [] : await tx.insert(contactQualifications).values({ contactId, ...next, source: 'manual', markedBy: userId, createdAt: now, updatedAt: now }).returning({ id: contactQualifications.id });
       await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'qualification', oldValue: cur ? audited(cur) : null, newValue: audited(next), source: 'manual' });
       await touchContacts(tx, [contactId], now);
+      if (created) await this.announce(tx, { contactId, qualificationId: created.id, by: 'manual', conversationId: null });
       return this.viewIn(tx, contactId);
     });
     return this.members.hydrate({ qualification: view });
@@ -118,13 +126,30 @@ export class QualificationService {
       return { status: 'updated', ...next };
     }
     const next = { interest: i.interest, wantsSchedule: i.wantsSchedule, wantsPrice: i.wantsPrice };
-    await tx.insert(contactQualifications).values({ contactId: i.contactId, ...next, source: 'ai', agentId: i.agentId, conversationId: i.conversationId, messageId: i.messageId, createdAt: i.now, updatedAt: i.now });
+    const [created] = await tx.insert(contactQualifications).values({ contactId: i.contactId, ...next, source: 'ai', agentId: i.agentId, conversationId: i.conversationId, messageId: i.messageId, createdAt: i.now, updatedAt: i.now }).returning({ id: contactQualifications.id });
     await writeAudit(tx, { entityType: 'contact', entityId: i.contactId, field: 'qualification', oldValue: null, newValue: audited(next), source: 'ai' });
     await touchContacts(tx, [i.contactId], i.now);
+    await this.announce(tx, { contactId: i.contactId, qualificationId: created!.id, by: 'ai', conversationId: i.conversationId });
+    this.db.afterCommit(() => void this.notices.qualified(created!.id));
     return { status: 'created', ...next };
   }
 
   // ------------------------------------------------------------------ internos
+
+  /**
+   * Anuncia a las automatizaciones que hay un prospecto calificado (solo la primera vez), en su propio `SAVEPOINT`: si una regla no se puede encolar, la marca se guarda igual y el agente sigue
+   * respondiendo (se registra, sin datos del cliente).
+   */
+  private async announce(tx: TenantTx, i: { contactId: string; qualificationId: string; by: 'ai' | 'manual'; conversationId: string | null }): Promise<void> {
+    await tx.execute(sql`SAVEPOINT qualification_announce`);
+    try {
+      await this.events.emit(tx, { type: 'contact_qualified', contactId: i.contactId, key: `qualified:${i.qualificationId}`, by: i.by, conversationId: i.conversationId });
+      await tx.execute(sql`RELEASE SAVEPOINT qualification_announce`);
+    } catch (e) {
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT qualification_announce`);
+      this.log.error({ err: e instanceof Error ? e.name : 'Error', qualification_id: i.qualificationId }, 'no se pudo anunciar un prospecto calificado a las automatizaciones');
+    }
+  }
 
   /** Bloquea la fila del contacto (dos marcas a la vez no crean dos vigentes) y devuelve su consentimiento. */
   private async lock(tx: TenantTx, contactId: string): Promise<string> {

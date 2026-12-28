@@ -1408,6 +1408,13 @@
       "when": 1801500000000,
       "tag": "0200_calificacion_prospectos",
       "breakpoints": true
+    },
+    {
+      "idx": 201,
+      "version": "7",
+      "when": 1801600000000,
+      "tag": "0201_calificacion_seguimiento",
+      "breakpoints": true
     }
   ]
 }

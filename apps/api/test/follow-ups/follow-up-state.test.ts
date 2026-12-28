@@ -8,7 +8,7 @@ import 'reflect-metadata';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { Database, DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
@@ -17,6 +17,7 @@ import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { FollowUpRunnerService, FollowUpStateService, FollowUpsModule } from '../../src/modules/follow-ups';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
 import { AiLimitsService, AiModelPricesService, AiPricingService } from '../../src/modules/platform';
+import { PushService } from '../../src/modules/push';
 import { Argon2idHasher } from '../../src/security';
 import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
@@ -426,6 +427,18 @@ describe('el cliente responde', () => {
     // Nadie más recibe el aviso
     expect(await notices(IDS.alice)).toHaveLength(0);
     expect((await json<{ items: unknown[] }>(await call('GET', '/notifications', T.bob))).items).toHaveLength(0);
+  });
+
+  it('además de la campana, el aviso sale al teléfono (push) después de confirmar', async () => {
+    const push = vi.spyOn(app.get(PushService, { strict: false }), 'notifyFollowUpReply');
+    const { conv, contact } = await ready();
+    await activate(conv);
+    await admin.query(`UPDATE agent_follow_up_chains SET last_step_sent = 1 WHERE conversation_id = $1`, [conv]);
+    const id = await clientWrites(conv, contact);
+    await expect.poll(() => push.mock.calls.length).toBe(1);
+    expect(push.mock.calls[0]![0].map((n) => n.userId)).toEqual([IDS.carol]);
+    expect(push.mock.calls[0]![1]).toMatchObject({ conversationId: conv, messageId: id, step: 1 });
+    push.mockRestore();
   });
 
   it('avisa también a quien la activó si no es la responsable', async () => {

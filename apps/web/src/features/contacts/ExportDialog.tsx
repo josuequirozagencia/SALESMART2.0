@@ -53,6 +53,8 @@ export function ExportDialog({
           ...(filters.consent ? { consent: filters.consent } : {}),
           ...(filters.company ? { company: filters.company } : {}),
           ...(filters.followUp ? { follow_up: filters.followUp } : {}),
+          ...(filters.qualified ? { qualified: filters.qualified } : {}),
+          ...Object.fromEntries(dateParams('qualified', filters.qualifiedAt)),
           ...(filters.tags.length > 0 ? { tag: filters.tags } : {}),
           ...(filters.cf.length > 0 ? { cf: filters.cf } : {}),
           ...Object.fromEntries([...dateParams('created', filters.created), ...dateParams('updated', filters.updated)]),

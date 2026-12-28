@@ -578,7 +578,7 @@ export class FollowUpStateService implements OnModuleInit, OnModuleDestroy {
     this.realtime.suppressInboundPush(messageId, notices.map((n) => n.userId));
     this.db.afterCommit(() => {
       this.realtime.notify(org, notices.map((n) => ({ ...n, conversationId: conv.id })));
-      void TenantContext.run({ organizationId: org }, () => this.push.notifyFollowUpReply(notices, { conversationId: conv.id, messageId, step: chain.lastStepSent }));
+      void this.push.notifyFollowUpReply(notices, { conversationId: conv.id, messageId, step: chain.lastStepSent }); // el gancho ya corre dentro del contexto de la empresa: volver a abrirlo lo rechaza
     });
   }
 

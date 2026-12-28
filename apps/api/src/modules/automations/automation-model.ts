@@ -26,6 +26,8 @@ const FILTERS = {
   stage_changed: z.strictObject({ pipeline_id: uuid.optional(), to_stage_id: uuid.optional(), to_status: z.enum(['open', 'won', 'lost']).optional() }),
   field_changed: z.strictObject({ field: varKey, value: z.string().trim().max(200).optional() }),
   sale_created: z.strictObject({}),
+  // Prospecto calificado (ADR-102): se puede acotar a quién lo marcó
+  contact_qualified: z.strictObject({ by: z.enum(['ai', 'manual']).optional() }),
   // Los de citas no filtran: el tipo, la agenda, el asesor, quién la creó y el estado son condiciones (V28 3.8)
   appointment_scheduled: z.strictObject({}),
   appointment_rescheduled: z.strictObject({}),
@@ -45,6 +47,7 @@ export const TRIGGER_LABEL: Record<DomainEventType, string> = {
   stage_changed: 'Una oportunidad cambia de etapa',
   field_changed: 'Cambia un campo del contacto',
   sale_created: 'Se registra una venta',
+  contact_qualified: 'Un contacto queda como prospecto calificado',
   appointment_scheduled: 'Se agenda una cita',
   appointment_rescheduled: 'Se reprograma una cita',
   appointment_cancelled: 'Se cancela una cita',
@@ -79,6 +82,8 @@ export function matchesTrigger(type: DomainEventType, filter: Readonly<Record<st
       return filter['field'] === e.field && (filter['value'] === undefined || String(filter['value']).trim().toLowerCase() === (e.newValue ?? '').trim().toLowerCase());
     case 'follow_up_step_sent':
       return filter['step'] === undefined || filter['step'] === e.step;
+    case 'contact_qualified':
+      return filter['by'] === undefined || filter['by'] === e.by;
     case 'sale_created':
     case 'appointment_scheduled':
     case 'appointment_rescheduled':
@@ -106,6 +111,8 @@ export function contextOf(e: DomainEvent): Record<string, unknown> {
       return { field: e.field, old_value: e.oldValue, new_value: e.newValue };
     case 'sale_created':
       return { sale_id: e.saleId, total: e.total };
+    case 'contact_qualified':
+      return { by: e.by, ...(e.conversationId ? { conversation_id: e.conversationId } : {}) };
     case 'appointment_scheduled':
     case 'appointment_rescheduled':
     case 'appointment_cancelled':
