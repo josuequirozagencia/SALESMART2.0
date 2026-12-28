@@ -3,6 +3,8 @@ import { api } from '../../lib/api';
 import type { OpportunityDetail, OpportunityPage, StageSummary } from '../../lib/types';
 
 /** Filtros del tablero (ADR-49 #7). `owner`: '' = todos · 'me' · 'none' · id de una persona (solo quien ve todo). */
+import { dateParams, isActiveDate, NO_DATE, type DateFilter } from '../contacts/contactDates';
+
 export interface OpportunityFilters {
   q: string;
   owner: string;
@@ -13,14 +15,18 @@ export interface OpportunityFilters {
   min: string;
   /** Seguimiento con IA (ADR-87): '' = todos · 'any' = en curso o en pausa · o un estado de la cadena. */
   followUp: string;
+  /** Fecha de creación y fecha en que entró en su etapa actual. */
+  created: DateFilter;
+  entered: DateFilter;
 }
-export const NO_OPP_FILTERS: OpportunityFilters = { q: '', owner: '', source: '', tags: [], min: '', followUp: '' };
+export const NO_OPP_FILTERS: OpportunityFilters = { q: '', owner: '', source: '', tags: [], min: '', followUp: '', created: NO_DATE, entered: NO_DATE };
 
-export const hasOppFilters = (f: OpportunityFilters): boolean => f.q.trim() !== '' || f.owner !== '' || f.source !== '' || f.tags.length > 0 || f.min.trim() !== '' || f.followUp !== '';
-export const countOppFilters = (f: OpportunityFilters): number => [f.q.trim() !== '', f.owner !== '', f.source !== '', f.tags.length > 0, f.min.trim() !== '', f.followUp !== ''].filter(Boolean).length;
+export const hasOppFilters = (f: OpportunityFilters): boolean => f.q.trim() !== '' || f.owner !== '' || f.source !== '' || f.tags.length > 0 || f.min.trim() !== '' || f.followUp !== '' || isActiveDate(f.created) || isActiveDate(f.entered);
+export const countOppFilters = (f: OpportunityFilters): number => [f.q.trim() !== '', f.owner !== '', f.source !== '', f.tags.length > 0, f.min.trim() !== '', f.followUp !== '', isActiveDate(f.created), isActiveDate(f.entered)].filter(Boolean).length;
 
 /** Parámetros de consulta de los filtros (los vacíos no se envían). */
 export function filterParams(f: OpportunityFilters, p = new URLSearchParams()): URLSearchParams {
+  for (const [k, v] of [...dateParams('created', f.created), ...dateParams('entered', f.entered)]) p.set(k, v);
   if (f.q.trim()) p.set('q', f.q.trim());
   if (f.owner) p.set('owner', f.owner);
   if (f.source) p.set('source', f.source);

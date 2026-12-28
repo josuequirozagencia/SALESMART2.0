@@ -1823,6 +1823,13 @@ Tablas `forms`, `form_fields`, `form_submissions` (M9.1), `form_routes` (identid
 - **Consecuencia:** un contacto con una oportunidad ya ganada o perdida recibe una nueva. La prueba en seco dice «Crearía la oportunidad».
 - **Alternativas:** crear una oportunidad a cada contacto que llega (llena el tablero con quien no está calificado); una acción aparte «Crear oportunidad» (dos pasos para lo mismo).
 
+### Acción «Crear o actualizar oportunidad» y fechas en Oportunidades, Ventas y Analítica (2026-12-28; **APROBADO por el responsable**)
+
+- **Acción `upsert_opportunity`:** pipeline opcional (por omisión, el primero) y etapa abierta obligatoria. Sin oportunidad abierta en ese pipeline la crea ahí; con una, la mueve por el mismo camino que «Mover etapa». **No retrocede:** si ya está en una etapa posterior, el paso se omite y lo dice. Las personas siguen moviendo a cualquier etapa y «Mover etapa» no cambia.
+- **Sustituye la casilla** `create_if_missing` del cambio anterior: ya no se ofrece; las reglas que la tengan marcada siguen funcionando.
+- **Fechas:** el selector de Contactos en Oportunidades («Creada» y «En su etapa desde», sobre `created_at` y `stage_entered_at`), Ventas (fecha de registro) y Analítica (rango libre, máximo 366 días), con «Últimos 90 días» como atajo nuevo. Días en la zona de la empresa. Sin migración.
+- **Alternativa descartada:** filtrar por `stage_history` («pasó por la etapa»): es otra pregunta, exige cruzar el historial y no la pide el tablero, que muestra dónde está hoy.
+
 ## ADR-55 — Historial de toques y «Anuncio ganador» (fase A); conexión con Facebook, Messenger/Instagram y TikTok (fases B–D)
 **Estado: fase A APROBADA de palabra el 2026-10-26 por el responsable de producto (sus cuatro decisiones, abajo) y CONSTRUIDA el 2026-11-01 como M6.6; las precisiones de implementación de la fase A las **APROBÓ el responsable el 2026-11-02** («Apruebo todo y lo pendiente»). Las fases B, C y D siguen PROPUESTAS y no se han empezado.** El texto original de la propuesta (con el detalle de las fases B–D) está en la rama `docs/propuesta-adr55` (`docs/PROPUESTA_ADR55_INTEGRACIONES_META.md`).
 

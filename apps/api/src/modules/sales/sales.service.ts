@@ -1,11 +1,12 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
-import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { isAgentSeat } from '../agent-seats';
 import { contacts, conversations, Database, metaEvents, queueProducts, queues, saleChangeRequests, salePayments, sales, saleStatusHistory, type TenantTx } from '../../db';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { AttributionService } from '../attribution';
-import { ContactsService, type ContactScope } from '../contacts';
+import { ContactsService, type ContactScope, type DateContext } from '../contacts';
+import { resolveDateFilter } from '../../time/date-filter';
 import { DomainEventBus } from '../events';
 import { writeAudit } from '../audit';
 import { channelQueueOf, loadConversation, scopeOf, setConversationQueue, type ConversationRow, type InboxAccess, type InboxScope } from '../inbox';
@@ -482,10 +483,11 @@ export class SalesService {
   // ------------------------------------------------------------------ consultas
 
   async list(scope: SalesScope, q: ListSalesQuery): Promise<SaleList> {
-    return this.hydrate(await this.listIn(scope, q));
+    const dates = await this.contactsService.dateContext(); // la zona es de identidad: se lee antes de la transacción
+    return this.hydrate(await this.listIn(scope, q, dates));
   }
 
-  private listIn(scope: SalesScope, q: ListSalesQuery): Promise<SaleList> {
+  private listIn(scope: SalesScope, q: ListSalesQuery, dates: DateContext): Promise<SaleList> {
     const limit = q.limit ?? 25;
     return this.db.withTenant(async (tx) => {
       const conds: SQL[] = [];
@@ -495,6 +497,9 @@ export class SalesService {
       if (q.contact_id) conds.push(eq(sales.contactId, q.contact_id));
       if (q.collected === 'yes') conds.push(sql`${sales.status} = 'active' AND ${sales.amount} - ${PAID}::numeric <= 0`);
       if (q.collected === 'no') conds.push(sql`${sales.status} = 'active' AND ${sales.amount} - ${PAID}::numeric > 0`);
+      const sold = resolveDateFilter({ preset: q.sold_preset, from: q.sold_from, to: q.sold_to }, dates.zone, dates.now);
+      if (sold.from) conds.push(gte(sales.createdAt, sold.from));
+      if (sold.to) conds.push(lt(sales.createdAt, sold.to));
       const cur = this.decodeCursor(q.cursor);
       if (cur) conds.push(or(lt(sales.createdAt, cur.at), and(eq(sales.createdAt, cur.at), lt(sales.id, cur.id)))!);
       const rows = await tx.select({ id: sales.id }).from(sales).where(conds.length ? and(...conds) : undefined).orderBy(desc(sales.createdAt), desc(sales.id)).limit(limit + 1);

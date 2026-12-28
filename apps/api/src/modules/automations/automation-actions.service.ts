@@ -116,6 +116,8 @@ export class AutomationActionsService {
           return await this.assignQueue(tx, a.queue_id, ctx);
         case 'move_stage':
           return await this.moveStage(tx, a.stage_id, a.lost_reason, a.create_if_missing === true, ctx);
+        case 'upsert_opportunity':
+          return await this.upsertOpportunity(tx, a.stage_id, ctx);
         case 'set_field':
           return await this.setField(tx, a.field, a.value, ctx);
         case 'add_tag':
@@ -188,6 +190,15 @@ export class AutomationActionsService {
     if (r === 'no_opportunity') throw new ActionSkipped('El contacto no tiene una oportunidad abierta en ese pipeline');
     if (r === 'same') throw new ActionSkipped('La oportunidad ya estaba en esa etapa');
     return done(r === 'lost' ? `Oportunidad cerrada como perdida («${lostReason ?? DEFAULT_LOST_REASON}»)` : 'Oportunidad movida de etapa');
+  }
+
+  /** La crea o la mueve por el mismo camino que «mover de etapa», sin retroceder. */
+  private async upsertOpportunity(tx: TenantTx, stageId: string, ctx: ActionContext): Promise<StepOutcome> {
+    const r = await this.opportunities.moveByRule(tx, ctx.contactId, stageId, { createIfMissing: true, forwardOnly: true });
+    if (r === 'invalid_stage' || r === 'no_opportunity') throw new ActionFailed('La etapa ya no existe, está oculta o no es una etapa abierta');
+    if (r === 'same') throw new ActionSkipped('La oportunidad ya estaba en esa etapa');
+    if (r === 'ahead') throw new ActionSkipped('La oportunidad ya está en una etapa más avanzada: no se retrocede');
+    return done(r === 'created' ? 'Oportunidad creada en la etapa' : 'Oportunidad actualizada a la etapa');
   }
 
   private async setField(tx: TenantTx, field: string, value: string, ctx: ActionContext): Promise<StepOutcome> {

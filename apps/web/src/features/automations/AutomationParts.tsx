@@ -272,6 +272,9 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
   const moveStages = o.pipelines.flatMap((p) => p.stages.filter((s) => s.kind !== 'won' && !s.is_hidden).map((s) => ({ id: s.id, lost: s.kind === 'lost', label: `${o.pipelines.length > 1 ? `${p.name} · ${s.name}` : s.name}${s.kind === 'lost' ? ' (cierra)' : ''}` })));
   const toLost = moveStages.some((s) => s.id === a.stage_id && s.lost);
   const aria = (what: string): string => `Acción ${n}: ${what}`;
+  // Crear o actualizar oportunidad: el pipeline elegido, o el de la etapa guardada, o el primero (por omisión)
+  const target = o.pipelines.find((p) => p.id === a.pipeline_id) ?? o.pipelines.find((p) => p.stages.some((s) => s.id === a.stage_id)) ?? o.pipelines[0];
+  const otherTarget = target && target.id !== o.pipelines[0]?.id ? target.id : undefined;
   return (
     <li className="grid gap-3 rounded-xl border border-line p-3">
       <div className="grid gap-1">
@@ -299,7 +302,7 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
             <option value="">Elige una etapa</option>
             {moveStages.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
           </Select>
-          {!toLost && a.stage_id ? (
+          {a.create_if_missing !== undefined && !toLost ? (
             <label className="flex items-start gap-2 text-[13px]">
               <input type="checkbox" className="mt-0.5 h-4 w-4" aria-label={aria('crear la oportunidad si no tiene')} checked={a.create_if_missing ?? false} onChange={(e) => set({ create_if_missing: e.target.checked })} />
               <span>Si no tiene oportunidad abierta, crearla en esta etapa (a nombre del responsable del contacto y en cero).</span>
@@ -311,6 +314,18 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
               <p className="text-[12.5px] text-muted">La oportunidad queda cerrada como perdida. Conviene ponerlo después de una espera con «cancelar si el cliente responde».</p>
             </>
           ) : null}
+        </div>
+      ) : null}
+      {a.type === 'upsert_opportunity' ? (
+        <div className="grid gap-2 min-[560px]:grid-cols-2">
+          <Select aria-label={aria('pipeline')} value={otherTarget ?? ''} onChange={(v) => set({ pipeline_id: v || undefined, stage_id: '' })}>
+            <option value="">{o.pipelines[0] ? `${o.pipelines[0].name} (por omisión)` : 'Pipeline por omisión'}</option>
+            {o.pipelines.slice(1).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </Select>
+          <Select aria-label={aria('etapa')} value={a.stage_id ?? ''} onChange={(v) => set({ stage_id: v, pipeline_id: otherTarget })}>
+            <option value="">Elige una etapa</option>
+            {target?.stages.filter((s) => s.kind === 'open' && !s.is_hidden).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </Select>
         </div>
       ) : null}
       {a.type === 'set_field' ? (

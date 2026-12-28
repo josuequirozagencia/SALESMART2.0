@@ -6,7 +6,7 @@ export type TriggerType = 'contact_created' | 'message_received' | 'opportunity_
 export const isAppointmentTrigger = (t: TriggerType): boolean => t.startsWith('appointment_');
 /** Los disparadores del seguimiento de la IA (ADR-87): admiten condiciones sobre el seguimiento, igual que cualquier otro disparador. */
 export const isFollowUpTrigger = (t: TriggerType): boolean => t.startsWith('follow_up_');
-export type ActionType = 'assign_user' | 'assign_queue' | 'assign_appointment_owner' | 'move_stage' | 'set_field' | 'add_tag' | 'remove_tag' | 'create_task' | 'send_text' | 'send_template' | 'wait' | 'run_rule' | 'start_agent' | 'http_request';
+export type ActionType = 'assign_user' | 'assign_queue' | 'assign_appointment_owner' | 'move_stage' | 'upsert_opportunity' | 'set_field' | 'add_tag' | 'remove_tag' | 'create_task' | 'send_text' | 'send_template' | 'wait' | 'run_rule' | 'start_agent' | 'http_request';
 export type WaitUnit = 'minutes' | 'hours' | 'days';
 export type AutomationStatus = 'draft' | 'active' | 'paused';
 
@@ -30,6 +30,8 @@ export interface Action {
   mode?: 'user' | 'queue' | 'conversation_owner';
   also_owner?: boolean;
   stage_id?: string;
+  /** Crear o actualizar oportunidad: sin él, el pipeline por omisión. */
+  pipeline_id?: string;
   /** Solo al mover a la etapa de perdida (ADR-87). */
   lost_reason?: string;
   /** Mover de etapa: sin oportunidad abierta, crearla en esa etapa. */
@@ -127,6 +129,8 @@ export function cleanAction(a: Action): Action {
     }
     case 'move_stage':
       return { type: a.type, stage_id: a.stage_id ?? '', ...((a.lost_reason ?? '').trim() ? { lost_reason: a.lost_reason!.trim() } : {}), ...(a.create_if_missing ? { create_if_missing: true } : {}) };
+    case 'upsert_opportunity':
+      return { type: a.type, stage_id: a.stage_id ?? '', ...(a.pipeline_id ? { pipeline_id: a.pipeline_id } : {}) };
     case 'set_field':
       return { type: a.type, field: a.field ?? '', value: a.value ?? '' };
     case 'add_tag':

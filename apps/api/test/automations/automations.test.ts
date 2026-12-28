@@ -58,6 +58,7 @@ const IDS = {
 const GHOST = '00000000-0000-4000-8000-00000000dead';
 
 let admin: Client;
+let adminUrl = '';
 let app: INestApplication;
 let base = '';
 let hash = '';
@@ -141,6 +142,7 @@ async function drain(now: () => Date = () => new Date()): Promise<number> {
 }
 
 beforeAll(async () => {
+  adminUrl = info.adminDbUrl;
   admin = new Client({ connectionString: info.adminDbUrl });
   await admin.connect();
   hash = await new Argon2idHasher().hash(PW);
@@ -443,6 +445,64 @@ describe('motor: disparadores, condiciones y acciones', () => {
     const opp = await mkOpp(other, p.pipeline, p.open1);
     await drain();
     expect((await admin.query(`SELECT id, stage_id FROM opportunities WHERE contact_id = $1`, [other])).rows).toEqual([{ id: opp, stage_id: p.open2 }]);
+  });
+
+  it('crear o actualizar oportunidad: crea si no hay, mueve si hay, no retrocede ni duplica, y la prueba en seco distingue «crearía» de «actualizaría»', async () => {
+    const p = await pipelineWithStages();
+    const dryOf = async (id: string, contact: string) => (await json<{ actions: Array<{ would: string; detail: string }> }>(await call('POST', `/automations/${id}/test`, T.alice, { contact_id: contact }))).actions[0]!;
+    const oppsOf = async (contact: string) => (await admin.query(`SELECT id, stage_id, status FROM opportunities WHERE contact_id = $1 AND deleted_at IS NULL`, [contact])).rows;
+    const theirs = await pipelineWithStages(ORG_B);
+    for (const [name, action] of [
+      ['ganada', { type: 'upsert_opportunity', stage_id: p.won }],
+      ['oculta', { type: 'upsert_opportunity', stage_id: p.hidden }],
+      ['de otra empresa', { type: 'upsert_opportunity', stage_id: theirs.open1 }],
+      ['pipeline ajeno', { type: 'upsert_opportunity', pipeline_id: theirs.pipeline, stage_id: p.open1 }],
+    ] as const) {
+      expect((await call('POST', '/automations', T.alice, body(name, { type: 'contact_created', filter: {} }, [action]))).status, name).toBe(400);
+    }
+    const r = await live(T.alice, body('Upsert', { type: 'contact_created', filter: {} }, [{ type: 'upsert_opportunity', pipeline_id: p.pipeline, stage_id: p.open2 }]));
+    const none = await mkContact(T.alice, 'Sin oportunidad');
+    const behind = await mkContact(T.alice, 'Detrás');
+    const behindOpp = await mkOpp(behind, p.pipeline, p.open1);
+    expect(await dryOf(r.id, none)).toMatchObject({ would: 'do', detail: expect.stringContaining('Crearía') });
+    expect(await dryOf(r.id, behind)).toMatchObject({ would: 'do', detail: expect.stringContaining('Actualizaría') });
+    expect(await oppsOf(none)).toEqual([]); // la prueba en seco no escribe
+    await drain();
+    expect(await oppsOf(none)).toEqual([{ id: expect.any(String), stage_id: p.open2, status: 'open' }]);
+    expect(await oppsOf(behind)).toEqual([{ id: behindOpp, stage_id: p.open2, status: 'open' }]);
+    expect((await admin.query(`SELECT origin, from_stage_id FROM stage_history WHERE opportunity_id = $1`, [(await oppsOf(none))[0]!.id])).rows).toEqual([{ origin: 'automation', from_stage_id: null }]);
+    expect((await runsOf(T.alice, r.id)).find((x) => x.contact.id === none)!.steps[0]).toMatchObject({ outcome: 'done', detail: expect.stringContaining('creada') });
+    expect((await runsOf(T.alice, r.id)).find((x) => x.contact.id === behind)!.steps[0]).toMatchObject({ outcome: 'done', detail: expect.stringContaining('actualizada') });
+    // ya está en la etapa: se omite como «mover»; más adelante: no retrocede
+    expect(await dryOf(r.id, behind)).toMatchObject({ would: 'skip' });
+    await call('PATCH', `/automations/${r.id}`, T.alice, { actions: [{ type: 'upsert_opportunity', pipeline_id: p.pipeline, stage_id: p.open1 }] });
+    expect(await dryOf(r.id, behind)).toMatchObject({ would: 'skip', detail: expect.stringContaining('No retrocedería') });
+    const ahead = await mkContact(T.alice, 'Adelantado');
+    const aheadOpp = await mkOpp(ahead, p.pipeline, p.open2);
+    await drain();
+    expect(await oppsOf(ahead)).toEqual([{ id: aheadOpp, stage_id: p.open2, status: 'open' }]);
+    expect((await runsOf(T.alice, r.id)).find((x) => x.contact.id === ahead)!.steps[0]).toMatchObject({ outcome: 'skipped', detail: expect.stringContaining('no se retrocede') });
+    expect((await admin.query(`SELECT count(*)::int AS n FROM stage_history WHERE opportunity_id = $1`, [aheadOpp])).rows[0].n).toBe(0);
+  });
+
+  it('crear o actualizar oportunidad: si alguien crea una a la vez, no duplica ni falla', async () => {
+    const p = await pipelineWithStages();
+    const r = await live(T.alice, body('Carrera', { type: 'contact_created', filter: {} }, [{ type: 'upsert_opportunity', pipeline_id: p.pipeline, stage_id: p.open2 }]));
+    const c = await mkContact(T.alice, 'A la vez');
+    const other = new Client({ connectionString: adminUrl });
+    await other.connect();
+    try {
+      await other.query('BEGIN');
+      await other.query(`INSERT INTO opportunities(id, organization_id, pipeline_id, stage_id, contact_id, status) VALUES (gen_random_uuid(), $1, $2, $3, $4, 'open')`, [ORG_A, p.pipeline, p.open1, c]);
+      const running = drain();
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await other.query('COMMIT');
+      await running;
+    } finally {
+      await other.end();
+    }
+    expect((await admin.query(`SELECT stage_id FROM opportunities WHERE contact_id = $1`, [c])).rows).toEqual([{ stage_id: p.open2 }]);
+    expect((await runsOf(T.alice, r.id))[0]!.steps[0]).toMatchObject({ outcome: 'done' });
   });
 
   it('mover a «perdida» cierra la oportunidad abierta con su motivo («Sin respuesta» si no se indica), la prueba en seco lo dice y una ya cerrada no se toca', async () => {

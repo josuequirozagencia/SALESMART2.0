@@ -173,6 +173,20 @@ export class AutomationDryRunService {
         if (opp.stageId === target.id) return skip('La oportunidad ya está en esa etapa');
         return doIt(target.kind === 'lost' ? `Cerraría la oportunidad como perdida («${a.lost_reason ?? DEFAULT_LOST_REASON}») en «${target.name}»` : `Movería la oportunidad a «${target.name}»`);
       }
+      case 'upsert_opportunity': {
+        const [target] = await tx.select().from(pipelineStages).where(and(eq(pipelineStages.id, a.stage_id), isNull(pipelineStages.deletedAt))).limit(1);
+        if (!target || target.isHidden || target.kind !== 'open') return fail('La etapa ya no existe, está oculta o no es una etapa abierta');
+        const [opp] = await tx
+          .select({ stageId: opportunities.stageId, stageName: pipelineStages.name, position: pipelineStages.position })
+          .from(opportunities)
+          .innerJoin(pipelineStages, and(eq(pipelineStages.organizationId, opportunities.organizationId), eq(pipelineStages.id, opportunities.stageId)))
+          .where(and(eq(opportunities.contactId, k.contactId), eq(opportunities.pipelineId, target.pipelineId), eq(opportunities.status, 'open'), isNull(opportunities.deletedAt)))
+          .limit(1);
+        if (!opp) return doIt(`Crearía la oportunidad en «${target.name}»`);
+        if (opp.stageId === target.id) return skip(`La oportunidad ya está en «${target.name}»`);
+        if (opp.position > target.position) return skip(`No retrocedería: la oportunidad ya está en «${opp.stageName}»`);
+        return doIt(`Actualizaría la oportunidad: de «${opp.stageName}» a «${target.name}»`);
+      }
       case 'set_field': {
         const cur = k.customs[a.field];
         const same = cur !== undefined && cur !== null && String(cur).trim().toLowerCase() === a.value.trim().toLowerCase();

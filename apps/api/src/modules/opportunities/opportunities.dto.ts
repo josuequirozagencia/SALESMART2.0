@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DATE_PRESETS, dateFilterIssues } from '../../time/date-filter';
 
 /** Monto máximo: cabe en numeric(14,2) con margen. */
 const MAX_AMOUNT = 999_999_999_999.99;
@@ -64,7 +65,21 @@ export const opportunityFiltersShape = {
   follow_up: z.enum(['any', 'active', 'paused', 'finished_no_reply', 'replied', 'cancelled']).optional(),
   /** Valor mínimo. */
   min: z.coerce.number().min(0).max(999_999_999_999.99).optional(),
+  /** Fecha de creación y fecha en que entró en su etapa actual: un atajo o un rango de días de la empresa (como en Contactos). */
+  created_preset: z.enum(DATE_PRESETS).optional(),
+  created_from: z.string().max(10).optional(),
+  created_to: z.string().max(10).optional(),
+  entered_preset: z.enum(DATE_PRESETS).optional(),
+  entered_from: z.string().max(10).optional(),
+  entered_to: z.string().max(10).optional(),
 };
+
+type DateFields = { created_preset?: (typeof DATE_PRESETS)[number] | undefined; created_from?: string | undefined; created_to?: string | undefined; entered_preset?: (typeof DATE_PRESETS)[number] | undefined; entered_from?: string | undefined; entered_to?: string | undefined };
+function checkDates(f: DateFields, ctx: z.RefinementCtx): void {
+  for (const i of [...dateFilterIssues('created', { preset: f.created_preset, from: f.created_from, to: f.created_to }), ...dateFilterIssues('entered', { preset: f.entered_preset, from: f.entered_from, to: f.entered_to })]) {
+    ctx.addIssue({ code: 'custom', path: [i.path], message: i.message });
+  }
+}
 
 export const listOpportunitiesQuerySchema = z
   .object({
@@ -74,8 +89,9 @@ export const listOpportunitiesQuerySchema = z
     cursor: z.string().min(1).max(500).optional(),
     limit: z.coerce.number().int().min(1).max(100).default(25),
   })
-  .strict();
+  .strict()
+  .superRefine(checkDates);
 export type ListOpportunitiesQuery = z.infer<typeof listOpportunitiesQuerySchema>;
 
-export const summaryQuerySchema = z.object({ ...opportunityFiltersShape }).strict();
+export const summaryQuerySchema = z.object({ ...opportunityFiltersShape }).strict().superRefine(checkDates);
 export type SummaryQuery = z.infer<typeof summaryQuerySchema>;

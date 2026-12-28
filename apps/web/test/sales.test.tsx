@@ -268,6 +268,17 @@ describe('Ventas', () => {
     expect(item).toHaveTextContent(/saldo .*15,00/);
   });
 
+  it('filtra por fecha de la venta sin quitar el filtro de cobro', async () => {
+    const calls: Call[] = [];
+    mockApi({ ...server(world()), 'GET /sales': (c) => { calls.push(c); return { body: { items: [], next_cursor: null } }; } });
+    renderApp('/sales');
+    await userEvent.selectOptions(await screen.findByLabelText('Cobro'), 'no');
+    await userEvent.selectOptions(screen.getByLabelText('Fecha de la venta: periodo'), 'last_month');
+    await waitFor(() => expect(calls.at(-1)!.query.get('sold_preset')).toBe('last_month'));
+    expect(calls.at(-1)!.query.get('collected')).toBe('no');
+    expect(await screen.findByText('No hay ventas con estos filtros.')).toBeInTheDocument();
+  });
+
   it('un abono se registra con llave; el que se pasa del saldo muestra el aviso del servidor; el asesor no ve «Anular» sino «Pedir corrección»', async () => {
     const w = world();
     mockApi(server(w));

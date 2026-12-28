@@ -462,3 +462,31 @@ describe('aislamiento A↔B', () => {
     expect((await pipelinesOf(T.alice))[0]!.opportunity_count).toBe(1);
   });
 });
+
+describe('filtros de fecha (creada y en su etapa desde)', () => {
+  it('se combinan con los demás filtros, afectan el resumen por etapa y un rango inválido es 400', async () => {
+    const p = await main(T.alice);
+    const made: Record<string, string> = {};
+    for (const [name, created, entered] of [['Vieja', '2026-01-10', '2026-01-10'], ['Vieja movida', '2026-01-10', '2026-03-05'], ['Nueva', '2026-03-02', '2026-03-02']] as const) {
+      const c = await mkContact(T.alice, name);
+      const o = await mkOpp(T.alice, { contact_id: c.id });
+      // mediodía UTC: el mismo día en la zona de la empresa
+      await admin.query(`UPDATE opportunities SET created_at = $2, stage_entered_at = $3 WHERE id = $1`, [o.id, `${created}T12:00:00Z`, `${entered}T12:00:00Z`]);
+      made[name] = o.id;
+    }
+    expect(names(await listOpps(T.alice, 'created_from=2026-03-01&created_to=2026-03-31'))).toEqual(['Nueva']);
+    expect(names(await listOpps(T.alice, 'entered_from=2026-03-01&entered_to=2026-03-31')).sort()).toEqual(['Nueva', 'Vieja movida']);
+    expect(names(await listOpps(T.alice, 'entered_from=2026-03-01&created_to=2026-01-31'))).toEqual(['Vieja movida']);
+    expect(names(await listOpps(T.alice, 'entered_from=2026-03-01&q=Nueva'))).toEqual(['Nueva']);
+    expect(names(await listOpps(T.alice, 'entered_from=2026-03-01&status=lost'))).toEqual([]);
+    const summary = await ok<{ items: Array<{ count: number }> }>(await call('GET', `/pipelines/${p.id}/summary?created_from=2026-03-01`, T.alice));
+    expect(summary.items.reduce((n, s) => n + s.count, 0)).toBe(1);
+    for (const qs of ['created_from=2026-03-10&created_to=2026-03-01', 'entered_preset=today&entered_from=2026-03-01', 'created_from=ayer']) {
+      expect((await call('GET', `/opportunities?${qs}`, T.alice)).status, qs).toBe(400);
+      expect((await call('GET', `/pipelines/${p.id}/summary?${qs}`, T.alice)).status, qs).toBe(400);
+    }
+    // el alcance de cada persona sigue mandando
+    expect(names(await listOpps(T.carol, 'created_from=2026-01-01'))).toEqual([]);
+    expect(names(await listOpps(T.bob, 'created_from=2026-01-01'))).toEqual([]);
+  });
+});

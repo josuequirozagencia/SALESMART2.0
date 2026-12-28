@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DATE_PRESETS, dateFilterIssues } from '../../time/date-filter';
 
 /** Dinero: número o texto con hasta 2 decimales; se guarda exacto (`numeric(14,2)`), nunca como flotante. Siempre se devuelve como texto de 2 decimales. */
 const money = z
@@ -58,10 +59,17 @@ export const listSalesQuerySchema = z
     contact_id: z.uuid().optional(),
     seller_id: z.uuid().optional(),
     collected: z.enum(['yes', 'no']).optional(),
+    /** Fecha en que se registró la venta: un atajo o un rango de días de la empresa. */
+    sold_preset: z.enum(DATE_PRESETS).optional(),
+    sold_from: z.string().max(10).optional(),
+    sold_to: z.string().max(10).optional(),
     cursor: z.string().max(200).optional(),
     limit: z.coerce.number().int().min(1).max(50).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((q, ctx) => {
+    for (const i of dateFilterIssues('sold', { preset: q.sold_preset, from: q.sold_from, to: q.sold_to })) ctx.addIssue({ code: 'custom', path: [i.path], message: i.message });
+  });
 export type ListSalesQuery = z.infer<typeof listSalesQuerySchema>;
 
 export const optionsQuerySchema = z.object({ conversation_id: z.uuid() }).strict();

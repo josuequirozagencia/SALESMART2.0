@@ -1,4 +1,5 @@
 import { SOURCE_LABEL } from '../../lib/format';
+import { DateRangeFilter } from '../contacts/DateRangeFilter';
 import type { ContactTag, OwnerOption } from '../../lib/types';
 import { Button } from '../../ui/controls';
 import { NO_OPP_FILTERS, type OpportunityFilters } from './useOpportunities';
@@ -48,6 +49,8 @@ export function OpportunityFilterPanel({ filters, onChange, text, onText, viewAl
       <label className="grid gap-1 text-[12px] font-semibold">Valor mínimo (USD)
         <input value={filters.min} onChange={(e) => onChange({ ...filters, min: e.target.value })} inputMode="decimal" aria-label="Valor mínimo" placeholder="Cualquiera" className={selectCls} />
       </label>
+      <div className="min-w-0 min-[640px]:col-span-2 min-[900px]:col-span-3"><DateRangeFilter label="Creada" value={filters.created} onChange={(created) => onChange({ ...filters, created })} /></div>
+      <div className="min-w-0 min-[640px]:col-span-2 min-[900px]:col-span-3"><DateRangeFilter label="En su etapa desde" value={filters.entered} onChange={(entered) => onChange({ ...filters, entered })} /></div>
       <div className="flex items-end"><Button onClick={() => { onText(''); onChange(NO_OPP_FILTERS); }}>Limpiar filtros</Button></div>
     </div>
   );

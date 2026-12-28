@@ -304,7 +304,7 @@ function meetsAppointment(field: AppointmentField, op: ConditionDef['op'], v: st
 
 // ---------------------------------------------------------------------------------------------- acciones
 
-export const ACTION_TYPES = ['assign_user', 'assign_queue', 'assign_appointment_owner', 'move_stage', 'set_field', 'add_tag', 'remove_tag', 'create_task', 'send_text', 'send_template', 'wait', 'run_rule', 'start_agent', 'http_request'] as const;
+export const ACTION_TYPES = ['assign_user', 'assign_queue', 'assign_appointment_owner', 'move_stage', 'upsert_opportunity', 'set_field', 'add_tag', 'remove_tag', 'create_task', 'send_text', 'send_template', 'wait', 'run_rule', 'start_agent', 'http_request'] as const;
 export type ActionType = (typeof ACTION_TYPES)[number];
 
 export const ACTION_LABEL: Record<ActionType, string> = {
@@ -312,6 +312,7 @@ export const ACTION_LABEL: Record<ActionType, string> = {
   assign_queue: 'Asignar con el reparto de un departamento',
   assign_appointment_owner: 'Asignar asesor a la cita',
   move_stage: 'Mover la oportunidad de etapa',
+  upsert_opportunity: 'Crear o actualizar oportunidad',
   set_field: 'Cambiar un campo del contacto',
   add_tag: 'Poner una etiqueta',
   remove_tag: 'Quitar una etiqueta',
@@ -386,6 +387,8 @@ export const actionSchema = z.discriminatedUnion('type', [
     }),
   /** `lost_reason` solo aplica si la etapa es la de «perdida» (ADR-87): ahí la regla cierra la oportunidad. `create_if_missing`: sin oportunidad abierta, la crea en una etapa abierta. */
   z.strictObject({ type: z.literal('move_stage'), stage_id: uuid, lost_reason: z.string().trim().min(1).max(200).refine((v) => !/\p{Cc}/u.test(v), 'caracteres no permitidos').optional(), create_if_missing: z.boolean().optional() }),
+  /** Sin oportunidad abierta en el pipeline de la etapa la crea; con una, la mueve hacia adelante (nunca retrocede). Sin `pipeline_id`, el pipeline por omisión. */
+  z.strictObject({ type: z.literal('upsert_opportunity'), pipeline_id: uuid.optional(), stage_id: uuid }),
   z.strictObject({ type: z.literal('set_field'), field: varKey, value: z.string().trim().max(500) }),
   z.strictObject({ type: z.literal('add_tag'), tag_id: uuid }),
   z.strictObject({ type: z.literal('remove_tag'), tag_id: uuid }),
