@@ -1816,6 +1816,13 @@ Tablas `forms`, `form_fields`, `form_submissions` (M9.1), `form_routes` (identid
 - **Decisión:** `microphone=(self)`; cámara, ubicación y pagos siguen cerrados. La prueba de cabeceras fija el valor y la CI convierte un WebM real a OGG.
 - **Sin validar:** la grabación en un teléfono Android real y su envío por WhatsApp.
 
+### Mover de etapa puede crear la oportunidad (2026-12-28; **pedida por el responsable**)
+
+- **Hallazgo:** la acción «Mover la oportunidad de etapa» solo mueve una oportunidad abierta que ya exista. Quien llega por WhatsApp no la tiene, así que la regla se ejecutaba y el paso quedaba «omitido»: en el tablero no aparecía nada.
+- **Decisión:** casilla opcional `create_if_missing` (apagada por omisión, las reglas guardadas no cambian). Sin oportunidad **abierta** en ese pipeline, la crea en la etapa elegida (solo etapas abiertas), a nombre del responsable del contacto y en cero, con historial y auditoría `automation`. Anuncia «oportunidad creada», no «cambio de etapa» (como al crearla a mano o por un formulario).
+- **Consecuencia:** un contacto con una oportunidad ya ganada o perdida recibe una nueva. La prueba en seco dice «Crearía la oportunidad».
+- **Alternativas:** crear una oportunidad a cada contacto que llega (llena el tablero con quien no está calificado); una acción aparte «Crear oportunidad» (dos pasos para lo mismo).
+
 ## ADR-55 — Historial de toques y «Anuncio ganador» (fase A); conexión con Facebook, Messenger/Instagram y TikTok (fases B–D)
 **Estado: fase A APROBADA de palabra el 2026-10-26 por el responsable de producto (sus cuatro decisiones, abajo) y CONSTRUIDA el 2026-11-01 como M6.6; las precisiones de implementación de la fase A las **APROBÓ el responsable el 2026-11-02** («Apruebo todo y lo pendiente»). Las fases B, C y D siguen PROPUESTAS y no se han empezado.** El texto original de la propuesta (con el detalle de las fases B–D) está en la rama `docs/propuesta-adr55` (`docs/PROPUESTA_ADR55_INTEGRACIONES_META.md`).
 

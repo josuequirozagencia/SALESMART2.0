@@ -310,6 +310,7 @@ export class AutomationsService {
           else if (s.kind === 'won') add(`${p}.stage_id`, 'Ganar tiene su propio proceso (la venta): elige una etapa abierta o la de perdida', 'not_open');
           else if (s.isHidden) add(`${p}.stage_id`, 'La etapa está oculta', 'hidden');
           if (s && s.kind !== 'lost' && a.lost_reason !== undefined) add(`${p}.lost_reason`, 'El motivo solo aplica al mover a la etapa de perdida', 'not_lost');
+          if (s && s.kind !== 'open' && a.create_if_missing) add(`${p}.create_if_missing`, 'Solo se crea la oportunidad en una etapa abierta', 'not_open');
           break;
         }
         case 'set_field':
