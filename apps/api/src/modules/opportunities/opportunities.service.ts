@@ -12,6 +12,7 @@ import { PipelinesService } from '../pipelines';
 import { SystemTagsService, type TagView } from '../tags';
 import type { CreateOpportunityDto, ListOpportunitiesQuery, MoveOpportunityDto, SummaryQuery, UpdateOpportunityDto } from './opportunities.dto';
 import { followUpSummaries } from '../../db/follow-up-summary';
+import { qualificationSummaries, type QualificationSummary } from '../../db/qualification-summary';
 
 type OppRow = typeof opportunities.$inferSelect;
 type StageRow = typeof pipelineStages.$inferSelect;
@@ -34,6 +35,8 @@ export interface OpportunityContact {
    * Solo datos para el chip; el detalle vive en la conversación.
    */
   follow_up: { status: string; step: number; total: number } | null;
+  /** Prospecto calificado (ADR-102). */
+  qualification: QualificationSummary | null;
 }
 export interface OpportunityView {
   id: string;
@@ -524,8 +527,9 @@ export class OpportunitiesService {
       .where(and(inArray(contactPhones.contactId, unique), isNull(contactPhones.deletedAt), eq(contactPhones.isPrimary, true)));
     const tags = await this.systemTags.forContacts(tx, unique);
     const followUps = await followUpSummaries(tx, unique);
+    const qualified = await qualificationSummaries(tx, unique);
     const phoneOf = new Map(phones.map((p) => [p.contactId, p.e164]));
-    for (const r of rows) out.set(r.id, { id: r.id, name: r.name, email: r.email, phone: phoneOf.get(r.id) ?? null, source: r.source, tags: tags.get(r.id) ?? [], follow_up: followUps.get(r.id) ?? null });
+    for (const r of rows) out.set(r.id, { id: r.id, name: r.name, email: r.email, phone: phoneOf.get(r.id) ?? null, source: r.source, tags: tags.get(r.id) ?? [], follow_up: followUps.get(r.id) ?? null, qualification: qualified.get(r.id) ?? null });
     return out;
   }
 
@@ -554,7 +558,7 @@ export class OpportunitiesService {
       closed_at: r.closedAt ? r.closedAt.toISOString() : null,
       stage_entered_at: r.stageEnteredAt.toISOString(),
       created_at: r.createdAt.toISOString(),
-      contact: cards.get(r.contactId) ?? { id: r.contactId, name: 'Contacto', email: null, phone: null, source: 'manual', tags: [], follow_up: null },
+      contact: cards.get(r.contactId) ?? { id: r.contactId, name: 'Contacto', email: null, phone: null, source: 'manual', tags: [], follow_up: null, qualification: null },
     };
   }
 

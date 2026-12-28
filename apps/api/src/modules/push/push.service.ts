@@ -165,6 +165,26 @@ export class PushService {
   }
 
   /**
+   * «Prospecto calificado» (ADR-102), a quien atiende o a la administración. Sin el permiso de mostrar el texto no dice ni quién es ni qué le interesa. Mejor esfuerzo: nunca lanza.
+   */
+  async notifyQualified(recipients: ReadonlyArray<{ userId: string; notificationId: string }>, n: { conversationId: string; contact: string; interest: string }): Promise<void> {
+    const organizationId = TenantContext.current().organizationId;
+    const log = (tally: Tally, reason?: SkipReason): void => this.log.info({ org_id: organizationId, conversation_id: n.conversationId, ...tally, ...(reason ? { reason } : {}) }, 'push: prospecto calificado');
+    if (!this.cfg.push.enabled) return log({ ...EMPTY, recipients: recipients.length }, 'push_disabled');
+    if (recipients.length === 0) return log(EMPTY, 'no_recipients');
+    try {
+      const noticeOf = new Map(recipients.map((r) => [r.userId, r.notificationId]));
+      const subs = await this.db.withTenant((tx) => tx.select().from(pushSubscriptions).where(and(inArray(pushSubscriptions.userId, [...noticeOf.keys()]), isNull(pushSubscriptions.revokedAt))));
+      const tally = await this.deliver(subs, (s) =>
+        JSON.stringify({ title: 'Prospecto calificado', body: s.showText ? `${n.contact} · ${n.interest}` : 'Revisa tus avisos', url: `/inbox/${n.conversationId}`, tag: `qualified-${n.conversationId}`, kind: 'qualification', organization_id: organizationId, notification_id: noticeOf.get(s.userId) }),
+      );
+      log({ ...tally, recipients: noticeOf.size }, subs.length === 0 ? 'no_subscriptions' : undefined);
+    } catch (e) {
+      this.log.warn({ org_id: organizationId, conversation_id: n.conversationId, err: e instanceof Error ? e.name : 'Error' }, 'push: no se pudo avisar de un prospecto calificado');
+    }
+  }
+
+  /**
    * Aviso de una cita (V28, PR 5b) a las personas dadas. Sin el permiso de mostrar el texto no lleva ni cliente ni hora. Corre dentro del contexto de la empresa. Mejor esfuerzo: nunca lanza.
    */
   async notifyAppointment(recipients: ReadonlyArray<{ userId: string; notificationId: string }>, n: { appointmentId: string; title: string; body: string }): Promise<void> {

@@ -44,6 +44,17 @@ describe('migraciones', () => {
     expect(() => createMigratedDbSync(name)).not.toThrow();
   });
 
+  // La base solo aplica una migración cuyo `when` sea MAYOR que el de la última aplicada: si dos ramas usan el mismo
+  // número o la misma marca, la segunda se salta sin avisar (pasó con la 0128).
+  it('el diario va en orden: número consecutivo y `when` estrictamente creciente, sin repetidos', () => {
+    const { entries } = JSON.parse(readFileSync(path.join(MIG_DIR, 'meta/_journal.json'), 'utf8')) as { entries: JournalEntry[] };
+    expect(journalProblems(entries)).toEqual([]);
+    const at = (idx: number, tag: string, when: number): JournalEntry => ({ idx, tag, when });
+    expect(journalProblems([at(0, '0000_a', 10), at(1, '0001_b', 10)])).toHaveLength(1); // misma marca
+    expect(journalProblems([at(0, '0000_a', 10), at(1, '0001_b', 9)])).toHaveLength(1); // marca anterior
+    expect(journalProblems([at(0, '0000_a', 10), at(1, '0000_b', 11)])).toHaveLength(1); // número repetido
+  });
+
   it('`drizzle-kit generate` no detecta cambios pendientes (esquema y migraciones sincronizados)', () => {
     // drizzle-kit exige una ruta relativa para --out; se usa una copia temporal dentro del paquete
     const rel = `.tmp-mig-${randomBytes(4).toString('hex')}`;
@@ -108,6 +119,21 @@ CREATE POLICY "p" ON "y" AS PERMISSIVE FOR ALL TO public USING (organization_id 
     expect(sqlText).toMatch(/FOREIGN KEY \("organization_id","contact_id"\) REFERENCES "public"."fx_contacts"\("organization_id","id"\)/);
   });
 });
+
+interface JournalEntry {
+  idx: number;
+  tag: string;
+  when: number;
+}
+
+function journalProblems(entries: readonly JournalEntry[]): string[] {
+  return entries.flatMap((e, i) => {
+    const prev = entries[i - 1];
+    if (e.idx !== i || !e.tag.startsWith(String(i).padStart(4, '0'))) return [`${e.tag}: se esperaba la número ${i}`];
+    if (prev && e.when <= prev.when) return [`${e.tag}: su \`when\` (${e.when}) no es mayor que el de ${prev.tag} (${prev.when})`];
+    return [];
+  });
+}
 
 function createMigratedDbSync(name: string): void {
   execFileSync('bash', [path.join(API_ROOT, '../../scripts/db-bootstrap.sh')], {

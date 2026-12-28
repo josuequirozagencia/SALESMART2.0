@@ -22,6 +22,11 @@ export const contactFiltersShape = {
    * seguimiento es de la conversación.
    */
   follow_up: z.enum(['any', 'active', 'paused', 'finished_no_reply', 'replied', 'cancelled']).optional(),
+  /** Prospecto calificado (ADR-102): `yes` = tiene una calificación vigente; `no` = no la tiene. Pedir un periodo implica `yes`. */
+  qualified: z.enum(['yes', 'no']).optional(),
+  qualified_preset: z.enum(DATE_PRESETS).optional(),
+  qualified_from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa AAAA-MM-DD').optional(),
+  qualified_to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa AAAA-MM-DD').optional(),
   /** El contacto debe tener TODAS estas etiquetas. */
   tag: arrayOf(z.uuid(), 10),
   /** `variable:operador[:valor]`; todas deben cumplirse. */
@@ -38,11 +43,14 @@ export const contactFiltersShape = {
   updated_to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Usa AAAA-MM-DD').optional(),
 };
 
-type DateFields = Pick<z.infer<z.ZodObject<typeof contactFiltersShape>>, 'created_preset' | 'created_from' | 'created_to' | 'updated_preset' | 'updated_from' | 'updated_to'>;
+type DateFields = Pick<z.infer<z.ZodObject<typeof contactFiltersShape>>, 'created_preset' | 'created_from' | 'created_to' | 'updated_preset' | 'updated_from' | 'updated_to' | 'qualified' | 'qualified_preset' | 'qualified_from' | 'qualified_to'>;
 
-/** Errores de los dos filtros de fecha (vacío si están bien): atajo y rango a la vez, fecha inexistente o «hasta» antes de «desde». */
+/** Errores de los filtros de fecha (vacío si están bien): atajo y rango a la vez, fecha inexistente o «hasta» antes de «desde». */
 export function contactDateIssues(f: DateFields): ReturnType<typeof dateFilterIssues> {
+  const period = f.qualified_preset !== undefined || f.qualified_from !== undefined || f.qualified_to !== undefined;
   return [
+    ...(f.qualified === 'no' && period ? [{ path: 'qualified', code: 'conflict', message: '«Sin calificar» no lleva periodo' }] : []),
+    ...dateFilterIssues('qualified', { preset: f.qualified_preset, from: f.qualified_from, to: f.qualified_to }),
     ...dateFilterIssues('created', { preset: f.created_preset, from: f.created_from, to: f.created_to }),
     ...dateFilterIssues('updated', { preset: f.updated_preset, from: f.updated_from, to: f.updated_to }),
   ];
@@ -105,9 +113,9 @@ export function checkCfValue(type: string, op: CfOp, value: string | null): stri
 /** Mezcla los filtros guardados de una lista con los que pide la petición: lo escalar de la petición manda y las listas (etiquetas, campos) se suman. */
 export function mergeFilters(saved: ContactFilters, asked: ContactFilters): ContactFilters {
   const out: ContactFilters = { ...saved };
-  for (const k of ['q', 'owner', 'source', 'consent', 'company', 'follow_up'] as const) if (asked[k] !== undefined) (out as Record<string, unknown>)[k] = asked[k];
+  for (const k of ['q', 'owner', 'source', 'consent', 'company', 'follow_up', 'qualified'] as const) if (asked[k] !== undefined) (out as Record<string, unknown>)[k] = asked[k];
   // Cada filtro de fecha manda COMPLETO: un atajo de la petición reemplaza el rango guardado (y al revés), no se mezclan
-  for (const g of ['created', 'updated'] as const) {
+  for (const g of ['created', 'updated', 'qualified'] as const) {
     const keys = [`${g}_preset`, `${g}_from`, `${g}_to`] as const;
     if (keys.some((k) => asked[k] !== undefined)) for (const k of keys) (out as Record<string, unknown>)[k] = asked[k];
   }

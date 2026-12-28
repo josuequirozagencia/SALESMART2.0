@@ -11,6 +11,7 @@ export const TRIGGER_LABEL: Record<TriggerType, string> = {
   stage_changed: 'Una oportunidad cambia de etapa',
   field_changed: 'Cambia un campo del contacto',
   sale_created: 'Se registra una venta',
+  contact_qualified: 'Un contacto queda como prospecto calificado',
   appointment_scheduled: 'Se agenda una cita',
   appointment_rescheduled: 'Se reprograma una cita',
   appointment_cancelled: 'Se cancela una cita',

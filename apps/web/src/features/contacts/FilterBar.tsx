@@ -118,6 +118,8 @@ export function FilterBar({
   const free = tags.filter((t) => !filters.tags.includes(t.id));
   const chips: Array<{ key: string; text: string; remove: () => void }> = [
     ...(filters.followUp ? [{ key: 'follow_up', text: `Seguimiento con IA: ${FOLLOW_UP_FILTER_LABEL[filters.followUp]}`, remove: () => onChange({ ...filters, followUp: '' }) }] : []),
+    ...(filters.qualified ? [{ key: 'qualified', text: filters.qualified === 'yes' ? 'Prospectos calificados' : 'Sin calificar', remove: () => onChange({ ...filters, qualified: '' }) }] : []),
+    ...(isActiveDate(filters.qualifiedAt) ? [{ key: 'qualifiedAt', text: `Calificado: ${describeDate(filters.qualifiedAt)}`, remove: () => onChange({ ...filters, qualifiedAt: NO_DATE }) }] : []),
     ...(filters.consent ? [{ key: 'consent', text: CONSENT_LABEL[filters.consent], remove: () => onChange({ ...filters, consent: '' }) }] : []),
     ...filters.tags.map((id) => ({ key: `t:${id}`, text: `Etiqueta: ${tagName(id)}`, remove: () => onChange({ ...filters, tags: filters.tags.filter((x) => x !== id) }) })),
     ...(isActiveDate(filters.created) ? [{ key: 'created', text: `Creado: ${describeDate(filters.created)}`, remove: () => onChange({ ...filters, created: NO_DATE }) }] : []),
@@ -139,6 +141,14 @@ export function FilterBar({
             {(Object.keys(FOLLOW_UP_FILTER_LABEL) as Array<keyof typeof FOLLOW_UP_FILTER_LABEL>).map((k) => <option key={k} value={k}>{FOLLOW_UP_FILTER_LABEL[k]}</option>)}
           </select>
         </label>
+        <label className="grid gap-1 text-[12px] font-semibold">Calificación
+          <select aria-label="Calificación" value={filters.qualified} onChange={(e) => { const qualified = e.target.value as ContactFilters['qualified']; onChange({ ...filters, qualified, ...(qualified === 'no' ? { qualifiedAt: NO_DATE } : {}) }); }} className={selectCls}>
+            <option value="">Todos</option>
+            <option value="yes">Prospectos calificados</option>
+            <option value="no">Sin calificar</option>
+          </select>
+        </label>
+        <DateRangeFilter label="Calificado el" value={filters.qualifiedAt} onChange={(qualifiedAt) => onChange({ ...filters, qualifiedAt, ...(isActiveDate(qualifiedAt) && filters.qualified === 'no' ? { qualified: '' as const } : {}) })} />
         <CompanyFilter onPick={(c) => onChange({ ...filters, company: c.id, companyName: c.name })} />
         {free.length > 0 ? (
           <label className="grid gap-1 text-[12px] font-semibold">Etiqueta

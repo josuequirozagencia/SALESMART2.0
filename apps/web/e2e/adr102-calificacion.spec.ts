@@ -98,3 +98,51 @@ for (const size of [{ width: 1440, height: 900, scheme: 'light' as const }, { wi
     await block.screenshot({ path: `test-results/adr102-${size.width}-${size.scheme}.png` });
   });
 }
+
+for (const size of [{ width: 1440, height: 900, scheme: 'light' as const }, { width: 390, height: 844, scheme: 'dark' as const }]) {
+  test(`la marca se ve en el Inbox, el aviso, Contactos y el tablero, a ${size.width} px (${size.scheme})`, async ({ page, request }) => {
+    test.setTimeout(240_000);
+    await page.setViewportSize(size);
+    await page.emulateMedia({ colorScheme: size.scheme });
+    const f = await fixture(request, `adr102b-${size.width}`);
+    const { apiBase } = state();
+    await expect.poll(async () => withDb(async (db) => (await db.query(`SELECT 1 FROM notifications n JOIN conversations c ON c.id = n.conversation_id WHERE c.id = $1 AND n.type = 'contact_qualified'`, [f.conv])).rowCount), { timeout: 90_000, intervals: [1000] }).toBe(1);
+    await request.patch(`${apiBase}/v1/agents/${f.agent}`, { headers: json(f.token), data: { active: false } });
+    expect((await request.post(`${apiBase}/v1/opportunities`, { headers: json(f.token), data: { contact_id: f.contact } })).status()).toBe(201);
+    expect((await request.post(`${apiBase}/v1/contact-lists`, { headers: json(f.token), data: { name: 'Para llamar', kind: 'fixed', columns: ['name', 'qualification'], contact_ids: [f.contact] } })).status()).toBe(201);
+    const fits = async (): Promise<void> => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      expect((await page.evaluate(auditContrast)).low).toEqual([]);
+    };
+
+    await login(page, f.email);
+    await expect(page.getByRole('heading', { name: /Hola, / })).toBeVisible();
+    // En el teléfono la campana vive en «Menú» (y en la cabecera del Inbox), no en el Inicio.
+    if (size.width < 768) await page.goto('/menu');
+    await page.getByRole('button', { name: /Avisos \(1 sin leer\)/ }).first().click();
+    await expect(page.getByRole('link', { name: /Prospecto calificado: Cliente Interesado · Curso de barbería/ })).toHaveAttribute('href', `/inbox/${f.conv}`);
+    await fits();
+
+    await page.goto('/inbox');
+    await page.getByRole('tab', { name: /Esperando/ }).click();
+    const row = page.getByRole('link', { name: /Cliente Interesado.*prospecto calificado/ });
+    await expect(row.locator('[data-qualified]')).toBeVisible();
+    await fits();
+    await row.screenshot({ path: `test-results/adr102-fila-${size.width}.png` });
+
+    await page.goto('/contacts?qualified=yes');
+    await expect(page.getByRole('list', { name: 'Filtros activos' })).toContainText('Prospectos calificados');
+    await expect(page.getByText('Cliente Interesado').first()).toBeVisible();
+    await page.getByRole('tab', { name: 'Para llamar' }).click();
+    await expect(page.locator('[data-qualified]').first()).toBeVisible();
+    await expect(page.getByText('Curso de barbería').first()).toBeVisible();
+    await fits();
+
+    await page.goto('/opportunities');
+    const card = page.getByRole('article', { name: 'Oportunidad de Cliente Interesado' });
+    await expect(card.locator('[data-qualified]')).toBeVisible();
+    await expect(card.getByText('Curso de barbería')).toBeVisible();
+    await fits();
+    await card.screenshot({ path: `test-results/adr102-tarjeta-${size.width}.png` });
+  });
+}

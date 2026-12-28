@@ -65,7 +65,7 @@ export const notifications = tenantTable(
     foreignKey({ name: 'notifications_sale_fk', columns: [t['organizationId']!, t['saleId']!], foreignColumns: [sales.organizationId, sales.id] }),
     foreignKey({ name: 'notifications_appointment_fk', columns: [t['organizationId']!, t['appointmentId']!], foreignColumns: [appointments.organizationId, appointments.id] }),
     foreignKey({ name: 'notifications_task_fk', columns: [t['organizationId']!, t['taskId']!], foreignColumns: [tasks.organizationId, tasks.id] }),
-    check('notifications_type_valid', sql`${t['type']!} IN ('mention', 'task_assigned', 'task_due', 'calendar_reconnect', 'sale_created', 'connection_health', 'appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash', 'follow_up_replied', 'meta_events_stuck')`),
+    check('notifications_type_valid', sql`${t['type']!} IN ('mention', 'task_assigned', 'task_due', 'calendar_reconnect', 'sale_created', 'connection_health', 'appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash', 'follow_up_replied', 'meta_events_stuck', 'contact_qualified')`),
     // Un aviso de cita lleva su cita y nada más; ningún otro tipo lleva cita
     check('notifications_appointment_shape', sql`(${t['type']!} IN ('appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash') AND ${t['appointmentId']!} IS NOT NULL AND ${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL) OR (${t['type']!} NOT IN ('appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash') AND ${t['appointmentId']!} IS NULL)`),
     // «Cita sin asesor»: un solo aviso por persona y cita, para siempre (D, V28 3.4). Los demás de citas: uno SIN LEER por persona, cita y tipo
@@ -82,6 +82,9 @@ export const notifications = tenantTable(
     // «El cliente respondió a tu seguimiento» (ADR-87): lleva su conversación y el mensaje del cliente; ninguna cita, venta ni tarea. Un solo aviso por persona y mensaje
     check('notifications_follow_up_shape', sql`${t['type']!} <> 'follow_up_replied' OR (${t['conversationId']!} IS NOT NULL AND ${t['messageId']!} IS NOT NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL AND ${t['appointmentId']!} IS NULL)`),
     uniqueIndex('notifications_follow_up_uq').on(t['organizationId']!, t['userId']!, t['messageId']!).where(sql`${t['type']!} = 'follow_up_replied'`),
+    // «Prospecto calificado por la IA» (ADR-102): lleva su conversación y nada más. Uno SIN LEER por persona y conversación
+    check('notifications_qualified_shape', sql`${t['type']!} <> 'contact_qualified' OR (${t['conversationId']!} IS NOT NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL AND ${t['appointmentId']!} IS NULL AND ${t['actorId']!} IS NULL)`),
+    uniqueIndex('notifications_qualified_uq').on(t['organizationId']!, t['userId']!, t['conversationId']!).where(sql`${t['type']!} = 'contact_qualified' AND ${t['readAt']!} IS NULL`),
     // Una mención lleva su conversación y su nota
     check('notifications_mention_shape', sql`${t['type']!} <> 'mention' OR (${t['conversationId']!} IS NOT NULL AND ${t['messageId']!} IS NOT NULL AND ${t['actorId']!} IS NOT NULL)`),
     // Un aviso de tarea lleva su tarea (y ninguna conversación)
