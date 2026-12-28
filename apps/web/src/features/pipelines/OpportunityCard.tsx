@@ -39,7 +39,7 @@ export function OpportunityCard({
       draggable={canWrite}
       onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', opp.id); onDragStart(opp); }}
       onDragEnd={onDragEnd}
-      className={`grid gap-1.5 rounded-xl border border-line bg-surface px-3 py-2.5 shadow-sm ${canWrite ? 'cursor-grab active:cursor-grabbing' : ''}`}
+      className={`grid grid-cols-[minmax(0,1fr)] gap-1.5 rounded-xl border border-line bg-surface px-3 py-2.5 shadow-sm ${canWrite ? 'cursor-grab active:cursor-grabbing' : ''}`}
     >
       <div className="flex items-start justify-between gap-2">
         <button type="button" onClick={() => onOpen(opp)} aria-label={`Abrir la oportunidad de ${c.name}`} className="min-w-0 truncate text-left text-[13.5px] font-semibold hover:underline">{c.name}</button>
@@ -53,7 +53,7 @@ export function OpportunityCard({
         {c.phone ? <span>{formatPhone(c.phone)}</span> : null}
         {c.tags.length > 0 ? <span title={c.tags.map((t) => t.name).join(', ')}>{c.tags.length} etiqueta{c.tags.length === 1 ? '' : 's'}</span> : null}
       </div>
-      <div className="-mx-1 border-t border-line pt-1.5"><ContactQuickActions contact={c} onOpenTab={(tab) => onContactTab(c.id, tab)} /></div>
+      <div className="-mx-1 border-t border-line pt-1.5 [&>[role=group]]:flex-wrap"><ContactQuickActions contact={c} onOpenTab={(tab) => onContactTab(c.id, tab)} /></div>
       {canWrite && targets.length > 0 ? (
         <select aria-label={`Mover a ${c.name}`} value="" onChange={(e) => { if (e.target.value) onMove(opp, e.target.value); }} className="rounded-lg border border-line bg-surface px-2 py-1 text-[12px]">
           <option value="">Mover a…</option>
