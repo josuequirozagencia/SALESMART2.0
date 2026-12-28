@@ -1,3 +1,4 @@
+import { QualifiedBadge } from '../contacts/QualifiedBadge';
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ApiError } from '../../lib/api';
@@ -81,7 +82,7 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
         style={g.style}
         {...g.handlers}
         aria-current={active ? 'true' : undefined}
-        aria-label={`${c.contact.name}${unread ? `, ${c.unread_count} sin leer` : ''}${c.favorite ? ', destacada' : ''}${ai ? ', la atiende un agente de IA' : ''}${chip ? `, ${chip.label}` : ''}`}
+        aria-label={`${c.contact.name}${unread ? `, ${c.unread_count} sin leer` : ''}${c.favorite ? ', destacada' : ''}${ai ? ', la atiende un agente de IA' : ''}${chip ? `, ${chip.label}` : ''}${c.qualification ? ', prospecto calificado' : ''}`}
         aria-describedby={`row-chan-${c.id}`}
         className={`grid gap-2.5 border-b border-line px-3 hover:bg-surface2 ${mobile ? 'min-h-[76px] grid-cols-[48px_minmax(0,1fr)] gap-3 py-[14px] active:bg-accent-soft' : 'grid-cols-[42px_minmax(0,1fr)] py-2.5'} ${active ? 'bg-accent-soft' : mobile ? 'relative bg-surface' : ''}`}
       >
@@ -103,6 +104,7 @@ function Row({ c, active, now, mobile, photo, onNotice }: { c: Conversation; act
           <span className={`${mobile ? 'mt-1 flex h-5 min-w-0 flex-nowrap items-center gap-1.5 overflow-hidden [&>*]:max-w-full [&>*]:truncate [&>*]:whitespace-nowrap [&>*]:leading-[18px]' : 'mt-1 flex flex-wrap items-center gap-1.5'} ${canAccept ? 'mr-[84px]' : ''}`}>
             {mobile ? null : <Pill kind={status.kind}>{status.label}</Pill>}
             <SlaPill sla={c.sla} now={now} hideDone />
+            {c.qualification ? <QualifiedBadge q={c.qualification} compact={mobile} /> : null}
             {chip ? (
               <span title={chip.label} data-follow-up={chip.tone} className={`inline-flex shrink-0 items-center gap-1 text-[11.5px] font-semibold ${chip.tone === 'ok' ? 'text-ok' : chip.tone === 'warn' ? 'text-warn' : 'text-muted'}`}>
                 <Icon name="sparkles" size={14} />

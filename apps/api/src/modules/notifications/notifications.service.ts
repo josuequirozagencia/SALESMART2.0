@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, count, desc, eq, exists, gt, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm';
 import { appointments, channelAccounts, contacts, conversations, Database, messageMentions, messages, notifications, sales, tasks, type TenantTx } from '../../db';
+import { qualificationSummaries } from '../../db/qualification-summary';
 import { NotFoundError } from '../../errors';
 import { decodeTimeCursor, encodeTimeCursor } from '../../http';
 import { TenantContext } from '../../tenant';
@@ -21,7 +22,7 @@ export interface NotificationsAccess {
 export type AppointmentNoticeType = 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash';
 const APPOINTMENT_NOTICE_TYPES: readonly AppointmentNoticeType[] = ['appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash'];
 
-export type NotificationType = 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'follow_up_replied' | 'meta_events_stuck' | AppointmentNoticeType;
+export type NotificationType = 'mention' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'follow_up_replied' | 'meta_events_stuck' | 'contact_qualified' | AppointmentNoticeType;
 
 export interface NotificationView {
   id: string;
@@ -41,6 +42,8 @@ export interface NotificationView {
   sale: { id: string; product: string; amount: string; currency: string; seller: { id: string; name: string } | null; contact: { id: string; name: string } } | null;
   /** Solo en los avisos de citas (V28): se lee de la cita al pedir la lista. */
   appointment: { id: string; kind: string; starts_at: string; status: string; contact: { id: string; name: string } } | null;
+  /** Solo en «prospecto calificado» (ADR-102): se lee de la calificación vigente al pedir la lista (null si ya se quitó). */
+  qualification: { interest: string; wants_schedule: boolean; wants_price: boolean } | null;
   /** Solo en las alertas de una conexión (v19 B1): cuál y por qué (`lag`, `silent`, `failed`, `backlog`). */
   connection: { id: string; name: string; reason: 'lag' | 'silent' | 'failed' | 'backlog' } | null;
 }
@@ -122,6 +125,18 @@ export class NotificationsService {
     return rows.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'follow_up_replied' as const, conversationId: input.conversationId }));
   }
 
+  /** «La IA calificó a un prospecto» (ADR-102): uno SIN LEER por persona y conversación. Devuelve solo a quienes se les creó ahora. */
+  async recordQualified(tx: TenantTx, input: { conversationId: string; recipients: readonly string[] }): Promise<CreatedNotice[]> {
+    const ids = [...new Set(input.recipients)];
+    if (ids.length === 0) return [];
+    const rows = await tx
+      .insert(notifications)
+      .values(ids.map((userId) => ({ userId, type: 'contact_qualified', conversationId: input.conversationId })))
+      .onConflictDoNothing()
+      .returning({ id: notifications.id, userId: notifications.userId });
+    return rows.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'contact_qualified' as const, conversationId: input.conversationId }));
+  }
+
   /**
    * Un aviso de una cita por persona (V28, PR 5b), en la transacción de quien llama. Repetirlo no duplica: «sin asesor» es uno por persona y cita para siempre; los demás, uno SIN LEER por persona, cita y tipo.
    * Devuelve solo a quienes se les creó ahora.
@@ -182,9 +197,9 @@ export class NotificationsService {
     );
     // Alerta de sistema (v11 67c): no depende de ninguna conversación ni tarea; es de quien la recibe
     const system = inArray(notifications.type, ['calendar_reconnect', 'connection_health', 'meta_events_stuck']);
-    // «Respondió a tu seguimiento» (ADR-87): como una mención, solo mientras la conversación se pueda abrir
+    // «Respondió a tu seguimiento» (ADR-87) y «prospecto calificado» (ADR-102): como una mención, solo mientras la conversación se pueda abrir
     const followUp = and(
-      eq(notifications.type, 'follow_up_replied'),
+      inArray(notifications.type, ['follow_up_replied', 'contact_qualified']),
       exists(
         tx
           .select({ one: sql`1` })
@@ -254,7 +269,9 @@ export class NotificationsService {
       );
       const channelIds = page.map((r) => r.n.channelAccountId).filter((x): x is string => x !== null);
       const channelsById = new Map<string, string>(channelIds.length === 0 ? [] : (await tx.select({ id: channelAccounts.id, name: channelAccounts.name }).from(channelAccounts).where(inArray(channelAccounts.id, channelIds))).map((c) => [c.id, c.name]));
-      return { rows, page, unread, bodies, contactsByConversation, tasksById, salesById, channelsById, appointmentsById };
+      const qualifiedContacts = page.flatMap((r) => (r.n.type === 'contact_qualified' && r.n.conversationId ? [contactsByConversation.get(r.n.conversationId)?.id ?? ''] : [])).filter(Boolean);
+      const qualifications = await qualificationSummaries(tx, qualifiedContacts);
+      return { qualifications, rows, page, unread, bodies, contactsByConversation, tasksById, salesById, channelsById, appointmentsById };
     });
     const names = await this.members.labels([...new Set([...data.page.map((r) => r.n.actorId), ...[...data.salesById.values()].map((s) => s.sellerId)].filter((x): x is string => x !== null))]);
     const last = data.page[data.page.length - 1];
@@ -275,6 +292,7 @@ export class NotificationsService {
           excerpt: r.n.messageId && data.bodies.get(r.n.messageId) ? excerpt(data.bodies.get(r.n.messageId)!) : null,
           task: task ? { id: task.id, title: task.title, due_at: task.dueAt ? task.dueAt.toISOString() : null, status: task.status as 'open' | 'done', contact_id: task.contactId } : null,
           appointment: appt ? { id: appt.id, kind: appt.kind, starts_at: appt.startsAt.toISOString(), status: appt.status, contact: { id: appt.contactId, name: appt.contactName } } : null,
+          qualification: r.n.type === 'contact_qualified' && contact ? (data.qualifications.get(contact.id) ?? null) : null,
           connection: r.n.channelAccountId && r.n.alertReason ? { id: r.n.channelAccountId, name: data.channelsById.get(r.n.channelAccountId) ?? 'Conexión', reason: r.n.alertReason as 'lag' | 'silent' | 'failed' | 'backlog' } : null,
           sale: sale ? { id: sale.id, product: sale.product, amount: sale.amount, currency: sale.currency, seller: names.get(sale.sellerId) ?? { id: sale.sellerId, name: 'Persona desconocida' }, contact: { id: sale.contactId, name: sale.contactName } } : null,
         };

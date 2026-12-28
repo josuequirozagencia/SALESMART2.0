@@ -40,7 +40,8 @@ export function QualificationSection({ contactId, canWrite, revoked, conversatio
     qc.setQueryData(key, r);
     setEditing(false);
     setError(undefined);
-    void qc.invalidateQueries({ queryKey: ['contacts'] });
+    // La marca se ve también en la fila del Inbox y en la tarjeta del tablero
+    for (const k of ['contacts', 'conversations', 'opportunities']) void qc.invalidateQueries({ queryKey: [k] });
   };
   const mark = useMutation({ mutationFn: (body: { interest: string; wants_schedule: boolean; wants_price: boolean }) => api<{ qualification: Qualification | null }>(`/contacts/${contactId}/qualification`, { method: 'PUT', body }), onSuccess: done, onError: (e) => setError(friendlyError(e, 'No pudimos guardar la calificación.')) });
   const remove = useMutation({ mutationFn: () => api<{ qualification: null }>(`/contacts/${contactId}/qualification`, { method: 'DELETE' }), onSuccess: done, onError: (e) => setError(friendlyError(e, 'No pudimos quitar la calificación.')) });

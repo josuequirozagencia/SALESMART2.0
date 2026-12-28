@@ -1,3 +1,4 @@
+import type { QualificationSummary } from '../../db/qualification-summary';
 import type { messages } from '../../db';
 import type { FollowUpMark } from './follow-up-mark';
 import type { PendingChangeView } from './message-changes.service';
@@ -56,6 +57,8 @@ export interface ConversationView {
   sla: SlaView | null;
   /** El seguimiento con IA vigente de la conversación (ADR-87); null si nunca lo tuvo. */
   follow_up: FollowUpMark | null;
+  /** Prospecto calificado (ADR-102) del contacto; null si no lo está. */
+  qualification: QualificationSummary | null;
   /** Qué puede hacer quien consulta; la interfaz solo lo muestra, cada acción lo vuelve a verificar. */
   can: Abilities;
 }
@@ -167,6 +170,7 @@ export interface ConversationParts {
   sla: SlaView | null;
   /** La cadena de seguimiento con IA vigente (ADR-87), si la hay. */
   followUp: FollowUpMark | null;
+  qualification: QualificationSummary | null;
   last: { direction: string; kind: string; body: string | null; status: string; sentAt: Date; deleted?: boolean } | null;
 }
 
@@ -195,6 +199,7 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
     window: windowOf(c.lastInboundAt, now, p.channelProvider, p.channelNetwork),
     sla: p.sla,
     follow_up: p.followUp,
+    qualification: p.qualification,
     can: abilities(scope, c, p.channelState, p.collab),
   };
 }

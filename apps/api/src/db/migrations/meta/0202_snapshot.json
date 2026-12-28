@@ -1,6 +1,6 @@
 {
   "id": "d06ced01-3c95-4f3d-9b30-979cf02d785c",
-  "prevId": "afe4b0ee-a10f-4a36-a142-e2f3ce308c8b",
+  "prevId": "82e9fc3f-ba4d-4c29-9fd7-c9a64932153d",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -12392,7 +12392,7 @@
         },
         "automations_trigger_valid": {
           "name": "automations_trigger_valid",
-          "value": "\"automations\".\"trigger_type\" IN ('contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', 'appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed', 'follow_up_activated', 'follow_up_step_sent', 'follow_up_finished_no_reply', 'follow_up_replied')"
+          "value": "\"automations\".\"trigger_type\" IN ('contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', 'appointment_scheduled', 'appointment_rescheduled', 'appointment_cancelled', 'appointment_completed', 'follow_up_activated', 'follow_up_step_sent', 'follow_up_finished_no_reply', 'follow_up_replied', 'contact_qualified')"
         },
         "automations_shape": {
           "name": "automations_shape",
@@ -19318,6 +19318,34 @@
           "method": "btree",
           "with": {}
         },
+        "notifications_qualified_uq": {
+          "name": "notifications_qualified_uq",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "conversation_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"notifications\".\"type\" = 'contact_qualified' AND \"notifications\".\"read_at\" IS NULL",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
         "notifications_meta_events_uq": {
           "name": "notifications_meta_events_uq",
           "columns": [
@@ -19624,7 +19652,7 @@
       "checkConstraints": {
         "notifications_type_valid": {
           "name": "notifications_type_valid",
-          "value": "\"notifications\".\"type\" IN ('mention', 'task_assigned', 'task_due', 'calendar_reconnect', 'sale_created', 'connection_health', 'appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash', 'follow_up_replied', 'meta_events_stuck')"
+          "value": "\"notifications\".\"type\" IN ('mention', 'task_assigned', 'task_due', 'calendar_reconnect', 'sale_created', 'connection_health', 'appointment_unassigned', 'appointment_assigned', 'appointment_changed', 'appointment_clash', 'follow_up_replied', 'meta_events_stuck', 'contact_qualified')"
         },
         "notifications_appointment_shape": {
           "name": "notifications_appointment_shape",
@@ -19641,6 +19669,10 @@
         "notifications_follow_up_shape": {
           "name": "notifications_follow_up_shape",
           "value": "\"notifications\".\"type\" <> 'follow_up_replied' OR (\"notifications\".\"conversation_id\" IS NOT NULL AND \"notifications\".\"message_id\" IS NOT NULL AND \"notifications\".\"task_id\" IS NULL AND \"notifications\".\"sale_id\" IS NULL AND \"notifications\".\"appointment_id\" IS NULL)"
+        },
+        "notifications_qualified_shape": {
+          "name": "notifications_qualified_shape",
+          "value": "\"notifications\".\"type\" <> 'contact_qualified' OR (\"notifications\".\"conversation_id\" IS NOT NULL AND \"notifications\".\"message_id\" IS NULL AND \"notifications\".\"task_id\" IS NULL AND \"notifications\".\"sale_id\" IS NULL AND \"notifications\".\"appointment_id\" IS NULL AND \"notifications\".\"actor_id\" IS NULL)"
         },
         "notifications_mention_shape": {
           "name": "notifications_mention_shape",

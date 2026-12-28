@@ -4403,9 +4403,14 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 
 **Desventajas.** El criterio es del modelo: el servidor comprueba que vengan interés e intención, no que el cliente lo haya dicho. Solo se califica solo donde la IA conversa, y lo conversado antes de encenderlo no se califica.
 
-**Impacto.** Multi-tenancy: tabla con RLS, claves compuestas con la empresa y prueba A↔B por ruta; el borrado definitivo y «Descargar todo» la descubren del catálogo. Migración `0200`.
+**Impacto.** Multi-tenancy: tabla con RLS, claves compuestas con la empresa y prueba A↔B por ruta; el borrado definitivo y «Descargar todo» la descubren del catálogo. Migraciones `0200` y `0201`.
 
-**Pendiente (entrega 1a-2):** filtro y columna en Contactos (listas, campañas, CSV), marcas en la fila del Inbox y en el tablero, disparador de automatizaciones y aviso en la campana al responsable.
+**Entrega 1a-2 (dónde se ve y qué dispara; precisiones PROPUESTAS; migración `0201`, solo restricciones y un índice):**
+- **Contactos:** filtro «Calificación» (calificados / sin calificar) y periodo «Calificado el» (mismos atajos y zona horaria que «Creado»; un periodo implica «calificados»), columna opcional, listas dinámicas, audiencia de campañas y CSV. Solo cuenta la marca vigente.
+- **Inbox y tablero:** «★ Calificado» en la fila y en la tarjeta (con el interés en la tarjeta).
+- **Automatizaciones:** disparador «Un contacto queda como prospecto calificado», con «quién lo marcó» (cualquiera, IA o persona). Una vez por calificación nueva: completar o corregir no vuelve a disparar.
+- **Aviso:** solo cuando marca la **IA**: campana, en vivo y push a quien lleva la conversación; sin persona (sin asignar o con el agente), a la administración. Uno sin leer por persona y conversación. Una marca a mano no avisa.
+- **Sin hacer:** filtro de calificados en el Inbox y en el tablero, y la métrica en Analítica.
 
 **Probado** en Edge con la IA simulada (`apps/web/e2e/adr102-calificacion.spec.ts`: escritorio y teléfono, claro y oscuro). **Sin validar:** OpenAI real (que el modelo califique con ese criterio), datos reales y teléfonos reales.
 

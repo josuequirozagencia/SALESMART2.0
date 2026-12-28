@@ -1,3 +1,4 @@
+import type { QualificationSummary } from './qualification';
 /** Contratos de la API que consume la web (ver apps/api: auth, trials). Snake_case tal como los envía el servidor. */
 export type Role = 'super_admin' | 'agency' | 'client_admin' | 'advisor';
 
@@ -301,6 +302,8 @@ export interface ProvidersList {
 export type Consent = 'unknown' | 'granted' | 'revoked';
 
 export interface Contact {
+  /** Prospecto calificado (ADR-102); null si no lo está. */
+  qualification?: QualificationSummary | null;
   id: string;
   name: string;
   email: string | null;
@@ -476,6 +479,11 @@ export interface SavedFilters {
   company?: string;
   /** Seguimiento con IA (ADR-87): `any` = en curso o en pausa, o un estado de la cadena. */
   follow_up?: 'any' | 'active' | 'paused' | 'finished_no_reply' | 'replied' | 'cancelled';
+  /** Prospecto calificado (ADR-102) y el periodo en que se calificó. */
+  qualified?: 'yes' | 'no';
+  qualified_preset?: string;
+  qualified_from?: string;
+  qualified_to?: string;
   tag?: string[];
   cf?: string[];
   /** Fecha de creación y de actualización: un atajo relativo (se evalúa al abrir la lista) o un rango `AAAA-MM-DD`. */
@@ -610,6 +618,7 @@ export interface PipelineList {
 
 // ── Oportunidades (M4.2, ADR-49) ──
 export interface OpportunityContact {
+  qualification?: QualificationSummary | null;
   id: string;
   name: string;
   email: string | null;
@@ -941,6 +950,8 @@ export interface FollowUpMark {
 }
 
 export interface Conversation {
+  /** Prospecto calificado (ADR-102) del contacto. */
+  qualification?: QualificationSummary | null;
   id: string;
   status: ConversationStatus;
   unread_count: number;
@@ -1061,8 +1072,10 @@ export interface MentionOption {
 }
 /** Un aviso del centro de avisos: menciones en notas (F1, ADR-57) y avisos de tareas (F2, ADR-58). */
 export interface AppNotification {
+  /** Solo en «prospecto calificado» (ADR-102). */
+  qualification?: QualificationSummary | null;
   id: string;
-  type: 'mention' | 'follow_up_replied' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash' | 'meta_events_stuck';
+  type: 'mention' | 'contact_qualified' | 'follow_up_replied' | 'task_assigned' | 'task_due' | 'calendar_reconnect' | 'sale_created' | 'connection_health' | 'appointment_unassigned' | 'appointment_assigned' | 'appointment_changed' | 'appointment_clash' | 'meta_events_stuck';
   created_at: string;
   read_at: string | null;
   /** Null en un aviso de vencimiento o de una tarea que creó el sistema. */

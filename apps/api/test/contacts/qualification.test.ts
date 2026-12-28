@@ -6,12 +6,17 @@ import 'reflect-metadata';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AgentRuntimeService, AI_PROVIDER, AiModule, FakeAiProvider, KnowledgeProcessorService } from '../../src/modules/ai';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
+import { AutomationsJob, AutomationsModule } from '../../src/modules/automations';
+import { InboxModule } from '../../src/modules/inbox';
+import { OpportunitiesModule } from '../../src/modules/opportunities';
+import { PipelinesModule } from '../../src/modules/pipelines';
+import { PushService } from '../../src/modules/push';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
 import { AiModelPricesService, AiPricingService } from '../../src/modules/platform';
 import { QualificationModule } from '../../src/modules/qualification';
@@ -20,7 +25,7 @@ import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 
-@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, AiModule, QualificationModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
+@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, AiModule, QualificationModule, InboxModule, PipelinesModule, OpportunitiesModule, AutomationsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
 
 const info = requireDb();
@@ -44,7 +49,7 @@ let channelB = '';
 const saved = { ...process.env };
 
 async function seed(): Promise<void> {
-  await admin.query('TRUNCATE contact_qualifications, ai_tool_calls, tasks, custom_field_values, custom_field_definitions, ai_conversation_state, agent_test_runs, agent_channels, agent_documents, agents, document_chunks, knowledge_documents, messages, conversations, contact_phones, contacts, channel_accounts, ai_holds, ai_ledger, ai_wallets, ai_org_pricing, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
+  await admin.query('TRUNCATE notifications, automation_run_steps, automation_runs, automations, contact_lists, stage_history, opportunities, pipeline_stages, pipelines, contact_qualifications, ai_tool_calls, tasks, custom_field_values, custom_field_definitions, ai_conversation_state, agent_test_runs, agent_channels, agent_documents, agents, document_chunks, knowledge_documents, messages, conversations, contact_phones, contacts, channel_accounts, ai_holds, ai_ledger, ai_wallets, ai_org_pricing, audit_logs, access_sessions, sessions, auth_throttle, organization_members, organizations, users CASCADE');
   await admin.query(`UPDATE ai_pricing SET usd_per_credit = 0.01, global_margin_pct = 100`);
   await admin.query(`UPDATE ai_model_prices SET usd_per_1m_input = 0.02, usd_per_1m_output = 0 WHERE model = 'text-embedding-3-small'`);
   await admin.query(`UPDATE ai_model_prices SET usd_per_1m_input = 0.15, usd_per_1m_output = 0.60 WHERE model = 'gpt-4o-mini'`);
@@ -315,5 +320,123 @@ describe('el agente de IA', () => {
     expect(JSON.stringify(await r.json())).toContain('marcaría como prospecto calificado: «Curso de barbería» (quiere horarios)');
     expect((await admin.query(`SELECT 1 FROM contact_qualifications`)).rowCount).toBe(0);
     expect((await admin.query(`SELECT 1 FROM ai_tool_calls`)).rowCount).toBe(0);
+  });
+});
+
+describe('dónde se ve y qué dispara (entrega 1a-2)', () => {
+  interface Listed { id: string; qualification: Row | null }
+  const listed = async (query: string, token = T.alice) => (await json<{ items: Listed[] }>(await call('GET', `/contacts?${query}`, token))).items;
+  const ids = async (query: string, token = T.alice) => (await listed(query, token)).map((c) => c.id).sort();
+  const SUMMARY = { interest: 'Blanqueamiento', wants_schedule: false, wants_price: true };
+  const notifications = async (token: string) => (await json<{ items: Array<{ type: string; conversation: { id: string } | null; qualification: Row | null }> }>(await call('GET', '/notifications', token))).items.filter((n) => n.type === 'contact_qualified');
+  const drain = async () => {
+    const job = app.get(AutomationsJob, { strict: false });
+    for (let i = 0; i < 5 && (await job.run(new Date())) > 0; i += 1);
+  };
+  const liveRule = async (filter: Record<string, unknown>, title: string) => {
+    const r = await call('POST', '/automations', T.alice, { name: title, trigger: { type: 'contact_qualified', filter }, conditions: [], actions: [{ type: 'create_task', title }] });
+    expect(r.status, JSON.stringify(await r.clone().json())).toBe(201);
+    expect((await call('POST', `/automations/${(await json<{ id: string }>(r)).id}/activate`, T.alice)).status).toBe(200);
+  };
+  const tasks = async () => (await admin.query(`SELECT title FROM tasks ORDER BY title`)).rows.map((r) => r.title as string);
+
+  it('Contactos: filtra por calificados y por periodo, lo guarda en listas y lo exporta (A↔B)', async () => {
+    const yes = await talk();
+    const old = await talk();
+    const no = await talk();
+    const other = await mkConv({ org: ORG_B, status: 'pending', owner: IDS.bob });
+    expect((await put(yes.contact, T.alice)).status).toBe(200);
+    expect((await put(old.contact, T.alice)).status).toBe(200);
+    expect((await put(other.contact, T.bob)).status).toBe(200);
+    await admin.query(`UPDATE contact_qualifications SET created_at = '2026-03-10T12:00:00Z' WHERE contact_id = $1`, [old.contact]);
+
+    expect((await listed('qualified=yes')).map((c) => c.qualification)).toEqual([SUMMARY, SUMMARY]);
+    expect(await ids('qualified=yes')).toEqual([yes.contact, old.contact].sort());
+    expect(await ids('qualified=no')).toEqual([no.contact]);
+    expect((await listed('qualified=no'))[0]!.qualification).toBeNull();
+    expect(await ids('qualified_from=2026-03-01&qualified_to=2026-03-31')).toEqual([old.contact]);
+    expect(await ids('qualified=yes&qualified_preset=today')).toEqual([yes.contact]);
+    expect((await call('GET', '/contacts?qualified=no&qualified_preset=today', T.alice)).status).toBe(400);
+    expect((await call('GET', '/contacts?qualified=quizas', T.alice)).status).toBe(400);
+
+    expect((await call('DELETE', `/contacts/${yes.contact}/qualification`, T.alice)).status).toBe(200); // quitada: deja de contar
+    expect(await ids('qualified=yes')).toEqual([old.contact]);
+
+    const list = await call('POST', '/contact-lists', T.alice, { name: 'Calificados de marzo', kind: 'dynamic', filters: { qualified: 'yes', qualified_from: '2026-03-01' }, columns: ['name', 'qualification'] });
+    expect(list.status, JSON.stringify(await list.clone().json())).toBe(201);
+    expect(await ids(`list=${(await json<{ id: string }>(list)).id}`)).toEqual([old.contact]);
+
+    const csv = await call('POST', '/contacts/export', T.alice, { scope: 'view', columns: ['name', 'qualification'], qualified: 'yes' });
+    expect(csv.status).toBe(200);
+    const text = await csv.text();
+    expect(text).toContain('Prospecto calificado');
+    expect(text).toContain('Blanqueamiento (quiere precios)');
+    expect(text.trim().split(/\r?\n/)).toHaveLength(2);
+
+    // Las columnas que ofrece la tabla se pueden exportar todas
+    const every = await call('POST', '/contacts/export', T.alice, { scope: 'all', columns: ['name', 'channel', 'follow_up', 'qualification'] });
+    expect(every.status).toBe(200);
+    expect((await every.text()).split(/\r?\n/)[0]).toContain('Nombre,Canal,Seguimiento,Prospecto calificado');
+  });
+
+  it('la marca aparece en la fila del Inbox y en la tarjeta del tablero', async () => {
+    const yes = await talk();
+    const no = await talk();
+    expect((await put(yes.contact, T.alice)).status).toBe(200);
+    const convs = (await json<{ items: Array<{ id: string; qualification: Row | null }> }>(await call('GET', '/conversations?tab=pending', T.alice))).items;
+    expect(convs.find((c) => c.id === yes.id)!.qualification).toEqual(SUMMARY);
+    expect(convs.find((c) => c.id === no.id)!.qualification).toBeNull();
+    expect((await json<{ qualification: Row }>(await call('GET', `/conversations/${yes.id}`, T.carol))).qualification).toEqual(SUMMARY);
+
+    const opp = await call('POST', '/opportunities', T.alice, { contact_id: yes.contact });
+    expect(opp.status, JSON.stringify(await opp.clone().json())).toBe(201);
+    const board = (await json<{ items: Array<{ contact: { id: string; qualification: Row | null } }> }>(await call('GET', '/opportunities', T.alice))).items;
+    expect(board.map((o) => [o.contact.id, o.contact.qualification])).toEqual([[yes.contact, SUMMARY]]);
+  });
+
+  it('dispara la regla una sola vez por calificación nueva y respeta «quién lo marcó»', async () => {
+    await liveRule({}, 'Cualquiera');
+    await liveRule({ by: 'ai' }, 'Solo IA');
+    await liveRule({ by: 'manual' }, 'Solo persona');
+    const c = await talk();
+    expect((await put(c.contact, T.alice)).status).toBe(200);
+    expect((await put(c.contact, T.alice, { interest: 'Ortodoncia', wants_schedule: true, wants_price: true })).status).toBe(200); // corregir no vuelve a disparar
+    await drain();
+    expect(await tasks()).toEqual(['Cualquiera', 'Solo persona']);
+
+    await admin.query('TRUNCATE tasks CASCADE');
+    await qualifyAgent();
+    const byAi = await talk();
+    qualifies();
+    await tick(new Date(Date.now() + 5000));
+    expect(await rows(byAi.contact)).toHaveLength(1);
+    await drain();
+    expect(await tasks()).toEqual(['Cualquiera', 'Solo IA']);
+  });
+
+  it('cuando marca la IA avisa a quien atiende; sin persona, a la administración; una marca a mano no avisa', async () => {
+    const push = vi.spyOn(app.get(PushService, { strict: false }), 'notifyQualified');
+    await qualifyAgent();
+    const owned = await talk();
+    qualifies();
+    await tick();
+    await expect.poll(async () => (await notifications(T.carol)).length).toBe(1);
+    expect((await notifications(T.carol))[0]).toMatchObject({ conversation: { id: owned.id }, qualification: { interest: 'Curso de barbería', wants_schedule: true, wants_price: false } });
+    expect(await notifications(T.alice)).toHaveLength(0);
+    expect(await notifications(T.bob)).toHaveLength(0);
+    await expect.poll(() => push.mock.calls.length).toBe(1);
+
+    const unowned = await mkConv();
+    await inbound(unowned.id, '¿Qué horarios tiene el curso de barbería?');
+    qualifies();
+    await tick(new Date(Date.now() + 5000));
+    await expect.poll(async () => (await notifications(T.alice)).length).toBe(1);
+    expect((await notifications(T.alice))[0]!.conversation!.id).toBe(unowned.id);
+    expect(await notifications(T.carol)).toHaveLength(1);
+
+    const byHand = await talk();
+    expect((await put(byHand.contact, T.alice)).status).toBe(200);
+    expect((await admin.query(`SELECT 1 FROM notifications WHERE conversation_id = $1`, [byHand.id])).rowCount).toBe(0);
+    push.mockRestore();
   });
 });

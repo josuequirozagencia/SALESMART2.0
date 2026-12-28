@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, exists, gte, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
-import { agentFollowUpChains, contactCompanies, contactIdentities, contactListMembers, contactPhones, contactTags, contacts, conversations, customFieldValues, metaEvents, type TenantTx } from '../../db';
+import { agentFollowUpChains, contactCompanies, contactQualifications, contactIdentities, contactListMembers, contactPhones, contactTags, contacts, conversations, customFieldValues, metaEvents, type TenantTx } from '../../db';
 import { ValidationError } from '../../errors';
 import { likeEscape } from '../organizations';
 import type { DateRange } from './contact-dates';
@@ -60,6 +60,9 @@ export type PageFilter = Pick<ListContactsQuery, 'sort' | 'order' | 'limit'> & {
   /** Intervalos semiabiertos `[from, to)` ya resueltos en la zona de la empresa (contact-dates.ts). */
   created?: DateRange | undefined;
   updated?: DateRange | undefined;
+  /** Prospecto calificado (ADR-102): con o sin calificación vigente, y en qué periodo se calificó. */
+  qualified?: 'yes' | 'no' | undefined;
+  qualifiedAt?: DateRange | undefined;
 };
 export interface PageExtras {
   /** Filtros por campo personalizado ya resueltos contra sus definiciones. */
@@ -114,6 +117,12 @@ export class ContactsRepository {
       // ADR-87: alguna conversación abierta del contacto con su cadena vigente en ese estado
       const inState = f.followUp === 'any' ? inArray(agentFollowUpChains.status, ['active', 'paused']) : eq(agentFollowUpChains.status, f.followUp);
       where.push(exists(tx.select({ one: sql`1` }).from(agentFollowUpChains).innerJoin(conversations, and(eq(conversations.organizationId, agentFollowUpChains.organizationId), eq(conversations.id, agentFollowUpChains.conversationId))).where(and(eq(agentFollowUpChains.contactId, contacts.id), eq(agentFollowUpChains.isCurrent, true), inState, sql`${conversations.status} <> 'closed'`, isNull(conversations.deletedAt)))));
+    }
+    if (f.qualified || f.qualifiedAt?.from || f.qualifiedAt?.to) {
+      const q = contactQualifications;
+      const live = [eq(q.contactId, contacts.id), isNull(q.removedAt), ...(f.qualifiedAt?.from ? [gte(q.createdAt, f.qualifiedAt.from)] : []), ...(f.qualifiedAt?.to ? [lt(q.createdAt, f.qualifiedAt.to)] : [])];
+      const has = exists(tx.select({ one: sql`1` }).from(q).where(and(...live)));
+      where.push(f.qualified === 'no' ? sql`NOT ${has}` : has);
     }
     for (const t of f.tag ?? []) where.push(exists(tx.select({ one: sql`1` }).from(contactTags).where(and(eq(contactTags.contactId, contacts.id), eq(contactTags.tagId, t)))));
     for (const c of x.cf) where.push(cfCondition(tx, c));

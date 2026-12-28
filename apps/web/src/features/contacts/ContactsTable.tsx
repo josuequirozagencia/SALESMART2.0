@@ -1,3 +1,5 @@
+import { qualifiedLabel } from '../../lib/qualification';
+import { QualifiedBadge } from './QualifiedBadge';
 import { shortDate } from '../../lib/format';
 import { dateTimeIn } from '../../lib/zone';
 import { formatPhone } from '../../lib/phone';
@@ -46,6 +48,13 @@ function Cell({ c, col, field, timezone, onOpen }: { c: Contact; col: string; fi
       return c.tags.length > 0 ? <TagBadges tags={c.tags} /> : <span className="text-muted">—</span>;
     case 'campaign':
       return c.attribution?.last_touch?.campaign ? <span className="block max-w-[200px] truncate">{c.attribution.last_touch.campaign}</span> : <span className="text-muted">—</span>;
+    case 'qualification':
+      return c.qualification ? (
+        <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+          <QualifiedBadge q={c.qualification} />
+          <span className="block max-w-[180px] truncate" title={qualifiedLabel(c.qualification)}>{c.qualification.interest}</span>
+        </span>
+      ) : <span className="text-muted">—</span>;
     case 'follow_up': {
       const f = c.follow_up;
       const chip = followUpChip(f);

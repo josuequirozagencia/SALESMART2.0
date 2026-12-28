@@ -1,6 +1,7 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, desc, eq, exists, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { agentFollowUpChains, agents, channelAccounts, contactPhones, contactTags, contacts, conversationFavorites, conversationParticipants, conversations, Database, messageAttachments, messages, qrAccounts, queueMembers, queues, responseTimers, type TenantTx } from '../../db';
+import { qualificationSummaries } from '../../db/qualification-summary';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../errors';
 import { agentIdsAmong, liveAgents, seatName } from '../agent-seats';
 import { writeAudit } from '../audit';
@@ -469,6 +470,7 @@ export class InboxService {
         .from(agentFollowUpChains)
         .where(and(inArray(agentFollowUpChains.conversationId, convIds), eq(agentFollowUpChains.isCurrent, true)))).map((r) => [r.conversationId, markOf(r)] as const),
     );
+    const qualified = await qualificationSummaries(tx, contactIds);
     const seats = await agentIdsAmong(tx, rows.map((r) => r.c.ownerId));
     const participants = new Map<string, Hydrated['participantRows']>();
     for (const p of partRows) participants.set(p.conversationId, [...(participants.get(p.conversationId) ?? []), { userId: p.userId, permission: p.permission, addedBy: p.addedBy, addedAt: p.addedAt }]);
@@ -488,6 +490,7 @@ export class InboxService {
       last: last.get(r.c.id) ?? null,
       sla: slaViews.get(r.c.id) ?? null,
       followUp: chains.get(r.c.id) ?? null,
+      qualification: qualified.get(r.c.contactId) ?? null,
       collab: r.c.ownerId === scope.userId ? null : r.collab,
       participantRows: participants.get(r.c.id) ?? [],
     }));
