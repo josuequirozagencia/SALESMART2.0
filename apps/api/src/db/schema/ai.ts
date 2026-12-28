@@ -44,8 +44,8 @@ export const aiLedger = tenantTable(
     createdAt: ts('created_at').notNull().defaultNow(),
   },
   (t) => [
-    check('ai_ledger_kind_valid', sql`${t['kind']!} IN ('welcome', 'grant', 'use', 'test', 'suggest', 'follow_up', 'variants')`),
-    check('ai_ledger_sign_by_kind', sql`(${t['kind']!} IN ('welcome', 'grant') AND ${t['credits']!} > 0) OR (${t['kind']!} IN ('use', 'test', 'suggest', 'follow_up', 'variants') AND ${t['credits']!} < 0)`),
+    check('ai_ledger_kind_valid', sql`${t['kind']!} IN ('welcome', 'grant', 'purchase', 'use', 'test', 'suggest', 'follow_up', 'variants')`),
+    check('ai_ledger_sign_by_kind', sql`(${t['kind']!} IN ('welcome', 'grant', 'purchase') AND ${t['credits']!} > 0) OR (${t['kind']!} IN ('use', 'test', 'suggest', 'follow_up', 'variants') AND ${t['credits']!} < 0)`),
     check('ai_ledger_balance_valid', sql`${t['balanceAfter']!} >= 0`),
     check('ai_ledger_ref_len', sql`${t['ref']!} IS NULL OR length(${t['ref']!}) <= 200`),
     check('ai_ledger_key_shape', sql`${t['idempotencyKey']!} IS NULL OR length(${t['idempotencyKey']!}) BETWEEN 8 AND 100`),

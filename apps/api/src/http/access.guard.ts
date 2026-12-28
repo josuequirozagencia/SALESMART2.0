@@ -40,6 +40,7 @@ export class AccessGuard implements CanActivate {
     if (required && required.length > 0 && !required.every((k) => principal.permissions?.has(k))) throw new ForbiddenError();
     // Prueba vencida: la cuenta queda en pausa. Las rutas «self» (cambiar contraseña, ver el estado) y las @AllowWhenPaused siguen abiertas
     if (kind === 'tenant' && principal.kind === 'tenant' && principal.paused && !this.reflector.getAllAndOverride<boolean | undefined>(ALLOW_PAUSED_KEY, [ctx.getHandler(), ctx.getClass()])) {
+      if (principal.pausedReason === 'payment') throw new ForbiddenError('ACCOUNT_PAUSED', 'La cuenta está en pausa porque no se pudo cobrar el plan. Paga en Configuración › Plan y pagos para reactivarla');
       throw new ForbiddenError('TRIAL_EXPIRED', 'Tu período de prueba terminó. Elige un plan o solicita una extensión');
     }
     req.principal = principal;

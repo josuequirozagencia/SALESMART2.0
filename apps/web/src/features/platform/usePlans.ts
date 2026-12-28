@@ -9,6 +9,9 @@ export interface PlanInput {
   max_connections: number | null;
   max_queues: number | null;
   features: Record<string, boolean>;
+  price_amount: string | null;
+  currency: string;
+  billing_period: 'monthly' | 'yearly';
 }
 
 export function usePlans(includeArchived: boolean) {

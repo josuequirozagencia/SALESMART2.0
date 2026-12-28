@@ -7,7 +7,7 @@ import { authed, err, ME_ROOT, mockApi, renderApp, resetWorld, type Handler } fr
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
 const CATALOG = [{ key: 'kanban', label: 'Kanban' }, { key: 'agenda', label: 'Agenda' }, { key: 'campaigns', label: 'Campañas' }, { key: 'ai_agents', label: 'Agentes IA' }];
-const plan = (over: Partial<Plan> & { id: string; name: string }): Plan => ({ description: null, max_users: null, max_connections: null, max_queues: null, features: {}, archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), companies: 0, ...over });
+const plan = (over: Partial<Plan> & { id: string; name: string }): Plan => ({ description: null, max_users: null, max_connections: null, max_queues: null, features: {}, price_amount: null, currency: 'USD', billing_period: 'monthly', archived: false, created_at: new Date().toISOString(), updated_at: new Date().toISOString(), companies: 0, ...over });
 const company = (over: Partial<Company> & { id: string; name: string }): Company => ({ kind: 'client', state: 'trial', plan: null, users: 1, owner_email: `${over.id}@empresa.test`, timezone: 'UTC', country: 'EC', storage_quota_bytes: 1073741824, social_account_limit: 3, agency: null, agency_access_level: null, invitation: null, deletion: null, created_at: new Date().toISOString(), trial_ends_at: new Date(Date.now() + 3 * 86_400_000).toISOString(), ...over });
 
 const PRO = plan({ id: 'pro', name: 'Pro', description: 'Para equipos', max_users: 10, max_connections: 5, features: { kanban: true, agenda: true, ai_agents: true }, companies: 2 });
@@ -27,6 +27,7 @@ const server = (s: Server = {}): Record<string, Handler> => ({
   ...authed(ME_ROOT, null),
   'GET /platform/trials': () => ({ body: { items: [], next_cursor: null, pending_extensions: 0, summary: { active: 0, expiring_soon: 0, pending: 0, extension_days: 3 } } }),
   'GET /platform/companies': s.companies ?? (() => ({ body: clist([LUNA, BARBERIA, CAFE, AGENCIA, SUSP]) })),
+  'GET /platform/billing/credit-packs': () => ({ body: { items: [] } }),
   'GET /platform/plans': s.plans ?? ((c) => ({ body: planList(c.query.get('include_archived') === 'true' ? [PRO, BASICO, VIEJO] : [PRO, BASICO]) })),
   ...s.extra,
 });
@@ -288,6 +289,7 @@ describe('Crear y editar un plan', () => {
     expect(api.last('POST /platform/plans')?.body).toEqual({
       name: 'Equipo', description: null, max_users: 8, max_connections: null, max_queues: null,
       features: { kanban: true, agenda: false, campaigns: false, ai_agents: true },
+      price_amount: null, currency: 'USD', billing_period: 'monthly',
     });
   });
 

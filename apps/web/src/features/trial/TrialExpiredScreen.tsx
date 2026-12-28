@@ -2,10 +2,12 @@ import { useState } from 'react';
 import type { Role, Trial } from '../../lib/types';
 import { Button, LockIcon } from '../../ui/controls';
 import { ExtensionDialog } from './ExtensionDialog';
+import { PlansDialog } from '../billing/PlansDialog';
 
 /** Pantalla de «prueba vencida» (ADR-23 #5): cuenta en pausa, datos retenidos; se puede pedir la extensión única si no se usó. */
 export function TrialExpiredScreen({ trial, role, onLogout }: { trial: Trial; role: Role; onLogout: () => void }) {
   const [open, setOpen] = useState(false);
+  const [plans, setPlans] = useState(false);
   const ext = trial.extension;
   const canAsk = ext.can_request && role === 'client_admin';
 
@@ -28,11 +30,12 @@ export function TrialExpiredScreen({ trial, role, onLogout }: { trial: Trial; ro
         {ext.can_request && role !== 'client_admin' ? (
           <p className="w-full rounded-xl border border-dashed border-line p-3 text-[12.5px] text-muted">Pide al administrador de tu cuenta que solicite más tiempo o elija un plan.</p>
         ) : null}
-        <Button variant="primary" block disabled title="Los planes llegan cuando se defina la pasarela de pagos">Elegir un plan</Button>
+        {role === 'client_admin' ? <Button variant="primary" block onClick={() => setPlans(true)}>Elegir un plan</Button> : null}
         {canAsk ? <Button block onClick={() => setOpen(true)}>Pedir {trial.extension_days} días más</Button> : null}
         <Button variant="link" onClick={onLogout}>Cerrar sesión</Button>
       </section>
       {open ? <ExtensionDialog days={trial.extension_days} onClose={() => setOpen(false)} /> : null}
+      {plans ? <PlansDialog onClose={() => setPlans(false)} /> : null}
     </div>
   );
 }

@@ -10,6 +10,8 @@ export function createQueryClient(): QueryClient {
     queryCache: new QueryCache({
       onError: (e) => {
         if (e instanceof ApiError && e.code === 'TRIAL_EXPIRED') void qc.invalidateQueries({ queryKey: ['trial'] });
+        // Cuenta en pausa por un cobro del plan sin pagar (ADR-103): se vuelve a preguntar el estado para mostrar la pantalla de pausa
+        if (e instanceof ApiError && e.code === 'ACCOUNT_PAUSED') void qc.invalidateQueries({ queryKey: ['payment-status'] });
       },
     }),
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },

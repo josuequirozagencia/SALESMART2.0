@@ -1,5 +1,5 @@
-import { accessResetMail, accessResetNoticeMail, calendarReconnectMail, companyDeletedMail, companyExportReadyMail, companyPurgeNoticeMail, companyRecoveredMail, invitationMail, ownershipChangeMail, passwordResetMail, verificationMail, type MailContent } from './templates';
-import type { AccessResetMail, AccessResetNoticeMail, CalendarReconnectMail, CompanyDeletedMail, CompanyExportReadyMail, CompanyPurgeNoticeMail, CompanyRecoveredMail, InvitationMail, MailProvider, OwnershipChangeMail, PasswordResetMail, VerificationMail } from './ports';
+import { accessResetMail, accessResetNoticeMail, calendarReconnectMail, paymentFailedMail, companyDeletedMail, companyExportReadyMail, companyPurgeNoticeMail, companyRecoveredMail, invitationMail, ownershipChangeMail, passwordResetMail, verificationMail, type MailContent } from './templates';
+import type { AccessResetMail, AccessResetNoticeMail, CalendarReconnectMail, CompanyDeletedMail, CompanyExportReadyMail, CompanyPurgeNoticeMail, CompanyRecoveredMail, InvitationMail, MailProvider, OwnershipChangeMail, PasswordResetMail, PaymentFailedMail, VerificationMail } from './ports';
 
 export interface ResendOptions {
   apiKey: string;
@@ -69,6 +69,9 @@ export class ResendMailProvider implements MailProvider {
   }
   sendAccessResetNotice(mail: AccessResetNoticeMail): Promise<void> {
     return this.send(mail.to, () => accessResetNoticeMail(mail));
+  }
+  sendPaymentFailed(mail: PaymentFailedMail): Promise<void> {
+    return this.send(mail.to, () => paymentFailedMail(mail));
   }
 
   /** La plantilla se construye DENTRO de la función asíncrona: un error de plantilla es un rechazo, nunca una excepción síncrona. */

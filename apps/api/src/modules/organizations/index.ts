@@ -1,7 +1,7 @@
 export { OrganizationsModule } from './organizations.module';
 export { operatingOrg } from './operating';
 export { TrialsService, type TrialView, type PlatformTrialList } from './trials.service';
-export { PlansService, type PlanView } from './plans.service';
+export { PlansService, type PlanView, type PlanForSale } from './plans.service';
 export { CompaniesService, likeEscape } from './companies.service';
 export { AgenciesService, type AgencyItem, type AgencyList, type OwnershipHistoryItem, type AssignAgencyResult } from './agencies.service';
 export { AgentSeatAccountsService } from './agent-seat-accounts.service';
@@ -14,6 +14,7 @@ export { AgencyAccessService, AGENCY_DEFAULT_ACCESS_LEVEL, type ReconcileResult 
 export { PLAN_FEATURES, PLAN_FEATURE_KEYS, normalizeFeatures, type PlanFeatureKey } from './plan-features';
 export { TrialExpiryJob, TRIAL_EXPIRY_BATCH } from './trial-expiry.job';
 export { isTrialExpired, extendedEnd, canRequestExtension, type ExtensionStatus, type TrialStatus } from './trial.domain';
+export { isPaymentPaused, isReminderDue, paymentPauseAt, PAYMENT_GRACE_DAYS, PAYMENT_REMINDER_DAY } from './payment-grace';
 export { AttributionEndpointsService, type EndpointStatus } from './attribution-endpoints.service';
 export { GhlRoutesService } from './ghl-routes.service';
 export { QrRoutesService, type QrRoute } from './qr-routes.service';

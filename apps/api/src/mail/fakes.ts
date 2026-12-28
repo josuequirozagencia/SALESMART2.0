@@ -1,5 +1,5 @@
 import type { AppLogger } from '../logger';
-import type { AccessResetMail, AccessResetNoticeMail, CalendarReconnectMail, CompanyDeletedMail, CompanyExportReadyMail, CompanyPurgeNoticeMail, CompanyRecoveredMail, InvitationMail, MailProvider, OwnershipChangeMail, PasswordResetMail, VerificationMail } from './ports';
+import type { AccessResetMail, AccessResetNoticeMail, CalendarReconnectMail, CompanyDeletedMail, CompanyExportReadyMail, CompanyPurgeNoticeMail, CompanyRecoveredMail, InvitationMail, MailProvider, OwnershipChangeMail, PasswordResetMail, PaymentFailedMail, VerificationMail } from './ports';
 
 /** Sin proveedor: el servicio informa que no está disponible. Es el valor por defecto (y el único válido hoy en producción). */
 export class UnavailableMailProvider implements MailProvider {
@@ -37,6 +37,9 @@ export class UnavailableMailProvider implements MailProvider {
   sendAccessResetNotice(): Promise<void> {
     return Promise.reject(new Error('MailProvider no configurado'));
   }
+  sendPaymentFailed(): Promise<void> {
+    return Promise.reject(new Error('MailProvider no configurado'));
+  }
 }
 /** SOLO PRUEBAS: guarda los correos en memoria. La configuración lo rechaza en producción. */
 export class MemoryMailProvider implements MailProvider {
@@ -52,6 +55,7 @@ export class MemoryMailProvider implements MailProvider {
   readonly calendarReconnectOutbox: CalendarReconnectMail[] = [];
   readonly accessResetOutbox: AccessResetMail[] = [];
   readonly accessResetNoticeOutbox: AccessResetNoticeMail[] = [];
+  readonly paymentFailedOutbox: PaymentFailedMail[] = [];
   failNext = false;
   sendVerificationCode(mail: VerificationMail): Promise<void> {
     if (this.failNext) {
@@ -141,6 +145,14 @@ export class MemoryMailProvider implements MailProvider {
     this.accessResetNoticeOutbox.push(mail);
     return Promise.resolve();
   }
+  sendPaymentFailed(mail: PaymentFailedMail): Promise<void> {
+    if (this.failNext) {
+      this.failNext = false;
+      return Promise.reject(new Error('fallo simulado del proveedor'));
+    }
+    this.paymentFailedOutbox.push(mail);
+    return Promise.resolve();
+  }
   lastAccessReset(to: string): AccessResetMail | undefined {
     return [...this.accessResetOutbox].reverse().find((m) => m.to === to);
   }
@@ -212,6 +224,10 @@ export class ConsoleMailProvider implements MailProvider {
   }
   sendAccessResetNotice(mail: AccessResetNoticeMail): Promise<void> {
     this.log.warn({ to: mail.to, actor: mail.actorLabel }, 'DEV ONLY: aviso de acceso restablecido a un administrador (no se envía)');
+    return Promise.resolve();
+  }
+  sendPaymentFailed(mail: PaymentFailedMail): Promise<void> {
+    this.log.warn({ to: mail.to, stage: mail.stage }, 'DEV ONLY: aviso de cobro fallido del plan (no se envía)');
     return Promise.resolve();
   }
 }

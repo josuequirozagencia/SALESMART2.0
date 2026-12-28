@@ -15,6 +15,7 @@ export function SettingsNav() {
       <h1 className={PAGE_TITLE}>Configuración</h1>
       <nav aria-label="Secciones de configuración" className="flex flex-wrap gap-1 border-b border-line">
         {company ? <NavLink to="/settings/company" className={tab}>Empresa</NavLink> : null}
+        {company ? <NavLink to="/settings/billing" className={tab}>Plan y pagos</NavLink> : null}
         <NavLink to="/settings/fields" className={tab}>Campos personalizados</NavLink>
         <NavLink to="/settings/tags" className={tab}>Etiquetas</NavLink>
         <NavLink to="/settings/attribution" className={tab}>Atribución de Meta</NavLink>
