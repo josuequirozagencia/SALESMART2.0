@@ -4478,3 +4478,22 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 - **Revisado y sin cambios:** firma HMAC en tiempo constante sobre el cuerpo exacto y leída solo tras verificarla, avisos repetidos o simultáneos, empresa y orden desde nuestra referencia, RLS y permisos de las tablas, precio copiado en el servidor (nunca del navegador), solo `billing.manage`, clave y secreto cifrados y nunca devueltos, dirección de la API y página de pago solo https de `kunfupay.com`, sin redirecciones y sin datos de tarjeta en el servidor.
 - **Riesgos conocidos que quedan:** (a) una suscripción **cancelada** sin cobro pendiente conserva el plan después de vencer: falta la decisión del responsable; (b) no se consulta el cobro si un aviso nunca llega; (c) si falla la cancelación de la suscripción anterior, hay que cancelarla a mano.
 - El informe de la Fase A hecho en otra rama queda en `docs/KUNFUPAY_FASE_A_INFORME.md`, con la nota de lo que este ADR supera.
+
+## ADR-104 — Formularios que filtran y agendan: preguntas y calendario en el mismo formulario (amplía ADR-54, ADR-79 y ADR-98)
+
+**Estado:** pedido por el responsable el 2026-12-28 (filtrar con preguntas antes de agendar, orden entre formulario y calendario modificable, y que el formulario agende y envíe el enlace de la reunión). Precisiones PROPUESTAS. Migración `0204` (`when` 1801900000000): solo columnas nuevas en `forms`, `form_fields`, `form_submissions` y `appointments`; ninguna tabla nueva.
+
+**Decisión.** El formulario gana un paso opcional «Agenda» que reutiliza el motor de citas (tipos, agendas, candados de reserva, Google Meet y confirmaciones); no hay un segundo calendario ni una página de reservas aparte. Funciona igual en el enlace directo, el iframe y el código embebido.
+
+**Cómo funciona:**
+- **Orden (`booking_order`):** `form_first` (preguntas y luego calendario) o `calendar_first`. En los dos casos **primero se guarda el envío y después la cita**: si la hora se ocupa o la persona se va, el lead ya está. Con el calendario primero la hora no queda apartada mientras se responde; si se ocupa, se avisa y se elige otra.
+- **Filtro (`form_fields.disqualify`):** en las preguntas obligatorias de opciones se marcan las respuestas que no califican. Lo decide **el servidor** con lo guardado; quien no califica ve su mensaje y no puede reservar (`409 NOT_QUALIFIED`), pero queda como contacto, con su seguimiento y su evento Lead. El evento de la página `salesmart:lead` lleva `qualified` para medir aparte. Los filtros solo actúan con la agenda encendida.
+- **Horas:** `GET /v1/public/forms/:token/slots` devuelve solo horas libres (nunca quién ni por qué está ocupado), cumpliendo anticipación, horizonte, horario, cupo y descanso del tipo y la agenda. Destino: la agenda elegida, la del tipo o la personal del asesor fijo del formulario.
+- **Reserva:** `POST …/book` con la **misma `Idempotency-Key` del envío**: un envío reserva a lo sumo una cita y repetirlo devuelve la misma. Usa el mismo camino con candados que una persona o la IA (`created_via = 'form'`). En una agenda compartida atiende el responsable del contacto si puede; si no, la cita queda sin asesor y se avisa a la administración.
+- **Enlace de la reunión:** se espera hasta 8 s y se muestra en pantalla. Por WhatsApp sale la confirmación de siempre: por QR, el texto del tipo; por la conexión oficial, una **plantilla aprobada** elegida en el formulario (`appointments.confirmation_template_id`). Sin Google conectado la cita se agenda sin enlace, con nota interna, y el editor lo advierte. Si el enlace solo se ve en pantalla, la página no redirige sola: ofrece «Continuar».
+
+**Seguridad y multiempresa:** la empresa sale solo del token público; mismas defensas de ADR-54 en las rutas nuevas (dominios autorizados, límites, 404 uniforme); llaves foráneas compuestas; prueba A↔B; el enlace mostrado debe ser `https://`.
+
+**Alternativas descartadas:** página de reservas separada (parte el filtro de la cita y duplica disponibilidad); reservar antes de enviar (citas sin datos de contacto); apartar la hora unos minutos (bloquea horas por visitas que se van; se puede añadir después).
+
+**Límites conocidos:** la disponibilidad mira **solo las citas de Sales Smart**, no los eventos creados directamente en Google Calendar (ADR-67 es solo de salida). Sin confirmación por correo. Sin reprogramar ni cancelar desde la página pública. **Sin validar** con Google Meet, WhatsApp oficial ni QR reales, ni en teléfonos reales o páginas de clientes.

@@ -7,6 +7,9 @@ const description = z.string().trim().max(300).nullable();
 export const createFormSchema = z.strictObject({ name, description: description.optional() });
 export type CreateFormDto = z.infer<typeof createFormSchema>;
 
+export const BOOKING_ORDERS = ['form_first', 'calendar_first'] as const;
+const templateParams = z.record(z.string().regex(/^(?:(?:header|body):[A-Za-z0-9_]{1,30}|button:\d{1,2}:[A-Za-z0-9_]{1,30})$/), z.string().max(200)).refine((r) => Object.keys(r).length <= 10, 'Demasiadas variables');
+
 export const updateFormSchema = z
   .strictObject({
     name,
@@ -30,6 +33,15 @@ export const updateFormSchema = z
     follow_up_text: z.string().trim().min(1).max(1000).nullable(),
     /** Arrancar la secuencia de seguimiento del agente de IA de la conexión después del primer mensaje. */
     follow_up_ai: z.boolean(),
+    /** Agenda del formulario (ADR-104): el tipo de cita que reserva el visitante (null = el formulario no agenda) y dónde. */
+    booking_type_id: z.uuid().nullable(),
+    booking_agenda_id: z.uuid().nullable(),
+    booking_order: z.enum(BOOKING_ORDERS),
+    /** La conexión de WhatsApp que envía la confirmación con el enlace; la oficial necesita una plantilla. */
+    booking_channel_id: z.uuid().nullable(),
+    booking_template_id: z.uuid().nullable(),
+    booking_params: templateParams,
+    disqualified_message: z.string().trim().min(1).max(300),
     button_color: z
       .string()
       .regex(/^#[0-9a-fA-F]{6}$/, 'Escribe el color como #RRGGBB')
@@ -37,7 +49,7 @@ export const updateFormSchema = z
     button_shape: z.enum(BUTTON_SHAPES),
     button_text: z.string().trim().min(1).max(40),
     /** Valores de las variables de la plantilla, por su clave (`body:1`, `body:nombre`, `header:1`, `button:0:1`). */
-    follow_up_params: z.record(z.string().regex(/^(?:(?:header|body):[A-Za-z0-9_]{1,30}|button:\d{1,2}:[A-Za-z0-9_]{1,30})$/), z.string().max(200)).refine((r) => Object.keys(r).length <= 10, 'Demasiadas variables'),
+    follow_up_params: templateParams,
   })
   .partial()
   .refine((b) => Object.keys(b).length > 0, 'No hay nada que cambiar');
@@ -51,6 +63,8 @@ const fieldSchema = z.strictObject({
   required: z.boolean().default(false),
   options: z.array(z.string().trim().min(1).max(100)).max(MAX_OPTIONS).nullable().optional(),
   placeholder: z.string().trim().max(100).nullable().optional(),
+  /** Respuestas que no califican para agendar (ADR-104). */
+  disqualify: z.array(z.string().trim().min(1).max(100)).max(MAX_OPTIONS).nullable().optional(),
 });
 export const setFieldsSchema = z.strictObject({ fields: z.array(fieldSchema).min(1).max(MAX_FIELDS) });
 export type SetFieldsDto = z.infer<typeof setFieldsSchema>;
@@ -73,3 +87,9 @@ export const publicSubmitSchema = z.strictObject({
   fbp: z.string().max(200).optional(),
 });
 export type PublicSubmitDto = z.infer<typeof publicSubmitSchema>;
+
+/** La hora que eligió el visitante (ADR-104). El envío se reconoce por su `Idempotency-Key`. */
+export const publicBookSchema = z.strictObject({ starts_at: z.iso.datetime({ offset: true }) });
+export type PublicBookDto = z.infer<typeof publicBookSchema>;
+export const publicSlotsQuerySchema = z.object({ from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() });
+export type PublicSlotsQuery = z.infer<typeof publicSlotsQuerySchema>;

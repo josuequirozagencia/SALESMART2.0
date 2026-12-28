@@ -7,6 +7,8 @@ import { PAGE_TITLE } from '../../ui/PageHeader';
 import { Pill } from '../../ui/Pill';
 import { SamplePill } from '../../ui/SamplePill';
 import { useCustomFields } from '../custom-fields/useCustomFields';
+import { useTypeList } from '../appointments/useAgendas';
+import { AgendaStep } from './AgendaStep';
 import { DesignStep } from './DesignStep';
 import { DestinationStep } from './DestinationStep';
 import { FieldsStep } from './FieldsStep';
@@ -37,6 +39,11 @@ function Editor({ form }: { form: FormDetail }) {
   const [color, setColor] = useState(d.design.button_color);
   const official = options?.channels.find((c) => c.id === d.follow_channel)?.kind === 'official';
   const templates = useFollowUpTemplates(official ? d.follow_channel : '').data?.items ?? null;
+  const booksOfficial = d.booking && options?.channels.find((c) => c.id === d.booking_channel)?.kind === 'official';
+  const bookTemplates = useFollowUpTemplates(booksOfficial ? d.booking_channel : '').data?.items ?? null;
+  const types = useTypeList(false);
+  const type = types.data?.items.find((t) => t.id === d.booking_type);
+  const previewBooking = type ? { type_name: type.name, duration_minutes: type.duration_minutes, timezone: options?.timezone ?? 'UTC', video: type.modality === 'video', place: type.modality === 'video' ? null : type.location } : null;
   const dirty = isDirty(base, d);
 
   // Una versión más nueva del servidor (otra pestaña, otra persona) reemplaza lo que se ve solo si aquí no hay nada a medias
@@ -75,7 +82,7 @@ function Editor({ form }: { form: FormDetail }) {
 
   /** Guarda lo que cambió; true si quedó todo guardado. Los campos y el resto son dos peticiones: si falla la segunda, lo primero ya quedó y solo se reintenta lo que falta. */
   const save = async (): Promise<boolean> => {
-    const problem = problemOf(d, templates?.find((t) => t.id === d.follow_template)?.variables ?? null);
+    const problem = problemOf(d, templates?.find((t) => t.id === d.follow_template)?.variables ?? null, { official: booksOfficial === true, variables: bookTemplates?.find((t) => t.id === d.booking_template)?.variables ?? null });
     if (problem) return fail(problem.step, problem.message);
     const c = changesOf(base, d);
     try {
@@ -170,9 +177,10 @@ function Editor({ form }: { form: FormDetail }) {
                   </button>
                 ))}
               </div>
-              <div id="step-panel" role="tabpanel" aria-labelledby={`step-${step}`} className="grid min-w-0 gap-5 rounded-2xl border border-line bg-surface p-4">
+              <div id="step-panel" role="tabpanel" aria-labelledby={`step-${step}`} className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 rounded-2xl border border-line bg-surface p-4">
                 {step === 'fields' ? <FieldsStep d={d} edit={edit} custom={custom} /> : null}
                 {step === 'destination' ? <DestinationStep d={d} edit={edit} options={options} /> : null}
+                {step === 'agenda' ? <AgendaStep d={d} edit={edit} options={options} types={types} templates={bookTemplates ?? []} onFields={() => setStep('fields')} /> : null}
                 {step === 'follow' ? <FollowUpStep d={d} edit={edit} options={options} templates={templates ?? []} /> : null}
                 {step === 'design' ? <DesignStep d={d} edit={edit} /> : null}
                 {step === 'publish' ? <PublishStep form={form} d={d} edit={edit} busy={busy} onPublish={onPublish} onPause={onPause} onDelete={onDelete} /> : null}
@@ -182,7 +190,7 @@ function Editor({ form }: { form: FormDetail }) {
                 </div>
               </div>
             </div>
-            <div className={`min-w-0 lg:sticky lg:top-0 ${view === 'preview' ? '' : 'max-lg:hidden'}`}><FormPreview form={previewOf(d, color)} /></div>
+            <div className={`min-w-0 lg:sticky lg:top-0 ${view === 'preview' ? '' : 'max-lg:hidden'}`}><FormPreview form={previewOf(d, color, previewBooking, step)} /></div>
           </div>
         </>
       )}

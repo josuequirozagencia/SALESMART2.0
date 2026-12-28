@@ -4,10 +4,11 @@ import { uuidv7 } from '@sales-smart/shared';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { AppConfig } from '../../config';
 import { Database, formFields, forms, formSubmissions, tags, type TenantTx } from '../../db';
-import { AppError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
+import { AppError, ConflictError, ForbiddenError, NotFoundError, ValidationError } from '../../errors';
 import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_CONFIG, APP_LOGGER } from '../../tokens';
+import { FormBookingService, type FormAgenda } from '../appointments';
 import { AttributionService } from '../attribution';
 import { writeAudit } from '../audit';
 import { CAPTCHA_VERIFIER, type CaptchaVerifier } from '../auth';
@@ -15,10 +16,11 @@ import { channelOfForm, ContactsService } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
 import { OpportunitiesService } from '../opportunities';
 import { FormRoutesService, OrgDirectoryService } from '../organizations';
+import { OutreachService } from '../outreach';
 import { DistributionService } from '../queues';
 import { FormFollowUpService } from './form-follow-up.service';
 import { ContactTaggingService } from '../tags';
-import { hostOfOrigin, oneLine, originAllowed, validateSubmission, type FieldSpec, type Submission } from './form-model';
+import { hostOfOrigin, isDisqualified, oneLine, originAllowed, validateSubmission, type FieldSpec, type Submission } from './form-model';
 import type { PublicSubmitDto } from './forms.dto';
 
 type FormRow = typeof forms.$inferSelect;
@@ -34,6 +36,8 @@ export interface PublicForm {
   /** El botón de enviar (ADR-98). */
   design: { button_color: string; button_shape: string; button_text: string };
   captcha: { provider: 'turnstile' | 'fake' | 'none'; site_key: string | null };
+  /** El paso del calendario (ADR-104); null = este formulario no agenda (o su agenda no está disponible y solo recibe el lead). */
+  booking: { order: 'form_first' | 'calendar_first'; type_name: string; duration_minutes: number; timezone: string } | null;
 }
 
 export interface SubmitResult {
@@ -41,7 +45,28 @@ export interface SubmitResult {
   event_id: string;
   message: string;
   redirect_url: string | null;
+  /** Qué sigue (ADR-104): `open` = ya puede elegir hora (`/book`); `not_qualified` = sus respuestas no pasan el filtro; null = el formulario no agenda. */
+  booking: { status: 'open' | 'not_qualified' } | null;
 }
+
+export interface BookResult {
+  ok: true;
+  starts_at: string;
+  duration_minutes: number;
+  timezone: string;
+  type_name: string;
+  /** La videollamada: con su enlace en cuanto Google lo entrega; `pending` = llegará después. */
+  video: { state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null } | null;
+  place: string | null;
+  /** Saldrá una confirmación por WhatsApp. */
+  whatsapp: boolean;
+  message: string;
+  redirect_url: string | null;
+}
+
+/** Cuánto tiempo después de enviar el formulario se puede elegir la hora. */
+const BOOK_WINDOW_MS = 24 * 60 * 60_000;
+const agendaOf = (f: FormRow): FormAgenda | null => (f.bookingTypeId ? { typeId: f.bookingTypeId, agendaId: f.bookingAgendaId, ownerId: f.ownerId, queueId: f.queueId } : null);
 
 interface Loaded {
   form: FormRow;
@@ -71,6 +96,8 @@ export class FormSubmitService {
     @Inject(AttributionService) private readonly attribution: AttributionService,
     @Inject(DistributionService) private readonly distribution: DistributionService,
     @Inject(FormFollowUpService) private readonly followUp: FormFollowUpService,
+    @Inject(FormBookingService) private readonly booking: FormBookingService,
+    @Inject(OutreachService) private readonly outreach: OutreachService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(CAPTCHA_VERIFIER) private readonly captcha: CaptchaVerifier,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
@@ -82,8 +109,10 @@ export class FormSubmitService {
    * error posteriores, como un dato inválido, las llevan y la página puede leerlas; un origen NO permitido no las recibe).
    */
   async definition(token: string, origin: string | undefined, onAllowed?: (origin: string) => void): Promise<PublicForm> {
-    return this.withForm(token, ({ form, fields }) => {
+    return this.withForm(token, async ({ form, fields }) => {
       this.assertOrigin(form, origin, onAllowed);
+      const agenda = agendaOf(form);
+      const info = agenda ? await this.booking.info(agenda) : null;
       return {
         form: {
           id: token,
@@ -94,6 +123,7 @@ export class FormSubmitService {
           redirect_url: form.redirectUrl,
           design: { button_color: form.buttonColor, button_shape: form.buttonShape, button_text: form.buttonText },
           captcha: { provider: this.cfg.signup.captchaProvider, site_key: this.cfg.signup.captchaProvider === 'turnstile' ? (this.cfg.providers.turnstileSiteKey ?? null) : this.cfg.signup.captchaProvider === 'fake' ? 'fake' : null },
+          booking: info ? { order: form.bookingOrder as 'form_first' | 'calendar_first', type_name: info.typeName, duration_minutes: info.durationMinutes, timezone: info.timeZone } : null,
         },
       };
     }).then((r) => r.form);
@@ -122,14 +152,19 @@ export class FormSubmitService {
       const { form, fields } = loaded;
       if (!origin) throw new ForbiddenError('ORIGIN_NOT_ALLOWED', 'Este formulario no se puede enviar desde ahí');
       this.assertOrigin(form, origin, onAllowed);
-      const reply = (eventId: string): SubmitResult => ({ ok: true, event_id: eventId, message: form.thanksMessage, redirect_url: form.redirectUrl });
+      const agenda = agendaOf(form);
+      const bookable = agenda !== null && (await this.booking.info(agenda)) !== null;
+      const reply = (eventId: string, disqualified: boolean | null): SubmitResult =>
+        bookable && disqualified === true
+          ? { ok: true, event_id: eventId, message: form.disqualifiedMessage, redirect_url: null, booking: { status: 'not_qualified' } }
+          : { ok: true, event_id: eventId, message: form.thanksMessage, redirect_url: form.redirectUrl, booking: bookable && disqualified === false ? { status: 'open' } : null };
 
       // Campo trampa: lo llenan los programas, no las personas. Se responde «bien» sin guardar nada (para no enseñarle al programa qué lo delató)
-      if (body.hp && body.hp.trim() !== '') return reply(`lead:form:${sha256(idemKey).slice(0, 24)}`);
+      if (body.hp && body.hp.trim() !== '') return reply(`lead:form:${sha256(idemKey).slice(0, 24)}`, null);
 
       // Un reintento (misma llave) devuelve lo ya hecho, antes de gastar captcha o trabajo
-      const prior = await this.db.withTenant(async (tx) => (await tx.select({ eventId: formSubmissions.eventId }).from(formSubmissions).where(and(eq(formSubmissions.formId, form.id), eq(formSubmissions.idempotencyKey, idemKey))).limit(1))[0] ?? null);
-      if (prior) return reply(prior.eventId);
+      const prior = await this.db.withTenant((tx) => this.submission(tx, form.id, idemKey));
+      if (prior) return reply(prior.eventId, prior.disqualified);
 
       if (!body.consent) throw new ValidationError([{ path: 'consent', code: 'required', message: 'Debes aceptar el consentimiento para enviar el formulario' }]);
       if (!this.captcha.available) throw new AppError(503, 'CAPTCHA_UNAVAILABLE', 'El formulario no está disponible por ahora');
@@ -139,23 +174,79 @@ export class FormSubmitService {
 
       const dir = await this.directory.current(); // identidad: ANTES de la transacción de negocio
       try {
-        const eventId = await this.db.withTenant((tx) => this.record(tx, form, checked.submission, body, idemKey, meta, dir, now));
-        return reply(eventId);
+        const disqualified = agenda !== null && isDisqualified(fields, checked.submission.clean);
+        const eventId = await this.db.withTenant((tx) => this.record(tx, form, checked.submission, disqualified, body, idemKey, meta, dir, now));
+        return reply(eventId, disqualified);
       } catch (e) {
         // Dos envíos con la misma llave a la vez: gana uno; el otro devuelve lo que guardó el primero
         if ((e as { cause?: { code?: string } }).cause?.code === '23505') {
-          const again = await this.db.withTenant(async (tx) => (await tx.select({ eventId: formSubmissions.eventId }).from(formSubmissions).where(and(eq(formSubmissions.formId, form.id), eq(formSubmissions.idempotencyKey, idemKey))).limit(1))[0] ?? null);
-          if (again) return reply(again.eventId);
+          const again = await this.db.withTenant((tx) => this.submission(tx, form.id, idemKey));
+          if (again) return reply(again.eventId, again.disqualified);
         }
         throw e;
       }
     });
   }
 
+  /** Las horas libres de la agenda del formulario. 404 uniforme si no agenda. */
+  async slots(token: string, origin: string | undefined, from: string | null, onAllowed: (origin: string) => void): Promise<{ timezone: string; duration_minutes: number; days: Array<{ date: string; slots: string[] }>; next_from: string | null }> {
+    return this.withForm(token, async ({ form }) => {
+      this.assertOrigin(form, origin, onAllowed);
+      const agenda = agendaOf(form);
+      if (!agenda) throw new NotFoundError();
+      const r = await this.booking.slots(agenda, from);
+      return { timezone: r.timeZone, duration_minutes: r.durationMinutes, days: r.days, next_from: r.nextFrom };
+    });
+  }
+
+  /**
+   * Agenda la hora elegida para el envío que se hizo con esta misma `Idempotency-Key` (la llave la inventa la página y no viaja en ninguna respuesta: solo la conoce quien envió). El envío debe ser de las
+   * últimas 24 horas y haber pasado el filtro. Repetirlo devuelve la cita ya hecha.
+   */
+  async book(token: string, origin: string | undefined, idemKey: string | undefined, startsAt: string, onAllowed: (origin: string) => void, now = new Date()): Promise<BookResult> {
+    if (!idemKey || !IDEM.test(idemKey)) throw new ValidationError([{ path: 'Idempotency-Key', code: 'required', message: 'Falta la cabecera Idempotency-Key del envío' }]);
+    return this.withForm(token, async ({ form, fields }) => {
+      if (!origin) throw new ForbiddenError('ORIGIN_NOT_ALLOWED', 'Este formulario no se puede enviar desde ahí');
+      this.assertOrigin(form, origin, onAllowed);
+      const agenda = agendaOf(form);
+      if (!agenda) throw new NotFoundError();
+      const sub = await this.db.withTenant((tx) => this.submission(tx, form.id, idemKey));
+      if (!sub || now.getTime() - sub.createdAt.getTime() > BOOK_WINDOW_MS) throw new NotFoundError();
+      if (sub.disqualified) throw new ConflictError('NOT_QUALIFIED', form.disqualifiedMessage);
+      const phoneKey = fields.find((f) => f.mapsTo === 'phone')?.key;
+      const phone = phoneKey ? sub.payload[phoneKey] : undefined;
+      const channelId = form.bookingChannelId;
+      const r = await this.booking.book({
+        agenda,
+        formId: form.id,
+        submissionId: sub.id,
+        contactId: sub.contactId,
+        startsAt: new Date(startsAt),
+        confirm:
+          channelId && typeof phone === 'string'
+            ? {
+                template: form.bookingTemplateId ? { id: form.bookingTemplateId, params: form.bookingParams } : null,
+                openConversation: (tx, ownerId) => this.outreach.openConversation(tx, { contactId: sub.contactId, phone, channelId, queueId: form.queueId, ownerId, now }),
+              }
+            : null,
+      });
+      return { ok: true, starts_at: r.startsAt.toISOString(), duration_minutes: r.durationMinutes, timezone: r.timeZone, type_name: r.typeName, video: r.video, place: r.place, whatsapp: r.whatsapp, message: form.thanksMessage, redirect_url: form.redirectUrl };
+    });
+  }
+
   // ------------------------------------------------------------------ interno
 
+  private async submission(tx: TenantTx, formId: string, key: string): Promise<Pick<typeof formSubmissions.$inferSelect, 'id' | 'eventId' | 'disqualified' | 'contactId' | 'payload' | 'createdAt'> | null> {
+    const [r] = await tx
+      .select({ id: formSubmissions.id, eventId: formSubmissions.eventId, disqualified: formSubmissions.disqualified, contactId: formSubmissions.contactId, payload: formSubmissions.payload, createdAt: formSubmissions.createdAt })
+      .from(formSubmissions)
+      .where(and(eq(formSubmissions.formId, formId), eq(formSubmissions.idempotencyKey, key)))
+      .limit(1);
+    return r ?? null;
+  }
+
   /** Todo lo que pasa con un envío válido, en UNA transacción: o queda todo o no queda nada. */
-  private async record(tx: TenantTx, form: FormRow, s: Submission, body: PublicSubmitDto, idemKey: string, meta: { ip: string | null; userAgent: string | null }, dir: { timeZone: string; assignable: ReadonlySet<string> }, now: Date): Promise<string> {
+  private async record(tx: TenantTx, form: FormRow, s: Submission, disqualified: boolean, body: PublicSubmitDto, idemKey: string, meta: { ip: string | null; userAgent: string | null }, dir: { timeZone: string; assignable: ReadonlySet<string> }, now: Date): Promise<string> {
     const { id: contactId, created } = await this.contacts.findOrCreateByPhone(tx, s.phone, 'form', s.name, 'api');
     // El canal se fija una sola vez, cuando este envío crea el contacto: sale del utm_source (facebook, instagram…) y, sin él, queda como «other»
     if (created) await this.contacts.setChannelOnCreate(tx, contactId, channelOfForm(cleanUtm(body.utm)));
@@ -188,7 +279,7 @@ export class FormSubmitService {
     // La tabla es de solo inserción: el id se decide antes, para que el evento Lead (que lo lleva en su identificador) y el envío se escriban de una vez
     const submissionId = uuidv7();
     const eventId = body.event_id ?? `lead:form:${submissionId}`;
-    await tx.insert(formSubmissions).values({ id: submissionId, formId: form.id, contactId, idempotencyKey: idemKey, payload: s.clean, utm: cleanUtm(body.utm), sourceUrl: cleanUrl(body.source_url), ipHash: meta.ip ? sha256(meta.ip).slice(0, 32) : null, eventId, contactCreated: created, followUp: follow });
+    await tx.insert(formSubmissions).values({ id: submissionId, formId: form.id, contactId, idempotencyKey: idemKey, payload: s.clean, utm: cleanUtm(body.utm), sourceUrl: cleanUrl(body.source_url), ipHash: meta.ip ? sha256(meta.ip).slice(0, 32) : null, eventId, contactCreated: created, followUp: follow, disqualified });
     await this.attribution.onFormLead(
       tx,
       {
@@ -224,7 +315,7 @@ export class FormSubmitService {
   }
 
   /** Carga el formulario del token DENTRO del contexto de su empresa; 404 uniforme si no existe, está borrado o no está publicado. */
-  private async withForm<T>(token: string, fn: (l: Loaded) => T): Promise<T> {
+  private async withForm<T>(token: string, fn: (l: Loaded) => T | Promise<T>): Promise<T> {
     const route = await this.routes.resolve(token);
     if (!route) throw new NotFoundError();
     return TenantContext.run({ organizationId: route.organizationId }, async () => {
@@ -239,7 +330,7 @@ export class FormSubmitService {
       const [form] = await tx.select().from(forms).where(and(eq(forms.id, formId), isNull(forms.deletedAt), eq(forms.status, 'published'))).limit(1);
       if (!form) return null;
       const rows = await tx.select().from(formFields).where(eq(formFields.formId, formId)).orderBy(asc(formFields.position));
-      return { form, fields: rows.map((f) => ({ key: f.key, kind: f.kind as FieldSpec['kind'], label: f.label, mapsTo: f.mapsTo, required: f.required, options: f.options, placeholder: f.placeholder })) };
+      return { form, fields: rows.map((f) => ({ key: f.key, kind: f.kind as FieldSpec['kind'], label: f.label, mapsTo: f.mapsTo, required: f.required, options: f.options, placeholder: f.placeholder, disqualify: f.disqualify })) };
     });
   }
 }

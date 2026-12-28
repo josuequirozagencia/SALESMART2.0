@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { boolean, check, foreignKey, index, integer, jsonb, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { uuidv7 } from '@sales-smart/shared';
+import { agendas, appointmentTypes } from './agendas';
 import { channelAccounts } from './channels';
 import { messageTemplates } from './templates';
 import { contacts, tags } from './crm';
@@ -49,6 +50,19 @@ export const forms = tenantTable(
     buttonColor: text('button_color').notNull().default('#6a44f2'),
     buttonShape: text('button_shape').notNull().default('rounded'),
     buttonText: text('button_text').notNull().default('Enviar'),
+    /** Agenda del formulario (ADR-104): el tipo de cita que reserva el visitante. Nulo = el formulario no agenda. */
+    bookingTypeId: uuid('booking_type_id'),
+    /** La agenda compartida donde caen las citas; nulo = la del tipo y, sin ella, la agenda personal del asesor fijo. */
+    bookingAgendaId: uuid('booking_agenda_id'),
+    /** Qué ve primero el visitante: las preguntas (`form_first`) o el calendario (`calendar_first`). */
+    bookingOrder: text('booking_order').notNull().default('form_first'),
+    /** La conexión de WhatsApp por la que sale la confirmación con el enlace; nulo = solo se muestra en pantalla. */
+    bookingChannelId: uuid('booking_channel_id'),
+    /** WhatsApp oficial: la plantilla aprobada de la confirmación (por QR sale el texto del tipo de cita). */
+    bookingTemplateId: uuid('booking_template_id'),
+    bookingParams: jsonb('booking_params').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+    /** Lo que lee quien no pasa el filtro (respuestas que descalifican): queda como lead, pero no puede agendar. */
+    disqualifiedMessage: text('disqualified_message').notNull().default('¡Gracias! Recibimos tus respuestas. Las revisaremos y te escribiremos si podemos ayudarte.'),
     /** Dato de ejemplo (M10.6, ADR-56 B5): lo crea el sistema al abrir la empresa; se puede editar y borrar como cualquier otro. */
     isSample: boolean('is_sample').notNull().default(false),
     /** Clave estable del ejemplo (única por empresa): hace idempotente su creación. */
@@ -72,6 +86,14 @@ export const forms = tenantTable(
     check('forms_button_text_len', sql`length(btrim(${t['buttonText']!})) BETWEEN 1 AND 40`),
     check('forms_follow_up_params_shape', sql`jsonb_typeof(${t['followUpParams']!}) = 'object' AND length(${t['followUpParams']!}::text) <= 4000`),
     foreignKey({ name: 'forms_extra_tag_fk', columns: [t['organizationId']!, t['extraTagId']!], foreignColumns: [tags.organizationId, tags.id] }),
+    foreignKey({ name: 'forms_booking_type_fk', columns: [t['organizationId']!, t['bookingTypeId']!], foreignColumns: [appointmentTypes.organizationId, appointmentTypes.id] }),
+    foreignKey({ name: 'forms_booking_agenda_fk', columns: [t['organizationId']!, t['bookingAgendaId']!], foreignColumns: [agendas.organizationId, agendas.id] }),
+    foreignKey({ name: 'forms_booking_channel_fk', columns: [t['organizationId']!, t['bookingChannelId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
+    foreignKey({ name: 'forms_booking_template_fk', columns: [t['organizationId']!, t['bookingTemplateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
+    check('forms_booking_order_valid', sql`${t['bookingOrder']!} IN ('form_first', 'calendar_first')`),
+    check('forms_booking_consistent', sql`(${t['bookingTypeId']!} IS NOT NULL OR num_nonnulls(${t['bookingAgendaId']!}, ${t['bookingChannelId']!}) = 0) AND (${t['bookingChannelId']!} IS NOT NULL OR ${t['bookingTemplateId']!} IS NULL)`),
+    check('forms_booking_params_shape', sql`jsonb_typeof(${t['bookingParams']!}) = 'object' AND length(${t['bookingParams']!}::text) <= 4000`),
+    check('forms_disqualified_len', sql`length(btrim(${t['disqualifiedMessage']!})) BETWEEN 1 AND 300`),
     check('forms_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 80`),
     check('forms_description_len', sql`${t['description']!} IS NULL OR length(${t['description']!}) <= 300`),
     check('forms_status_valid', sql`${t['status']!} IN ('draft', 'published', 'paused')`),
@@ -103,6 +125,8 @@ export const formFields = tenantTable(
     mapsTo: text('maps_to').notNull(),
     required: boolean('required').notNull().default(false),
     options: text('options').array(),
+    /** Las opciones que NO pasan el filtro para agendar (ADR-104): un subconjunto de `options`. */
+    disqualify: text('disqualify').array(),
     placeholder: text('placeholder'),
   },
   (t) => [
@@ -113,6 +137,7 @@ export const formFields = tenantTable(
     check('form_fields_maps_to_valid', sql`${t['mapsTo']!} ~ '^(name|phone|email|note|custom:[a-z][a-z0-9_]{0,39})$'`),
     check('form_fields_placeholder_len', sql`${t['placeholder']!} IS NULL OR length(${t['placeholder']!}) <= 100`),
     check('form_fields_options_by_kind', sql`(${t['kind']!} IN ('select', 'radio')) = (${t['options']!} IS NOT NULL AND cardinality(${t['options']!}) BETWEEN 1 AND 30)`),
+    check('form_fields_disqualify_subset', sql`${t['disqualify']!} IS NULL OR (${t['options']!} IS NOT NULL AND cardinality(${t['disqualify']!}) >= 1 AND ${t['disqualify']!} <@ ${t['options']!})`),
     check('form_fields_position_valid', sql`${t['position']!} BETWEEN 0 AND 29`),
     uniqueIndex('form_fields_key_uq').on(t['organizationId']!, t['formId']!, t['key']!),
     uniqueIndex('form_fields_position_uq').on(t['organizationId']!, t['formId']!, t['position']!),
@@ -139,6 +164,8 @@ export const formSubmissions = tenantTable(
     contactCreated: boolean('contact_created').notNull().default(false),
     /** Qué seguimiento se hizo con este envío: `template` (plantilla en cola), `text` (texto por WhatsApp QR en cola), `task` (tarea para el responsable), ambos o ninguno. */
     followUp: text('follow_up').notNull().default('none'),
+    /** Alguna respuesta no pasó el filtro (ADR-104): este envío no puede agendar. */
+    disqualified: boolean('disqualified').notNull().default(false),
     createdAt: ts('created_at').notNull().defaultNow(),
   },
   (t) => [

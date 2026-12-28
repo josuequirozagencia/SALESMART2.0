@@ -1,11 +1,11 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Inject, Options, Param, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, HttpCode, Inject, Options, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { TooManyAttemptsError } from '../../errors';
 import { Public, WindowLimiter, ZodValidationPipe } from '../../http';
 import { formPageCsp, formPageHtml } from './form-page';
 import { FormSubmitService } from './form-submit.service';
-import { publicSubmitSchema, type PublicSubmitDto } from './forms.dto';
+import { publicBookSchema, publicSlotsQuerySchema, publicSubmitSchema, type PublicBookDto, type PublicSlotsQuery, type PublicSubmitDto } from './forms.dto';
 
 const tokenParam = new ZodValidationPipe(z.uuid());
 const MINUTE = 60_000;
@@ -30,6 +30,9 @@ export class FormsPublicController {
   private readonly perIp = new WindowLimiter(10, MINUTE);
   private readonly perForm = new WindowLimiter(300, MINUTE);
   private readonly reads = new WindowLimiter(120, MINUTE);
+  private readonly slotReads = new WindowLimiter(40, MINUTE);
+  private readonly slotReadsPerForm = new WindowLimiter(600, MINUTE);
+  private readonly bookings = new WindowLimiter(10, MINUTE);
 
   constructor(@Inject(FormSubmitService) private readonly submits: FormSubmitService) {}
 
@@ -59,6 +62,30 @@ export class FormsPublicController {
   @Header('Cache-Control', 'no-store')
   async preflight(@Param('token', tokenParam) token: string, @Headers('origin') origin: string | undefined, @Res({ passthrough: true }) res: Response): Promise<void> {
     await this.submits.preflight(token, origin, (o) => cors(res, o));
+  }
+
+  /** Las horas libres de la agenda del formulario (ADR-104), por día y en la zona de la empresa. De las citas ajenas solo se sabe que esa hora no aparece. */
+  @Get(':token/slots')
+  @Header('Cache-Control', 'no-store')
+  async slots(@Param('token', tokenParam) token: string, @Query(new ZodValidationPipe(publicSlotsQuerySchema)) q: PublicSlotsQuery, @Headers('origin') origin: string | undefined, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    for (const g of [this.slotReads.take(`${req.ip ?? '?'}|${token}`), this.slotReadsPerForm.take(token)]) if (!g.ok) throw new TooManyAttemptsError(g.retryAfterSeconds);
+    return this.submits.slots(token, origin, q.from ?? null, (o) => cors(res, o));
+  }
+
+  @Options(':token/book')
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  async preflightBook(@Param('token', tokenParam) token: string, @Headers('origin') origin: string | undefined, @Res({ passthrough: true }) res: Response): Promise<void> {
+    await this.submits.preflight(token, origin, (o) => cors(res, o));
+  }
+
+  /** Reserva la hora elegida para un envío ya hecho, reconocido por su `Idempotency-Key` (ADR-104). */
+  @Post(':token/book')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async book(@Param('token', tokenParam) token: string, @Headers('origin') origin: string | undefined, @Headers('idempotency-key') key: string | undefined, @Body(new ZodValidationPipe(publicBookSchema)) body: PublicBookDto, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    for (const g of [this.bookings.take(`${req.ip ?? '?'}|${token}`), this.perForm.take(`book|${token}`)]) if (!g.ok) throw new TooManyAttemptsError(g.retryAfterSeconds);
+    return this.submits.book(token, origin, key, body.starts_at, (o) => cors(res, o));
   }
 
   @Post(':token/submit')

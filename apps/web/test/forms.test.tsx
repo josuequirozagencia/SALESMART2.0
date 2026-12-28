@@ -15,7 +15,7 @@ const FIELDS: FormField[] = [
 const detail = (over: Partial<FormDetail> = {}): FormDetail => ({
   id: 'f1', name: 'Landing de cursos', description: null, status: 'draft', field_count: 3, submissions: 0, last_submission_at: null, public_token: '8a1d2e3f-0000-4000-8000-000000000001', created_at: AT,
   queue_id: null, pipeline_id: null, stage_id: null, extra_tag_id: null, consent_text: 'Acepto que me contacten por WhatsApp y por teléfono para atender mi solicitud.', thanks_message: '¡Gracias! Recibimos tus datos y te contactaremos en breve.', redirect_url: null,
-  allowed_domains: [], phone_prefix: '+593', follow_up: { task: true, channel_id: null, template_id: null, params: {}, text: null, ai: false }, owner_id: null, design: { button_color: '#6a44f2', button_shape: 'rounded', button_text: 'Enviar' }, fields: FIELDS, missing: [], ...over,
+  allowed_domains: [], phone_prefix: '+593', follow_up: { task: true, channel_id: null, template_id: null, params: {}, text: null, ai: false }, owner_id: null, design: { button_color: '#6a44f2', button_shape: 'rounded', button_text: 'Enviar' }, booking: { type_id: null, agenda_id: null, order: 'form_first', channel_id: null, template_id: null, params: {} }, disqualified_message: '¡Gracias! Por ahora no podemos agendarte.', fields: FIELDS, missing: [], ...over,
 });
 const card = (d: FormDetail): FormCard => ({ id: d.id, name: d.name, description: d.description, status: d.status, field_count: d.fields.length, submissions: d.submissions, last_submission_at: d.last_submission_at, public_token: d.public_token, created_at: d.created_at });
 
@@ -43,6 +43,8 @@ function server(w: World, me = ME_ADMIN): Record<string, Handler> {
       },
     }),
     'GET /forms/options': guard('options', () => ({ body: {
+      google_connected: false,
+      timezone: 'America/Guayaquil',
       advisors: [{ id: 'u1', name: 'Ana Pérez' }, { id: 'u2', name: 'Luis Navas' }],
       channels: [
         { id: 'c1', name: 'WhatsApp Norte', kind: 'official', agent: { id: 'a1', name: 'Sofía', sequence: 'needs_template' } },
@@ -288,16 +290,16 @@ describe('Formularios · campos', () => {
 });
 
 describe('Formularios · pasos', () => {
-  it('son cinco pasos; las flechas y «Siguiente» los recorren', async () => {
+  it('son seis pasos; las flechas y «Siguiente» los recorren', async () => {
     mockApi(server(world()));
     const d = await open();
-    expect(d.getAllByRole('tab').map((t) => t.textContent)).toEqual(['1Campos', '2Destino', '3Seguimiento', '4Diseño', '5Publicación']);
+    expect(d.getAllByRole('tab').map((t) => t.textContent)).toEqual(['1Campos', '2Destino', '3Agenda', '4Seguimiento', '5Diseño', '6Publicación']);
     d.getByRole('tab', { name: 'Campos' }).focus();
     await userEvent.keyboard('{ArrowDown}');
     expect(d.getByRole('tab', { name: 'Destino' })).toHaveFocus();
     expect(d.getByRole('tab', { name: 'Destino' })).toHaveAttribute('aria-selected', 'true');
-    await userEvent.click(d.getByRole('button', { name: 'Siguiente: Seguimiento' }));
-    expect(d.getByRole('tab', { name: 'Seguimiento' })).toHaveAttribute('aria-selected', 'true');
+    await userEvent.click(d.getByRole('button', { name: 'Siguiente: Agenda' }));
+    expect(d.getByRole('tab', { name: 'Agenda' })).toHaveAttribute('aria-selected', 'true');
   });
 });
 
@@ -554,5 +556,114 @@ describe('Formularios · envíos', () => {
     expect(await d.findByText('Todavía no hay envíos.')).toBeInTheDocument();
     await userEvent.click(d.getByRole('button', { name: 'Volver al editor' }));
     expect(fieldRows()).toHaveLength(2);
+  });
+});
+
+describe('Formularios · agenda (ADR-104)', () => {
+  const TYPE = { id: 'ty1', name: 'Diagnóstico', fact_name: null, modality: 'video', location: null, default_agenda_id: null, duration_minutes: 30, duration_min_minutes: 15, duration_max_minutes: 60, min_notice_minutes: 120, horizon_days: 30, max_active_per_contact: 1, confirmation_enabled: true, confirmation_text: null, reminder_text: null, reminder_offsets: [], ai_can_book: false, ai_can_reschedule: false, ai_can_cancel: false, ai_min_notice_minutes: 0, ai_max_reschedules: 0, ai_cancel_requires_reason: false, archived: false };
+  const withAgenda = (w: World, types: unknown[] = [TYPE]): Record<string, Handler> => ({
+    ...server(w),
+    'PATCH /forms/f1': (c) => {
+      rec(w, 'patch', c);
+      const p = c.body as Record<string, never>;
+      const b = w.form!.booking;
+      w.form = { ...w.form!, booking: { type_id: p['booking_type_id'] ?? null, agenda_id: p['booking_agenda_id'] ?? null, order: p['booking_order'] ?? b.order, channel_id: p['booking_channel_id'] ?? null, template_id: p['booking_template_id'] ?? null, params: p['booking_params'] ?? {} } };
+      return { body: w.form };
+    },
+    'GET /appointment-types': () => ({ body: { items: types, limits: { max_types: 50 }, variables: [] } as never }),
+    'GET /agendas': () => ({ body: { items: [{ id: 'ag1', name: 'Asesoría', capacity: 1, buffer_minutes: 0, days: null, inherit_queue_id: null, archived: false }], limits: { max_agendas: 50 } } as never }),
+  });
+  const QUESTION: FormField = { id: 'x4', key: 'inversion', kind: 'radio', label: '¿Cuánto inviertes?', maps_to: 'note', required: false, options: ['Nada', 'Más de $500'], placeholder: null, disqualify: null };
+  const patches = (w: World) => (w.calls['patch'] ?? []).map((c) => c.body);
+
+  it('se activa, se elige el tipo, la agenda y qué va primero; al guardar viaja todo junto', async () => {
+    const w = world();
+    mockApi(withAgenda(w));
+    const d = await open('Agenda');
+    await userEvent.click(d.getByLabelText('Que la persona agende su cita aquí mismo'));
+    await userEvent.click(await d.findByRole('radio', { name: /Primero el calendario/ }));
+    await saveAll();
+    expect(await d.findByRole('alert')).toHaveTextContent('Elige el tipo de cita');
+    expect(patches(w)).toEqual([]);
+    await userEvent.selectOptions(d.getByLabelText('Tipo de cita'), 'Diagnóstico');
+    expect(d.getByText(/Videollamada de 30 minutos/)).toBeInTheDocument();
+    expect(d.getByText(/Falta decir de quién son los horarios/)).toBeInTheDocument();
+    expect(d.getByText(/Google Calendar no está conectado/)).toBeInTheDocument();
+    await userEvent.selectOptions(d.getByLabelText('Horarios de'), 'Asesoría');
+    expect(d.queryByText(/Falta decir de quién/)).not.toBeInTheDocument();
+    await saveAll();
+    await waitFor(() => expect(patches(w)).toEqual([{ booking_type_id: 'ty1', booking_agenda_id: 'ag1', booking_order: 'calendar_first', booking_channel_id: null, booking_template_id: null, booking_params: {} }]));
+  });
+
+  it('por WhatsApp oficial pide plantilla con sus variables y avisa si ninguna lleva el enlace; por QR usa el texto del tipo', async () => {
+    const w = world({ form: detail({ booking: { type_id: 'ty1', agenda_id: 'ag1', order: 'form_first', channel_id: null, template_id: null, params: {} } }) });
+    mockApi(withAgenda(w));
+    const d = await open('Agenda');
+    await userEvent.selectOptions(await d.findByLabelText('Enviar la confirmación por WhatsApp'), 'WhatsApp Norte');
+    await saveAll();
+    expect(await d.findByRole('alert')).toHaveTextContent('Elige la plantilla');
+    await userEvent.selectOptions(d.getByLabelText('Plantilla de confirmación'), 'seguimiento_nombrado (es)');
+    expect(d.getByText(/Ninguna variable lleva el enlace/)).toBeInTheDocument();
+    const second = d.getByLabelText('Variable «servicio»');
+    await userEvent.clear(second);
+    await userEvent.type(second, '{{{{enlace_videollamada}}');
+    expect(d.queryByText(/Ninguna variable lleva el enlace/)).not.toBeInTheDocument();
+    await saveAll();
+    await waitFor(() => expect(patches(w)[0]).toMatchObject({ booking_type_id: 'ty1', booking_channel_id: 'c1', booking_template_id: 'tp1', booking_params: { 'body:nombre': '{{primer_nombre}}', 'body:servicio': '{{enlace_videollamada}}' } }));
+    await userEvent.selectOptions(d.getByLabelText('Enviar la confirmación por WhatsApp'), 'Ventas QR (QR)');
+    expect(d.getByText(/Sale el mensaje de confirmación del tipo de cita, con el enlace/)).toBeInTheDocument();
+    expect(d.queryByLabelText('Plantilla de confirmación')).not.toBeInTheDocument();
+  });
+
+  it('marca las respuestas que no califican: la pregunta pasa a obligatoria y renombrar la opción conserva la marca', async () => {
+    const w = world({ form: detail({ fields: [...FIELDS, QUESTION], booking: { type_id: 'ty1', agenda_id: 'ag1', order: 'form_first', channel_id: null, template_id: null, params: {} } }) });
+    mockApi(withAgenda(w));
+    const d = await open();
+    await userEvent.click(d.getByRole('button', { name: 'Editar «¿Cuánto inviertes?»' }));
+    await userEvent.click(within(d.getByRole('group', { name: 'Respuestas que no califican' })).getByLabelText('Nada'));
+    expect(d.getByLabelText('Obligatorio')).toBeChecked();
+    expect(d.getByLabelText('Obligatorio')).toBeDisabled();
+    const options = d.getByLabelText('Opciones');
+    await userEvent.click(options);
+    await userEvent.type(options, ' todavía', { initialSelectionStart: 4, initialSelectionEnd: 4 });
+    expect(within(d.getByRole('group', { name: 'Respuestas que no califican' })).getByLabelText('Nada todavía')).toBeChecked();
+    await goStep('Agenda');
+    expect(await d.findByRole('list', { name: 'Respuestas que no califican' })).toHaveTextContent('¿Cuánto inviertes?: no agenda quien responde «Nada todavía».');
+    await saveAll();
+    await waitFor(() => expect(w.calls['fields']).toHaveLength(1));
+    expect((w.calls['fields']![0]!.body as { fields: FormField[] }).fields[3]).toMatchObject({ required: true, options: ['Nada todavía', 'Más de $500'], disqualify: ['Nada todavía'] });
+  });
+
+  it('sin agenda no se ofrecen filtros; sin tipos de cita dice dónde crear uno', async () => {
+    const w = world({ form: detail({ fields: [...FIELDS, QUESTION] }) });
+    mockApi(withAgenda(w, []));
+    const d = await open();
+    await userEvent.click(d.getByRole('button', { name: 'Editar «¿Cuánto inviertes?»' }));
+    expect(d.queryByRole('group', { name: 'Respuestas que no califican' })).not.toBeInTheDocument();
+    await goStep('Agenda');
+    await userEvent.click(d.getByLabelText('Que la persona agende su cita aquí mismo'));
+    expect(d.getByText(/Primero crea un tipo de cita/)).toBeInTheDocument();
+    expect(d.getByRole('link', { name: 'Configuración › Citas' })).toHaveAttribute('href', '/settings/appointments');
+  });
+
+  it('apagar la agenda la quita del formulario', async () => {
+    const w = world({ form: detail({ booking: { type_id: 'ty1', agenda_id: 'ag1', order: 'form_first', channel_id: 'c3', template_id: null, params: {} } }) });
+    mockApi(withAgenda(w));
+    const d = await open('Agenda');
+    await userEvent.click(d.getByLabelText('Que la persona agende su cita aquí mismo'));
+    await saveAll();
+    await waitFor(() => expect(patches(w)).toEqual([{ booking_type_id: null, booking_agenda_id: null, booking_channel_id: null, booking_template_id: null, booking_params: {} }]));
+  });
+
+  it('los envíos dicen quién agendó y quién no calificó', async () => {
+    const sub = (id: string, over: Partial<FormSubmission>): FormSubmission => ({ id, at: AT, contact: { id: `c${id}`, name: `Persona ${id}` }, contact_created: true, source_url: null, utm: {}, values: {}, ...over });
+    const w = world({ submissions: [sub('1', { disqualified: false, appointment: { id: 'ap1', starts_at: '2027-01-05T20:00:00.000Z', status: 'scheduled' } }), sub('2', { disqualified: true, appointment: null })] });
+    mockApi(withAgenda(w));
+    const d = await open();
+    await userEvent.click(d.getByRole('button', { name: /^Envíos/ }));
+    const [one, two] = within(await d.findByRole('list', { name: 'Envíos recibidos' })).getAllByRole('listitem');
+    expect(one).toHaveTextContent(/Agendó · 5 ene/);
+    expect(one).not.toHaveTextContent('No calificó');
+    expect(two).toHaveTextContent('No calificó');
   });
 });

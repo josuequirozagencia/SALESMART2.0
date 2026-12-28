@@ -25,7 +25,12 @@ export interface FieldSpec {
   readonly required: boolean;
   readonly options: readonly string[] | null;
   readonly placeholder: string | null;
+  /** Opciones que no pasan el filtro para agendar (ADR-104); null = ninguna. */
+  readonly disqualify?: readonly string[] | null;
 }
+
+/** ¿Alguna respuesta de este envío (ya limpio) no pasa el filtro? */
+export const isDisqualified = (fields: readonly FieldSpec[], clean: Readonly<Record<string, unknown>>): boolean => fields.some((f) => f.disqualify?.includes(String(clean[f.key])) === true && clean[f.key] !== undefined);
 
 const issue = (path: string, code: string, message: string): ErrorDetail => ({ path, code, message });
 const CONTROL = /\p{Cc}/gu;
@@ -76,6 +81,12 @@ export function validateStructure(fields: readonly FieldSpec[]): ErrorDetail[] {
     if (CHOICE.has(f.kind) && (f.options === null || f.options.length < 1 || f.options.length > MAX_OPTIONS)) out.push(issue(`${at}.options`, 'invalid_options', `Un campo de selección necesita entre 1 y ${MAX_OPTIONS} opciones`));
     if (CHOICE.has(f.kind) && f.options && new Set(f.options.map((o) => o.toLowerCase())).size !== f.options.length) out.push(issue(`${at}.options`, 'duplicate', 'Las opciones no se pueden repetir'));
     if (!CHOICE.has(f.kind) && f.options !== null) out.push(issue(`${at}.options`, 'invalid_options', 'Solo los campos de selección llevan opciones'));
+    if (f.disqualify?.length) {
+      if (!CHOICE.has(f.kind)) out.push(issue(`${at}.disqualify`, 'invalid_disqualify', 'Solo los campos de selección pueden filtrar'));
+      else if (f.disqualify.some((o) => !f.options?.includes(o))) out.push(issue(`${at}.disqualify`, 'invalid_disqualify', 'La respuesta que no califica debe ser una de las opciones'));
+      // Una pregunta opcional que se deja en blanco se saltaría el filtro
+      if (!f.required) out.push(issue(`${at}.required`, 'required_field', `«${f.label}» filtra quién puede agendar: debe ser obligatoria`));
+    }
     if ((f.mapsTo === 'name' || f.mapsTo === 'phone') && !f.required) out.push(issue(`${at}.required`, 'required_field', 'El nombre y el teléfono son obligatorios'));
   });
   for (const t of ['name', 'phone']) if ((targets.get(t) ?? 0) !== 1) out.push(issue('fields', `needs_${t}`, t === 'name' ? 'Falta el campo del nombre (o hay más de uno)' : 'Falta el campo del teléfono (o hay más de uno)'));
