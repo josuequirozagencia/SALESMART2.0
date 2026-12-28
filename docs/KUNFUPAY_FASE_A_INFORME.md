@@ -99,9 +99,16 @@ Un puerto `PaymentProvider` (ya previsto en el Build Spec), con adaptador de Kun
 
 ## 8. Decisiones del responsable
 
-1. **¿Quién cobra a quién?** (a) Sales Smart cobra a sus empresas clientes: planes, créditos y espacio. (b) Tus clientes cobran a **sus** compradores con un enlace de pago desde el chat. **Este informe asume (a)**, que es lo que el Build Spec llama Billing. La (b) es otro proyecto: cada empresa necesitaría su propia cuenta de KunfuPay, y encaja con «Pago iniciado» del ADR-90, que sigue sin construir.
+1. **¿Quién cobra a quién?** **DECIDIDO el 2026-12-28: Sales Smart cobra a sus empresas clientes** (planes, créditos de IA y espacio; el «Billing» del Build Spec). Que las empresas cobren a **sus** compradores desde el chat queda fuera: sería otro proyecto, con una cuenta de KunfuPay por empresa.
 2. **¿Esperamos las respuestas del §7 antes de construir?** Recomendado: sí. USD y el aviso de reembolso cambian el diseño.
 3. **¿Se empieza por los créditos de IA?** Recomendado: sí, por riesgo.
+
+**No dependen de KunfuPay; se pueden definir ya:**
+
+4. **Precio de cada plan** en USD y si habrá pago anual. Hoy los planes no tienen precio (ADR-38).
+5. **Días de gracia** cuando un plan vence sin pagar. Propuesta: 3 días con aviso y después la cuenta en pausa, sin borrar nada.
+6. **Paquetes de créditos de IA** (cantidad y precio), con la comisión de la pasarela ya incluida en el precio.
+7. **Clientes actuales con plan asignado a mano.** Propuesta: siguen igual, sin vencimiento, hasta que el Súper Admin los pase a cobro por pasarela.
 
 ## 9. Lo que no se verificó
 
