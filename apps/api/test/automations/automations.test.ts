@@ -420,6 +420,31 @@ describe('motor: disparadores, condiciones y acciones', () => {
     expect((await admin.query(`SELECT stage_id FROM opportunities WHERE id = $1`, [opp2])).rows[0].stage_id).toBe(p.open1);
   });
 
+  it('mover de etapa con «crear si no tiene»: crea una sola oportunidad a nombre del responsable, la prueba en seco lo dice y con una abierta solo la mueve', async () => {
+    const p = await pipelineWithStages();
+    const move = { type: 'move_stage', stage_id: p.open2, create_if_missing: true };
+    // solo en una etapa abierta
+    const lost = (await admin.query(`INSERT INTO pipeline_stages (id, organization_id, pipeline_id, name, kind, color, position) VALUES ($1, $2, $3, 'Perdida', 'lost', 'gray', 4) RETURNING id`, [randomUUID(), ORG_A, p.pipeline])).rows[0].id as string;
+    expect((await call('POST', '/automations', T.alice, body('En perdida', { type: 'contact_created', filter: {} }, [{ type: 'move_stage', stage_id: lost, create_if_missing: true }]))).status).toBe(400);
+    const r = await live(T.alice, body('Mover o crear', { type: 'contact_created', filter: {} }, [move]));
+    const c = await mkContact(T.alice, 'Sin oportunidad');
+    await admin.query(`UPDATE contacts SET owner_id = $2 WHERE id = $1`, [c, IDS.carol]);
+    const dry = await call('POST', `/automations/${r.id}/test`, T.alice, { contact_id: c });
+    expect((await json<{ actions: unknown[] }>(dry)).actions[0]).toMatchObject({ would: 'do', detail: expect.stringContaining('Crearía la oportunidad') });
+    expect((await admin.query(`SELECT count(*)::int AS n FROM opportunities WHERE contact_id = $1`, [c])).rows[0].n).toBe(0);
+    await drain();
+    const rows = (await admin.query(`SELECT id, stage_id, status, owner_id, amount::text AS amount FROM opportunities WHERE contact_id = $1`, [c])).rows;
+    expect(rows).toEqual([{ id: rows[0].id, stage_id: p.open2, status: 'open', owner_id: IDS.carol, amount: '0.00' }]);
+    expect((await admin.query(`SELECT from_stage_id, to_stage_id, origin FROM stage_history WHERE opportunity_id = $1`, [rows[0].id])).rows).toEqual([{ from_stage_id: null, to_stage_id: p.open2, origin: 'automation' }]);
+    expect((await admin.query(`SELECT source FROM audit_logs WHERE entity_type = 'opportunity' AND entity_id = $1`, [rows[0].id])).rows).toEqual([{ source: 'automation' }]);
+    expect((await runsOf(T.alice, r.id)).find((x) => x.contact.id === c)!.steps[0]).toMatchObject({ outcome: 'done', detail: expect.stringContaining('se creó en la etapa') });
+    // con una abierta, la mueve y no crea otra
+    const other = await mkContact(T.alice, 'Con oportunidad');
+    const opp = await mkOpp(other, p.pipeline, p.open1);
+    await drain();
+    expect((await admin.query(`SELECT id, stage_id FROM opportunities WHERE contact_id = $1`, [other])).rows).toEqual([{ id: opp, stage_id: p.open2 }]);
+  });
+
   it('mover a «perdida» cierra la oportunidad abierta con su motivo («Sin respuesta» si no se indica), la prueba en seco lo dice y una ya cerrada no se toca', async () => {
     const p = await pipelineWithStages();
     const lost = (await admin.query(`INSERT INTO pipeline_stages (id, organization_id, pipeline_id, name, kind, color, position) VALUES ($1, $2, $3, 'Perdida', 'lost', 'gray', 4) RETURNING id`, [randomUUID(), ORG_A, p.pipeline])).rows[0].id as string;

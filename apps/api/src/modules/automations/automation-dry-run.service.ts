@@ -169,7 +169,7 @@ export class AutomationDryRunService {
           .where(and(eq(opportunities.contactId, k.contactId), eq(opportunities.pipelineId, target.pipelineId), eq(opportunities.status, 'open'), isNull(opportunities.deletedAt)))
           .orderBy(desc(opportunities.createdAt))
           .limit(1);
-        if (!opp) return skip('El contacto no tiene una oportunidad abierta en ese pipeline');
+        if (!opp) return a.create_if_missing && target.kind === 'open' ? doIt(`Crearía la oportunidad en «${target.name}»`) : skip('El contacto no tiene una oportunidad abierta en ese pipeline');
         if (opp.stageId === target.id) return skip('La oportunidad ya está en esa etapa');
         return doIt(target.kind === 'lost' ? `Cerraría la oportunidad como perdida («${a.lost_reason ?? DEFAULT_LOST_REASON}») en «${target.name}»` : `Movería la oportunidad a «${target.name}»`);
       }

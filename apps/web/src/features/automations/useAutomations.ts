@@ -32,6 +32,8 @@ export interface Action {
   stage_id?: string;
   /** Solo al mover a la etapa de perdida (ADR-87). */
   lost_reason?: string;
+  /** Mover de etapa: sin oportunidad abierta, crearla en esa etapa. */
+  create_if_missing?: boolean;
   field?: string;
   value?: string;
   tag_id?: string;
@@ -124,7 +126,7 @@ export function cleanAction(a: Action): Action {
       return { type: a.type, mode, ...(mode === 'user' ? { user_id: a.user_id ?? '' } : {}), ...(mode === 'queue' ? { queue_id: a.queue_id ?? '' } : {}), also_owner: a.also_owner ?? false };
     }
     case 'move_stage':
-      return { type: a.type, stage_id: a.stage_id ?? '', ...((a.lost_reason ?? '').trim() ? { lost_reason: a.lost_reason!.trim() } : {}) };
+      return { type: a.type, stage_id: a.stage_id ?? '', ...((a.lost_reason ?? '').trim() ? { lost_reason: a.lost_reason!.trim() } : {}), ...(a.create_if_missing ? { create_if_missing: true } : {}) };
     case 'set_field':
       return { type: a.type, field: a.field ?? '', value: a.value ?? '' };
     case 'add_tag':

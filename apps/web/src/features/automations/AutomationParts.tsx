@@ -295,10 +295,16 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
       {a.type === 'assign_appointment_owner' ? <AppointmentOwnerFields a={a} aria={aria} set={set} onChange={onChange} o={o} /> : null}
       {a.type === 'move_stage' ? (
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2">
-          <Select aria-label={aria('etapa')} value={a.stage_id ?? ''} onChange={(v) => set({ stage_id: v, lost_reason: moveStages.some((s) => s.id === v && s.lost) ? (a.lost_reason ?? 'Sin respuesta') : undefined })}>
+          <Select aria-label={aria('etapa')} value={a.stage_id ?? ''} onChange={(v) => set({ stage_id: v, lost_reason: moveStages.some((s) => s.id === v && s.lost) ? (a.lost_reason ?? 'Sin respuesta') : undefined, ...(moveStages.some((s) => s.id === v && s.lost) ? { create_if_missing: undefined } : {}) })}>
             <option value="">Elige una etapa</option>
             {moveStages.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
           </Select>
+          {!toLost && a.stage_id ? (
+            <label className="flex items-start gap-2 text-[13px]">
+              <input type="checkbox" className="mt-0.5 h-4 w-4" aria-label={aria('crear la oportunidad si no tiene')} checked={a.create_if_missing ?? false} onChange={(e) => set({ create_if_missing: e.target.checked })} />
+              <span>Si no tiene oportunidad abierta, crearla en esta etapa (a nombre del responsable del contacto y en cero).</span>
+            </label>
+          ) : null}
           {toLost ? (
             <>
               <Input aria-label={aria('motivo de la pérdida')} value={a.lost_reason ?? ''} maxLength={200} placeholder="Sin respuesta" onChange={(e) => set({ lost_reason: e.target.value })} />

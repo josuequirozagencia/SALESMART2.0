@@ -247,8 +247,10 @@ export class OpportunitiesService {
   /**
    * Una automatización mueve la oportunidad ABIERTA más reciente del contacto en el pipeline de la etapa a esa etapa (M9.3, ADR-54). Solo etapas visibles: ganar tiene su propio proceso (la venta) y no se hace aquí.
    * Mover a «perdida» (ADR-87) CIERRA la oportunidad con su motivo (sin uno, «Sin respuesta»). Historial con origen `automation` y auditoría; anuncia el cambio de etapa (con el origen de la cadena, para cortar ciclos). Devuelve qué pasó.
+   * Con `createIfMissing`, si no hay ninguna abierta en ese pipeline la crea en una etapa abierta, a nombre del responsable del contacto y en cero.
    */
-  async moveByRule(tx: TenantTx, contactId: string, stageId: string, lostReason?: string): Promise<'moved' | 'lost' | 'same' | 'no_opportunity' | 'invalid_stage'> {
+  async moveByRule(tx: TenantTx, contactId: string, stageId: string, opts: { lostReason?: string | undefined; createIfMissing?: boolean } = {}): Promise<'moved' | 'created' | 'lost' | 'same' | 'no_opportunity' | 'invalid_stage'> {
+    const { lostReason, createIfMissing = false } = opts;
     const [target] = await tx.select().from(pipelineStages).where(and(eq(pipelineStages.id, stageId), isNull(pipelineStages.deletedAt))).limit(1);
     if (!target || target.isHidden || target.kind === 'won') return 'invalid_stage';
     const [opp] = await tx
@@ -258,7 +260,11 @@ export class OpportunitiesService {
       .orderBy(desc(opportunities.createdAt))
       .limit(1)
       .for('update');
-    if (!opp) return 'no_opportunity';
+    if (!opp) {
+      if (!createIfMissing || target.kind !== 'open') return 'no_opportunity';
+      await this.createByRule(tx, contactId, target.pipelineId, target.id);
+      return 'created';
+    }
     if (opp.stageId === target.id) return 'same';
     const now = new Date();
     const status = target.kind === 'lost' ? 'lost' : 'open';
@@ -268,6 +274,15 @@ export class OpportunitiesService {
     await writeAudit(tx, { entityType: AUDIT, entityId: opp.id, field: 'stage_id', oldValue: opp.stageId, newValue: { stage_id: target.id, status }, source: 'automation' });
     await this.events?.emit(tx, { type: 'stage_changed', contactId, key: `stage_changed:${opp.id}:${target.id}:${now.getTime()}`, opportunityId: opp.id, pipelineId: opp.pipelineId, fromStageId: opp.stageId, toStageId: target.id, status });
     return status === 'lost' ? 'lost' : 'moved';
+  }
+
+  private async createByRule(tx: TenantTx, contactId: string, pipelineId: string, stageId: string): Promise<void> {
+    const [contact] = await tx.select({ ownerId: contacts.ownerId }).from(contacts).where(eq(contacts.id, contactId)).limit(1);
+    const ownerId = contact?.ownerId ?? null;
+    const [row] = await tx.insert(opportunities).values({ pipelineId, stageId, contactId, amount: '0.00', ownerId, status: 'open', createdBy: null }).returning({ id: opportunities.id });
+    await tx.insert(stageHistory).values({ opportunityId: row!.id, fromStageId: null, toStageId: stageId, userId: null, origin: 'automation' });
+    await writeAudit(tx, { entityType: AUDIT, entityId: row!.id, newValue: { contact_id: contactId, pipeline_id: pipelineId, stage_id: stageId, amount: '0.00', owner_id: ownerId }, source: 'automation' });
+    await this.events?.emit(tx, { type: 'opportunity_created', contactId, key: `opportunity_created:${row!.id}`, opportunityId: row!.id, pipelineId, stageId });
   }
 
   /**
