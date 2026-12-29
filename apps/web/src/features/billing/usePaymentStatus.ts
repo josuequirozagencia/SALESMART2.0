@@ -6,6 +6,8 @@ export interface PaymentStatus {
   due_since: string | null;
   pause_at: string | null;
   paused: boolean;
+  /** `cancelled` = se canceló el plan y terminó lo pagado. Sin el dato (servidor anterior) se trata como un cobro fallido. */
+  reason?: 'failed' | 'cancelled' | null;
   can_pay: boolean;
 }
 

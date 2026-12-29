@@ -269,11 +269,15 @@ export function paymentFailedMail(m: PaymentFailedMail): MailContent {
   const org = esc(m.organizationName);
   const when = esc(m.pauseWhen);
   const reminder = m.stage === 'reminder';
-  const headline = reminder ? 'Recordatorio: tu cuenta queda en pausa pronto' : 'No pudimos cobrar tu plan';
-  const lead = reminder
+  const ended = m.reason === 'cancelled';
+  const headline = reminder ? 'Recordatorio: tu cuenta queda en pausa pronto' : ended ? 'Tu plan terminó' : 'No pudimos cobrar tu plan';
+  const lead = ended
+    ? `Se canceló el plan de <b>${org}</b> en Sales Smart y ya terminó el periodo pagado.`
+    : reminder
     ? `Todavía no pudimos cobrar el plan de <b>${org}</b> en Sales Smart.`
     : `No pudimos cobrar el plan de <b>${org}</b> en Sales Smart (por ejemplo, la tarjeta fue rechazada o venció).`;
-  const detail = `Tu equipo sigue trabajando con normalidad hasta el <b>${when}</b>. Si para entonces el pago no pasa, la cuenta queda en pausa. No se borra nada: en cuanto pagues, la cuenta se reactiva sola.`;
+  const unpaid = ended ? 'Si para entonces no pagas un plan' : 'Si para entonces el pago no pasa';
+  const detail = `Tu equipo sigue trabajando con normalidad hasta el <b>${when}</b>. ${unpaid}, la cuenta queda en pausa. No se borra nada: en cuanto pagues, la cuenta se reactiva sola.`;
   const button = m.payUrl
     ? `<tr><td align="center" style="padding:6px 0 14px;"><a href="${esc(m.payUrl)}" style="display:inline-block;background:#6a44f2;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;border-radius:10px;padding:12px 22px;">Pagar ahora</a></td></tr>
 <tr><td style="font-size:12px;line-height:1.5;color:#5f5a7a;word-break:break-all;">Si el botón no funciona, copia y pega este enlace en tu navegador:<br>${esc(m.payUrl)}</td></tr>`
@@ -287,8 +291,8 @@ ${button}`,
     'Recibes este aviso porque administras la facturación de tu empresa en Sales Smart.',
   );
   const how = m.payUrl ? `Paga aquí: ${m.payUrl}` : 'Entra a Sales Smart > Configuración > Plan y pagos para pagar.';
-  const leadText = reminder ? `Todavía no pudimos cobrar el plan de ${m.organizationName} en Sales Smart.` : `No pudimos cobrar el plan de ${m.organizationName} en Sales Smart (por ejemplo, la tarjeta fue rechazada o venció).`;
-  const text = `${headline} — Sales Smart\n\n${leadText}\n\nTu equipo sigue trabajando con normalidad hasta el ${m.pauseWhen}. Si para entonces el pago no pasa, la cuenta queda en pausa. No se borra nada: en cuanto pagues, la cuenta se reactiva sola.\n\n${how}\n\nRecibes este aviso porque administras la facturación de tu empresa en Sales Smart.\n`;
+  const leadText = ended ? `Se canceló el plan de ${m.organizationName} en Sales Smart y ya terminó el periodo pagado.` : reminder ? `Todavía no pudimos cobrar el plan de ${m.organizationName} en Sales Smart.` : `No pudimos cobrar el plan de ${m.organizationName} en Sales Smart (por ejemplo, la tarjeta fue rechazada o venció).`;
+  const text = `${headline} — Sales Smart\n\n${leadText}\n\nTu equipo sigue trabajando con normalidad hasta el ${m.pauseWhen}. ${unpaid}, la cuenta queda en pausa. No se borra nada: en cuanto pagues, la cuenta se reactiva sola.\n\n${how}\n\nRecibes este aviso porque administras la facturación de tu empresa en Sales Smart.\n`;
   const name = m.organizationName.slice(0, 60);
-  return { subject: reminder ? `Recordatorio: paga el plan de ${name} para no quedar en pausa` : `No pudimos cobrar el plan de ${name}`, html, text };
+  return { subject: reminder ? `Recordatorio: paga el plan de ${name} para no quedar en pausa` : ended ? `Terminó el plan de ${name}` : `No pudimos cobrar el plan de ${name}`, html, text };
 }

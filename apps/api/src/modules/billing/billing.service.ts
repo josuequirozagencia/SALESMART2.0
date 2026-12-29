@@ -117,6 +117,12 @@ export class BillingService {
     return active ? { values: active.values } : null;
   }
 
+  /** ¿Esta empresa puede comprar en línea? Con `PAYMENT_TEST_ORG_IDS`, solo las de la prueba (los avisos de pagos ya hechos se aplican igual). */
+  private openForOrg(): boolean {
+    const only = this.cfg.channels.paymentTestOrgIds;
+    return only.length === 0 || only.includes(TenantContext.current().organizationId.toLowerCase());
+  }
+
   async overview(): Promise<BillingOverview> {
     // Si un pago confirmado aún no dejó el plan asignado (falló ese paso), se reintenta aquí
     await this.ensurePlanApplied();
@@ -126,7 +132,8 @@ export class BillingService {
       const o = await tx.select().from(billingOrders).orderBy(desc(billingOrders.createdAt), desc(billingOrders.id)).limit(RECENT_ORDERS);
       return { sub: s ?? null, orders: o };
     });
-    return { payments_available: creds !== null, plan, subscription: sub ? subscriptionView(sub) : null, plans, credit_packs: packs, orders: orders.map(orderView) };
+    const open = this.openForOrg();
+    return { payments_available: open && creds !== null, plan, subscription: sub ? subscriptionView(sub) : null, plans: open ? plans : [], credit_packs: open ? packs : [], orders: orders.map(orderView) };
   }
 
   /**
@@ -136,7 +143,7 @@ export class BillingService {
   async checkout(item: CheckoutItem, idempotencyKey: string): Promise<{ order: OrderView; replayed: boolean }> {
     const creds = await this.credentials();
     const base = this.cfg.frontend.baseUrl;
-    if (!creds || !base) throw new ServiceUnavailableError('PAYMENTS_UNAVAILABLE', 'El pago en línea aún no está disponible. Escríbenos para activar tu plan');
+    if (!creds || !base || !this.openForOrg()) throw new ServiceUnavailableError('PAYMENTS_UNAVAILABLE', 'El pago en línea aún no está disponible. Escríbenos para activar tu plan');
     const product = await this.product(item);
     const userId = TenantContext.current().userId ?? null;
     const now = new Date();

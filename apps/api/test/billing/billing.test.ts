@@ -12,11 +12,12 @@ import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CoreModule } from '../../src/core.module';
+import type { AppConfig } from '../../src/config';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { addPeriod, BillingModule, FAKE_PAYMENT_SIGNATURE_HEADER, PAYMENT_PROVIDER, signFakePayment, type FakePaymentProvider } from '../../src/modules/billing';
-import { CHECKOUT_LIMIT } from '../../src/modules/billing/billing.service';
+import { BillingService, CHECKOUT_LIMIT } from '../../src/modules/billing/billing.service';
 import { OrganizationsModule } from '../../src/modules/organizations';
 import { PlatformModule } from '../../src/modules/platform';
 import { Argon2idHasher } from '../../src/security';
@@ -437,6 +438,27 @@ describe('cobro recurrente del plan', () => {
     const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
     expect((await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id })).status).toBe(201);
     expect(fake.products).toHaveLength(2);
+  });
+});
+
+describe('cobro abierto solo a empresas de prueba', () => {
+  it('con PAYMENT_TEST_ORG_IDS las demás no ven nada a la venta ni pueden pagar; la de prueba sí', async () => {
+    const pack = await json<{ id: string }>(await call('POST', '/platform/billing/credit-packs', T.root, { name: 'Prueba', credits: 100, price_amount: '1', currency: 'USD' }));
+    // La configuración está congelada: se cambia la que usa el servicio
+    const svc = app.get(BillingService) as unknown as { cfg: AppConfig };
+    const cfg = svc.cfg;
+    svc.cfg = { ...cfg, channels: { ...cfg.channels, paymentTestOrgIds: [ORG_A] } };
+    try {
+      const a = await json<{ payments_available: boolean; credit_packs: unknown[] }>(await call('GET', '/billing', T.alice));
+      expect(a.payments_available).toBe(true);
+      expect(a.credit_packs).toHaveLength(1);
+      expect(await json(await call('GET', '/billing', T.bob))).toMatchObject({ payments_available: false, credit_packs: [], plans: [] });
+      const buy = (token: string) => call('POST', '/billing/checkout', token, { item: 'credits', credit_pack_id: pack.id }, { 'idempotency-key': 'solo-prueba-0001' });
+      expect((await buy(T.bob)).status).toBe(503);
+      expect((await buy(T.alice)).status).toBe(201);
+    } finally {
+      svc.cfg = cfg;
+    }
   });
 });
 

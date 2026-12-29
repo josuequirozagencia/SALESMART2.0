@@ -79,10 +79,10 @@ export interface PaymentProvider {
    */
   parseWebhook(creds: PaymentCredentials, rawBody: Buffer, headers: Readonly<Record<string, string | undefined>>): PaymentEvent[];
   /**
-   * Cancela en la pasarela una suscripción que ya no se usa (p. ej., la vieja con el cobro pendiente cuando la empresa pagó una nueva), para que no se vuelva a cobrar. Que ya esté cancelada no es un
-   * error. Falla con `PaymentProviderError`.
+   * Cancela en la pasarela una suscripción que ya no se usa (p. ej., la vieja con el cobro pendiente cuando la empresa pagó una nueva), para que no se vuelva a cobrar. `checkoutRef` es el
+   * `providerRef` que devolvió `createCheckout`. Que ya esté cancelada no es un error; no poder confirmarlo, sí. Falla con `PaymentProviderError`.
    */
-  cancelSubscription(creds: PaymentCredentials, subscriptionRef: string): Promise<void>;
+  cancelSubscription(creds: PaymentCredentials, checkoutRef: string): Promise<void>;
 }
 
 export class PaymentSignatureError extends Error {

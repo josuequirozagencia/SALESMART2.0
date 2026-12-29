@@ -129,6 +129,8 @@ export interface PaymentFailedMail {
   to: string;
   organizationName: string;
   stage: 'failed' | 'reminder';
+  /** `failed` = un cobro que no pasó; `cancelled` = se canceló el plan y terminó lo pagado. */
+  reason: 'failed' | 'cancelled';
   pauseWhen: string;
   /** Enlace COMPLETO a Configuración › Plan y pagos (`<FRONTEND_BASE_URL>/settings/billing`; pide sesión). `null` = sin dirección pública: el correo indica la ruta en palabras. */
   payUrl: string | null;

@@ -1,6 +1,7 @@
 import { NavLink } from 'react-router-dom';
 import { useSession } from '../../lib/session';
 import { PAGE_TITLE } from '../../ui/PageHeader';
+import { managesCompany } from './navGroups';
 
 const tab = ({ isActive }: { isActive: boolean }): string => `-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-2 text-[13.5px] font-semibold ${isActive ? 'border-accent text-fg' : 'border-transparent text-muted hover:text-fg'}`;
 
@@ -9,7 +10,7 @@ export function SettingsNav() {
   const { state } = useSession();
   // «Empresa» (V25): para quien mira la empresa como administrador (también agencia, soporte y «Ver como»); el servidor decide si puede editar
   const me = state.status === 'authed' ? state.me : null;
-  const company = me !== null && me.organization.kind === 'client' && me.role !== 'advisor' && me.access_level !== 'advisor' && me.viewing_as !== 'advisor';
+  const company = me !== null && managesCompany(me);
   return (
     <div className="grid gap-3">
       <h1 className={PAGE_TITLE}>Configuración</h1>

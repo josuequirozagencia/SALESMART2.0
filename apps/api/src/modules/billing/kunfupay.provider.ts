@@ -146,14 +146,19 @@ export class KunfuPayProvider implements PaymentProvider {
     return { providerRef: id, checkoutUrl: url };
   }
 
-  /** `POST /api/v1/external/subscriptions/:id/cancel` (inmediato). Una suscripción ya cancelada o que Kunfu Pay no encuentra (409/404) no es un error: no queda nada que cobrar. */
+  /**
+   * `POST /api/v1/external/subscriptions/:id/cancel` (inmediato; no reembolsa). El id es el de la SESIÓN, no `subscriptionId`. Kunfu Pay puede negarse con un cobro sin resolver, así que un 404 o un
+   * 409 solo cuentan como hechos si al consultar la suscripción ya está cancelada: darlos por buenos dejaría viva una suscripción que se sigue cobrando.
+   */
   async cancelSubscription(creds: PaymentCredentials, subscriptionRef: string): Promise<void> {
     if (!/^[A-Za-z0-9_-]{1,200}$/.test(subscriptionRef)) throw new PaymentProviderError('rejected', 'La suscripción de Kunfu Pay no es válida');
+    const path = `/api/v1/external/subscriptions/${encodeURIComponent(subscriptionRef)}`;
     try {
-      await this.call(creds, 'POST', `/api/v1/external/subscriptions/${encodeURIComponent(subscriptionRef)}/cancel`, {}, `ss-cancel-${subscriptionRef}`);
+      await this.call(creds, 'POST', `${path}/cancel`, {});
     } catch (e) {
-      if (e instanceof PaymentProviderError && e.code === 'rejected' && (e.status === 404 || e.status === 409)) return;
-      throw e;
+      if (!(e instanceof PaymentProviderError && e.code === 'rejected' && (e.status === 404 || e.status === 409))) throw e;
+      const now = await this.call(creds, 'GET', path);
+      if (now['status'] !== 'canceled' && now['status'] !== 'cancelled') throw e;
     }
   }
 

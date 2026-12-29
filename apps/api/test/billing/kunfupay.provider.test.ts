@@ -101,12 +101,18 @@ describe('cobros', () => {
     expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(['POST /api/v1/external/subscriptions/products', 'GET /api/v1/external/products/prod_9']);
   });
 
-  it('cancela una suscripción: ya cancelada o inexistente no es un error; una caída sí, y un id raro ni se envía', async () => {
+  it('cancela una suscripción: un 404 o 409 solo vale si Kunfu Pay confirma que ya está cancelada; una caída falla, y un id raro ni se envía', async () => {
     await provider().cancelSubscription(CREDS, 'sub_contract_1');
-    expect(seen[0]).toMatchObject({ method: 'POST', url: '/api/v1/external/subscriptions/sub_contract_1/cancel', idem: 'ss-cancel-sub_contract_1' });
+    expect(seen[0]).toMatchObject({ method: 'POST', url: '/api/v1/external/subscriptions/sub_contract_1/cancel' });
     for (const status of [404, 409]) {
-      reply = (_q, res) => json(res, status, { code: 'SUBSCRIPTION_ALREADY_CANCELED' });
+      let now = 'canceled';
+      reply = (q, res) => (q.method === 'GET' ? json(res, 200, { id: 'sub_x', status: now }) : json(res, status, { code: 'RESOURCE_CONFLICT' }));
       await provider().cancelSubscription(CREDS, 'sub_x');
+      // un cobro sin resolver la bloquea: sigue viva y no se da por cancelada
+      now = 'active';
+      expect((await fail(provider().cancelSubscription(CREDS, 'sub_x'))).code).toBe('rejected');
+      reply = (_q, res) => json(res, status, {});
+      expect((await fail(provider().cancelSubscription(CREDS, 'sub_x'))).code).toBe('rejected');
     }
     reply = (_q, res) => json(res, 503, {});
     expect((await fail(provider().cancelSubscription(CREDS, 'sub_x'))).code).toBe('unavailable');
