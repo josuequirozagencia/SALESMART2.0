@@ -73,6 +73,18 @@ function fieldsServer(initial: CustomField[], manage = true, over: { post?: Hand
   return s;
 }
 
+/** Rutas de «eliminar» para un campo: el uso que devuelve el servidor y el registro de las peticiones. */
+function deleteRoutes(s: FieldsServer, id: string, usage: { contacts: number; forms: Array<{ id: string; name: string }>; automations: Array<{ id: string; name: string }> }) {
+  const deleted: string[] = [];
+  s.routes[`GET /custom-fields/${id}/usage`] = () => ({ body: usage });
+  s.routes[`DELETE /custom-fields/${id}`] = () => {
+    deleted.push(id);
+    s.state.splice(s.state.findIndex((f) => f.id === id), 1);
+    return { body: { deleted: true } };
+  };
+  return deleted;
+}
+
 const settings = (path = '/settings/fields') => renderApp(path);
 const rowOf = async (name: string) => within(await screen.findByRole('list', { name: 'Campos' })).getByText(name).closest('li')!;
 
@@ -252,6 +264,37 @@ describe('Configuración › Campos personalizados', () => {
     await waitFor(() => expect(s.archives).toHaveLength(2));
     expect(s.archives[1]).toEqual({ id: 'f-ciudad', action: 'restore' });
     await waitFor(() => expect(within(screen.getByRole('list', { name: 'Campos' })).getByText('Ciudad')).toBeInTheDocument());
+  });
+
+  const openDelete = async () => {
+    await userEvent.click(await screen.findByLabelText('Ver archivados (1)'));
+    await userEvent.click(within(await screen.findByRole('list', { name: 'Campos archivados' })).getByRole('button', { name: 'Eliminar Ciudad' }));
+    return screen.findByRole('dialog', { name: 'Eliminar «Ciudad»' });
+  };
+
+  it('eliminar un archivado: dice cuántos contactos tienen dato, pide confirmar y el campo desaparece', async () => {
+    const s = fieldsServer([fld('ciudad', 'Ciudad', 'text', { archived_at: '2026-10-16T12:00:00.000Z' })]);
+    const deleted = deleteRoutes(s, 'f-ciudad', { contacts: 3, forms: [], automations: [] });
+    mockApi({ ...authed(ME_ADMIN), ...s.routes });
+    settings();
+    const dialog = within(await openDelete());
+    expect(await dialog.findByText(/3 contactos tienen dato en este campo/)).toBeInTheDocument();
+    expect(deleted).toEqual([]);
+    await userEvent.click(dialog.getByRole('button', { name: 'Eliminar campo' }));
+    await waitFor(() => expect(deleted).toEqual(['f-ciudad']));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByLabelText(/Ver archivados/)).not.toBeInTheDocument());
+  });
+
+  it('si un formulario o una automatización lo usan, se nombran y no se ofrece eliminar', async () => {
+    const s = fieldsServer([fld('ciudad', 'Ciudad', 'text', { archived_at: '2026-10-16T12:00:00.000Z' })]);
+    deleteRoutes(s, 'f-ciudad', { contacts: 0, forms: [{ id: '1', name: 'Web' }], automations: [{ id: '2', name: 'Entrante' }] });
+    mockApi({ ...authed(ME_ADMIN), ...s.routes });
+    settings();
+    const dialog = within(await openDelete());
+    expect(await dialog.findByText('Formulario «Web»')).toBeInTheDocument();
+    expect(dialog.getByText('Automatización «Entrante»')).toBeInTheDocument();
+    expect(dialog.queryByRole('button', { name: 'Eliminar campo' })).not.toBeInTheDocument();
   });
 });
 

@@ -59,7 +59,7 @@ export function friendlyError(e: unknown, fallback = 'No pudimos completar la ac
     case 'PHONE_TAKEN': return 'Uno de los teléfonos ya pertenece a otro contacto de tu empresa.';
     case 'OWNER_NOT_ALLOWED': return e.message;
     // Campos personalizados (ADR-44): el servidor ya redacta el motivo
-    case 'CUSTOM_FIELD_EXISTS': case 'CUSTOM_FIELD_KEY_RESERVED': case 'CUSTOM_FIELD_LIMIT': case 'CUSTOM_FIELD_ARCHIVED': case 'CUSTOM_FIELD_ORDER_STALE': return e.message;
+    case 'CUSTOM_FIELD_EXISTS': case 'CUSTOM_FIELD_KEY_RESERVED': case 'CUSTOM_FIELD_LIMIT': case 'CUSTOM_FIELD_ARCHIVED': case 'CUSTOM_FIELD_ORDER_STALE': case 'CUSTOM_FIELD_NOT_ARCHIVED': case 'CUSTOM_FIELD_IN_USE': return e.message;
     // Etiquetas y listas (ADR-46): el servidor ya redacta el motivo
     case 'TAG_EXISTS': case 'TAG_SYSTEM': case 'TAG_LIMIT': case 'LIST_EXISTS': case 'LIST_LIMIT': case 'LIST_FULL': case 'LIST_NOT_FIXED': case 'LIST_NOT_DYNAMIC': case 'LIST_NOT_YOURS': case 'LIST_SHARE_NOT_ALLOWED': return e.message;
     // Pipelines y etapas (ADR-49): el servidor ya redacta el motivo

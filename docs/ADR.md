@@ -855,6 +855,12 @@ Una tabla de valores por tipo (índices más simples, cuatro tablas para lo mism
 ### Impacto
 Migraciones `0027_m32_custom_fields` (tablas, restricciones, RLS forzada) y `0028_m32_custom_fields_grants_permissions` (privilegios y permiso `custom_fields.manage`); esquema `custom-fields.ts`; módulo `custom-fields` (definiciones y valores) integrado en `contacts`; web: Configuración › Campos personalizados y campos dinámicos en el formulario de contacto; Build Spec §5.2, §6.3, §7 y §14; `CLAUDE.md`.
 
+### Enmienda (2026-12-28): eliminar un campo archivado
+
+**Decisión (responsable de producto, opción A):** un campo **archivado** se puede eliminar. Es un borrado lógico (`deleted_at`, migración `0204`): deja de verse en todas las pantallas, también en «Ver archivados», y no se restaura desde la aplicación; **los valores de los contactos se conservan** en la base y la variable sigue reservada. No se puede eliminar mientras un formulario o una automatización vigentes lo usen (se dice cuáles). `GET /v1/custom-fields/:id/usage` y `DELETE /v1/custom-fields/:id` (`custom_fields.manage`), con auditoría.
+
+**Alternativa descartada:** borrar la definición y sus valores (irreversible y `app_rw` no tiene DELETE). **Impacto:** las listas guardadas y los textos que usen el campo se comportan como con uno archivado, ahora sin vuelta atrás desde la aplicación; no se bloquea la eliminación por ellos.
+
 ## ADR-45 — Etiquetas del sistema, atribución de Meta Ads y salida de eventos CAPI (M3.3)
 **Estado: APROBADO el 2026-10-16 por el responsable de producto, con las recomendaciones de la sección «Decisiones tomadas».** Parte de `docs/M3_3_PLAN.md` (que pedía un «ADR-44»; ese número y las migraciones 0027–0028 ya están usados por los campos personalizados, así que este ADR es el 45 y las migraciones serán 0029 en adelante). Aplica ADR-08/18 (etiquetas del sistema, Purchase sobre el total con ventana de gracia) y ADR-43.
 

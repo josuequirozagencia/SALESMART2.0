@@ -1,0 +1,2 @@
+ALTER TABLE "custom_field_definitions" ADD COLUMN "deleted_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "custom_field_definitions" ADD CONSTRAINT "custom_field_definitions_deleted_archived" CHECK ("custom_field_definitions"."deleted_at" IS NULL OR "custom_field_definitions"."archived_at" IS NOT NULL);

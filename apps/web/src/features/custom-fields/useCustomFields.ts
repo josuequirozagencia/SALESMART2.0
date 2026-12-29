@@ -68,6 +68,25 @@ export function useArchiveField() {
   });
 }
 
+export interface FieldUsage {
+  contacts: number;
+  forms: Array<{ id: string; name: string }>;
+  automations: Array<{ id: string; name: string }>;
+}
+
+/** Cuántos contactos tienen dato en el campo y qué formularios o automatizaciones lo usan (para confirmar antes de eliminarlo). */
+export function useFieldUsage(id: string) {
+  return useQuery({ queryKey: ['custom-fields', 'usage', id], gcTime: 0, queryFn: () => api<FieldUsage>(`/custom-fields/${id}/usage`) });
+}
+
+export function useDeleteField() {
+  const done = useInvalidate();
+  return useMutation({
+    mutationFn: (id: string) => api<{ deleted: true }>(`/custom-fields/${id}`, { method: 'DELETE' }),
+    onSettled: () => done(true),
+  });
+}
+
 export function useReorderFields() {
   const done = useInvalidate();
   return useMutation({

@@ -1429,6 +1429,13 @@
       "when": 1801800000000,
       "tag": "0203_pagos_kunfupay_productos",
       "breakpoints": true
+    },
+    {
+      "idx": 204,
+      "version": "7",
+      "when": 1801900000000,
+      "tag": "0204_campos_eliminados",
+      "breakpoints": true
     }
   ]
 }
