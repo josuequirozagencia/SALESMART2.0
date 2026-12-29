@@ -50,11 +50,16 @@ async function answer(page: Page, name: string, phone: string, option: string): 
   await page.locator('input[name=consent]').check();
   await page.getByRole('button', { name: 'Enviar' }).click();
 }
-/** Elige el primer día con horas y devuelve la hora elegida. */
-async function choose(page: Page): Promise<string> {
+/** Elige un día con horas (el primero, o uno entero) y devuelve la hora elegida. A hoy pueden faltarle las horas que ya pasaron o que están muy cerca: quien compara la lista completa pide `fullDay`. */
+async function choose(page: Page, fullDay = false): Promise<string> {
   const calendar = page.getByRole('region', { name: 'Elige el día y la hora' });
-  await expect(calendar.locator('button.day:not([disabled])').first()).toBeVisible();
-  await calendar.locator('button.day:not([disabled])').first().click();
+  const days = calendar.locator('button.day:not([disabled])');
+  await expect(days.first()).toBeVisible();
+  if (fullDay && (await days.count()) > 1) await days.nth(1).click();
+  else {
+    if (fullDay) await calendar.getByRole('button', { name: 'Mes siguiente' }).click(); // hoy es el último día del mes
+    await days.first().click();
+  }
   const hour = calendar.locator('button.hour').first();
   const text = await hour.innerText();
   await hour.click();
@@ -186,7 +191,7 @@ for (const width of [1280, 390]) {
     await visitor.goto(link);
     await expect(visitor.getByRole('heading', { name: 'Agenda de auditoría de marketing' })).toBeVisible();
     await expect(visitor.getByText('30 minutos', { exact: true })).toBeVisible();
-    await choose(visitor);
+    await choose(visitor, true);
     // La agenda atiende de 9 a 17: aquí solo salen las del formulario
     await expect(visitor.locator('button.hour')).toHaveText([/^7:00/, /^7:30/, /^8:00/]);
     await noOverflow(visitor, width);
