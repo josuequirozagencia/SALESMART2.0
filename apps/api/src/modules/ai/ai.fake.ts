@@ -114,7 +114,7 @@ export class FakeAiProvider implements AIProvider {
     const said = lastUser ? messageText(lastUser) : '';
     const results = request.messages.filter((m) => m.role === 'tool').map((m) => messageText(m));
     const call = (name: string, args: unknown): { toolCalls: ToolCall[] } => ({ toolCalls: [{ id: `fake_${name}_${results.length}`, name, arguments: JSON.stringify(args) }] });
-    const slots = (text: string): string[] => [...text.matchAll(/- (\d{4}-\d{2}-\d{2}T[\d:.]+Z) →/g)].map((m) => m[1]!);
+    const slots = (text: string): string[] => [...text.matchAll(/^- .+ \((\d{4}-\d{2}-\d{2})\): (.+)$/gm)].flatMap((m) => m[2]!.split(', ').map((h) => `${m[1]!}T${h}`));
     const book = /\[agendar:(T\d{1,2})\]/.exec(said)?.[1];
     // La vuelta final del turno se pide SIN herramientas, pero con sus resultados a la vista: ahí solo se contesta
     if (book && (names.has('book_appointment') || results.length >= 2)) {

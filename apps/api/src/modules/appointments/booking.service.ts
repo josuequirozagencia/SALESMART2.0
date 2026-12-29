@@ -134,9 +134,9 @@ export class BookingService {
   }
 
   /** Las horas libres (rejilla de 15 minutos) entre dos instantes con las reglas de un tipo: las más tempranas primero. Solo dice libre u ocupado. */
-  async slots(tx: TenantTx, target: BookingTarget, rules: BookingRules, durationMinutes: number, window: { from: Date; until: Date }, limit: number, now: Date): Promise<Slot[]> {
+  async slots(tx: TenantTx, target: BookingTarget, rules: BookingRules, durationMinutes: number, window: { from: Date; until: Date }, limit: number, now: Date, excludeId?: string): Promise<Slot[]> {
     const resource = await this.resource(tx, target.agendaId);
-    const input = { ...(await this.input(tx, target, resource, { from: window.from, until: new Date(window.until.getTime() + durationMinutes * MIN) }, durationMinutes, undefined, rules)), now };
+    const input = { ...(await this.input(tx, target, resource, { from: window.from, until: new Date(window.until.getTime() + durationMinutes * MIN) }, durationMinutes, excludeId, rules)), now };
     return freeSlots(input, { from: window.from, until: window.until, limit });
   }
 
