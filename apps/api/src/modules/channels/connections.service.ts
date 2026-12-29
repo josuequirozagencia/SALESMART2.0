@@ -8,7 +8,7 @@ import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
 import { releaseAgentLinks } from '../agent-links';
 import { writeAudit } from '../audit';
-import { ChannelRoutesService } from '../organizations';
+import { ChannelRoutesService, PlanLimitsService } from '../organizations';
 import { ConnectionQueueService } from '../connection-queue';
 import { ChannelVault } from './channel-vault.service';
 import { MAX_CHANNELS, type CreateChannelDto, type UpdateChannelDto } from './channels.dto';
@@ -75,6 +75,7 @@ export class ConnectionsService {
     @Inject(ChannelRoutesService) private readonly routes: ChannelRoutesService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
     @Inject(ConnectionQueueService) private readonly queueRules: ConnectionQueueService,
+    @Inject(PlanLimitsService) private readonly planLimits: PlanLimitsService,
   ) {}
 
   async list(): Promise<{ items: ChannelView[]; vault: { available: boolean } }> {
@@ -93,7 +94,9 @@ export class ConnectionsService {
   async create(input: CreateChannelDto): Promise<ChannelView> {
     this.requireVault();
     const c = TenantContext.current();
+    const limits = await this.planLimits.limits();
     await this.db.withTenant(async (tx) => {
+      await this.planLimits.assertConnectionRoom(tx, limits);
       const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(channelAccounts).where(isNull(channelAccounts.deletedAt));
       if ((n?.n ?? 0) >= MAX_CHANNELS) throw new ConflictError('CHANNEL_LIMIT', `Se alcanzó el máximo de ${MAX_CHANNELS} conexiones. Desconecta alguna para crear otra`);
       const [dup] = await tx.select({ id: whatsappAccounts.channelAccountId }).from(whatsappAccounts).where(and(eq(whatsappAccounts.phoneNumberId, input.phone_number_id), eq(whatsappAccounts.active, true))).limit(1);
@@ -105,6 +108,7 @@ export class ConnectionsService {
     if (!(await this.routes.claim(input.phone_number_id, c.organizationId, id))) throw this.numberInUse();
     try {
       return await this.db.withTenant(async (tx) => {
+        await this.planLimits.assertConnectionRoom(tx, limits);
         const sealed = this.vault.seal(id, { access_token: input.access_token });
         const [a] = await tx
           .insert(channelAccounts)

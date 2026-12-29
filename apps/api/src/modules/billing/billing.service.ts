@@ -8,7 +8,7 @@ import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_CONFIG, APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
-import { CompaniesService, OrgDirectoryService, PlansService, type PlanForSale } from '../organizations';
+import { CompaniesService, OrgDirectoryService, PlanLimitsService, PlansService, type PlanForSale, type PlanUsage } from '../organizations';
 import { CreditPacksService, PaymentProductsService, PlatformCredentialsReader, type PublicCreditPackView } from '../platform';
 import { orderReference, PAYMENT_PROVIDER, PaymentProviderError, type PaymentCredentials, type PaymentProvider, type PaymentProviderKey, type ProviderProduct } from './payment.ports';
 
@@ -50,6 +50,8 @@ export interface BillingOverview {
   /** ¿Se puede pagar en línea ahora? (hay pasarela y está configurada en «Proveedores»). */
   payments_available: boolean;
   plan: { id: string; name: string } | null;
+  /** Lo que la empresa usa y lo que incluye su plan (`max` nulo = sin límite). */
+  usage: PlanUsage;
   subscription: SubscriptionView | null;
   plans: PlanForSale[];
   credit_packs: PublicCreditPackView[];
@@ -106,6 +108,7 @@ export class BillingService {
     @Inject(PaymentProductsService) private readonly products: PaymentProductsService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(CompaniesService) private readonly companies: CompaniesService,
+    @Inject(PlanLimitsService) private readonly planLimits: PlanLimitsService,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
   ) {}
@@ -126,14 +129,14 @@ export class BillingService {
   async overview(): Promise<BillingOverview> {
     // Si un pago confirmado aún no dejó el plan asignado (falló ese paso), se reintenta aquí
     await this.ensurePlanApplied();
-    const [creds, plan, plans, packs] = await Promise.all([this.credentials(), this.directory.currentPlan(), this.plans.forSale(), this.packs.activeForClients()]);
+    const [creds, plan, plans, packs, usage] = await Promise.all([this.credentials(), this.directory.currentPlan(), this.plans.forSale(), this.packs.activeForClients(), this.planLimits.usage()]);
     const { sub, orders } = await this.db.withTenant(async (tx) => {
       const [s] = await tx.select().from(subscriptions).limit(1);
       const o = await tx.select().from(billingOrders).orderBy(desc(billingOrders.createdAt), desc(billingOrders.id)).limit(RECENT_ORDERS);
       return { sub: s ?? null, orders: o };
     });
     const open = this.openForOrg();
-    return { payments_available: open && creds !== null, plan, subscription: sub ? subscriptionView(sub) : null, plans: open ? plans : [], credit_packs: open ? packs : [], orders: orders.map(orderView) };
+    return { payments_available: open && creds !== null, plan, usage, subscription: sub ? subscriptionView(sub) : null, plans: open ? plans : [], credit_packs: open ? packs : [], orders: orders.map(orderView) };
   }
 
   /**

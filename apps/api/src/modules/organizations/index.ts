@@ -8,6 +8,7 @@ export { AgentSeatAccountsService } from './agent-seat-accounts.service';
 export { OrgMembersService, pendingPerson, type OrgPerson } from './org-members.service';
 export { MemberPhotosService } from './member-photos.service';
 export { SampleMarkService } from './sample-mark.service';
+export { PlanLimitsService, planLimitError, type PlanLimits, type PlanUsage } from './plan-limits.service';
 export { OrgDirectoryService, type OrgDirectory } from './org-directory.service';
 export { OrgIdentityProfileService, type OrgIdentityProfile, type OrgIdentityPatch } from './org-identity-profile.service';
 export { AgencyAccessService, AGENCY_DEFAULT_ACCESS_LEVEL, type ReconcileResult } from './agency-access.service';

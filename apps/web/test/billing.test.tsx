@@ -17,6 +17,7 @@ afterEach(() => Object.defineProperty(window, 'location', { configurable: true, 
 const overview = (over: Partial<BillingOverview> = {}): BillingOverview => ({
   payments_available: true,
   plan: null,
+  usage: { users: { used: 1, max: null }, connections: { used: 0, max: null }, queues: { used: 1, max: null } },
   subscription: null,
   plans: [{ id: 'pro', name: 'Pro', description: 'Para equipos', price_amount: '29.90', currency: 'USD', billing_period: 'monthly', max_users: 10, max_connections: null, max_queues: null }],
   credit_packs: [{ id: 'k500', name: '500 créditos', credits: 500, price_amount: '10.00', currency: 'USD' }],
@@ -41,6 +42,16 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
     expect(api.last('POST /billing/checkout')?.body).toEqual({ item: 'plan', plan_id: 'pro' });
     expect(api.last('POST /billing/checkout')?.headers['idempotency-key']).toMatch(/^web-/);
     expect(within(screen.getByRole('list', { name: 'Paquetes de créditos' })).getByRole('button', { name: 'Comprar' })).toBeEnabled();
+  });
+
+  it('muestra lo que usa del plan y avisa, sin alarmar, si está por encima', async () => {
+    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview({ plan: { id: 'b', name: 'Business' }, usage: { users: { used: 7, max: 5 }, connections: { used: 1, max: 2 }, queues: { used: 3, max: null } } }) }) });
+    renderApp('/settings/billing');
+    const usage = await screen.findByLabelText('Lo que usas de tu plan');
+    expect(usage).toHaveTextContent('Usuarios7 de 5');
+    expect(usage).toHaveTextContent('Conexiones1 de 2');
+    expect(usage).toHaveTextContent('Departamentos3');
+    expect(screen.getByText(/No se borra nada, pero no podrás agregar más/)).toBeInTheDocument();
   });
 
   it('sin pasarela los botones están apagados y lo explica; un error del servidor se muestra', async () => {

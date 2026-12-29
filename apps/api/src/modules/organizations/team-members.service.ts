@@ -4,6 +4,7 @@ import { Database, memberHistory, memberPermissions, organizationMembers, sessio
 import { ConflictError, NotFoundError, ValidationError } from '../../errors';
 import { isOverrideRole, isPermissionKey, validateOverrides, type OverrideRole, type PermissionKey } from '../../rbac';
 import { TenantContext } from '../../tenant';
+import { PlanLimitsService, planLimitError } from './plan-limits.service';
 
 export type TeamRole = OverrideRole;
 export type TeamStatus = 'active' | 'deactivated';
@@ -39,7 +40,10 @@ const keysOf = (rows: Array<{ k: string; e: string }>, effect: 'grant' | 'deny')
  */
 @Injectable()
 export class TeamMembersService {
-  constructor(@Inject(Database) private readonly db: Database) {}
+  constructor(
+    @Inject(Database) private readonly db: Database,
+    @Inject(PlanLimitsService) private readonly planLimits: PlanLimitsService,
+  ) {}
 
   private ctx(): { orgId: string; actor: string } {
     const c = TenantContext.current();
@@ -225,6 +229,8 @@ export class TeamMembersService {
       const r = await this.load(tx, orgId, userId, true, 'deactivated');
       const [u] = await tx.select({ status: users.status }).from(users).where(eq(users.id, userId)).limit(1);
       if (u?.status !== 'active') throw new ConflictError('ACCOUNT_INACTIVE', 'La cuenta de esa persona no está activa');
+      const room = await this.planLimits.hasUserRoom(tx, orgId, { invitations: true });
+      if (!room.ok) throw planLimitError('users', room.max!);
       const old = await this.activeOverrides(tx, r.m.id);
       const [m] = await tx.insert(organizationMembers).values({ userId, organizationId: orgId, role: r.m.role, grantedBy: actor }).returning({ id: organizationMembers.id });
       if (old.length > 0) await tx.insert(memberPermissions).values(old.map((o) => ({ membershipId: m!.id, permissionKey: o.k, effect: o.e, grantedBy: actor })));

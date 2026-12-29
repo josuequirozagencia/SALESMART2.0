@@ -39,6 +39,7 @@ export interface Order {
 export interface BillingOverview {
   payments_available: boolean;
   plan: { id: string; name: string } | null;
+  usage: Record<'users' | 'connections' | 'queues', { used: number; max: number | null }>;
   subscription: { plan_id: string; status: 'active' | 'past_due' | 'cancelled' | 'expired'; current_period_end: string; plan_applied: boolean } | null;
   plans: PlanForSale[];
   credit_packs: CreditPack[];

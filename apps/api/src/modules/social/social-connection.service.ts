@@ -8,7 +8,7 @@ import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_CONFIG, APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
-import { OrgDirectoryService, SocialRoutesService } from '../organizations';
+import { OrgDirectoryService, PlanLimitsService, planLimitError, SocialRoutesService } from '../organizations';
 import { PlatformCredentialsReader } from '../platform';
 import { CONNECT_TTL_MS, connectStateKey, signConnectState, verifyConnectState } from './connect-state';
 import { disableSocialChannel, ensureSocialChannel, lockSocial } from './social-channels';
@@ -75,6 +75,7 @@ export class SocialConnectionService {
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(SocialRoutesService) private readonly routes: SocialRoutesService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
+    @Inject(PlanLimitsService) private readonly planLimits: PlanLimitsService,
   ) {
     const master = cfg.providers.credentialsKeys?.current.key;
     this.stateKey = master ? connectStateKey(master) : null;
@@ -102,7 +103,8 @@ export class SocialConnectionService {
     const { organizationId, userId } = TenantContext.current();
     if (!userId) throw new NotFoundError();
     const limit = await this.directory.socialAccountLimit();
-    const { rows, profiles } = await this.db.withTenant(async (tx) => ({ rows: await tx.select().from(socialAccounts), profiles: await tx.select().from(socialProfiles).orderBy(asc(socialProfiles.createdAt), asc(socialProfiles.id)) }));
+    const planLimits = await this.planLimits.limits();
+    const { rows, profiles, room } = await this.db.withTenant(async (tx) => ({ room: await this.planLimits.socialRoom(tx, planLimits), rows: await tx.select().from(socialAccounts), profiles: await tx.select().from(socialProfiles).orderBy(asc(socialProfiles.createdAt), asc(socialProfiles.id)) }));
     const live = rows.filter(isLive);
 
     let profile: Pick<ProfileRow, 'id' | 'zernioProfileId'>;
@@ -115,6 +117,7 @@ export class SocialConnectionService {
       reconnectAccountId = row.externalAccountId;
     } else {
       if (live.length >= limit) throw limitReached(limit);
+      if (room !== null && live.length >= room) throw planLimitError('connections', planLimits.connections!);
       // Una cuenta de cada red por perfil (Zernio sustituiría la que hubiera): se usa un perfil libre o se crea otro para la misma empresa
       const busy = new Set(live.filter((r) => r.platform === input.platform).map((r) => r.profileId));
       profile = profiles.find((p) => !busy.has(p.id)) ?? (await this.newProfile(apiKey));
@@ -182,7 +185,11 @@ export class SocialConnectionService {
    * lo que quedó reemplazado. Si pasa del tope y es nueva, se desconecta en el proveedor para que no genere costo.
    */
   private async register(apiKey: string, profile: Pick<ProfileRow, 'id'>, info: SocialAccountInfo, platform: SocialPlatform, listed: readonly SocialAccountInfo[]): Promise<'connected' | 'in_use' | 'limit'> {
-    const limit = await this.directory.socialAccountLimit();
+    const accountLimit = await this.directory.socialAccountLimit();
+    const planLimits = await this.planLimits.limits();
+    // El tope de cuentas sociales y, si es menor, lo que el plan deja libre (ADR-103)
+    const limitWith = (room: number | null): number => (room === null ? accountLimit : Math.min(accountLimit, room));
+    let limit = limitWith(await this.db.withTenant((tx) => this.planLimits.socialRoom(tx, planLimits)));
     const before = await this.accountRows();
     const existing = before.find((r) => r.externalAccountId === info.accountId);
     const isNew = !existing || !isLive(existing);
@@ -219,6 +226,7 @@ export class SocialConnectionService {
     try {
       savedId = await this.db.withTenant(async (tx) => {
         await lockSocial(tx);
+        limit = limitWith(await this.planLimits.socialRoom(tx, planLimits));
         const rows = await tx.select().from(socialAccounts);
         if (!fits(rows)) return null;
         replaced = replacedOf(rows);
