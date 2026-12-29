@@ -1,5 +1,5 @@
 // M3.2 — Campos personalizados (ADR-44). Rutas cubiertas (el registro de endpoints exige que este archivo las mencione y que haya prueba A↔B):
-//   GET /v1/custom-fields · POST /v1/custom-fields · PUT /v1/custom-fields/order · PATCH /v1/custom-fields/:id · POST /v1/custom-fields/:id/archive · POST /v1/custom-fields/:id/restore
+//   GET /v1/custom-fields · POST /v1/custom-fields · PUT /v1/custom-fields/order · PATCH /v1/custom-fields/:id · POST /v1/custom-fields/:id/archive · POST /v1/custom-fields/:id/restore · GET /v1/custom-fields/:id/usage · DELETE /v1/custom-fields/:id
 // y la integración con contactos (POST/PATCH/GET /v1/contacts con `custom_fields`).
 import 'reflect-metadata';
 import { Module, type INestApplication } from '@nestjs/common';
@@ -128,6 +128,7 @@ describe('acceso y permisos', () => {
     const routes: Array<[string, string, unknown?]> = [
       ['GET', '/custom-fields'], ['POST', '/custom-fields', { name: 'X', type: 'text' }], ['PUT', '/custom-fields/order', { ids: [id] }],
       ['PATCH', `/custom-fields/${id}`, { name: 'X' }], ['POST', `/custom-fields/${id}/archive`], ['POST', `/custom-fields/${id}/restore`],
+      ['GET', `/custom-fields/${id}/usage`], ['DELETE', `/custom-fields/${id}`],
     ];
     for (const [m, p, b] of routes) {
       expect((await call(m, p, undefined, b)).status, `${m} ${p}`).toBe(401);
@@ -517,6 +518,93 @@ describe('valores en los contactos', () => {
     expect(a.new_value).toMatchObject({ custom_fields: { interes: 'Uñas' } });
     await admin.query(`UPDATE organization_members SET access_level = 'read' WHERE user_id = $1 AND organization_id = $2`, [IDS.dave, ORG_A]);
     expect((await call('PATCH', `/contacts/${viaAgency.id}`, T.dave, { custom_fields: { interes: 'Uñas' } })).status).toBe(403);
+  });
+});
+
+describe('eliminar campos archivados', () => {
+  const archive = async (t: string, id: string) => expect((await call('POST', `/custom-fields/${id}/archive`, t)).status).toBe(200);
+  const usage = async (t: string, id: string) => {
+    const r = await call('GET', `/custom-fields/${id}/usage`, t);
+    expect(r.status).toBe(200);
+    return json<{ contacts: number; forms: Array<{ name: string }>; automations: Array<{ name: string }> }>(r);
+  };
+  const mkForm = async (name: string, mapsTo: string, deleted = false): Promise<string> => {
+    const { rows } = await admin.query(`INSERT INTO forms(id, organization_id, name, deleted_at) VALUES (gen_random_uuid(), $1, $2, CASE WHEN $3::boolean THEN now() END) RETURNING id`, [ORG_A, name, deleted]);
+    const id = (rows[0] as { id: string }).id;
+    await admin.query(`INSERT INTO form_fields(id, organization_id, form_id, position, key, kind, label, maps_to) VALUES (gen_random_uuid(), $1, $2, 0, 'dato', 'text', 'Dato', $3)`, [ORG_A, id, mapsTo]);
+    return id;
+  };
+  const mkRule = (name: string, parts: { trigger?: string; filter?: unknown; conditions?: unknown; actions?: unknown }) =>
+    admin.query(`INSERT INTO automations(id, organization_id, name, trigger_type, trigger_filter, conditions, actions) VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6)`, [
+      ORG_A, name, parts.trigger ?? 'contact_created', JSON.stringify(parts.filter ?? {}), JSON.stringify(parts.conditions ?? []), JSON.stringify(parts.actions ?? []),
+    ]);
+
+  it('solo se elimina un archivado; desaparece de las listas, no se puede restaurar ni editar, los valores se conservan y la variable queda reservada', async () => {
+    const f = await mk(T.alice, { name: 'Ciudad', type: 'text' });
+    const c = await mkContact(T.alice, { name: 'Ana', custom_fields: { ciudad: 'Quito' } });
+    const early = await call('DELETE', `/custom-fields/${f.id}`, T.alice);
+    expect(early.status).toBe(409);
+    expect((await errOf(early)).code).toBe('CUSTOM_FIELD_NOT_ARCHIVED');
+
+    await archive(T.alice, f.id);
+    expect(await usage(T.alice, f.id)).toEqual({ contacts: 1, forms: [], automations: [] });
+    const gone = await call('DELETE', `/custom-fields/${f.id}`, T.alice);
+    expect(gone.status).toBe(200);
+
+    expect((await fields(T.alice, '?archived=include')).items).toEqual([]);
+    expect((await getContact(T.alice, c.id)).custom_fields).toEqual({});
+    for (const [m, p, b] of [['DELETE', `/custom-fields/${f.id}`], ['GET', `/custom-fields/${f.id}/usage`], ['POST', `/custom-fields/${f.id}/restore`], ['PATCH', `/custom-fields/${f.id}`, { name: 'Otra' }]] as Array<[string, string, unknown?]>) {
+      expect((await call(m, p, T.alice, b)).status, `${m} ${p}`).toBe(404);
+    }
+    const again = await call('POST', '/custom-fields', T.alice, { name: 'Ciudad', type: 'text' });
+    expect(again.status).toBe(409);
+    expect((await errOf(again)).message).toContain('eliminaste');
+
+    expect((await admin.query('SELECT value_text FROM custom_field_values WHERE definition_id = $1', [f.id])).rows).toEqual([{ value_text: 'Quito' }]);
+    const log = await audits('custom_field', f.id);
+    expect(log.filter((a) => a.field === 'deleted_at')).toHaveLength(1);
+  });
+
+  it('un formulario o una automatización que lo use impiden eliminarlo y se dice cuál; lo borrado no cuenta', async () => {
+    const f = await mk(T.alice, { name: 'Interes', type: 'text' });
+    await archive(T.alice, f.id);
+    await mkForm('Web', 'custom:interes');
+    await mkForm('Viejo', 'custom:interes', true);
+    await mkForm('Otro', 'custom:interes_2');
+    await mkRule('Por condicion', { conditions: [{ field: 'custom:interes', op: 'eq', value: 'x' }] });
+    await mkRule('Por disparador', { trigger: 'field_changed', filter: { field: 'interes' } });
+    await mkRule('Por accion', { actions: [{ type: 'set_field', field: 'interes', value: 'x' }] });
+    await mkRule('Por texto', { actions: [{ type: 'send_text', text: 'Hola, vimos tu {{contact.interes}}' }] });
+    await mkRule('Sin relacion', { actions: [{ type: 'send_text', text: 'Hola {{contact.interes_2}}' }] });
+
+    const u = await usage(T.alice, f.id);
+    expect(u.forms.map((x) => x.name)).toEqual(['Web']);
+    expect(u.automations.map((x) => x.name)).toEqual(['Por accion', 'Por condicion', 'Por disparador', 'Por texto']);
+    const r = await call('DELETE', `/custom-fields/${f.id}`, T.alice);
+    expect(r.status).toBe(409);
+    const err = await errOf(r);
+    expect(err.code).toBe('CUSTOM_FIELD_IN_USE');
+    expect(err.message).toContain('el formulario «Web»');
+    expect((await fields(T.alice, '?archived=include')).items).toHaveLength(1);
+
+    await admin.query('UPDATE automations SET deleted_at = now()');
+    await admin.query('UPDATE forms SET deleted_at = now()');
+    expect((await call('DELETE', `/custom-fields/${f.id}`, T.alice)).status).toBe(200);
+  });
+
+  it('solo quien administra, y nunca el campo de otra empresa (404)', async () => {
+    const f = await mk(T.alice, { name: 'Ciudad', type: 'text' });
+    await archive(T.alice, f.id);
+    for (const [m, p] of [['GET', `/custom-fields/${f.id}/usage`], ['DELETE', `/custom-fields/${f.id}`]] as Array<[string, string]>) {
+      expect((await call(m, p, T.carol)).status, `${m} asesor`).toBe(403);
+      expect((await call(m, p, T.bob)).status, `${m} otra empresa`).toBe(404);
+    }
+    expect((await fields(T.alice, '?archived=include')).items).toHaveLength(1);
+  });
+
+  it('la base no admite eliminar un campo que no está archivado', async () => {
+    const f = await mk(T.alice, { name: 'Ciudad', type: 'text' });
+    await expect(admin.query('UPDATE custom_field_definitions SET deleted_at = now() WHERE id = $1', [f.id])).rejects.toThrow(/deleted_archived/);
   });
 });
 

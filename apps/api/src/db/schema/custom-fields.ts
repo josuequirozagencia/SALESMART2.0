@@ -12,7 +12,7 @@ const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' 
  */
 
 /**
- * Definición de un campo. No se borra: se ARCHIVA (`archived_at`); su `var_key` (la variable `{{contact.clave}}`) queda reservada y no cambia nunca.
+ * Definición de un campo. Se ARCHIVA (`archived_at`) y, ya archivado, se puede ELIMINAR (`deleted_at`): deja de verse en todas las pantallas, pero la fila y sus valores se conservan. Su `var_key` (la variable `{{contact.clave}}`) queda reservada y no cambia nunca.
  * `options` solo existe en `select`/`multiselect`. Un campo obligatorio debe ser visible en el formulario. `app_rw` no tiene DELETE.
  */
 export const customFieldDefinitions = tenantTable(
@@ -28,6 +28,7 @@ export const customFieldDefinitions = tenantTable(
     showInForm: boolean('show_in_form').notNull().default(true),
     position: integer('position').notNull(),
     archivedAt: ts('archived_at'),
+    deletedAt: ts('deleted_at'),
     createdBy: uuid('created_by').references(() => users.id),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
@@ -47,6 +48,7 @@ export const customFieldDefinitions = tenantTable(
     ),
     check('custom_field_definitions_required_in_form', sql`NOT ${t['required']!} OR ${t['showInForm']!}`),
     check('custom_field_definitions_position_valid', sql`${t['position']!} >= 0`),
+    check('custom_field_definitions_deleted_archived', sql`${t['deletedAt']!} IS NULL OR ${t['archivedAt']!} IS NOT NULL`),
   ],
 );
 
