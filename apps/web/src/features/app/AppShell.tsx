@@ -18,7 +18,7 @@ import { SidebarShell } from '../../ui/SidebarShell';
 import { useKeyboardOpen } from '../../ui/useKeyboardOpen';
 import { AppNavContext } from './AppNav';
 import { UtilityBar } from './UtilityBar';
-import { buildNavGroups, isChatPath, isInboxMain } from './navGroups';
+import { buildNavGroups, isChatPath, isInboxMain, managesCompany } from './navGroups';
 
 /**
  * Marco de una empresa cliente (la propia o una que una agencia / el Súper Admin visita): banner de contexto, MENÚ LATERAL plegable (tablet y escritorio) o barra inferior + página `/menu`
@@ -46,7 +46,8 @@ export function AppShell({ me, trial, payment = null, onLogout, children }: { me
   const campaignAccess = useCampaignAccess().data;
   const campaigns = !campaignAccess || !(campaignAccess.read || campaignAccess.send) ? 'hidden' : campaignAccess.plan_enabled ? 'ok' : 'locked';
   const library = useLibraryAccess().data !== undefined;
-  const groups = useMemo(() => buildNavGroups({ admin, unread, campaigns, library }), [admin, unread, campaigns, library]);
+  const billing = managesCompany(me);
+  const groups = useMemo(() => buildNavGroups({ admin, unread, campaigns, library, billing }), [admin, unread, campaigns, library, billing]);
   const nav = useMemo(() => ({ me, groups, unread, onLogout }), [me, groups, unread, onLogout]);
   return (
     <AppNavContext.Provider value={nav}>

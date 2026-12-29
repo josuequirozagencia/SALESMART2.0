@@ -114,6 +114,9 @@ describe('secciones (una sola definición)', () => {
   });
 
   it('el administrador ve las secciones de gestión; las de quien no administra no incluyen Formularios, Agentes, Usuarios ni Configuración', () => {
+    // «Plan y pagos» solo para quien administra la empresa
+    const pay = (billing: boolean) => buildNavGroups({ admin: true, unread: 0, billing }).flatMap((g) => g.items).some((i) => i.to === '/settings/billing');
+    expect([pay(true), pay(false)]).toEqual([true, false]);
     const labels = (admin: boolean) => buildNavGroups({ admin, unread: 0 }).flatMap((g) => g.items.map((i) => i.label));
     expect(labels(true)).toEqual(expect.arrayContaining(['Formularios', 'Agentes IA', 'Usuarios', 'Configuración']));
     expect(labels(false)).not.toEqual(expect.arrayContaining(['Formularios']));
