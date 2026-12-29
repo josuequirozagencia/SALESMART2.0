@@ -106,6 +106,14 @@ describe('cobro del plan que no pasó (ADR-103)', () => {
     expect(within(region).getByRole('link', { name: 'Pagar ahora' })).toHaveAttribute('href', '/settings/billing');
   });
 
+  it('un plan cancelado que terminó no dice que falló el cobro', async () => {
+    mockApi({ ...authed(ME_ADMIN, null), 'GET /organization/payment-status': () => ({ body: { ...due(false).body, reason: 'cancelled' } }) });
+    renderApp('/');
+    const region = await screen.findByRole('region', { name: 'Cobro del plan pendiente' });
+    expect(within(region).getByText(/Tu plan cancelado terminó/)).toBeInTheDocument();
+    expect(within(region).queryByText(/No pudimos cobrar/)).not.toBeInTheDocument();
+  });
+
   it('quien no administra ve el aviso sin botón y se le pide avisar', async () => {
     mockApi({ ...authed(ME_ADVISOR, null), 'GET /organization/payment-status': () => due(false, false) });
     renderApp('/');

@@ -23,7 +23,7 @@ export class PaymentDunningJob implements ScheduledJob {
     for (const organizationId of await this.orgs.activeClientOrgIds()) {
       try {
         done += await TenantContext.run({ organizationId }, async () => {
-          const changed = await this.dunning.sync();
+          const changed = await this.dunning.sync(now);
           return (changed ? 1 : 0) + (await this.dunning.notices(now));
         });
       } catch (e) {

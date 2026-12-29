@@ -63,6 +63,12 @@ export const envSchema = z.object({
   ZERNIO_PROVIDER: z.enum(['zernio', 'none', 'fake']).default('zernio'),
   /** Pasarela de pago (ADR-103): `none` por omisión (sin cobro en línea; el plan se asigna a mano); `kunfupay` = Kunfu Pay, con su clave y el secreto del webhook en «Proveedores»; `fake` solo desarrollo y pruebas (no se permite en producción). */
   PAYMENT_PROVIDER: z.enum(['none', 'kunfupay', 'fake']).default('none'),
+  /** Prueba del cobro en línea antes de abrirlo (ADR-103): ids de empresa separados por comas. Con algún id, SOLO esas empresas ven planes y paquetes a la venta y pueden pagar; vacía o ausente = todas. */
+  PAYMENT_TEST_ORG_IDS: z
+    .string()
+    .default('')
+    .transform((v) => v.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean))
+    .pipe(z.array(z.uuid('PAYMENT_TEST_ORG_IDS: ids de empresa separados por comas'))),
   /** Notificaciones push del navegador (v6 fase E, ADR-64): `webpush` = Web Push con las claves VAPID (si faltan, el push queda apagado y la pantalla lo dice); `none` = apagado; `fake` solo desarrollo y pruebas (no se permite en producción). */
   PUSH_PROVIDER: z.enum(['webpush', 'none', 'fake']).default('webpush'),
   /** Claves VAPID del servidor (par de curva P-256 en base64url) y un contacto (`mailto:` o `https:`). Se generan una vez con `pnpm push:vapid`; la privada es un secreto. Las tres juntas o ninguna. */

@@ -14,7 +14,7 @@ export function PaymentPausedScreen({ status, onLogout }: { status: PaymentStatu
       <section aria-labelledby="pay-paused-title" className="grid w-[min(520px,100%)] justify-items-center gap-3.5 rounded-[20px] border border-line bg-surface p-[30px] text-center shadow-[var(--shadow)]">
         <div className="grid size-14 place-items-center rounded-full bg-warn-soft text-warn"><LockIcon /></div>
         <h1 id="pay-paused-title" className="text-[22px] font-bold">Tu cuenta está en pausa</h1>
-        <p className="text-[13.5px] text-muted">No pudimos cobrar el plan. Tus datos, conversaciones y contactos están a salvo: no se borró nada. En cuanto se pague, la cuenta se reactiva sola.</p>
+        <p className="text-[13.5px] text-muted">{status.reason === 'cancelled' ? 'Tu plan cancelado terminó.' : 'No pudimos cobrar el plan.'} Tus datos, conversaciones y contactos están a salvo: no se borró nada. En cuanto se pague, la cuenta se reactiva sola.</p>
         {back === 'listo' ? <Alert kind="ok">Recibimos tu pago. En cuanto la pasarela lo confirme, la cuenta se reactiva (suele tardar unos segundos).</Alert> : null}
         {status.can_pay ? (
           <Button variant="primary" block onClick={() => setPlans(true)}>Pagar ahora</Button>
