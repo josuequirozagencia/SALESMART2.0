@@ -425,6 +425,17 @@ describe('Agentes IA · Comportamiento', () => {
     expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
   });
 
+  it('un campo archivado que el agente aún tenía guardado no se vuelve a mandar al guardar', async () => {
+    const w = world({ agents: [agent({ capture_fields: ['ciudad', 'area_de_interes'] })] });
+    mockApi(server(w));
+    renderApp('/agents');
+    const d = await open();
+    await goTab(d, 'Comportamiento');
+    await userEvent.click(await d.findByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toMatchObject({ capture_fields: ['ciudad'] }));
+    expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
+  });
+
   it('«Etapas de venta» viene apagada; al encenderla se marcan etapas con su «cuándo» y se guarda sin las que ya no existen', async () => {
     const w = world({ options: { ...OPTIONS, pipelines: [{ id: 'p1', name: 'Ventas', stages: [{ id: 's1', name: 'Contactado' }, { id: 's2', name: 'Calificado' }] }] }, agents: [agent({ pipeline_stages: [{ stage_id: 'borrada', when: 'antes' }] })] });
     mockApi(server(w));

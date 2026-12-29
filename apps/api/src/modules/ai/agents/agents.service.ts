@@ -251,10 +251,14 @@ export class AgentsService {
           const [q] = await tx.select({ id: queues.id }).from(queues).where(and(eq(queues.id, patch.transfer_queue_id), isNull(queues.deletedAt))).limit(1);
           if (!q) throw new ValidationError([{ path: 'transfer_queue_id', code: 'not_found', message: 'El departamento no existe' }]);
         }
+        let captureNext: string[] | undefined;
         if (patch.capture_fields !== undefined) {
           const active = new Set((await this.custom.labels(tx, 'contact')).map((f) => f.key));
-          const bad = patch.capture_fields.filter((k) => !active.has(k));
+          const had = new Set(cur.captureFields);
+          // Un campo que el agente ya tenía y se archivó se descarta sin error; uno que nunca tuvo y no está disponible, no se acepta (igual para uno de otra empresa)
+          const bad = patch.capture_fields.filter((k) => !active.has(k) && !had.has(k));
           if (bad.length > 0) throw new ValidationError([{ path: 'capture_fields', code: 'unknown_field', message: `Estos campos no existen o están archivados: ${bad.join(', ')}` }]);
+          captureNext = [...new Set(patch.capture_fields.filter((k) => active.has(k)))];
         }
         // V28 PR 6 (ADR-79, D12): la agenda del agente. `owner` no lleva agenda; `shared` exige una agenda vigente de la empresa
         const modeAfter = patch.agenda_mode ?? cur.agendaMode;
@@ -300,12 +304,9 @@ export class AgentsService {
         if (patch.transfer_queue_id !== undefined) note('transfer_queue_id', cur.transferQueueId, patch.transfer_queue_id, () => (set.transferQueueId = patch.transfer_queue_id!));
         if (patch.always_on !== undefined) note('always_on', cur.alwaysOn, patch.always_on, () => (set.alwaysOn = patch.always_on!));
         if (patch.reply_delay_seconds !== undefined) note('reply_delay_seconds', cur.replyDelaySeconds, patch.reply_delay_seconds, () => (set.replyDelaySeconds = patch.reply_delay_seconds!));
-        if (patch.capture_fields !== undefined) {
-          const next = [...new Set(patch.capture_fields)];
-          if (JSON.stringify(next) !== JSON.stringify(cur.captureFields)) {
-            set.captureFields = next;
-            changes.push({ field: 'capture_fields', oldValue: cur.captureFields, newValue: next });
-          }
+        if (captureNext !== undefined && JSON.stringify(captureNext) !== JSON.stringify(cur.captureFields)) {
+          set.captureFields = captureNext;
+          changes.push({ field: 'capture_fields', oldValue: cur.captureFields, newValue: captureNext });
         }
         if (patch.tasks_enabled !== undefined) note('tasks_enabled', cur.tasksEnabled, patch.tasks_enabled, () => (set.tasksEnabled = patch.tasks_enabled!));
         if (patch.update_name_enabled !== undefined) note('update_name_enabled', cur.updateNameEnabled, patch.update_name_enabled, () => (set.updateNameEnabled = patch.update_name_enabled!));
