@@ -180,15 +180,16 @@ export class PaymentWebhookService {
       const from = cur.currentPeriodEnd > event.occurredAt ? cur.currentPeriodEnd : event.occurredAt;
       end = addPeriod(from, order.billingPeriod === 'yearly' ? 'yearly' : 'monthly');
     }
-    if (end <= cur.currentPeriodEnd && cur.status === 'active') return 'ignored';
+    if (end <= cur.currentPeriodEnd && cur.status !== 'past_due') return 'ignored';
+    const status = cur.status === 'cancelled' ? 'cancelled' : 'active';
     const newEnd = end > cur.currentPeriodEnd ? end : cur.currentPeriodEnd;
     await tx
       .update(subscriptions)
-      // Al día otra vez: se quita el cobro pendiente y sus avisos (la cuenta se reactiva sola)
-      .set({ status: 'active', currentPeriodEnd: newEnd, providerSubscriptionId: cur.providerSubscriptionId ?? event.subscriptionRef, pastDueAt: null, failedNoticeAt: null, reminderAt: null, updatedAt: new Date() })
+      // Al día otra vez: se quita el cobro pendiente y sus avisos (la cuenta se reactiva sola). Un pago tardío de una suscripción cancelada paga ese periodo, pero no la vuelve a encender
+      .set({ status, currentPeriodEnd: newEnd, providerSubscriptionId: cur.providerSubscriptionId ?? event.subscriptionRef, pastDueAt: null, failedNoticeAt: null, reminderAt: null, updatedAt: new Date() })
       .where(eq(subscriptions.id, cur.id));
     await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'current_period_end', oldValue: cur.currentPeriodEnd.toISOString(), newValue: newEnd.toISOString(), source: 'api' });
-    if (cur.status !== 'active') await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'status', oldValue: cur.status, newValue: 'active', source: 'api' });
+    if (cur.status !== status) await writeAudit(tx, { entityType: 'subscription', entityId: cur.id, field: 'status', oldValue: cur.status, newValue: status, source: 'api' });
     return 'applied';
   }
 
@@ -227,7 +228,12 @@ export class PaymentWebhookService {
     const values = { planId: order.planId!, status: 'active', currentPeriodEnd: periodEnd, provider: order.provider, providerSubscriptionId: event.subscriptionRef, lastOrderId: order.id, planAppliedAt: null, pastDueAt: null, failedNoticeAt: null, reminderAt: null, updatedAt: new Date() };
     const [cur] = await tx.select().from(subscriptions).for('update').limit(1);
     // La suscripción que esta reemplaza (p. ej., la del cobro que no pasó) se cancela en la pasarela después de confirmar, para que no se vuelva a cobrar
-    if (cur && cur.lastOrderId !== order.id && cur.status !== 'cancelled' && cur.providerSubscriptionId && cur.providerSubscriptionId !== event.subscriptionRef) after.cancelRef = cur.providerSubscriptionId;
+    if (cur && cur.lastOrderId !== order.id && cur.status !== 'cancelled' && (!cur.providerSubscriptionId || cur.providerSubscriptionId !== event.subscriptionRef)) {
+      // La pasarela cancela por la sesión de pago de la orden que la abrió, no por el id de la suscripción
+      const [old] = await tx.select({ ref: billingOrders.providerRef }).from(billingOrders).where(eq(billingOrders.id, cur.lastOrderId)).limit(1);
+      after.cancelRef = old?.ref ?? null;
+      if (!old?.ref) this.log.warn({ order_id: order.id }, 'la suscripción anterior no tiene sesión de pago guardada (riesgo de doble cobro): cancelarla a mano');
+    }
     if (cur) await tx.update(subscriptions).set(values).where(eq(subscriptions.id, cur.id));
     else await tx.insert(subscriptions).values({ ...values, createdAt: new Date() });
     return 'applied';

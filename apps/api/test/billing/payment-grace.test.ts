@@ -190,14 +190,17 @@ describe('cobro del plan que no pasó', () => {
   });
 
   it('pagar un plan nuevo durante el cobro pendiente cancela en la pasarela la suscripción anterior y quita la pausa', async () => {
-    await failedRenewal();
+    const old = await failedRenewal();
     await backdate(4);
     const plan = await json<{ id: string }>(await call('POST', '/platform/plans', T.root, { name: 'Pro nuevo', price_amount: '19.9', billing_period: 'monthly' }));
     const r = await call('POST', '/billing/checkout', T.alice, { item: 'plan', plan_id: plan.id }, { 'idempotency-key': 'pago-nuevo-0001' });
     expect(r.status).toBe(201);
     const { order } = await json<{ order: Order }>(r);
     expect((await deliver([ev('checkout.paid', ORG_A, order, { subscription_id: 'fake_sub_2' })])).status).toBe(200);
-    expect(fake.cancelled).toEqual(['fake_sub_1']);
+    // se cancela con la sesión de pago de la orden vieja, no con el id de la suscripción
+    const ref = (await admin.query('SELECT provider_ref FROM billing_orders WHERE id = $1', [old.id])).rows[0].provider_ref as string;
+    expect(ref).toMatch(/^fake_chk_/);
+    expect(fake.cancelled).toEqual([ref]);
     expect(await dueOf()).toBeNull();
     expect((await call('GET', '/ai/credits', T.alice)).status).toBe(200);
   });
@@ -257,6 +260,15 @@ describe('plan cancelado', () => {
     expect((await call('GET', '/ai/credits', T.alice)).status).toBe(200);
     await job.run(new Date());
     expect(await dueOf()).toBeNull();
+  });
+
+  it('un pago tardío de una suscripción cancelada extiende lo pagado sin volver a encenderla', async () => {
+    const order = await cancelled(5);
+    const end = new Date(Date.now() + 60 * DAY);
+    await deliver([ev('subscription.renewed', ORG_A, order, { period_end: end.toISOString() })]);
+    const [s] = (await admin.query('SELECT status, current_period_end FROM subscriptions WHERE organization_id = $1', [ORG_A])).rows as { status: string; current_period_end: Date }[];
+    expect(s!.status).toBe('cancelled');
+    expect(s!.current_period_end.getTime()).toBe(end.getTime());
   });
 
   it('una cancelación que se sabe tarde da los 3 días desde que se supo', async () => {
