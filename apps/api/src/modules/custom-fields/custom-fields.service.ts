@@ -4,7 +4,7 @@ import { AppError, ConflictError, NotFoundError, ValidationError } from '../../e
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
 import type { CreateFieldDto, ListFieldsQuery, OrderFieldsDto, UpdateFieldDto } from './custom-fields.dto';
-import { CustomFieldsRepository, type DefinitionRow } from './custom-fields.repository';
+import { CustomFieldsRepository, type DefinitionRow, type FieldUsage } from './custom-fields.repository';
 import { cleanOptions, isOptionType, MAX_FIELDS_PER_ENTITY, RESERVED_KEYS, slugifyKey, type FieldType } from './field-types';
 
 export interface FieldView {
@@ -42,7 +42,7 @@ const invalid = (path: string, code: string, message: string) => new ValidationE
 
 /**
  * Definiciones de campos personalizados (M3.2, ADR-44). Tenant: la organización sale del contexto verificado y la aísla la RLS.
- * Los campos NO se borran: se archivan (su variable queda reservada). El tipo y la variable no cambian. Cada cambio queda en la auditoría del cliente
+ * Los campos se archivan; un archivado se puede eliminar (borrado lógico: deja de verse y los datos se conservan). La variable queda reservada. El tipo y la variable no cambian. Cada cambio queda en la auditoría del cliente
  * en la misma transacción.
  */
 @Injectable()
@@ -140,6 +140,36 @@ export class CustomFieldsService {
     return this.setArchived(id, false);
   }
 
+  async usage(id: string): Promise<FieldUsage> {
+    return this.db.withTenant(async (tx) => {
+      const def = await this.repo.byId(tx, id);
+      if (!def) throw new NotFoundError();
+      return this.repo.usage(tx, def);
+    });
+  }
+
+  /** Eliminar un campo ARCHIVADO que ningún formulario ni automatización usa: borrado lógico, sin tocar los valores de los contactos. */
+  async remove(id: string): Promise<{ deleted: true }> {
+    await this.db.withTenant(async (tx) => {
+      const probe = await this.repo.byId(tx, id);
+      if (!probe) throw new NotFoundError();
+      await this.repo.lockEntity(tx, probe.entity);
+      const cur = await this.repo.byId(tx, id, true);
+      if (!cur) throw new NotFoundError();
+      if (!cur.archivedAt) throw new ConflictError('CUSTOM_FIELD_NOT_ARCHIVED', 'Archiva el campo antes de eliminarlo');
+      const used = await this.repo.usage(tx, cur);
+      const where = [...used.forms.map((f) => `el formulario «${f.name}»`), ...used.automations.map((a) => `la automatización «${a.name}»`)];
+      if (where.length > 0) {
+        const shown = where.slice(0, 5).join(', ') + (where.length > 5 ? ` y ${where.length - 5} más` : '');
+        throw new ConflictError('CUSTOM_FIELD_IN_USE', `No se puede eliminar porque lo usa ${shown}. Quítalo de ahí e inténtalo de nuevo`);
+      }
+      const at = new Date();
+      await this.repo.update(tx, id, { deletedAt: at });
+      await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'deleted_at', oldValue: null, newValue: iso(at), source: 'manual' });
+    });
+    return { deleted: true };
+  }
+
   /** `ids` debe ser EXACTAMENTE el conjunto de campos activos de la entidad (si la pantalla quedó desactualizada, 409). */
   async reorder(input: OrderFieldsDto): Promise<{ items: FieldView[] }> {
     const rows = await this.db.withTenant(async (tx) => {
@@ -192,10 +222,12 @@ export class CustomFieldsService {
   }
 
   private keyTaken(r: DefinitionRow): AppError {
-    return new ConflictError(
-      'CUSTOM_FIELD_EXISTS',
-      r.archivedAt ? `Ya existe un campo archivado con esa variable («${r.name}»). Restáuralo o usa otro nombre` : `Ya existe un campo con ese nombre («${r.name}»)`,
-    );
+    const message = r.deletedAt
+      ? `La variable de «${r.name}» quedó reservada por un campo que eliminaste. Usa otro nombre`
+      : r.archivedAt
+        ? `Ya existe un campo archivado con esa variable («${r.name}»). Restáuralo o usa otro nombre`
+        : `Ya existe un campo con ese nombre («${r.name}»)`;
+    return new ConflictError('CUSTOM_FIELD_EXISTS', message);
   }
 
   private limit(): AppError {

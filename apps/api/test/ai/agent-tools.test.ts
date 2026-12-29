@@ -228,6 +228,23 @@ describe('configuración del agente', () => {
     expect(o.capture_options).toEqual([{ key: 'ciudad', name: 'Ciudad', type: 'text' }]);
     expect(o.limits.max_capture_fields).toBe(10);
   });
+
+  it('un campo que el agente tenía y se archivó no impide guardar: se descarta solo, y uno que nunca tuvo se sigue rechazando', async () => {
+    await mkField('Ciudad', 'text');
+    await mkField('Area de interes', 'text');
+    await mkField('Otro', 'text');
+    const id = await liveAgent();
+    expect((await call('PATCH', `/agents/${id}`, T.alice, { capture_fields: ['ciudad', 'area_de_interes'] })).status).toBe(200);
+    const { items } = await json<{ items: Array<{ id: string; key: string }> }>(await call('GET', '/custom-fields', T.alice));
+    for (const key of ['area_de_interes', 'otro']) expect((await call('POST', `/custom-fields/${items.find((f) => f.key === key)!.id}/archive`, T.alice)).status).toBeLessThan(300);
+    // La pantalla vuelve a mandar lo que el agente tenía guardado
+    const r = await call('PATCH', `/agents/${id}`, T.alice, { capture_fields: ['ciudad', 'area_de_interes'], tasks_enabled: true });
+    expect(r.status).toBe(200);
+    expect(await json<{ capture_fields: string[]; tasks_enabled: boolean }>(r)).toMatchObject({ capture_fields: ['ciudad'], tasks_enabled: true });
+    // Un campo archivado que nunca tuvo, o que ya se le quitó, no se acepta
+    expect((await call('PATCH', `/agents/${id}`, T.alice, { capture_fields: ['ciudad', 'otro'] })).status).toBe(400);
+    expect((await call('PATCH', `/agents/${id}`, T.alice, { capture_fields: ['area_de_interes'] })).status).toBe(400);
+  });
 });
 
 describe('actualizar campos del contacto', () => {

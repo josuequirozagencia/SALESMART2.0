@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, HttpCode, Inject, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Patch, Post, Put, Query, Req } from '@nestjs/common';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../../http';
 import type { AuthedRequest } from '../../http/access.guard';
@@ -62,6 +62,20 @@ export class CustomFieldsController {
   @Header('Cache-Control', 'no-store')
   archive(@Param('id', idParam) id: string) {
     return this.fields.archive(id);
+  }
+
+  @RequirePermission('custom_fields.manage')
+  @Get(':id/usage')
+  @Header('Cache-Control', 'no-store')
+  usage(@Param('id', idParam) id: string) {
+    return this.fields.usage(id);
+  }
+
+  @RequirePermission('custom_fields.manage')
+  @Delete(':id')
+  @Header('Cache-Control', 'no-store')
+  remove(@Param('id', idParam) id: string) {
+    return this.fields.remove(id);
   }
 
   @RequirePermission('custom_fields.manage')

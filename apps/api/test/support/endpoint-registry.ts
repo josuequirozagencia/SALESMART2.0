@@ -603,6 +603,8 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'PATCH /v1/custom-fields/:id', kind: 'tenant', isolationTest: '../../custom-fields/custom-fields.test.ts' },
   { route: 'POST /v1/custom-fields/:id/archive', kind: 'tenant', isolationTest: '../../custom-fields/custom-fields.test.ts' },
   { route: 'POST /v1/custom-fields/:id/restore', kind: 'tenant', isolationTest: '../../custom-fields/custom-fields.test.ts' },
+  { route: 'GET /v1/custom-fields/:id/usage', kind: 'tenant', isolationTest: '../../custom-fields/custom-fields.test.ts' },
+  { route: 'DELETE /v1/custom-fields/:id', kind: 'tenant', isolationTest: '../../custom-fields/custom-fields.test.ts' },
   // Aceptación pública: el token de 256 bits es la credencial; límite por IP, errores uniformes. Pruebas: invitations.test.ts
   { route: 'POST /v1/auth/invitations/preview', kind: 'public' },
   { route: 'POST /v1/auth/invitations/accept', kind: 'public' },

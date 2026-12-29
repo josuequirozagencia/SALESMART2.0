@@ -1,5 +1,5 @@
 {
-  "id": "1aa6fa56-6da3-4c0e-a814-02b758676ecd",
+  "id": "76bb9740-41a7-4e04-adae-da97771f79d7",
   "prevId": "40f434d6-f390-49a4-9f07-e6ecf585759a",
   "version": "7",
   "dialect": "postgresql",
@@ -6108,19 +6108,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "confirmation_template_id": {
-          "name": "confirmation_template_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "confirmation_params": {
-          "name": "confirmation_params",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
-        },
         "agenda_id": {
           "name": "agenda_id",
           "type": "uuid",
@@ -6394,21 +6381,6 @@
           "columnsFrom": [
             "organization_id",
             "confirmation_message_id"
-          ],
-          "columnsTo": [
-            "organization_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "appointments_confirmation_template_fk": {
-          "name": "appointments_confirmation_template_fk",
-          "tableFrom": "appointments",
-          "tableTo": "message_templates",
-          "columnsFrom": [
-            "organization_id",
-            "confirmation_template_id"
           ],
           "columnsTo": [
             "organization_id",
@@ -13236,6 +13208,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "deleted_at": {
+          "name": "deleted_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_by": {
           "name": "created_by",
           "type": "uuid",
@@ -13394,6 +13372,10 @@
         "custom_field_definitions_position_valid": {
           "name": "custom_field_definitions_position_valid",
           "value": "\"custom_field_definitions\".\"position\" >= 0"
+        },
+        "custom_field_definitions_deleted_archived": {
+          "name": "custom_field_definitions_deleted_archived",
+          "value": "\"custom_field_definitions\".\"deleted_at\" IS NULL OR \"custom_field_definitions\".\"archived_at\" IS NOT NULL"
         }
       },
       "isRLSEnabled": true
@@ -14072,12 +14054,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "disqualify": {
-          "name": "disqualify",
-          "type": "text[]",
-          "primaryKey": false,
-          "notNull": false
-        },
         "placeholder": {
           "name": "placeholder",
           "type": "text",
@@ -14205,10 +14181,6 @@
         "form_fields_options_by_kind": {
           "name": "form_fields_options_by_kind",
           "value": "(\"form_fields\".\"kind\" IN ('select', 'radio')) = (\"form_fields\".\"options\" IS NOT NULL AND cardinality(\"form_fields\".\"options\") BETWEEN 1 AND 30)"
-        },
-        "form_fields_disqualify_subset": {
-          "name": "form_fields_disqualify_subset",
-          "value": "\"form_fields\".\"disqualify\" IS NULL OR (\"form_fields\".\"options\" IS NOT NULL AND cardinality(\"form_fields\".\"disqualify\") >= 1 AND \"form_fields\".\"disqualify\" <@ \"form_fields\".\"options\")"
         },
         "form_fields_position_valid": {
           "name": "form_fields_position_valid",
@@ -14371,13 +14343,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "'none'"
-        },
-        "disqualified": {
-          "name": "disqualified",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
         },
         "created_at": {
           "name": "created_at",
@@ -14695,51 +14660,6 @@
           "notNull": true,
           "default": "'Enviar'"
         },
-        "booking_type_id": {
-          "name": "booking_type_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "booking_agenda_id": {
-          "name": "booking_agenda_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "booking_order": {
-          "name": "booking_order",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'form_first'"
-        },
-        "booking_channel_id": {
-          "name": "booking_channel_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "booking_template_id": {
-          "name": "booking_template_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "booking_params": {
-          "name": "booking_params",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
-        },
-        "disqualified_message": {
-          "name": "disqualified_message",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'¡Gracias! Recibimos tus respuestas. Las revisaremos y te escribiremos si podemos ayudarte.'"
-        },
         "is_sample": {
           "name": "is_sample",
           "type": "boolean",
@@ -14972,66 +14892,6 @@
           ],
           "onDelete": "no action",
           "onUpdate": "no action"
-        },
-        "forms_booking_type_fk": {
-          "name": "forms_booking_type_fk",
-          "tableFrom": "forms",
-          "tableTo": "appointment_types",
-          "columnsFrom": [
-            "organization_id",
-            "booking_type_id"
-          ],
-          "columnsTo": [
-            "organization_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "forms_booking_agenda_fk": {
-          "name": "forms_booking_agenda_fk",
-          "tableFrom": "forms",
-          "tableTo": "agendas",
-          "columnsFrom": [
-            "organization_id",
-            "booking_agenda_id"
-          ],
-          "columnsTo": [
-            "organization_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "forms_booking_channel_fk": {
-          "name": "forms_booking_channel_fk",
-          "tableFrom": "forms",
-          "tableTo": "channel_accounts",
-          "columnsFrom": [
-            "organization_id",
-            "booking_channel_id"
-          ],
-          "columnsTo": [
-            "organization_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "forms_booking_template_fk": {
-          "name": "forms_booking_template_fk",
-          "tableFrom": "forms",
-          "tableTo": "message_templates",
-          "columnsFrom": [
-            "organization_id",
-            "booking_template_id"
-          ],
-          "columnsTo": [
-            "organization_id",
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -15085,22 +14945,6 @@
         "forms_follow_up_params_shape": {
           "name": "forms_follow_up_params_shape",
           "value": "jsonb_typeof(\"forms\".\"follow_up_params\") = 'object' AND length(\"forms\".\"follow_up_params\"::text) <= 4000"
-        },
-        "forms_booking_order_valid": {
-          "name": "forms_booking_order_valid",
-          "value": "\"forms\".\"booking_order\" IN ('form_first', 'calendar_first')"
-        },
-        "forms_booking_consistent": {
-          "name": "forms_booking_consistent",
-          "value": "(\"forms\".\"booking_type_id\" IS NOT NULL OR num_nonnulls(\"forms\".\"booking_agenda_id\", \"forms\".\"booking_channel_id\") = 0) AND (\"forms\".\"booking_channel_id\" IS NOT NULL OR \"forms\".\"booking_template_id\" IS NULL)"
-        },
-        "forms_booking_params_shape": {
-          "name": "forms_booking_params_shape",
-          "value": "jsonb_typeof(\"forms\".\"booking_params\") = 'object' AND length(\"forms\".\"booking_params\"::text) <= 4000"
-        },
-        "forms_disqualified_len": {
-          "name": "forms_disqualified_len",
-          "value": "length(btrim(\"forms\".\"disqualified_message\")) BETWEEN 1 AND 300"
         },
         "forms_name_shape": {
           "name": "forms_name_shape",
