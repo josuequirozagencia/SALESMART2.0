@@ -151,7 +151,7 @@ async function webLead(queueId: string | null, org = ORG_A): Promise<string> {
   n += 1;
   const contactId = (await admin.query(`INSERT INTO contacts(id, organization_id, name) VALUES (gen_random_uuid(), $1, $2) RETURNING id`, [org, `Registro ${n}`])).rows[0].id as string;
   const eventId = `lead:form:${randomUUID()}`;
-  await inOrg(org, () => app.get(Database).withTenant((tx) => app.get(AttributionService).onFormLead(tx, { contactId, eventId, phone: `+59398100${String(n).padStart(4, '0')}`, email: null, fbc: null, fbp: null, ip: null, userAgent: null, sourceUrl: null, formName: 'Inscripción', queueId }, NOW)));
+  await inOrg(org, () => app.get(Database).withTenant((tx) => app.get(AttributionService).onFormLead(tx, { contactId, eventId, phone: `+59398100${String(n).padStart(4, '0')}`, email: null, fbc: null, fbp: null, ip: null, userAgent: null, sourceUrl: null, formName: 'Inscripción', queueId, mark: true }, NOW)));
   return eventId;
 }
 const flush = () => run(ORG_A, due());
@@ -362,5 +362,37 @@ describe('una sucursal mal configurada no frena a las demás', () => {
     await ready();
     await flush();
     expect((await view()).branches[0]!.last_error).toContain('credenciales');
+  });
+});
+
+describe('el Lead de quien no trae clic de anuncio (2026-12-29)', () => {
+  const mk = async (token: string, body: Record<string, unknown>) => (await json<{ id: string }>(await call('POST', '/contacts', token, body))).id;
+  const lead = async (token: string, id: string, method: 'PUT' | 'DELETE' = 'PUT') => (await json<{ event: string }>(await call(method, `/contacts/${id}/lead`, token))).event;
+  const option = (token: string, on: boolean) => call('PUT', '/meta/settings', token, { dataset_id: DATASET_A, grace_minutes: 0, test_event_code: null, enabled: true, lead_without_click: on });
+
+  it('apagado se omite; encendido sale al pixel como conversión de chat, con teléfono y correo con huella; encenderlo rescata a quien se omitió y la otra empresa no cambia', async () => {
+    await configure();
+    await configure(T.bob, DATASET_B, TOKEN_B);
+    expect(await json(await call('GET', '/meta/settings', T.alice))).toMatchObject({ lead_without_click: false });
+    const id = await mk(T.alice, { name: 'De la página', phones: ['+593984217731'], email: 'Ana@Example.com' });
+    expect(await lead(T.alice, id)).toBe('skipped');
+    expect((await option(T.carol, true)).status).toBe(403); // una asesora no cambia esto
+    expect((await option(T.alice, true)).status).toBe(200);
+    expect(await json(await call('GET', '/meta/settings', T.alice))).toMatchObject({ lead_without_click: true });
+    await configure(); // guardar otra cosa sin nombrar la opción no la apaga
+    expect(await json(await call('GET', '/meta/settings', T.alice))).toMatchObject({ lead_without_click: true });
+
+    await lead(T.alice, id, 'DELETE');
+    expect(await lead(T.alice, id)).toBe('queued');
+    const row = (await admin.query(`SELECT status, last_error, payload FROM meta_events WHERE event_id = $1`, [`lead-tag:${id}`])).rows[0] as { payload: Record<string, unknown> };
+    expect(row).toMatchObject({ status: 'pending', last_error: null, payload: { event_name: 'Lead', action_source: 'chat', user_data: { ph: [expect.stringMatching(/^[0-9a-f]{64}$/)], em: [expect.stringMatching(/^[0-9a-f]{64}$/)] } } });
+    expect(JSON.stringify(row.payload).toLowerCase()).not.toMatch(/ana@|984217731/);
+    expect(await flush()).toBe(1);
+    expect(sentTo(`lead-tag:${id}`)).toMatchObject({ dataset: DATASET_A, waba: null });
+    expect(fake.sent[0]!.payload).toMatchObject({ event_name: 'Lead', action_source: 'chat' });
+
+    // Sin teléfono ni correo no hay con qué buscar a la persona
+    expect(await lead(T.alice, await mk(T.alice, { name: 'Sin datos' }))).toBe('skipped');
+    expect(await lead(T.bob, await mk(T.bob, { name: 'De B', phones: ['+593984217732'] }))).toBe('skipped');
   });
 });

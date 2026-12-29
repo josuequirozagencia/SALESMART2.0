@@ -191,7 +191,7 @@ describe('administración de automatizaciones', () => {
     await bad(body('', { type: 'contact_created', filter: {} }, []));
     await bad(body('X', { type: 'no_existe', filter: {} }, []));
     await bad(body('X', { type: 'contact_created', filter: { canal: 'x' } }, []));
-    await bad(body('X', { type: 'field_changed', filter: {} }, []));
+    await bad(body('X', { type: 'field_changed', filter: { value: 'corte' } }, []));
     await bad(body('X', { type: 'contact_created', filter: {} }, [{ type: 'http_request', url: 'https://x.test' }]));
     await bad(body('X', { type: 'contact_created', filter: {} }, [{ type: 'add_tag', tag_id: 'x' }]));
     await bad(body('X', { type: 'contact_created', filter: {} }, [{ type: 'add_tag', tag_id: tag, extra: 1 }]));
@@ -207,13 +207,14 @@ describe('administración de automatizaciones', () => {
     const tagA = await mkTag(T.alice, 'Mía');
     const tagB = await mkTag(T.bob, 'De B');
     const queueB = await queueOf(T.bob);
-    const sys = (await admin.query(`SELECT id FROM tags WHERE system_key = 'lead' AND organization_id = $1`, [ORG_A])).rows[0].id as string;
+    const sys = (await admin.query(`SELECT id FROM tags WHERE system_key = 'sale' AND organization_id = $1`, [ORG_A])).rows[0].id as string;
     await mkField(T.alice, 'Servicio');
     const t = { type: 'contact_created', filter: {} };
     const bad = async (label: string, b: unknown) => expect((await call('POST', '/automations', T.alice, b)).status, label).toBe(400);
     await bad('etiqueta de B', body('r1', t, [{ type: 'add_tag', tag_id: tagB }]));
     await bad('etiqueta inexistente', body('r2', t, [{ type: 'add_tag', tag_id: GHOST }]));
     await bad('etiqueta del sistema', body('r3', t, [{ type: 'add_tag', tag_id: sys }]));
+    await bad('formulario inexistente', body('r3b', { type: 'form_submitted', filter: { form_id: GHOST } }, []));
     await bad('etapa de B', body('r4', t, [{ type: 'move_stage', stage_id: theirs.open1 }]));
     await bad('etapa ganada', body('r5', t, [{ type: 'move_stage', stage_id: mine.won }]));
     await bad('etapa oculta', body('r6', t, [{ type: 'move_stage', stage_id: mine.hidden }]));
@@ -559,6 +560,45 @@ describe('motor: disparadores, condiciones y acciones', () => {
     await drain();
     expect(await tagNames(c)).toEqual(['Quiere barba']);
     expect(await runsOf(T.alice, r.id)).toHaveLength(1);
+  });
+
+  it('la etiqueta «Lead» con el criterio de la empresa: al llenarse los tres campos se pone (origen automatización) y encola UN evento hacia Meta; antes no pasa nada; quitarla lo cancela', async () => {
+    const lead = (await json<{ items: Array<{ id: string; system_key: string | null }> }>(await call('GET', '/tags', T.alice))).items.find((t) => t.system_key === 'lead')!.id;
+    const keys = [await mkField(T.alice, 'Curso'), await mkField(T.alice, 'Horario'), await mkField(T.alice, 'Ciudad')];
+    const r = await live(T.alice, body('Calificar', { type: 'field_changed', filter: {} }, [{ type: 'add_tag', tag_id: lead }], keys.map((k) => ({ field: `custom:${k}`, op: 'not_empty' }))));
+    const c = await mkContact(T.alice, 'Lucía', { phones: ['+593984217730'] });
+    await admin.query(`UPDATE contacts SET ctwa_cl_id = 'CLIC-1' WHERE id = $1`, [c]);
+    const evs = async () => (await admin.query(`SELECT event_id, status, organization_id, payload FROM meta_events WHERE contact_id = $1`, [c])).rows as Row[];
+    for (const k of keys.slice(0, 2)) expect((await call('PATCH', `/contacts/${c}`, T.alice, { custom_fields: { [k]: 'sí' } })).status).toBe(200);
+    await drain();
+    expect(await tagNames(c)).toEqual([]);
+    expect(await evs()).toEqual([]);
+    // En seco: lo mismo que haría, sin tocar nada
+    const dry = await call('POST', `/automations/${r.id}/test`, T.alice, { contact_id: c });
+    expect(dry.status).toBe(200);
+    expect(await evs()).toEqual([]);
+
+    expect((await call('PATCH', `/contacts/${c}`, T.alice, { custom_fields: { [keys[2]!]: 'Quito' } })).status).toBe(200);
+    await drain();
+    expect(await tagNames(c)).toEqual(['Lead']);
+    expect(await evs()).toEqual([expect.objectContaining({ event_id: `lead-tag:${c}`, status: 'pending', organization_id: ORG_A, payload: expect.objectContaining({ action_source: 'business_messaging', user_data: expect.objectContaining({ ctwa_clid: 'CLIC-1' }) }) })]);
+    expect((await admin.query(`SELECT source FROM audit_logs WHERE entity_id = $1 AND field = 'tag'`, [c])).rows).toEqual([{ source: 'automation' }]);
+    // Otro cambio con todo lleno: ya la tiene, no repite el evento
+    expect((await call('PATCH', `/contacts/${c}`, T.alice, { custom_fields: { [keys[2]!]: 'Loja' } })).status).toBe(200);
+    await drain();
+    expect(await evs()).toHaveLength(1);
+
+    await live(T.alice, body('Descalificar', { type: 'field_changed', filter: { field: keys[0], value: 'no' } }, [{ type: 'remove_tag', tag_id: lead }]));
+    await call('POST', `/automations/${r.id}/pause`, T.alice);
+    expect((await call('PATCH', `/contacts/${c}`, T.alice, { custom_fields: { [keys[0]!]: 'no' } })).status).toBe(200);
+    await drain();
+    expect(await tagNames(c)).toEqual([]);
+    expect((await evs()).map((e) => e['status'])).toEqual(['cancelled']);
+  });
+
+  it('A↔B: no se puede usar la etiqueta «Lead» de otra empresa', async () => {
+    const leadB = (await admin.query(`SELECT id FROM tags WHERE system_key = 'lead' AND organization_id = $1`, [ORG_B])).rows[0]?.id as string | undefined ?? (await json<{ items: Array<{ id: string; system_key: string | null }> }>(await call('GET', '/tags', T.bob))).items.find((t) => t.system_key === 'lead')!.id;
+    expect((await call('POST', '/automations', T.alice, body('Ajena', { type: 'contact_created', filter: {} }, [{ type: 'add_tag', tag_id: leadB }]))).status).toBe(400);
   });
 
   it('ADR-100: con el tope por contacto, el segundo mensaje sin respuesta de una regla se omite', async () => {

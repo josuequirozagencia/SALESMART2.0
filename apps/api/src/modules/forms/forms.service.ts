@@ -45,6 +45,8 @@ export interface FormCard {
 }
 export interface FormDetail extends FormCard {
   /** Encabezado y texto que ve el visitante. */
+  /** ¿Enviarlo marca «Lead» y manda el evento a Meta? */
+  mark_lead: boolean;
   heading: string | null;
   intro: string | null;
   queue_id: string | null;
@@ -167,7 +169,7 @@ export class FormsService {
       return { row, fields, n: s?.n ?? 0, last: s?.last ?? null, missing: await this.missing(tx, row, fields, assignable) };
     });
     const token = (await this.tokens([id])).get(id) ?? '';
-    return { ...this.card(row, fields.length, n, last, token), heading: row.heading, intro: row.intro, queue_id: row.queueId, owner_id: row.ownerId, design: { button_color: row.buttonColor, button_shape: row.buttonShape, button_text: row.buttonText }, pipeline_id: row.pipelineId, stage_id: row.stageId, extra_tag_id: row.extraTagId, consent_text: row.consentText, thanks_message: row.thanksMessage, redirect_url: row.redirectUrl, allowed_domains: row.allowedDomains, phone_prefix: row.phonePrefix, follow_up: { task: row.followUpTask, channel_id: row.followUpChannelId, template_id: row.followUpTemplateId, params: row.followUpParams, text: row.followUpText, ai: row.followUpAi }, booking: { type_id: row.bookingTypeId, agenda_id: row.bookingAgendaId, days: row.bookingDays ? weekToInput(weekFromJson(row.bookingDays)) : null, order: row.bookingOrder as 'form_first' | 'calendar_first', channel_id: row.bookingChannelId, template_id: row.bookingTemplateId, params: row.bookingParams }, disqualified_message: row.disqualifiedMessage, fields: fields.map(fieldView), missing };
+    return { ...this.card(row, fields.length, n, last, token), mark_lead: row.markLead, heading: row.heading, intro: row.intro, queue_id: row.queueId, owner_id: row.ownerId, design: { button_color: row.buttonColor, button_shape: row.buttonShape, button_text: row.buttonText }, pipeline_id: row.pipelineId, stage_id: row.stageId, extra_tag_id: row.extraTagId, consent_text: row.consentText, thanks_message: row.thanksMessage, redirect_url: row.redirectUrl, allowed_domains: row.allowedDomains, phone_prefix: row.phonePrefix, follow_up: { task: row.followUpTask, channel_id: row.followUpChannelId, template_id: row.followUpTemplateId, params: row.followUpParams, text: row.followUpText, ai: row.followUpAi }, booking: { type_id: row.bookingTypeId, agenda_id: row.bookingAgendaId, days: row.bookingDays ? weekToInput(weekFromJson(row.bookingDays)) : null, order: row.bookingOrder as 'form_first' | 'calendar_first', channel_id: row.bookingChannelId, template_id: row.bookingTemplateId, params: row.bookingParams }, disqualified_message: row.disqualifiedMessage, fields: fields.map(fieldView), missing };
   }
 
   /** Lo que el editor ofrece para elegir (ADR-98): las personas que pueden recibir leads y las conexiones de WhatsApp por las que sale el seguimiento, con el agente de IA de cada una. */
@@ -286,6 +288,7 @@ export class FormsService {
         };
         if (patch.name !== undefined) note('name', 'name', cur.name, patch.name);
         if (patch.description !== undefined) note('description', 'description', cur.description, patch.description?.trim() || null);
+        if (patch.mark_lead !== undefined) note('mark_lead', 'markLead', cur.markLead, patch.mark_lead);
         if (patch.heading !== undefined) note('heading', 'heading', cur.heading, patch.heading || null);
         if (patch.intro !== undefined && (patch.intro || null) !== cur.intro) note('intro', 'intro', { length: cur.intro?.length ?? 0 }, patch.intro || null);
         if (patch.queue_id !== undefined) note('queue_id', 'queueId', cur.queueId, patch.queue_id);

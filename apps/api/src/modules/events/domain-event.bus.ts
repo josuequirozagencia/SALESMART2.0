@@ -15,6 +15,8 @@ export type DomainEvent =
   | { type: 'sale_created'; contactId: string; key: string; saleId: string; total: string }
   /** Prospecto calificado (ADR-102): la primera vez que se marca (`key` = la calificación). */
   | { type: 'contact_qualified'; contactId: string; key: string; by: 'ai' | 'manual'; conversationId: string | null }
+  /** Alguien envió un formulario (`key` = el envío): se anuncia cuando sus respuestas ya están guardadas en el contacto. */
+  | { type: 'form_submitted'; contactId: string; key: string; formId: string; submissionId: string; disqualified: boolean }
   | AppointmentEvent
   | FollowUpEvent;
 
@@ -43,7 +45,7 @@ export type FollowUpEventType = (typeof FOLLOW_UP_EVENT_TYPES)[number];
 export type FollowUpEvent = { type: FollowUpEventType; contactId: string; key: string; chainId: string; conversationId: string; step: number; totalSteps: number; origin: 'auto' | 'manual' | 'form' | 'stage' };
 
 export type DomainEventType = DomainEvent['type'];
-export const DOMAIN_EVENT_TYPES: readonly DomainEventType[] = ['contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', 'contact_qualified', ...APPOINTMENT_EVENT_TYPES, ...FOLLOW_UP_EVENT_TYPES];
+export const DOMAIN_EVENT_TYPES: readonly DomainEventType[] = ['contact_created', 'message_received', 'opportunity_created', 'stage_changed', 'field_changed', 'sale_created', 'contact_qualified', 'form_submitted', ...APPOINTMENT_EVENT_TYPES, ...FOLLOW_UP_EVENT_TYPES];
 export const isFollowUpEventType = (t: string): t is FollowUpEventType => (FOLLOW_UP_EVENT_TYPES as readonly string[]).includes(t);
 export const isAppointmentEventType = (t: string): t is AppointmentEventType => (APPOINTMENT_EVENT_TYPES as readonly string[]).includes(t);
 

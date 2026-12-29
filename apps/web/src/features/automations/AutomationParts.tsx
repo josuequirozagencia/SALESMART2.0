@@ -11,6 +11,7 @@ import { usePipelines } from '../pipelines/usePipelines';
 import { useQueues } from '../queues/useQueues';
 import { useTags } from '../tags/useTags';
 import { ACTION_HINT, ACTION_LABEL, ACTIONS, APPOINTMENT_FIELD_LABEL, APPOINTMENT_STATUS_LABEL, CONSENT_LABEL, CREATED_VIA_LABEL, FOLLOW_UP_FIELD_LABEL, FOLLOW_UP_SILENCE_LABEL, FOLLOW_UP_STATUS_LABEL, HTTP_VARIABLE_HELP, hostCovered, NO_VALUE_OPS, opLabel, opsFor, SOURCE_SUGGESTIONS, TRIGGER_LABEL, TRIGGERS, UNIT_LABEL, YES_NO_LABEL } from './labels';
+import { useForms } from '../forms/useForms';
 import { useAutomations, useAutomationSettings, type Action, type ActionType, type Condition, type Trigger, type TriggerType, type WaitUnit } from './useAutomations';
 
 const selectCls = 'w-full rounded-[10px] border border-line bg-surface px-3 py-[11px] text-[14px] font-normal text-fg';
@@ -32,7 +33,8 @@ export function useRuleOptions() {
   const allowedHosts = useAutomationSettings().data?.http_allowed_hosts ?? [];
   const appointmentTypes = useTypeList(false).data?.items ?? [];
   const agendas = useAgendaList(false).data?.items ?? [];
-  return { appointmentTypes, agendas, allowedHosts, rules, fields, tags, customTags: tags.filter((t) => !t.is_system), pipelines, queues, channels, templateChannels, people };
+  const forms = useForms().data?.items ?? [];
+  return { appointmentTypes, agendas, forms, allowedHosts, rules, fields, tags, ruleTags: tags.filter((t) => !t.is_system || t.system_key === 'lead'), pipelines, queues, channels, templateChannels, people };
 }
 type Options = ReturnType<typeof useRuleOptions>;
 
@@ -54,6 +56,11 @@ export function TriggerEditor({ trigger, onChange, o }: { trigger: Trigger; onCh
     // elegir otro pipeline invalida la etapa elegida antes
     if (key === 'pipeline_id') delete filter['to_stage_id'];
     onChange({ ...trigger, filter });
+  };
+  // «Pase a este valor» solo tiene sentido con un campo elegido
+  const setField = (v: string): void => {
+    if (v) set('field', v);
+    else onChange({ ...trigger, filter: {} });
   };
   const stages = o.pipelines.filter((p) => !trigger.filter['pipeline_id'] || p.id === trigger.filter['pipeline_id']).flatMap((p) => p.stages.filter((s) => !s.is_hidden).map((s) => ({ id: s.id, label: o.pipelines.length > 1 && !trigger.filter['pipeline_id'] ? `${p.name} · ${s.name}` : s.name })));
   return (
@@ -138,17 +145,27 @@ export function TriggerEditor({ trigger, onChange, o }: { trigger: Trigger; onCh
           )}
         </Field>
       ) : null}
+      {trigger.type === 'form_submitted' ? (
+        <Field label="Formulario (opcional)">
+          {(f) => (
+            <Select {...f} value={trigger.filter['form_id'] ?? ''} onChange={(v) => set('form_id', v)}>
+              <option value="">Cualquier formulario</option>
+              {o.forms.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </Select>
+          )}
+        </Field>
+      ) : null}
       {trigger.type === 'field_changed' ? (
         <div className="grid gap-3 min-[560px]:grid-cols-2">
-          <Field label="Campo" required>
+          <Field label="Campo" hint={trigger.filter['field'] ? undefined : 'La regla se revisa cada vez que cambia uno. Usa las condiciones para decir cuáles deben estar llenos.'}>
             {(f) => (
-              <Select {...f} value={trigger.filter['field'] ?? ''} onChange={(v) => set('field', v)}>
-                <option value="">Elige un campo</option>
+              <Select {...f} value={trigger.filter['field'] ?? ''} onChange={(v) => setField(v)}>
+                <option value="">Cualquier campo</option>
                 {o.fields.map((c) => <option key={c.key} value={c.key}>{c.name}</option>)}
               </Select>
             )}
           </Field>
-          <Field label="Cuando pase a este valor (opcional)">{(f) => <Input {...f} value={trigger.filter['value'] ?? ''} maxLength={200} onChange={(e) => set('value', e.target.value)} />}</Field>
+          {trigger.filter['field'] ? <Field label="Cuando pase a este valor (opcional)">{(f) => <Input {...f} value={trigger.filter['value'] ?? ''} maxLength={200} onChange={(e) => set('value', e.target.value)} />}</Field> : null}
         </div>
       ) : null}
     </div>
@@ -340,7 +357,7 @@ export function ActionCard({ a, index, count, selfId, onChange, onRemove, onMove
       {a.type === 'add_tag' || a.type === 'remove_tag' ? (
         <Select aria-label={aria('etiqueta')} value={a.tag_id ?? ''} onChange={(v) => set({ tag_id: v })}>
           <option value="">Elige una etiqueta</option>
-          {o.customTags.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          {o.ruleTags.map((t) => <option key={t.id} value={t.id}>{t.is_system && a.type === 'add_tag' ? `${t.name} (envía el evento a Meta)` : t.name}</option>)}
         </Select>
       ) : null}
       {a.type === 'create_task' ? (

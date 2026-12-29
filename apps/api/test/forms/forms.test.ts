@@ -281,7 +281,7 @@ async function ready(over: Record<string, unknown> = {}): Promise<{ form: Form; 
   const pipeline = (await admin.query(`INSERT INTO pipelines(id, organization_id, name, position) VALUES (gen_random_uuid(), $1, 'Captación', 0) RETURNING id`, [ORG_A])).rows[0].id as string;
   const stage = (await admin.query(`INSERT INTO pipeline_stages(id, organization_id, pipeline_id, name, kind, position) VALUES (gen_random_uuid(), $1, $2, 'Nuevo lead', 'open', 0) RETURNING id`, [ORG_A, pipeline])).rows[0].id as string;
   const tag = (await admin.query(`INSERT INTO tags(id, organization_id, name, color, is_system) VALUES (gen_random_uuid(), $1, 'Curso de uñas', '#aa3366', false) RETURNING id`, [ORG_A])).rows[0].id as string;
-  expect((await patch(T.alice, f.id, { allowed_domains: ['landing.test', '*.promo.test'], queue_id: queue, pipeline_id: pipeline, stage_id: stage, extra_tag_id: tag, thanks_message: '¡Gracias, te escribimos!', ...over })).status).toBe(200);
+  expect((await patch(T.alice, f.id, { allowed_domains: ['landing.test', '*.promo.test'], queue_id: queue, pipeline_id: pipeline, stage_id: stage, extra_tag_id: tag, mark_lead: true, thanks_message: '¡Gracias, te escribimos!', ...over })).status).toBe(200);
   app.get(OrgDirectoryService).invalidate();
   const p = await json<Form>(await call('POST', `/forms/${f.id}/publish`, T.alice));
   return { form: p, token: p.public_token, queue, stage, pipeline, tag };
@@ -371,7 +371,7 @@ describe('envío público', () => {
     const r = await submit(token, { event_id: 'pixel-evt-123456', source_url: 'https://landing.test/oferta?x=1', utm: { utm_source: 'facebook', utm_campaign: 'octubre', secreto: 'no' }, fbc: 'fb.1.1700000000.abc', fbp: 'fb.1.1700000000.123' }, { ua: 'Mozilla/5.0 (Prueba)' });
     expect(r.status).toBe(200);
     expect(r.headers['access-control-allow-origin']).toBe(LANDING);
-    expect(r.body).toEqual({ ok: true, event_id: 'pixel-evt-123456', message: '¡Gracias, te escribimos!', redirect_url: null, booking: null });
+    expect(r.body).toEqual({ ok: true, event_id: 'pixel-evt-123456', lead: true, message: '¡Gracias, te escribimos!', redirect_url: null, booking: null });
 
     const [c] = await contactRows();
     expect(c).toMatchObject({ name: 'Lucía Paredes', email: 'lucia@example.com', source: 'form', consent: 'granted', phone: '+593984217730', owner_id: IDS.carol });
@@ -403,6 +403,62 @@ describe('envío público', () => {
     // la auditoría marca el origen
     const audit = (await admin.query(`SELECT field, source FROM audit_logs WHERE entity_id = $1 AND source = 'api' ORDER BY at`, [c!['id']])).rows;
     expect(audit.map((a) => a.field)).toEqual(expect.arrayContaining([null, 'custom.ciudad', 'consent']));
+  });
+
+  it('sin marcar «Lead»: nadie queda como Lead por enviar; el evento queda en espera con los datos del anuncio y sale una sola vez cuando se pone la etiqueta', async () => {
+    const { token } = await ready({ mark_lead: false });
+    const r = await submit(token, { source_url: 'https://landing.test/oferta', fbc: 'fb.1.1700000000.abc', fbp: 'fb.1.1700000000.123' });
+    expect(r.body).toMatchObject({ ok: true, lead: false });
+    const id = (await contactRows())[0]!['id'] as string;
+    expect(await tagNames(id)).toEqual(['Curso de uñas']);
+    expect(await events()).toEqual([expect.objectContaining({ event_id: `lead-tag:${id}`, status: 'held' })]);
+    // Otro envío actualiza lo guardado, no suma
+    await submit(token, { source_url: 'https://landing.test/oferta', fbc: 'fb.1.1700000000.nuevo' });
+    expect((await events()).map((e) => [e['status'], (e['payload'] as { user_data: { fbc: string } }).user_data.fbc])).toEqual([['held', 'fb.1.1700000000.nuevo']]);
+    await admin.query(`UPDATE meta_events SET created_at = now() - interval '9 days', payload = jsonb_set(payload, '{event_time}', '1')`); // califica después: cuenta la hora de la calificación
+
+    const put = await call('PUT', `/contacts/${id}/lead`, T.alice);
+    expect(await json(put)).toEqual({ lead: true, event: 'queued' });
+    const [e] = await events();
+    expect(e).toMatchObject({ event_id: `lead-tag:${id}`, status: 'pending', payload: { event_name: 'Lead', action_source: 'website', event_source_url: 'https://landing.test/oferta', user_data: { fbc: 'fb.1.1700000000.nuevo' } } });
+    expect((e!['payload'] as { event_time: number }).event_time).toBeGreaterThan(Date.now() / 1000 - 600);
+    expect((e!['created_at'] as Date).getTime()).toBeGreaterThan(Date.now() - 600_000);
+    // Ya con la etiqueta, un envío nuevo no toca nada
+    await submit(token);
+    expect((await events()).map((x) => x['status'])).toEqual(['pending']);
+  });
+
+  it('un formulario que sí marca «Lead» descarta lo que otro había dejado en espera: un solo Lead por persona', async () => {
+    const { token, form } = await ready({ mark_lead: false });
+    await submit(token);
+    expect((await patch(T.alice, form.id, { mark_lead: true })).status).toBe(200);
+    await submit(token);
+    expect((await events()).map((x) => x['status']).sort()).toEqual(['pending', 'skipped']);
+  });
+
+  it('un formulario nuevo nace sin marcar «Lead» y el cambio queda en la auditoría', async () => {
+    const f = await mk(T.alice);
+    expect((f as unknown as { mark_lead: boolean }).mark_lead).toBe(false);
+    expect((await patch(T.alice, f.id, { mark_lead: true })).status).toBe(200);
+    expect((await admin.query(`SELECT new_value FROM audit_logs WHERE entity_id = $1 AND field = 'mark_lead'`, [f.id])).rows).toHaveLength(1);
+  });
+
+  it('el envío dispara las reglas de «Se envía un formulario» (de ese o de cualquiera), con los datos ya guardados; una vez por envío', async () => {
+    const { token, form } = await ready({ mark_lead: false });
+    const other = await mk(T.alice, 'Otro');
+    const lead = (await admin.query(`SELECT id FROM tags WHERE system_key = 'lead' AND organization_id = $1`, [ORG_A])).rows[0]?.id as string | undefined ?? (await json<{ items: Array<{ id: string; system_key: string | null }> }>(await call('GET', '/tags', T.alice))).items.find((t) => t.system_key === 'lead')!.id;
+    const rule = async (name: string, form_id: string | undefined, conditions: unknown[]) => {
+      const made = await call('POST', '/automations', T.alice, { name, trigger: { type: 'form_submitted', filter: form_id ? { form_id } : {} }, conditions, actions: [{ type: 'add_tag', tag_id: lead }] });
+      expect(made.status).toBe(201);
+      const { id } = await json<{ id: string }>(made);
+      expect((await call('POST', `/automations/${id}/activate`, T.alice)).status).toBe(200);
+      return id;
+    };
+    const mine = await rule('Este', form.id, [{ field: 'custom:ciudad', op: 'not_empty' }]);
+    await rule('Otro', other.id, []);
+    await submit(token, {}, { key: 'misma-llave-2' });
+    await submit(token, {}, { key: 'misma-llave-2' });
+    expect((await admin.query(`SELECT automation_id FROM automation_runs`)).rows).toEqual([{ automation_id: mine }]);
   });
 
   it('sin event_id propio usa uno derivado del envío; la redirección configurada se devuelve', async () => {

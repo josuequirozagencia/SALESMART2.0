@@ -37,9 +37,18 @@ export function DestinationStep({ d, edit, options }: { d: Draft; edit: Edit; op
           {(p) => <select {...p} className={selectCls} value={d.stage_id} disabled={!d.pipeline_id} onChange={(e) => edit({ stage_id: e.target.value })}><option value="">La primera etapa abierta</option>{stages.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>}
         </Field>
       </div>
-      <Field label="Etiqueta adicional" hint="Además de «Lead», que se pone sola.">
+      <Field label="Etiqueta adicional" hint="Se pone a todos los que envían este formulario.">
         {(p) => <select {...p} className={selectCls} value={d.extra_tag_id} onChange={(e) => edit({ extra_tag_id: e.target.value })}><option value="">Ninguna</option>{tags.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}
       </Field>
+      <label className="flex items-start gap-2 rounded-xl border border-line p-3 text-[13.5px]">
+        <input type="checkbox" className="mt-1" aria-label="Marcar como Lead al enviar" checked={d.mark_lead} onChange={(e) => edit({ mark_lead: e.target.checked })} />
+        <span>
+          <b>Marcar como Lead al enviar</b>
+          <span className="block text-[12.5px] text-muted">{d.mark_lead
+            ? 'Todos los que envían reciben la etiqueta «Lead» y su evento sale a Meta, califiquen o no.'
+            : 'Nadie queda como Lead solo por enviar. Pon la etiqueta «Lead» a mano o con una automatización: en ese momento sale el evento a Meta, con los datos del anuncio que trajo a la persona.'}</span>
+        </span>
+      </label>
     </section>
   );
 }

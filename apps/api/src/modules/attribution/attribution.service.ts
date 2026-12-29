@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { Database, metaEvents, type TenantTx } from '../../db';
 import { NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
@@ -15,9 +15,18 @@ import { MetaSettingsService } from './meta-settings.service';
 export const DEFAULT_GRACE_MS = 30 * 60_000;
 export const MAX_GRACE_MS = 24 * 60 * 60_000;
 
+/** El Lead que sale al poner la etiqueta: uno por contacto, para siempre. */
+export const leadEventId = (contactId: string): string => `lead-tag:${contactId}`;
+/** ¿Ya salió (o está por salir) un Lead de este contacto? Sirve para no mandar a Meta el mismo dos veces. */
+export async function leadAlreadyOut(tx: TenantTx, contactId: string): Promise<boolean> {
+  const rows = await tx.select({ id: metaEvents.id }).from(metaEvents).where(and(eq(metaEvents.contactId, contactId), eq(metaEvents.type, 'Lead'), inArray(metaEvents.status, ['pending', 'sent']))).limit(1);
+  return rows.length > 0;
+}
+
 const sha256 = (v: string): string => createHash('sha256').update(v).digest('hex');
 /** Huella del teléfono como la pide Meta: solo dígitos (sin «+»), SHA-256. El teléfono en claro NUNCA se guarda en el evento. */
 export const phoneHash = (e164: string): string => sha256(e164.replace(/\D/g, ''));
+export const emailHash = (email: string): string => sha256(email.trim().toLowerCase());
 
 /** Un clic a registrar: lo mismo que el punto de entrada, pero el teléfono puede faltar (WhatsApp por QR con un contacto que solo trae su código `@lid`). */
 export type ClickInput = Omit<CtwaWebhookDto, 'phone'> & {
@@ -97,40 +106,55 @@ export class AttributionService {
   }
 
   /**
-   * Un formulario público trajo un lead (M9.1, ADR-09/54): etiqueta del sistema `Lead` y evento Lead hacia Meta como evento de **sitio web** (`action_source: website`). El `event_id` es el MISMO que el
+   * Un formulario público trajo un contacto (M9.1, ADR-09/54). Con `mark` (el formulario marca «Lead» al enviar): etiqueta del sistema `Lead` y evento Lead hacia Meta como evento de **sitio web** (`action_source: website`). El `event_id` es el MISMO que el
    * Pixel de la página usa para deduplicar (lo manda el visitante; si no, uno propio). Los datos del usuario van con huella SHA-256 (teléfono, correo); `fbc`, `fbp`, la IP y el navegador van
    * como los pide Meta (sin huella) y solo si el visitante los trajo. Se envía sin ventana de gracia; sin credenciales de Meta el evento espera pendiente. Idempotente por `event_id`.
+   * Sin `mark` no se etiqueta ni sale nada: los datos del envío quedan en un evento EN ESPERA (`held`) y salen cuando una persona o una automatización pone la etiqueta (`LeadMarkService`).
    */
-  async onFormLead(tx: TenantTx, lead: { contactId: string; eventId: string; phone: string; email: string | null; fbc: string | null; fbp: string | null; ip: string | null; userAgent: string | null; sourceUrl: string | null; formName: string; queueId?: string | null; utm?: Record<string, string> }, now = new Date()): Promise<void> {
+  async onFormLead(tx: TenantTx, lead: { contactId: string; eventId: string; phone: string; email: string | null; fbc: string | null; fbp: string | null; ip: string | null; userAgent: string | null; sourceUrl: string | null; formName: string; queueId?: string | null; utm?: Record<string, string>; mark: boolean }, now = new Date()): Promise<void> {
     const userData: Record<string, unknown> = { ph: [phoneHash(lead.phone)] };
-    if (lead.email) userData['em'] = [sha256(lead.email.trim().toLowerCase())];
+    if (lead.email) userData['em'] = [emailHash(lead.email)];
     if (lead.fbc) userData['fbc'] = lead.fbc;
     if (lead.fbp) userData['fbp'] = lead.fbp;
     if (lead.ip) userData['client_ip_address'] = lead.ip;
     if (lead.userAgent) userData['client_user_agent'] = lead.userAgent;
-    await tx
-      .insert(metaEvents)
-      .values({
-        eventId: lead.eventId,
-        type: 'Lead',
-        contactId: lead.contactId,
-        queueId: lead.queueId ?? null,
-        sendAfter: now,
-        payload: {
-          event_name: 'Lead',
-          event_time: Math.floor(now.getTime() / 1000),
-          event_id: lead.eventId,
-          action_source: 'website',
-          ...(lead.sourceUrl ? { event_source_url: lead.sourceUrl } : {}),
-          user_data: userData,
-          custom_data: { form: lead.formName },
-        },
-      })
-      .onConflictDoNothing();
-    await this.tags.apply(tx, lead.contactId, 'lead');
+    const payloadFor = (eventId: string): Record<string, unknown> => ({
+      event_name: 'Lead',
+      event_time: Math.floor(now.getTime() / 1000),
+      event_id: eventId,
+      action_source: 'website',
+      ...(lead.sourceUrl ? { event_source_url: lead.sourceUrl } : {}),
+      user_data: userData,
+      custom_data: { form: lead.formName },
+    });
+    if (lead.mark) {
+      await tx
+        .insert(metaEvents)
+        .values({ eventId: lead.eventId, type: 'Lead', contactId: lead.contactId, queueId: lead.queueId ?? null, sendAfter: now, payload: payloadFor(lead.eventId) })
+        .onConflictDoNothing();
+      // Lo que otro formulario había dejado en espera ya no hace falta: el Lead de este contacto acaba de salir
+      await tx
+        .update(metaEvents)
+        .set({ status: 'skipped', lastError: 'El Lead de este contacto ya salió con otro formulario', updatedAt: now })
+        .where(and(eq(metaEvents.eventId, leadEventId(lead.contactId)), eq(metaEvents.status, 'held')));
+      await this.tags.apply(tx, lead.contactId, 'lead');
+    } else {
+      await this.holdLead(tx, lead.contactId, lead.queueId ?? null, payloadFor(leadEventId(lead.contactId)), now);
+    }
     // Historial (M6.6): el envío del formulario es un toque; sus utm dicen de qué campaña vino
     const utm = lead.utm ?? {};
     await this.touches.record(tx, lead.contactId, { kind: 'form_submit', at: now, source: 'form', campaign: utm['utm_campaign'], adset: utm['utm_content'], ad: utm['utm_term'], utm, sourceUrl: lead.sourceUrl, originRef: lead.eventId });
+  }
+
+  /** Guarda en espera el Lead de un contacto con los datos de su último envío. Si ya salió uno, está por salir o ya tiene la etiqueta, no hay nada que esperar. */
+  private async holdLead(tx: TenantTx, contactId: string, queueId: string | null, payload: Record<string, unknown>, now: Date): Promise<void> {
+    if ((await this.tags.forContacts(tx, [contactId])).get(contactId)?.some((t) => t.system_key === 'lead')) return;
+    if (await leadAlreadyOut(tx, contactId)) return;
+    const row = { status: 'held', queueId, payload, lastError: null, sendAfter: now, updatedAt: now };
+    await tx
+      .insert(metaEvents)
+      .values({ ...row, eventId: leadEventId(contactId), type: 'Lead', contactId })
+      .onConflictDoUpdate({ target: [metaEvents.organizationId, metaEvents.eventId], set: row, setWhere: inArray(metaEvents.status, ['held', 'skipped']) });
   }
 
   /**

@@ -69,6 +69,7 @@ export interface FormDetail extends FormCard {
   pipeline_id: string | null;
   stage_id: string | null;
   extra_tag_id: string | null;
+  mark_lead: boolean;
   consent_text: string;
   thanks_message: string;
   redirect_url: string | null;
@@ -93,6 +94,7 @@ export type FormPatch = Partial<{
   pipeline_id: string | null;
   stage_id: string | null;
   extra_tag_id: string | null;
+  mark_lead: boolean;
   consent_text: string;
   thanks_message: string;
   redirect_url: string | null;

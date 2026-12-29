@@ -14,6 +14,7 @@ import { writeAudit } from '../audit';
 import { CAPTCHA_VERIFIER, type CaptchaVerifier } from '../auth';
 import { channelOfForm, ContactsService } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
+import { DomainEventBus } from '../events';
 import { OpportunitiesService } from '../opportunities';
 import { FormRoutesService, OrgDirectoryService } from '../organizations';
 import { OutreachService } from '../outreach';
@@ -46,6 +47,8 @@ export interface PublicForm {
 export interface SubmitResult {
   ok: true;
   event_id: string;
+  /** ¿Este envío se marcó como «Lead»? La página solo cuenta el Lead del Pixel cuando es verdadero. */
+  lead: boolean;
   message: string;
   redirect_url: string | null;
   /** Qué sigue (ADR-104): `open` = ya puede elegir hora (`/book`); `not_qualified` = sus respuestas no pasan el filtro; null = el formulario no agenda. */
@@ -84,7 +87,7 @@ const IDEM = /^[A-Za-z0-9_.:-]{8,100}$/;
  * Recepción PÚBLICA de un formulario (M9.1, ADR-09/54; F07). No hay sesión: la credencial es el token opaco de la URL (que solo permite ENVIAR) y la empresa sale de ahí, nunca del cuerpo.
  * Un token desconocido, un formulario borrado, en borrador o pausado responden lo mismo (404). El `Origin` debe ser uno de los dominios autorizados del formulario (o la propia aplicación): es un
  * freno para páginas ajenas, no una autenticación (cualquiera puede escribir esa cabecera fuera de un navegador); la protección real es el captcha, la trampa, los límites y la validación.
- * Un envío válido **no crea una conversación**: crea o completa el contacto (sin pisar lo que ya tiene), lo deja en la oportunidad, la cola y las etiquetas del formulario y emite el evento Lead.
+ * Un envío válido **no crea una conversación**: crea o completa el contacto (sin pisar lo que ya tiene), lo deja en la oportunidad, la cola y las etiquetas del formulario y, si el formulario marca «Lead», emite el evento Lead.
  * Idempotente por `Idempotency-Key`: reintentar devuelve el mismo resultado sin repetir nada.
  */
 @Injectable()
@@ -102,6 +105,7 @@ export class FormSubmitService {
     @Inject(FormBookingService) private readonly booking: FormBookingService,
     @Inject(OutreachService) private readonly outreach: OutreachService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
+    @Inject(DomainEventBus) private readonly events: DomainEventBus,
     @Inject(CAPTCHA_VERIFIER) private readonly captcha: CaptchaVerifier,
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
@@ -161,8 +165,8 @@ export class FormSubmitService {
       const bookable = agenda !== null && (await this.booking.info(agenda)) !== null;
       const reply = (eventId: string, disqualified: boolean | null): SubmitResult =>
         bookable && disqualified === true
-          ? { ok: true, event_id: eventId, message: form.disqualifiedMessage, redirect_url: null, booking: { status: 'not_qualified' } }
-          : { ok: true, event_id: eventId, message: form.thanksMessage, redirect_url: form.redirectUrl, booking: bookable && disqualified === false ? { status: 'open' } : null };
+          ? { ok: true, event_id: eventId, lead: form.markLead, message: form.disqualifiedMessage, redirect_url: null, booking: { status: 'not_qualified' } }
+          : { ok: true, event_id: eventId, lead: form.markLead, message: form.thanksMessage, redirect_url: form.redirectUrl, booking: bookable && disqualified === false ? { status: 'open' } : null };
 
       // Campo trampa: lo llenan los programas, no las personas. Se responde «bien» sin guardar nada (para no enseñarle al programa qué lo delató)
       if (body.hp && body.hp.trim() !== '') return reply(`lead:form:${sha256(idemKey).slice(0, 24)}`, null);
@@ -300,9 +304,11 @@ export class FormSubmitService {
         formName: form.name,
         queueId: form.queueId,
         utm: cleanUtm(body.utm),
+        mark: form.markLead,
       },
       now,
     );
+    await this.events.emit(tx, { type: 'form_submitted', contactId, key: `form_submitted:${submissionId}`, formId: form.id, submissionId, disqualified });
     return eventId;
   }
 

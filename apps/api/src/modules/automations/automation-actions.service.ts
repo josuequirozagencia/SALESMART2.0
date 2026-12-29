@@ -7,6 +7,7 @@ import { automations, automationSettings, contactPhones, contacts, conversations
 import { AppError } from '../../errors';
 import { writeAudit } from '../audit';
 import { AgentRuntimeService } from '../ai';
+import { LeadMarkService } from '../attribution';
 import { AppointmentAssignmentService, type AssignRefusal } from '../appointments';
 import { ContactsService } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
@@ -20,7 +21,7 @@ import { AssignmentService } from '../queues';
 import { resolveQuickReply } from '../quick-replies';
 import { SendAlertsService } from '../send-alerts';
 import { SendLimitsService } from '../send-limits';
-import { ContactTaggingService } from '../tags';
+import { ContactTaggingService, isRuleTag } from '../tags';
 import { TaskNoticesService } from '../task-notices';
 import { hostAllowed, parseDestination } from './address-guard';
 import { AutomationEnqueueService } from './automation-enqueue.service';
@@ -94,6 +95,7 @@ export class AutomationActionsService {
     @Inject(OpportunitiesService) private readonly opportunities: OpportunitiesService,
     @Inject(AssignmentService) private readonly assignment: AssignmentService,
     @Inject(ContactTaggingService) private readonly tagging: ContactTaggingService,
+    @Inject(LeadMarkService) private readonly leads: LeadMarkService,
     @Inject(CustomValuesService) private readonly custom: CustomValuesService,
     @Inject(OutreachService) private readonly outreach: OutreachService,
     @Inject(TaskNoticesService) private readonly taskNotices: TaskNoticesService,
@@ -210,7 +212,15 @@ export class AutomationActionsService {
 
   private async tag(tx: TenantTx, kind: 'add_tag' | 'remove_tag', tagId: string, ctx: ActionContext): Promise<StepOutcome> {
     const [t] = await tx.select().from(tags).where(and(eq(tags.id, tagId), isNull(tags.deletedAt))).limit(1);
-    if (!t || t.isSystem) throw new ActionFailed('La etiqueta ya no existe o es del sistema');
+    if (!t || !isRuleTag(t)) throw new ActionFailed('La etiqueta ya no existe o es del sistema');
+    if (t.isSystem) {
+      // «Lead»: la etiqueta y su evento hacia Meta van juntos, igual que cuando la pone una persona
+      const on = kind === 'add_tag';
+      const r = await this.leads.markIn(tx, ctx.contactId, on, 'automation', ctx.now);
+      if (!r.changed) throw new ActionSkipped(on ? 'El contacto ya tenía la etiqueta' : 'El contacto no tenía la etiqueta');
+      if (!on) return done('Etiqueta «Lead» quitada');
+      return done(r.event === 'queued' ? 'Etiqueta «Lead» puesta y evento en camino a Meta' : r.event === 'skipped' ? 'Etiqueta «Lead» puesta; el evento a Meta se omitió porque el contacto no llegó por un anuncio' : 'Etiqueta «Lead» puesta; el evento a Meta ya había salido antes');
+    }
     const r = await this.tagging.applyExternal(tx, ctx.contactId, kind === 'add_tag' ? { add: [tagId], remove: [] } : { add: [], remove: [tagId] }, 'local');
     const changed = kind === 'add_tag' ? r.added : r.removed;
     if (changed.length === 0) throw new ActionSkipped(kind === 'add_tag' ? 'El contacto ya tenía la etiqueta' : 'El contacto no tenía la etiqueta');

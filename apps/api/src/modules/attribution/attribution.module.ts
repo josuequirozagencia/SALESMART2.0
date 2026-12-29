@@ -54,7 +54,7 @@ export class AttributionModule {
           ? { provide: CAPI_PROVIDER, useValue: opts.capi }
           : { provide: CAPI_PROVIDER, useFactory: (cfg: AppConfig): CapiProvider => (cfg.channels.capiProvider === 'meta' ? new MetaCapiProvider() : cfg.channels.capiProvider === 'fake' ? new FakeCapiProvider() : new NoCapiProvider()), inject: [APP_CONFIG] },
       ],
-      exports: [AttributionService, CapiSenderService, CapiSenderJob, MetaAlertJob, MetaAlertService, AdNamesJob, AdNamesService, MetaSettingsService],
+      exports: [AttributionService, LeadMarkService, CapiSenderService, CapiSenderJob, MetaAlertJob, MetaAlertService, AdNamesJob, AdNamesService, MetaSettingsService],
     };
     if (!opts.capi) AttributionModule.standard = mod;
     return mod;

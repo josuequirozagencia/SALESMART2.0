@@ -253,7 +253,7 @@ export const metaEvents = tenantTable(
     foreignKey({ name: 'meta_events_queue_fk', columns: [t['organizationId']!, t['queueId']!], foreignColumns: [queues.organizationId, queues.id] }),
     foreignKey({ name: 'meta_events_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
     check('meta_events_type_valid', sql`${t['type']!} IN ('Lead', 'Schedule', 'Purchase', 'SaleCanceled', 'InitiateCheckout')`),
-    check('meta_events_status_valid', sql`${t['status']!} IN ('pending', 'sent', 'skipped', 'blocked', 'failed', 'expired', 'cancelled')`),
+    check('meta_events_status_valid', sql`${t['status']!} IN ('pending', 'sent', 'skipped', 'blocked', 'failed', 'expired', 'cancelled', 'held')`),
     check('meta_events_attempts_valid', sql`${t['attempts']!} >= 0`),
     check('meta_events_event_id_shape', sql`length(${t['eventId']!}) BETWEEN 1 AND 200`),
     check('meta_events_sent_detail_len', sql`(${t['sentDatasetId']!} IS NULL OR length(${t['sentDatasetId']!}) <= 30) AND (${t['sentTestCode']!} IS NULL OR length(${t['sentTestCode']!}) <= 40) AND (${t['metaTraceId']!} IS NULL OR length(${t['metaTraceId']!}) <= 100)`),

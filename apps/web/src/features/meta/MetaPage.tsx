@@ -20,6 +20,7 @@ const STATUS: Record<MetaEvent['status'], { label: string; kind: PillKind }> = {
   failed: { label: 'Falló', kind: 'crit' },
   expired: { label: 'Vencido', kind: 'muted' },
   cancelled: { label: 'Cancelado', kind: 'muted' },
+  held: { label: 'Espera la etiqueta Lead', kind: 'muted' },
 };
 const TYPE_LABEL: Record<MetaEvent['type'], string> = { Lead: 'Lead', Schedule: 'Cita (Schedule)', Purchase: 'Compra (Purchase)', SaleCanceled: 'Venta cancelada' };
 const GRACE_CHOICES = [0, 15, 30, 60, 120, 360, 720, 1440];
@@ -37,6 +38,7 @@ function ConnectionForm({ s, embedded = false }: { s: MetaSettings; embedded?: b
   const [grace, setGrace] = useState(s.grace_minutes);
   const [code, setCode] = useState(s.test_event_code ?? '');
   const [enabled, setEnabled] = useState(s.configured ? s.enabled : true);
+  const [noClick, setNoClick] = useState(s.lead_without_click ?? false);
   const [errors, setErrors] = useState<Partial<Record<'dataset' | 'token' | 'code' | 'waba' | 'messaging', string>>>({});
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
@@ -64,6 +66,7 @@ function ConnectionForm({ s, embedded = false }: { s: MetaSettings; embedded?: b
         grace_minutes: grace,
         test_event_code: code.trim() === '' ? null : code.trim(),
         enabled,
+        ...(noClick !== (s.lead_without_click ?? false) ? { lead_without_click: noClick } : {}),
       },
       { onSuccess: () => { setToken(''); setNotice(token.trim() ? 'Conexión guardada: Meta aceptó el token.' : 'Cambios guardados.'); }, onError: (err) => setError(metaReason(err, 'No se pudo guardar la conexión')) },
     );
@@ -126,6 +129,10 @@ function ConnectionForm({ s, embedded = false }: { s: MetaSettings; embedded?: b
       <label className="flex items-center gap-2 text-[13.5px]">
         <input type="checkbox" aria-label="Enviar eventos a Meta" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         <span><b>Enviar eventos a Meta</b><span className="block text-[12px] text-muted">Apagado: los eventos se acumulan como pendientes (Meta solo acepta los de los últimos 7 días).</span></span>
+      </label>
+      <label className="flex items-center gap-2 text-[13.5px]">
+        <input type="checkbox" aria-label="Enviar también los Lead sin clic de anuncio" checked={noClick} onChange={(e) => setNoClick(e.target.checked)} />
+        <span><b>Enviar también los Lead sin clic de anuncio</b><span className="block text-[12px] text-muted">Para quien llegó a WhatsApp desde tu página: al recibir la etiqueta «Lead», su evento sale al pixel con el teléfono y el correo cifrados, y Meta busca a la persona. Incluye a quienes no vinieron de un anuncio. Apagado: ese Lead se omite.</span></span>
       </label>
       {error ? <Alert>{error}</Alert> : null}
       {notice ? <Alert kind="ok">{notice}</Alert> : null}

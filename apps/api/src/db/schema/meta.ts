@@ -29,6 +29,8 @@ export const metaSettings = tenantTable(
     /** Dataset vinculado a esa cuenta, donde Meta recibe los eventos de mensajería. Si falta, se usa `datasetId`. */
     messagingDatasetId: text('messaging_dataset_id'),
     enabled: boolean('enabled').notNull().default(true),
+    /** ¿Enviar al pixel el Lead de quien no trae clic de anuncio (p. ej. pasó de la landing a WhatsApp)? Va con el teléfono y el correo con huella SHA-256. Apagado: ese Lead queda omitido. */
+    leadWithoutClick: boolean('lead_without_click').notNull().default(false),
     /** Resultado de la última comprobación o envío: null = bien. Texto seguro (nunca el token). */
     lastError: text('last_error'),
     lastCheckAt: ts('last_check_at'),

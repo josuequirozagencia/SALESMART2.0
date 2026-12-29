@@ -16,6 +16,8 @@ export const updateFormSchema = z
     name,
     description,
     /** Lo que ve el visitante antes de contestar; vacío = sin encabezado o sin texto. */
+    /** Marcar «Lead» al enviar. */
+    mark_lead: z.boolean(),
     heading: z.string().trim().max(120).nullable(),
     intro: z.string().trim().max(2000).nullable(),
     queue_id: z.uuid().nullable(),
