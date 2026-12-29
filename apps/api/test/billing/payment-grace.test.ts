@@ -133,7 +133,7 @@ describe('cobro del plan que no pasó', () => {
     expect(await status(T.carol)).toMatchObject({ paused: false, can_pay: false, due_since: a.due_since });
     expect((await call('GET', '/ai/credits', T.alice)).status).toBe(200);
     // A↔B: la otra empresa está al día y no ve nada del cobro de A
-    expect(await status(T.bob)).toEqual({ due_since: null, pause_at: null, paused: false, can_pay: true });
+    expect(await status(T.bob)).toEqual({ due_since: null, pause_at: null, paused: false, reason: null, can_pay: true });
     expect((await call('GET', '/organization/payment-status?organization_id=' + ORG_A, T.bob).then((r) => json<Status>(r))).due_since).toBeNull();
     expect((await call('GET', '/organization/payment-status')).status).toBe(401);
   });
@@ -190,14 +190,17 @@ describe('cobro del plan que no pasó', () => {
   });
 
   it('pagar un plan nuevo durante el cobro pendiente cancela en la pasarela la suscripción anterior y quita la pausa', async () => {
-    await failedRenewal();
+    const old = await failedRenewal();
     await backdate(4);
     const plan = await json<{ id: string }>(await call('POST', '/platform/plans', T.root, { name: 'Pro nuevo', price_amount: '19.9', billing_period: 'monthly' }));
     const r = await call('POST', '/billing/checkout', T.alice, { item: 'plan', plan_id: plan.id }, { 'idempotency-key': 'pago-nuevo-0001' });
     expect(r.status).toBe(201);
     const { order } = await json<{ order: Order }>(r);
     expect((await deliver([ev('checkout.paid', ORG_A, order, { subscription_id: 'fake_sub_2' })])).status).toBe(200);
-    expect(fake.cancelled).toEqual(['fake_sub_1']);
+    // se cancela con la sesión de pago de la orden vieja, no con el id de la suscripción
+    const ref = (await admin.query('SELECT provider_ref FROM billing_orders WHERE id = $1', [old.id])).rows[0].provider_ref as string;
+    expect(ref).toMatch(/^fake_chk_/);
+    expect(fake.cancelled).toEqual([ref]);
     expect(await dueOf()).toBeNull();
     expect((await call('GET', '/ai/credits', T.alice)).status).toBe(200);
   });
@@ -214,13 +217,77 @@ describe('cobro del plan que no pasó', () => {
   });
 });
 
+describe('plan cancelado', () => {
+  /** Un plan pagado hace `daysAgo` días y cancelado ese mismo día. */
+  async function cancelled(daysAgo: number): Promise<Order> {
+    const plan = await json<{ id: string }>(await call('POST', '/platform/plans', T.root, { name: `Can ${randomBytes(3).toString('hex')}`, price_amount: '29.9', billing_period: 'monthly' }));
+    const { order } = await json<{ order: Order }>(await call('POST', '/billing/checkout', T.alice, { item: 'plan', plan_id: plan.id }, { 'idempotency-key': `can-${randomBytes(4).toString('hex')}` }));
+    const at = new Date(Date.now() - daysAgo * DAY);
+    await deliver([ev('checkout.paid', ORG_A, order, { occurred_at: at.toISOString(), period_end: new Date(at.getTime() + 30 * DAY).toISOString() })]);
+    await deliver([ev('subscription.cancelled', ORG_A, order, { occurred_at: at.toISOString() })]);
+    return order;
+  }
+
+  it('conserva el acceso hasta el fin de lo pagado y no manda correos antes', async () => {
+    await cancelled(5);
+    await job.run(new Date());
+    expect(await subOf()).toMatchObject({ status: 'cancelled', past_due_at: null });
+    expect(await dueOf()).toBeNull();
+    expect(mail.paymentFailedOutbox).toHaveLength(0);
+    expect((await call('GET', '/ai/credits', T.alice)).status).toBe(200);
+  });
+
+  it('al vencer lo pagado da 3 días con los dos correos, luego pausa sin borrar nada, y pagar un plan la reactiva', async () => {
+    await cancelled(5);
+    // terminó lo pagado hace un momento (la cancelación fue antes)
+    await admin.query(`UPDATE subscriptions SET current_period_end = now() - interval '1 minute', updated_at = now() - interval '20 days' WHERE organization_id = $1`, [ORG_A]);
+    await job.run(new Date());
+    expect(Math.abs((await dueOf())!.getTime() - (Date.now() - 60_000))).toBeLessThan(30_000);
+    expect(await status(T.alice)).toMatchObject({ paused: false, reason: 'cancelled' });
+    expect((await status(T.bob)).due_since).toBeNull();
+    expect((await call('GET', '/ai/credits', T.alice)).status).toBe(200);
+    await backdate(2);
+    await job.run(new Date());
+    expect(mail.paymentFailedOutbox.map((m) => [m.stage, m.reason])).toEqual([['failed', 'cancelled'], ['reminder', 'cancelled']]);
+    await backdate(1);
+    expect((await call('GET', '/ai/credits', T.alice)).status).toBe(403);
+    expect(await status(T.alice)).toMatchObject({ paused: true, reason: 'cancelled' });
+    expect((await call('GET', '/ai/credits', T.bob)).status).toBe(200);
+    const plan = await json<{ id: string }>(await call('POST', '/platform/plans', T.root, { name: 'Vuelve', price_amount: '19.9', billing_period: 'monthly' }));
+    const { order } = await json<{ order: Order }>(await call('POST', '/billing/checkout', T.alice, { item: 'plan', plan_id: plan.id }, { 'idempotency-key': 'vuelve-0001' }));
+    await deliver([ev('checkout.paid', ORG_A, order, { subscription_id: 'fake_sub_9' })]);
+    expect(await dueOf()).toBeNull();
+    expect((await call('GET', '/ai/credits', T.alice)).status).toBe(200);
+    await job.run(new Date());
+    expect(await dueOf()).toBeNull();
+  });
+
+  it('un pago tardío de una suscripción cancelada extiende lo pagado sin volver a encenderla', async () => {
+    const order = await cancelled(5);
+    const end = new Date(Date.now() + 60 * DAY);
+    await deliver([ev('subscription.renewed', ORG_A, order, { period_end: end.toISOString() })]);
+    const [s] = (await admin.query('SELECT status, current_period_end FROM subscriptions WHERE organization_id = $1', [ORG_A])).rows as { status: string; current_period_end: Date }[];
+    expect(s!.status).toBe('cancelled');
+    expect(s!.current_period_end.getTime()).toBe(end.getTime());
+  });
+
+  it('una cancelación que se sabe tarde da los 3 días desde que se supo', async () => {
+    await cancelled(45);
+    expect(Math.abs((await dueOf())!.getTime() - Date.now())).toBeLessThan(60_000);
+    expect(await status(T.alice)).toMatchObject({ paused: false, reason: 'cancelled' });
+  });
+});
+
 describe('correo de cobro fallido', () => {
   it('escapa el nombre y solo acepta un enlace http(s)', () => {
-    const m = paymentFailedMail({ to: 'x@y.test', organizationName: '<b>Norte</b>', stage: 'failed', pauseWhen: 'lunes', payUrl: 'https://app.test/settings/billing' });
+    const m = paymentFailedMail({ to: 'x@y.test', organizationName: '<b>Norte</b>', stage: 'failed', reason: 'failed', pauseWhen: 'lunes', payUrl: 'https://app.test/settings/billing' });
     expect(m.html).toContain('&lt;b&gt;Norte&lt;/b&gt;');
     expect(m.html).not.toContain('<b>Norte</b>');
     expect(m.text).toContain('https://app.test/settings/billing');
-    expect(paymentFailedMail({ to: 'x@y.test', organizationName: 'N', stage: 'reminder', pauseWhen: 'lunes', payUrl: null }).subject).toMatch(/^Recordatorio/);
-    expect(() => paymentFailedMail({ to: 'x@y.test', organizationName: 'N', stage: 'failed', pauseWhen: 'lunes', payUrl: 'javascript:alert(1)' })).toThrow();
+    expect(paymentFailedMail({ to: 'x@y.test', organizationName: 'N', stage: 'reminder', reason: 'failed', pauseWhen: 'lunes', payUrl: null }).subject).toMatch(/^Recordatorio/);
+    const c = paymentFailedMail({ to: 'x@y.test', organizationName: 'N', stage: 'failed', reason: 'cancelled', pauseWhen: 'lunes', payUrl: null });
+    expect(c.subject).toBe('Terminó el plan de N');
+    expect(c.text).not.toContain('No pudimos cobrar');
+    expect(() => paymentFailedMail({ to: 'x@y.test', organizationName: 'N', stage: 'failed', reason: 'failed', pauseWhen: 'lunes', payUrl: 'javascript:alert(1)' })).toThrow();
   });
 });

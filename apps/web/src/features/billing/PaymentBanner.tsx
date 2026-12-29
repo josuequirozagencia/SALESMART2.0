@@ -7,13 +7,14 @@ import { pauseDate, type PaymentStatus } from './usePaymentStatus';
  */
 export function PaymentBanner({ status }: { status: PaymentStatus }) {
   if (!status.due_since || !status.pause_at) return null;
+  const ended = status.reason === 'cancelled';
   return (
     <div role="region" aria-label="Cobro del plan pendiente" className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-warn-soft px-4 py-2.5 text-[13px] text-warn">
       <span>
         {status.paused ? (
-          <><b>Cuenta en pausa por falta de pago.</b> No se borró nada: al pagar el plan, la cuenta se reactiva sola.</>
+          <><b>{ended ? 'Cuenta en pausa: tu plan terminó.' : 'Cuenta en pausa por falta de pago.'}</b> No se borró nada: al pagar el plan, la cuenta se reactiva sola.</>
         ) : (
-          <><b>No pudimos cobrar tu plan.</b> Tu equipo sigue trabajando hasta el {pauseDate(status.pause_at)}; después la cuenta queda en pausa hasta que se pague.</>
+          <><b>{ended ? 'Tu plan cancelado terminó.' : 'No pudimos cobrar tu plan.'}</b> Tu equipo sigue trabajando hasta el {pauseDate(status.pause_at)}; después la cuenta queda en pausa hasta que se pague.</>
         )}
         {status.can_pay ? null : ' Avisa a quien administra la cuenta.'}
       </span>
