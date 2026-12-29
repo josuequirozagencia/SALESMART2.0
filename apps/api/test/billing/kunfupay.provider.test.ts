@@ -91,6 +91,14 @@ describe('cobros', () => {
     expect(seen[1]!.body).toEqual({ productId: 'prod_1', paymentPlanId: 'pp_1', externalReference: REFERENCE, metadata: { sales_smart_reference: REFERENCE }, successUrl: 'https://app.test/ok', cancelUrl: 'https://app.test/no' });
   });
 
+  it('al subir de plan, el producto lleva el descuento solo del primer cobro y la sesión llega con el código puesto', async () => {
+    const p = provider();
+    const product = await p.createSubscriptionProduct(CREDS, { key: 'cambio-1', name: 'Sales Smart · Pro', amount: '100.00', currency: 'USD', interval: 'month', firstPayment: { code: 'CAMBIO-ABC', discount: '25.80' } });
+    expect((seen[0]!.body as { paymentPlans: unknown[] }).paymentPlans).toEqual([{ name: 'Mensual', amount: 10000, billingInterval: { unit: 'month', count: 1 }, vouchers: [{ code: 'CAMBIO-ABC', discount: 25.8, type: 'amount', applicationScope: 'FIRST_SUBSCRIPTION_PAYMENT' }] }]);
+    await p.createCheckout(CREDS, { reference: REFERENCE, mode: 'subscription', amount: '74.20', currency: 'USD', description: 'Plan Pro', interval: 'month', successUrl: 'https://app.test/ok', cancelUrl: 'https://app.test/no', product, voucher: 'CAMBIO-ABC' });
+    expect(seen[1]!.body).toMatchObject({ productId: 'prod_1', voucher: 'CAMBIO-ABC' });
+  });
+
   it('si al crear el producto no viene el plan de pago, lo consulta', async () => {
     reply = (req, res) => {
       if (req.url === '/api/v1/external/subscriptions/products') return json(res, 201, { id: 'prod_9' });

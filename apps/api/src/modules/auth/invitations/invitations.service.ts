@@ -11,7 +11,7 @@ import type { PasswordHasher } from '../../../security';
 import { PlatformContext, TenantContext } from '../../../tenant';
 import { APP_CONFIG, APP_LOGGER } from '../../../tokens';
 import { AuditService } from '../../audit';
-import { AgencyAccessService, TrialsService } from '../../organizations';
+import { AgencyAccessService, PlanLimitsService, planLimitError, TrialsService } from '../../organizations';
 import { PlatformAuditService } from '../../platform';
 import { isGrantable, isOverrideRole, isPermissionKey, validateOverrides, type PermissionKey } from '../../../rbac';
 import { memberJoined } from './member-joined';
@@ -118,6 +118,7 @@ export class InvitationsService {
     @Inject(AgencyAccessService) private readonly agencyAccess: AgencyAccessService,
     @Inject(PlatformAuditService) private readonly audit: PlatformAuditService,
     @Inject(AuditService) private readonly clientAudit: AuditService,
+    @Inject(PlanLimitsService) private readonly planLimits: PlanLimitsService,
   ) {}
 
   // ── Súper Admin ───────────────────────────────────────────────────────────
@@ -320,6 +321,9 @@ export class InvitationsService {
         .limit(1);
       let membershipId = member?.id;
       if (!member) {
+        if (isOverrideRole(inv.role) && !(await this.planLimits.hasUserRoom(tx, inv.organizationId, { invitations: false })).ok) {
+          throw new ConflictError('TEAM_FULL', 'El equipo de esa empresa ya está completo. Pídele a quien te invitó que libere un lugar o cambie de plan');
+        }
         const [m] = await tx.insert(organizationMembers).values({ userId, organizationId: inv.organizationId, role: inv.role, grantedBy: inv.invitedBy }).returning({ id: organizationMembers.id });
         membershipId = m!.id;
         // El primer administrador que entra a una empresa sin dueño lo es (F3, ADR-59 #7): es quien podrá pedir la descarga de sus datos si la empresa se elimina
@@ -409,6 +413,8 @@ export class InvitationsService {
         const [member] = await tx.select({ id: organizationMembers.id }).from(organizationMembers).where(and(eq(organizationMembers.userId, u.id), eq(organizationMembers.organizationId, orgId), isNull(organizationMembers.revokedAt))).limit(1);
         if (member) throw new ConflictError('MEMBER_EXISTS', 'Esa persona ya forma parte de tu equipo');
       }
+      const room = await this.planLimits.hasUserRoom(tx, orgId, { invitations: true, exceptEmail: input.email });
+      if (!room.ok) throw planLimitError('users', room.max!);
       const issued = await this.issue(tx, { organizationId: orgId, email: input.email, role: input.role, invitedBy: actor, setup: { grant: input.setup.grant, deny: input.setup.deny, queue_ids: input.setup.queue_ids } });
       await tx.insert(memberHistory).values({ organizationId: orgId, userId: u?.id ?? null, changedBy: actor, kind: 'invited', before: null, after: { event: 'sent', email: input.email, role: input.role } });
       return { orgName: org.name, issued };
@@ -436,6 +442,8 @@ export class InvitationsService {
       if (!row || (row.role !== 'client_admin' && row.role !== 'advisor') || setupOf(row.setup)?.cancelled) throw new NotFoundError();
       const wait = this.cfg.invite.resendCooldownMs - (Date.now() - row.lastSentAt.getTime());
       if (wait > 0) throw new TooManyAttemptsError(Math.ceil(wait / 1000));
+      const room = await this.planLimits.hasUserRoom(tx, orgId, { invitations: true, exceptEmail: row.email });
+      if (!room.ok) throw planLimitError('users', room.max!);
       const issued = await this.issue(tx, { organizationId: orgId, email: row.email, role: row.role, invitedBy: c.userId!, setup: setupOf(row.setup) });
       await tx.insert(memberHistory).values({ organizationId: orgId, userId: null, changedBy: c.userId, kind: 'invited', before: null, after: { event: 'resent', email: row.email, role: row.role } });
       return { orgName: row.orgName, email: row.email, issued };

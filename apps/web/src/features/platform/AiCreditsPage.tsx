@@ -4,6 +4,7 @@ import { useIdempotencyKey } from '../../lib/idempotency';
 import { Alert, Button, Field, Input, Spinner } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
 import { Pill } from '../../ui/Pill';
+import { CreditPacksSection } from './CreditPacksSection';
 import { KIND_LABEL, useAiLedger, useAiLimits, useAiModels, useAiOrgs, useAddModel, useAiPlatformMutations, useAudioModel, useSetAiLimits, useSetModelPrice, type AiLimits, type AiModelPrice, type AiOrg, type AiPricing } from '../ai/useAiCredits';
 
 const n = (v: number): string => v.toLocaleString('es-EC');
@@ -307,6 +308,7 @@ export function AiCreditsPage() {
   return (
     <div className="grid gap-4">
       {q.data ? <PricingForm p={q.data.pricing} /> : null}
+      <CreditPacksSection />
       {limits.data ? <LimitsForm l={limits.data} /> : null}
       <ModelPrices />
       <section aria-label="Créditos por empresa" className="grid gap-3">

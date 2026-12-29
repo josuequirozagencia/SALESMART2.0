@@ -70,6 +70,8 @@ export const billingOrders = tenantTable(
     credits: integer('credits'),
     billingPeriod: text('billing_period'),
     amount: numeric('amount', { precision: 14, scale: 2 }).notNull(),
+    /** Al subir de plan, lo que se descontó del primer cobro por los días sin usar del plan anterior (ADR-103). `amount` es lo que se paga hoy; el precio normal del plan es la suma de los dos. */
+    discount: numeric('discount', { precision: 14, scale: 2 }).notNull().default('0'),
     currency: text('currency').notNull(),
     status: text('status').notNull().default('pending'),
     provider: text('provider').notNull(),
@@ -79,6 +81,11 @@ export const billingOrders = tenantTable(
     idempotencyKey: text('idempotency_key').notNull(),
     createdBy: uuid('created_by').references(() => users.id),
     paidAt: ts('paid_at'),
+    /** Detener en la pasarela el cobro automático de la suscripción que abrió esta orden: cuándo se pidió, cuándo toca intentarlo, cuántos fallos lleva y cuándo lo confirmó la pasarela. */
+    cancelRequestedAt: ts('cancel_requested_at'),
+    cancelNextAt: ts('cancel_next_at'),
+    cancelAttempts: integer('cancel_attempts').notNull().default(0),
+    cancelledAt: ts('cancelled_at'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
@@ -86,6 +93,9 @@ export const billingOrders = tenantTable(
     uniqueIndex('billing_orders_org_key_uq').on(t['organizationId']!, t['idempotencyKey']!),
     uniqueIndex('billing_orders_provider_ref_uq').on(t['organizationId']!, t['provider']!, t['providerRef']!).where(sql`${t['providerRef']!} IS NOT NULL`),
     index('billing_orders_recent_idx').on(t['organizationId']!, t['createdAt']!, t['id']!),
+    index('billing_orders_cancel_due_idx').on(t['organizationId']!, t['cancelNextAt']!).where(sql`${t['cancelRequestedAt']!} IS NOT NULL AND ${t['cancelledAt']!} IS NULL`),
+    check('billing_orders_discount_valid', sql`${t['discount']!} >= 0 AND ${t['discount']!} <= 1000000 AND (${t['discount']!} = 0 OR ${t['kind']!} = 'plan')`),
+    check('billing_orders_cancel_consistent', sql`${t['cancelAttempts']!} >= 0 AND (${t['cancelRequestedAt']!} IS NOT NULL OR (${t['cancelNextAt']!} IS NULL AND ${t['cancelledAt']!} IS NULL))`),
     check('billing_orders_kind_valid', sql`${t['kind']!} IN ('plan', 'credits')`),
     check(
       'billing_orders_shape',
@@ -119,6 +129,8 @@ export const subscriptions = tenantTable(
     provider: text('provider').notNull(),
     providerSubscriptionId: text('provider_subscription_id'),
     lastOrderId: uuid('last_order_id').notNull(),
+    /** El plan que la empresa eligió para cuando termine lo pagado (bajar de plan, ADR-103). Nulo = ninguno. */
+    nextPlanId: uuid('next_plan_id').references(() => plans.id),
     planAppliedAt: ts('plan_applied_at'),
     /** Cuándo empezó el cobro pendiente actual (ADR-103): nulo mientras la suscripción está al día. La gracia de 3 días se cuenta desde aquí. */
     pastDueAt: ts('past_due_at'),

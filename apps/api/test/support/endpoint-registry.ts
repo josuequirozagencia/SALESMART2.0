@@ -272,6 +272,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   // Cobro en línea (ADR-103)
   { route: 'GET /v1/billing', kind: 'tenant', isolationTest: '../../billing/billing.test.ts' },
   { route: 'POST /v1/billing/checkout', kind: 'tenant', isolationTest: '../../billing/billing.test.ts' },
+  { route: 'PUT /v1/billing/next-plan', kind: 'tenant', isolationTest: '../../billing/billing.test.ts' },
   { route: 'GET /v1/platform/billing/credit-packs', kind: 'platform', test: '../../billing/billing.test.ts' },
   { route: 'POST /v1/platform/billing/credit-packs', kind: 'platform', test: '../../billing/billing.test.ts' },
   { route: 'PATCH /v1/platform/billing/credit-packs/:id', kind: 'platform', test: '../../billing/billing.test.ts' },

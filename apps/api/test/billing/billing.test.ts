@@ -1,5 +1,6 @@
 // ADR-103 — Cobro en línea (pasarela simulada; el adaptador de Kunfu Pay se prueba aparte en kunfupay.provider.test.ts). Rutas cubiertas (el registro de endpoints exige que este archivo las escriba tal cual):
 //   GET /v1/billing
+//   PUT /v1/billing/next-plan
 //   POST /v1/billing/checkout
 //   GET /v1/platform/billing/credit-packs
 //   POST /v1/platform/billing/credit-packs
@@ -10,17 +11,18 @@ import { randomBytes } from 'node:crypto';
 import { Module, type INestApplication } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { Client } from 'pg';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import type { AppConfig } from '../../src/config';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
-import { addPeriod, BillingModule, FAKE_PAYMENT_SIGNATURE_HEADER, PAYMENT_PROVIDER, signFakePayment, type FakePaymentProvider } from '../../src/modules/billing';
+import { addPeriod, BillingModule, FAKE_PAYMENT_SIGNATURE_HEADER, PAYMENT_PROVIDER, PaymentProviderError, signFakePayment, SubscriptionCancelService, type FakePaymentProvider } from '../../src/modules/billing';
 import { BillingService, CHECKOUT_LIMIT } from '../../src/modules/billing/billing.service';
 import { OrganizationsModule } from '../../src/modules/organizations';
 import { PlatformModule } from '../../src/modules/platform';
 import { Argon2idHasher } from '../../src/security';
+import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 
@@ -78,7 +80,7 @@ async function configurePayments(): Promise<void> {
 
 interface Pack { id: string; name: string; credits: number; price_amount: string; currency: string; active: boolean }
 interface Order { id: string; kind: string; status: string; checkout_url: string | null; amount: string; currency: string; item_name: string; credits: number | null; failure_reason: string | null }
-interface Overview { payments_available: boolean; plan: { id: string; name: string } | null; subscription: { plan_id: string; status: string; current_period_end: string; plan_applied: boolean } | null; plans: Array<{ id: string; name: string; price_amount: string }>; credit_packs: Pack[]; orders: Order[] }
+interface Overview { payments_available: boolean; plan: { id: string; name: string } | null; subscription: { plan_id: string; status: string; current_period_end: string; plan_applied: boolean; next_plan_id: string | null } | null; plans: Array<{ change: { kind: string; credit: string | null; due_today: string | null }; id: string; name: string; price_amount: string }>; credit_packs: Pack[]; orders: Order[] }
 
 const mkPack = async (body: Record<string, unknown>): Promise<Pack> => {
   const r = await call('POST', '/platform/billing/credit-packs', T.root, body);
@@ -376,7 +378,9 @@ describe('cobro recurrente del plan', () => {
     expect((await subOf()).status).toBe('cancelled');
     const audits = (await admin.query(`SELECT field, new_value FROM audit_logs WHERE organization_id = $1 AND entity_type = 'subscription' AND field = 'status' ORDER BY at, id`, [ORG_A])).rows.map((r: { new_value: unknown }) => r.new_value);
     expect(audits).toEqual(['past_due', 'active', 'cancelled']);
-    // con la suscripción cancelada se puede volver a comprar
+    // cancelada con tiempo pagado: el mismo plan espera al final (antes se perderían días); sin tiempo pagado se puede volver a comprar
+    expect((await checkout(T.alice, { item: 'plan', plan_id: plan.id })).status).toBe(409);
+    await admin.query(`UPDATE subscriptions SET current_period_end = now() - interval '1 minute'`);
     expect((await checkout(T.alice, { item: 'plan', plan_id: plan.id })).status).toBe(201);
   });
 
@@ -413,12 +417,92 @@ describe('cobro recurrente del plan', () => {
     expect((await overview()).plan).toEqual({ id: pro.id, name: 'Pro' });
   });
 
-  it('con un plan pagado y vigente no se puede comprar otro plan (evita un segundo cobro recurrente)', async () => {
-    await paidPlan();
-    const other = await mkPlan('Otro', '10');
-    const r = await checkout(T.alice, { item: 'plan', plan_id: other.id });
-    expect(r.status).toBe(409);
-    expect((await json<{ error: { code: string; message: string } }>(r)).error).toMatchObject({ code: 'ALREADY_SUBSCRIBED', message: 'Ya tienes un plan pagado y vigente. Para cambiarlo, escríbenos' });
+  const auto = async (id: string) => (await admin.query('SELECT cancel_requested_at, cancelled_at, cancel_attempts FROM billing_orders WHERE id = $1', [id])).rows[0] as { cancel_requested_at: Date | null; cancelled_at: Date | null; cancel_attempts: number };
+  const nextPlan = (t: string, id: string) => call('PUT', '/billing/next-plan', t, { plan_id: id });
+  const code = async (r: Response) => (await json<{ error: { code: string } }>(r)).error.code;
+
+  it('subir de plan: paga hoy con el descuento de lo no usado; al confirmarse cambia el plan y se detiene la suscripción anterior', async () => {
+    fake.needsSubscriptionProduct = true;
+    const { order: old, plan } = await paidPlan(); // pagado hace 25 días: quedan pocos
+    const pro = await mkPlan('Mayor', '100');
+    const change = (await overview()).plans.find((p) => p.id === pro.id)!.change;
+    expect(change.kind).toBe('pay');
+    expect(Number(change.credit)).toBeGreaterThan(0);
+    expect(Number(change.credit) + Number(change.due_today)).toBeCloseTo(100, 2);
+    const { order } = await json<{ order: Order & { discount: string } }>(await checkout(T.alice, { item: 'plan', plan_id: pro.id }));
+    expect(order).toMatchObject({ amount: change.due_today, discount: change.credit });
+    // la pasarela cobra siempre el precio normal y descuenta solo el primero
+    expect(fake.products.at(-1)).toMatchObject({ amount: '100.00', firstPayment: { discount: change.credit } });
+    expect(fake.checkouts.at(-1)!.voucher).toBe(fake.products.at(-1)!.firstPayment!.code);
+    expect((await admin.query(`SELECT 1 FROM payment_products WHERE plan_id = $1`, [pro.id])).rowCount).toBe(0); // no se reutiliza
+    // abrir la página de pago todavía no cambia nada
+    expect((await overview()).plan!.id).toBe(plan.id);
+    expect((await auto(old.id)).cancel_requested_at).toBeNull();
+
+    fake.cancelled.length = 0;
+    await deliver([paid(ORG_A, order, { subscription_id: 'fake_sub_2' })]);
+    const ov = await overview();
+    expect(ov.plan!.id).toBe(pro.id);
+    expect(ov.subscription).toMatchObject({ plan_id: pro.id, status: 'active' });
+    expect(fake.cancelled).toEqual([await sessionOf(old.id)]);
+    expect((await auto(old.id)).cancelled_at).not.toBeNull();
+    // el aviso de cancelación de la vieja no toca la nueva
+    await deliver([ev('subscription.cancelled', old)]);
+    expect((await overview()).subscription!.status).toBe('active');
+  });
+
+  it('si la pasarela no puede detener la suscripción anterior, se reintenta hasta lograrlo', async () => {
+    const { order: old } = await paidPlan();
+    const pro = await mkPlan('Mayor', '100');
+    const { order } = await json<{ order: Order }>(await checkout(T.alice, { item: 'plan', plan_id: pro.id }));
+    fake.cancelled.length = 0;
+    const no = vi.spyOn(fake, 'cancelSubscription').mockRejectedValue(new PaymentProviderError('rejected', 'cobro sin resolver', 409));
+    try {
+      expect((await deliver([paid(ORG_A, order, { subscription_id: 'fake_sub_2' })])).status).toBe(200);
+      expect((await overview()).plan!.id).toBe(pro.id); // el plan nuevo entra igual
+      expect(await auto(old.id)).toMatchObject({ cancelled_at: null, cancel_attempts: 1 });
+      const cancels = app.get(SubscriptionCancelService);
+      const run = (min: number) => TenantContext.run({ organizationId: ORG_A }, () => cancels.runDue(new Date(Date.now() + min * 60_000)));
+      expect(await run(5)).toBe(0); // aún no toca
+      expect((await auto(old.id)).cancel_attempts).toBe(1);
+      expect(await run(11)).toBe(0);
+      expect((await auto(old.id)).cancel_attempts).toBe(2);
+      no.mockRestore();
+      expect(await run(60)).toBe(1);
+      expect(await run(600)).toBe(0);
+      expect(fake.cancelled).toEqual([await sessionOf(old.id)]);
+    } finally {
+      no.mockRestore();
+    }
+  });
+
+  it('bajar de plan: conserva el actual hasta el final, detiene su cobro y deja elegido el menor', async () => {
+    const { order, plan } = await paidPlan();
+    await admin.query(`UPDATE subscriptions SET current_period_end = now() + interval '20 days'`);
+    const basic = await mkPlan('Básico', '10');
+    expect(await code(await checkout(T.alice, { item: 'plan', plan_id: basic.id }))).toBe('PLAN_CHANGE_LATER');
+    expect((await nextPlan(T.carol, basic.id)).status).toBe(403);
+    expect(await code(await nextPlan(T.alice, plan.id))).toBe('ALREADY_SUBSCRIBED');
+    expect(await code(await nextPlan(T.alice, (await mkPlan('Mayor', '100')).id))).toBe('PLAN_CHANGE_NOW');
+    expect(await code(await nextPlan(T.alice, ORG_B))).toBe('ITEM_NOT_FOUND');
+    // otra empresa, sin plan pagado, no puede elegir uno para después ni toca lo de A
+    expect(await code(await nextPlan(T.bob, basic.id))).toBe('PLAN_CHANGE_NOW');
+
+    fake.cancelled.length = 0;
+    for (let i = 0; i < 2; i++) {
+      const ov = await json<Overview>(await nextPlan(T.alice, basic.id));
+      expect(ov.plan!.id).toBe(plan.id);
+      expect(ov.subscription).toMatchObject({ status: 'cancelled', next_plan_id: basic.id });
+    }
+    expect(fake.cancelled).toEqual([await sessionOf(order.id)]); // una sola vez
+
+    // los últimos 3 días ya se puede pagar, y al pagarlo empieza el plan menor
+    await admin.query(`UPDATE subscriptions SET current_period_end = now() + interval '2 days'`);
+    const { order: low } = await json<{ order: Order }>(await checkout(T.alice, { item: 'plan', plan_id: basic.id }));
+    await deliver([paid(ORG_A, low, { subscription_id: 'fake_sub_3' })]);
+    const ov = await overview();
+    expect(ov.plan!.id).toBe(basic.id);
+    expect(ov.subscription).toMatchObject({ status: 'active', next_plan_id: null });
   });
 
   it('una pasarela que cobra sobre un producto propio lo crea una vez por plan y precio, y otra vez si cambia el precio', async () => {
@@ -467,9 +551,30 @@ describe('tope de compras', () => {
     await configurePayments();
     const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
     let last = 201;
-    for (let i = 0; i <= CHECKOUT_LIMIT && last !== 429; i++) last = (await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id })).status;
+    for (let i = 0; i <= CHECKOUT_LIMIT && last !== 429; i++) {
+      last = (await checkout(T.alice, { item: 'credits', credit_pack_id: pack.id })).status;
+      await admin.query(`UPDATE billing_orders SET status = 'failed' WHERE status = 'pending'`); // si no, seguiría la misma compra
+    }
     expect(last).toBe(429);
     expect((await checkout(T.bob, { item: 'credits', credit_pack_id: pack.id })).status).toBe(201);
+  });
+
+  it('repetir «Comprar» sigue la compra que espera el pago; una pagada, vieja, de otra empresa o con otro precio abre una nueva', async () => {
+    await configurePayments();
+    const pack = await mkPack({ name: '500 créditos', credits: 500, price_amount: '10' });
+    const buy = async (t = T.alice) => json<{ order: Order; replayed: boolean }>(await checkout(t, { item: 'credits', credit_pack_id: pack.id }));
+    const first = await buy();
+    expect(await buy()).toMatchObject({ replayed: true, order: { id: first.order.id, checkout_url: first.order.checkout_url } });
+    expect((await buy(T.bob)).order.id).not.toBe(first.order.id);
+    await admin.query(`UPDATE billing_orders SET created_at = now() - interval '13 hours' WHERE id = $1`, [first.order.id]);
+    const second = await buy();
+    expect(second.order.id).not.toBe(first.order.id);
+    await deliver([paid(ORG_A, second.order)]);
+    const third = await buy();
+    expect(third).toMatchObject({ replayed: false, order: { status: 'pending' } });
+    expect((await call('PATCH', `/platform/billing/credit-packs/${pack.id}`, T.root, { price_amount: '12' })).status).toBe(200);
+    expect((await buy()).order).toMatchObject({ amount: '12.00' });
+    expect((await admin.query('SELECT count(*)::int AS n FROM billing_orders WHERE organization_id = $1', [ORG_A])).rows[0].n).toBe(4);
   });
 });
 

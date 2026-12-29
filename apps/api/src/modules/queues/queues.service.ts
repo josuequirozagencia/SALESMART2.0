@@ -6,7 +6,7 @@ import { TenantContext } from '../../tenant';
 import { liveAgents } from '../agent-seats';
 import { writeAudit } from '../audit';
 import { ConnectionQueueService, planConnectionMoves, connectionKindOf, type ConnectionKind } from '../connection-queue';
-import { AgentSeatAccountsService, OrgDirectoryService, OrgMembersService } from '../organizations';
+import { AgentSeatAccountsService, OrgDirectoryService, OrgMembersService, PlanLimitsService } from '../organizations';
 import { isOpenAt, SlaConfigService, SlaService, type HoursDto, type WeekView } from '../sla';
 import { AssignmentService } from './assignment.service';
 import { simulate as runSimulation, type DistMode } from './distribution';
@@ -125,6 +125,7 @@ export class QueuesService {
     @Inject(SlaConfigService) private readonly slaConfig: SlaConfigService,
     @Inject(ConnectionQueueService) private readonly connectionQueue: ConnectionQueueService,
     @Inject(AgentSeatAccountsService) private readonly seats: AgentSeatAccountsService,
+    @Inject(PlanLimitsService) private readonly planLimits: PlanLimitsService,
   ) {}
 
   /** ADR-101: los agentes de IA de la empresa, con su usuario creado (hace falta para ponerlos en un departamento). Identidad: fuera de toda transacción de negocio. */
@@ -139,8 +140,10 @@ export class QueuesService {
   }
 
   async create(input: CreateQueueDto): Promise<QueueView> {
+    const limits = await this.planLimits.limits();
     const id = await this.db
       .withTenant(async (tx) => {
+        await this.planLimits.assertQueueRoom(tx, limits);
         const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(queues).where(isNull(queues.deletedAt));
         if ((n?.n ?? 0) >= MAX_QUEUES) throw new ConflictError('QUEUE_LIMIT', `Se alcanzó el máximo de ${MAX_QUEUES} departamentos. Archiva alguno para crear otro`);
         const [q] = await tx

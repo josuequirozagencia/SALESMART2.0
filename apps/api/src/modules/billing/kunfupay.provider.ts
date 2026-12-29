@@ -108,7 +108,7 @@ export class KunfuPayProvider implements PaymentProvider {
     const body = {
       name: input.name.slice(0, 80),
       currency: input.currency,
-      paymentPlans: [{ name: input.interval === 'year' ? 'Anual' : 'Mensual', amount: minor, billingInterval: { unit: input.interval, count: 1 } }],
+      paymentPlans: [{ name: input.interval === 'year' ? 'Anual' : 'Mensual', amount: minor, billingInterval: { unit: input.interval, count: 1 }, ...(input.firstPayment ? { vouchers: [{ code: input.firstPayment.code, discount: Number(input.firstPayment.discount), type: 'amount', applicationScope: 'FIRST_SUBSCRIPTION_PAYMENT' }] } : {}) }],
     };
     const res = await this.call(creds, 'POST', '/api/v1/external/subscriptions/products', body, `ss-product-${input.key}`);
     const productId = str(res['id']) ?? str(res['productId']);
@@ -127,7 +127,7 @@ export class KunfuPayProvider implements PaymentProvider {
         creds,
         'POST',
         '/api/v1/external/subscriptions/create',
-        { productId: input.product.productId, ...(input.product.planId ? { paymentPlanId: input.product.planId } : {}), ...common },
+        { productId: input.product.productId, ...(input.product.planId ? { paymentPlanId: input.product.planId } : {}), ...(input.voucher ? { voucher: input.voucher } : {}), ...common },
         `ss-sub-${input.reference}`,
       );
     } else {

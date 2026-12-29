@@ -10,7 +10,7 @@ import { APP_CONFIG, APP_LOGGER } from '../../tokens';
 import { releaseAgentLinks } from '../agent-links';
 import { writeAudit } from '../audit';
 import { ConnectionQueueService } from '../connection-queue';
-import { QrRoutesService } from '../organizations';
+import { PlanLimitsService, QrRoutesService } from '../organizations';
 import { PlatformCredentialsReader } from '../platform';
 import type { EvolutionConnection } from '../channels';
 import { QR_SESSION_ADAPTERS, QrSessionError, type QrCredentials, type QrProviderName, type QrSessionAdapters } from './qr-session.port';
@@ -69,6 +69,7 @@ export class QrConnectionsService {
     @Inject(APP_CONFIG) private readonly cfg: AppConfig,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
     @Inject(ConnectionQueueService) private readonly queueRules: ConnectionQueueService,
+    @Inject(PlanLimitsService) private readonly planLimits: PlanLimitsService,
   ) {}
 
   /** Las credenciales de Evolution que la plataforma tiene en uso; null si no hay (o el QR está apagado). */
@@ -118,7 +119,9 @@ export class QrConnectionsService {
     const providerName = input.provider ?? 'evolution';
     const provider = this.adapter(providerName);
     const creds = await this.mustCredentials(providerName);
+    const limits = await this.planLimits.limits();
     await this.db.withTenant(async (tx) => {
+      await this.planLimits.assertConnectionRoom(tx, limits);
       const [n] = await tx.select({ n: sql<number>`count(*)::int` }).from(channelAccounts).where(and(isNull(channelAccounts.deletedAt), inArray(channelAccounts.provider, ['evolution', 'waha'])));
       if ((n?.n ?? 0) >= MAX_QR_CHANNELS) throw new ConflictError('CHANNEL_LIMIT', `Se alcanzó el máximo de ${MAX_QR_CHANNELS} conexiones por QR. Borra alguna para crear otra`);
       if (input.queue_id) await this.requireQueue(tx, input.queue_id);
@@ -135,6 +138,7 @@ export class QrConnectionsService {
     try {
       const now = new Date();
       return await this.db.withTenant(async (tx) => {
+        await this.planLimits.assertConnectionRoom(tx, limits);
         const [a] = await tx.insert(channelAccounts).values({ id, provider: providerName, isOfficial: false, name: input.name, queueId: input.queue_id ?? null }).returning();
         const [q] = await tx
           .insert(qrAccounts)
