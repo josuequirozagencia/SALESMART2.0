@@ -373,6 +373,10 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/embed/preview', kind: 'public' },
   { route: 'OPTIONS /v1/public/forms/:token/submit', kind: 'public' },
   { route: 'POST /v1/public/forms/:token/submit', kind: 'public' },
+  // Agenda del formulario (ADR-104). Pruebas: test/forms/forms-booking.test.ts (A↔B por token, filtro, reserva atómica, idempotencia)
+  { route: 'GET /v1/public/forms/:token/slots', kind: 'public' },
+  { route: 'OPTIONS /v1/public/forms/:token/book', kind: 'public' },
+  { route: 'POST /v1/public/forms/:token/book', kind: 'public' },
   // Automatizaciones (M9.3, ADR-54). Pruebas: test/automations/automations.test.ts (A↔B, permisos, validación, motor, ciclos, atomicidad)
   { route: 'GET /v1/automations', kind: 'tenant', isolationTest: '../../automations/automations.test.ts' },
   { route: 'POST /v1/automations', kind: 'tenant', isolationTest: '../../automations/automations.test.ts' },

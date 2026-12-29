@@ -106,7 +106,7 @@ for (const { width, height, dark } of [{ width: 1440, height: 900, dark: true },
     const email = await createAccount(request, uniqueEmail(`adr98-${width}`));
     await start(page, email, 'Landing');
     await page.getByRole('region', { name: 'Agregar un campo' }).getByRole('button', { name: 'Selección' }).click();
-    for (const step of ['Campos', 'Destino', 'Seguimiento', 'Diseño', 'Publicación']) {
+    for (const step of ['Campos', 'Destino', 'Agenda', 'Seguimiento', 'Diseño', 'Publicación']) {
       await page.getByRole('tab', { name: step }).click();
       await checkScreen(page, width);
       await page.screenshot({ path: `test-results/adr98-${width}-${step}.png` });

@@ -58,6 +58,9 @@ export const appointments = tenantTable(
     /** Por qué no salió (código; la interfaz lo redacta). */
     confirmationReason: text('confirmation_reason'),
     confirmationMessageId: uuid('confirmation_message_id'),
+    /** WhatsApp oficial con la ventana cerrada (ADR-104): la plantilla aprobada con la que sale la confirmación, y los valores de sus variables sin resolver. */
+    confirmationTemplateId: uuid('confirmation_template_id'),
+    confirmationParams: jsonb('confirmation_params').$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
     /** La agenda compartida donde está la cita; nulo = la agenda personal de su asesor (V28, ADR-79). */
     agendaId: uuid('agenda_id'),
     /** El tipo de cita (nulo si el texto de `kind` no corresponde a ningún tipo). */
@@ -75,6 +78,7 @@ export const appointments = tenantTable(
     foreignKey({ name: 'appointments_opportunity_fk', columns: [t['organizationId']!, t['opportunityId']!], foreignColumns: [opportunities.organizationId, opportunities.id] }),
     foreignKey({ name: 'appointments_confirmation_message_fk', columns: [t['organizationId']!, t['confirmationMessageId']!], foreignColumns: [messages.organizationId, messages.id] }),
     check('appointments_confirmation_shape', sql`(${t['confirmationText']!} IS NULL) = (${t['confirmationState']!} IS NULL) AND (${t['confirmationText']!} IS NULL OR length(btrim(${t['confirmationText']!})) BETWEEN 1 AND 1000) AND (${t['confirmationState']!} IS NULL OR ${t['confirmationState']!} IN ('pending', 'sent', 'sent_awaiting_link', 'skipped')) AND (${t['confirmationReason']!} IS NULL OR length(${t['confirmationReason']!}) <= 60)`),
+    foreignKey({ name: 'appointments_confirmation_template_fk', columns: [t['organizationId']!, t['confirmationTemplateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
     index('appointments_confirmation_due_idx').on(t['organizationId']!, t['createdAt']!).where(sql`${t['confirmationState']!} IN ('pending', 'sent_awaiting_link')`),
     foreignKey({ name: 'appointments_agenda_fk', columns: [t['organizationId']!, t['agendaId']!], foreignColumns: [agendas.organizationId, agendas.id] }),
     foreignKey({ name: 'appointments_type_fk', columns: [t['organizationId']!, t['typeId']!], foreignColumns: [appointmentTypes.organizationId, appointmentTypes.id] }),

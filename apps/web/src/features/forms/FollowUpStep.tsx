@@ -25,7 +25,7 @@ function AiFollowUp({ d, edit, agent }: { d: Draft; edit: Edit; agent: Agent | n
   );
 }
 
-/** Paso 3: qué pasa con cada lead apenas envía el formulario. Tarea para el asesor, primer mensaje de WhatsApp y, si no contesta, la secuencia del agente de IA. */
+/** Paso 4: qué pasa con cada lead apenas envía el formulario. Tarea para el asesor, primer mensaje de WhatsApp y, si no contesta, la secuencia del agente de IA. */
 export function FollowUpStep({ d, edit, options, templates }: { d: Draft; edit: Edit; options: FormOptions | undefined; templates: TemplateList['items'] }) {
   const channels = options?.channels ?? [];
   const channel = channels.find((c) => c.id === d.follow_channel);

@@ -1,6 +1,6 @@
 import type { CustomField, CustomFieldType } from '../../lib/types';
 import type { IconName } from '../../ui/Icon';
-import type { FieldKind, FormDesign, FormDetail, FormField, FormPatch } from './useForms';
+import type { BookingOrder, FieldKind, FormDesign, FormDetail, FormField, FormPatch } from './useForms';
 
 /**
  * El borrador del editor de formularios (ADR-98): PURO, sin React. Todo lo que se cambia en los pasos vive en un solo `Draft`; de él salen la vista previa (al instante) y, al guardar, solo lo que cambió.
@@ -9,6 +9,7 @@ import type { FieldKind, FormDesign, FormDetail, FormField, FormPatch } from './
 export const STEPS = [
   ['fields', 'Campos'],
   ['destination', 'Destino'],
+  ['agenda', 'Agenda'],
   ['follow', 'Seguimiento'],
   ['design', 'Diseño'],
   ['publish', 'Publicación'],
@@ -67,6 +68,14 @@ export interface Draft {
   follow_ai: boolean;
   design: FormDesign;
   domains: string;
+  booking: boolean;
+  booking_type: string;
+  booking_agenda: string;
+  booking_order: BookingOrder;
+  booking_channel: string;
+  booking_template: string;
+  booking_params: Record<string, string>;
+  disqualified_message: string;
 }
 export type Edit = (patch: Partial<Draft>) => void;
 
@@ -97,6 +106,14 @@ export function draftOf(f: FormDetail): Draft {
     follow_ai: f.follow_up.ai,
     design: f.design,
     domains: f.allowed_domains.join('\n'),
+    booking: f.booking.type_id !== null,
+    booking_type: f.booking.type_id ?? '',
+    booking_agenda: f.booking.agenda_id ?? '',
+    booking_order: f.booking.order,
+    booking_channel: f.booking.channel_id ?? '',
+    booking_template: f.booking.template_id ?? '',
+    booking_params: f.booking.params,
+    disqualified_message: f.disqualified_message,
   };
 }
 
@@ -141,7 +158,7 @@ export function targetsFor(f: FormField, all: readonly FormField[], custom: read
 
 /** Cambia el tipo de un campo: conserva las opciones entre lista y opciones a la vista, y suelta el dato del contacto si ya no encaja. */
 export function withKind(f: DraftField, kind: FieldKind, all: readonly FormField[], custom: readonly CustomField[]): DraftField {
-  const next: DraftField = { ...f, kind, options: isChoice(kind) ? (f.options ?? ['Opción 1', 'Opción 2']) : null, placeholder: hasPlaceholder(kind) ? (f.placeholder ?? '') : '' };
+  const next: DraftField = { ...f, kind, disqualify: isChoice(kind) ? (f.disqualify ?? null) : null, options: isChoice(kind) ? (f.options ?? ['Opción 1', 'Opción 2']) : null, placeholder: hasPlaceholder(kind) ? (f.placeholder ?? '') : '' };
   const probe = { ...next, maps_to: 'note' };
   return targetsFor(probe, all.map((x) => (x === f ? probe : x)), custom).some((t) => t.value === f.maps_to) ? next : probe;
 }
@@ -156,14 +173,29 @@ export function moveField(list: readonly DraftField[], from: number, to: number)
 }
 
 const cleanOptions = (o: readonly string[] | null): string[] => (o ?? []).map((x) => x.trim()).filter((x) => x !== '');
+/** Las respuestas que no califican y siguen existiendo entre las opciones. */
+export const disqualifying = (f: FormField): string[] => (isChoice(f.kind) ? cleanOptions(f.options).filter((o) => f.disqualify?.includes(o)) : []);
+/** Cambia las opciones. Si solo se reescribió una línea, su marca de «no califica» la sigue. */
+export function withOptions(f: DraftField, options: string[]): DraftField {
+  const before = f.options ?? [];
+  const marked = (o: string): boolean => f.disqualify?.includes(o.trim()) === true;
+  const kept = before.length === options.length ? options.filter((_, i) => marked(before[i]!)) : options.filter(marked);
+  return { ...f, options, disqualify: kept.map((o) => o.trim()) };
+}
+/** Marca o desmarca una respuesta. Una pregunta que filtra es obligatoria: en blanco se saltaría el filtro. */
+export function withDisqualify(f: DraftField, option: string, on: boolean): DraftField {
+  const disqualify = [...disqualifying(f).filter((o) => o !== option), ...(on ? [option] : [])];
+  return { ...f, disqualify, required: f.required || disqualify.length > 0 };
+}
 /** Los campos como los recibe la API (sin lo que es de la pantalla). */
-export const fieldsToSave = (d: Draft): FormField[] => d.fields.map((f) => ({ ...(f.key ? { key: f.key } : {}), kind: f.kind, label: f.label.trim(), maps_to: f.maps_to, required: f.required, options: isChoice(f.kind) ? cleanOptions(f.options) : null, placeholder: f.placeholder?.trim() ? f.placeholder.trim() : null }));
+export const fieldsToSave = (d: Draft): FormField[] => d.fields.map((f) => ({ ...(f.key ? { key: f.key } : {}), kind: f.kind, label: f.label.trim(), maps_to: f.maps_to, required: f.required, options: isChoice(f.kind) ? cleanOptions(f.options) : null, placeholder: f.placeholder?.trim() ? f.placeholder.trim() : null, disqualify: disqualifying(f).length > 0 ? disqualifying(f) : null }));
 
 export const domainsOf = (text: string): string[] => text.split('\n').map((d) => d.trim()).filter(Boolean);
 
 /** Todo lo que no son los campos, como lo recibe la API. */
 export function patchOf(d: Draft): Required<Omit<FormPatch, 'description'>> {
   const withMessage = d.follow_channel !== '' && (d.follow_template !== '' || d.follow_text.trim() !== '');
+  const confirm = d.booking && d.booking_channel !== '';
   return {
     name: d.name.trim(),
     consent_text: d.consent_text.trim(),
@@ -185,10 +217,18 @@ export function patchOf(d: Draft): Required<Omit<FormPatch, 'description'>> {
     button_shape: d.design.button_shape,
     button_text: d.design.button_text.trim(),
     allowed_domains: domainsOf(d.domains),
+    booking_type_id: d.booking && d.booking_type ? d.booking_type : null,
+    booking_agenda_id: d.booking && d.booking_agenda ? d.booking_agenda : null,
+    booking_order: d.booking_order,
+    booking_channel_id: confirm ? d.booking_channel : null,
+    booking_template_id: confirm && d.booking_template ? d.booking_template : null,
+    booking_params: confirm && d.booking_template ? d.booking_params : {},
+    disqualified_message: d.disqualified_message.trim(),
   };
 }
 
 const FOLLOW_KEYS = ['follow_up_channel_id', 'follow_up_template_id', 'follow_up_params', 'follow_up_text', 'follow_up_ai'] as const;
+const BOOKING_KEYS = ['booking_type_id', 'booking_agenda_id', 'booking_channel_id', 'booking_template_id', 'booking_params'] as const;
 
 /** Qué hay que mandar para que lo guardado (`base`) quede como el borrador: los campos enteros si algo cambió, y del resto solo lo distinto. */
 export function changesOf(base: Draft, d: Draft): { fields: FormField[] | null; patch: FormPatch | null } {
@@ -200,17 +240,19 @@ export function changesOf(base: Draft, d: Draft): { fields: FormField[] | null; 
   // La pantalla puede tener elegida una conexión todavía sin mensaje: es un cambio sin terminar, no algo que se pueda mandar
   // El primer mensaje se valida junto en el servidor (conexión, plantilla o texto y agente): si cambia una parte, viaja completo
   if (FOLLOW_KEYS.some((k) => k in patch)) for (const k of FOLLOW_KEYS) patch[k] = after[k];
+  // Lo mismo con la agenda (tipo de cita, conexión y plantilla)
+  if (BOOKING_KEYS.some((k) => k in patch)) for (const k of BOOKING_KEYS) patch[k] = after[k];
   return { fields, patch: Object.keys(patch).length > 0 ? (patch as FormPatch) : null };
 }
 
 /** ¿Hay algo sin guardar? Incluye lo que está a medias (una conexión elegida sin su mensaje). */
 export function isDirty(base: Draft, d: Draft): boolean {
   const c = changesOf(base, d);
-  return c.fields !== null || c.patch !== null || (d.follow_channel !== base.follow_channel && d.follow_channel !== '');
+  return c.fields !== null || c.patch !== null || (d.follow_channel !== base.follow_channel && d.follow_channel !== '') || d.booking !== base.booking;
 }
 
 /** El primer motivo por el que no se puede guardar y el paso donde se arregla; null si todo está completo. */
-export function problemOf(d: Draft, variables: readonly { id: string }[] | null): { step: StepKey; message: string } | null {
+export function problemOf(d: Draft, variables: readonly { id: string }[] | null, booking: { official: boolean; variables: readonly { id: string }[] | null } = { official: false, variables: null }): { step: StepKey; message: string } | null {
   const at = (step: StepKey, message: string) => ({ step, message });
   if (!d.name.trim()) return at('fields', 'Escribe el nombre del formulario.');
   for (const f of d.fields) {
@@ -218,6 +260,12 @@ export function problemOf(d: Draft, variables: readonly { id: string }[] | null)
     if (isChoice(f.kind) && cleanOptions(f.options).length === 0) return at('fields', `«${f.label.trim()}» necesita al menos una opción.`);
   }
   if (d.consent_text.trim().length < 10) return at('fields', 'Escribe el texto del consentimiento (al menos 10 caracteres).');
+  if (d.booking) {
+    if (!d.booking_type) return at('agenda', 'Elige el tipo de cita que se va a agendar.');
+    if (booking.official && !d.booking_template) return at('agenda', 'Elige la plantilla con la que sale la confirmación, o deja «No enviar por WhatsApp».');
+    if (d.booking_template && booking.variables?.some((v) => (d.booking_params[v.id] ?? '').trim() === '')) return at('agenda', 'Escribe un valor para cada variable de la plantilla.');
+    if (!d.disqualified_message.trim()) return at('agenda', 'Escribe el mensaje para quien no califica.');
+  }
   if (d.follow_channel && !d.follow_template && !d.follow_text.trim()) return at('follow', 'Elige una plantilla o escribe el primer mensaje, o deja «Sin mensaje».');
   if (d.follow_template && variables && variables.some((v) => (d.follow_params[v.id] ?? '').trim() === '')) return at('follow', 'Escribe un valor para cada variable de la plantilla.');
   if (!HEX.test(d.design.button_color.toLowerCase())) return at('design', 'El color del botón debe tener la forma #6a44f2.');
@@ -227,8 +275,18 @@ export function problemOf(d: Draft, variables: readonly { id: string }[] | null)
 }
 
 /** El formulario como lo dibuja el código público, con lo que hay en el borrador en este momento. Un color a medio escribir usa el último válido. */
-export function previewOf(d: Draft, validColor: string) {
+/** Lo que la vista previa enseña de la agenda: horas de ejemplo en la zona de la empresa. */
+export interface PreviewBooking {
+  type_name: string;
+  duration_minutes: number;
+  timezone: string;
+  video: boolean;
+  place: string | null;
+}
+export function previewOf(d: Draft, validColor: string, booking: PreviewBooking | null = null, step?: StepKey) {
   return {
+    booking: d.booking && booking ? { ...booking, order: d.booking_order, whatsapp: d.booking_channel !== '' } : null,
+    screen: step === 'agenda' ? 'calendar' : 'start',
     name: d.name,
     consent_text: d.consent_text,
     thanks_message: d.thanks_message,

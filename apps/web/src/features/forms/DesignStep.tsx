@@ -10,7 +10,7 @@ const SHAPES: ReadonlyArray<{ value: ButtonShape; label: string; cls: string }> 
   { value: 'pill', label: 'Píldora', cls: 'rounded-full' },
 ];
 
-/** Paso 4: el botón de enviar y lo que pasa después. Cada cambio se ve al instante en la vista previa. */
+/** Paso 5: el botón de enviar y lo que pasa después. Cada cambio se ve al instante en la vista previa. */
 export function DesignStep({ d, edit }: { d: Draft; edit: Edit }) {
   const design = (patch: Partial<FormDesign>): void => edit({ design: { ...d.design, ...patch } });
   const color = d.design.button_color.toLowerCase();
@@ -47,7 +47,7 @@ export function DesignStep({ d, edit }: { d: Draft; edit: Edit }) {
       <section aria-label="Después de enviar" className="grid gap-3">
         <h2 className={STEP_TITLE}>Después de enviar</h2>
         <Field label="Mensaje de agradecimiento" required>{(p) => <Input {...p} value={d.thanks_message} maxLength={300} onChange={(e) => edit({ thanks_message: e.target.value })} />}</Field>
-        <Field label="Redirigir después de enviar (opcional)" hint="Debe empezar con https://. Si lo dejas vacío, se muestra el mensaje.">{(p) => <Input {...p} type="url" value={d.redirect_url} maxLength={500} onChange={(e) => edit({ redirect_url: e.target.value })} />}</Field>
+        <Field label="Redirigir después de enviar (opcional)" hint={d.booking ? 'Debe empezar con https://. Se abre después de agendar.' : 'Debe empezar con https://. Si lo dejas vacío, se muestra el mensaje.'}>{(p) => <Input {...p} type="url" value={d.redirect_url} maxLength={500} onChange={(e) => edit({ redirect_url: e.target.value })} />}</Field>
       </section>
     </div>
   );

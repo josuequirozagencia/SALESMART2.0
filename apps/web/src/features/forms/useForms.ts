@@ -32,6 +32,8 @@ export interface FormField {
   required: boolean;
   options: string[] | null;
   placeholder?: string | null;
+  /** Respuestas que no califican: quien elija una no ve la agenda (ADR-104). Solo en campos de selección. */
+  disqualify?: string[] | null;
 }
 
 export interface FormDesign {
@@ -43,6 +45,9 @@ export interface FormDesign {
 
 /** Con qué puede escribirle el formulario al lead y qué secuencia tiene el agente de cada conexión (`GET /forms/options`). */
 export interface FormOptions {
+  /** Con Google Calendar conectado, las citas por videollamada llevan su enlace de Meet. */
+  google_connected: boolean;
+  timezone: string;
   advisors: Array<{ id: string; name: string }>;
   channels: Array<{
     id: string;
@@ -52,6 +57,9 @@ export interface FormOptions {
     agent: { id: string; name: string; sequence: 'ready' | 'agent_off' | 'disabled' | 'no_steps' | 'needs_template' } | null;
   }>;
 }
+
+/** Qué ve primero quien abre un formulario con agenda. */
+export type BookingOrder = 'form_first' | 'calendar_first';
 
 export interface FormDetail extends FormCard {
   /** Asesor fijo que recibe los leads; sin él los reparte el departamento. */
@@ -68,6 +76,9 @@ export interface FormDetail extends FormCard {
   phone_prefix: string;
   /** Seguimiento de cada envío: tarea para el responsable y, opcionalmente, un primer mensaje de WhatsApp (plantilla en la conexión oficial, `text` por QR). `params`: valor de cada variable de la plantilla por su clave (`body:1`). `ai`: después arranca la secuencia del agente. */
   follow_up: { task: boolean; channel_id: string | null; template_id: string | null; params: Record<string, string>; text: string | null; ai: boolean };
+  /** Agenda del formulario (ADR-104); sin `type_id`, solo recoge datos. `channel_id`: por dónde sale la confirmación con el enlace (plantilla en la oficial; por QR, el texto del tipo de cita). */
+  booking: { type_id: string | null; agenda_id: string | null; order: BookingOrder; channel_id: string | null; template_id: string | null; params: Record<string, string> };
+  disqualified_message: string;
   fields: FormField[];
   /** Qué le falta para poder publicarse. */
   missing: string[];
@@ -95,6 +106,13 @@ export type FormPatch = Partial<{
   button_color: string;
   button_shape: ButtonShape;
   button_text: string;
+  booking_type_id: string | null;
+  booking_agenda_id: string | null;
+  booking_order: BookingOrder;
+  booking_channel_id: string | null;
+  booking_template_id: string | null;
+  booking_params: Record<string, string>;
+  disqualified_message: string;
 }>;
 
 export interface FormSubmission {
@@ -105,6 +123,9 @@ export interface FormSubmission {
   source_url: string | null;
   utm: Record<string, string>;
   values: Record<string, unknown>;
+  /** Contestó algo que no califica: no vio la agenda. */
+  disqualified?: boolean;
+  appointment?: { id: string; starts_at: string; status: string } | null;
 }
 
 export function useForms() {
@@ -137,7 +158,7 @@ export function useFormMutations() {
   return {
     create: useMutation({ mutationFn: (b: { name: string; description?: string | null }) => api<FormDetail>('/forms', { method: 'POST', body: b }), onSettled: done() }),
     update: useMutation({ mutationFn: ({ id, patch }: { id: string; patch: FormPatch }) => api<FormDetail>(`/forms/${id}`, { method: 'PATCH', body: patch }), onSettled: (_d, _e, v) => done(v.id)() }),
-    setFields: useMutation({ mutationFn: ({ id, fields }: { id: string; fields: FormField[] }) => api<FormDetail>(`/forms/${id}/fields`, { method: 'PUT', body: { fields: fields.map((f) => ({ ...(f.key ? { key: f.key } : {}), kind: f.kind, label: f.label, maps_to: f.maps_to, required: f.required, options: f.options, placeholder: f.placeholder?.trim() ? f.placeholder.trim() : null })) } }), onSettled: (_d, _e, v) => done(v.id)() }),
+    setFields: useMutation({ mutationFn: ({ id, fields }: { id: string; fields: FormField[] }) => api<FormDetail>(`/forms/${id}/fields`, { method: 'PUT', body: { fields: fields.map((f) => ({ ...(f.key ? { key: f.key } : {}), kind: f.kind, label: f.label, maps_to: f.maps_to, required: f.required, options: f.options, placeholder: f.placeholder?.trim() ? f.placeholder.trim() : null, ...(f.disqualify?.length ? { disqualify: f.disqualify } : {}) })) } }), onSettled: (_d, _e, v) => done(v.id)() }),
     publish: useMutation({ mutationFn: (id: string) => api<FormDetail>(`/forms/${id}/publish`, { method: 'POST' }), onSettled: (_d, _e, id) => done(id)() }),
     pause: useMutation({ mutationFn: (id: string) => api<FormDetail>(`/forms/${id}/pause`, { method: 'POST' }), onSettled: (_d, _e, id) => done(id)() }),
     remove: useMutation({ mutationFn: (id: string) => api<{ id: string; deleted: true }>(`/forms/${id}`, { method: 'DELETE' }), onSettled: done() }),

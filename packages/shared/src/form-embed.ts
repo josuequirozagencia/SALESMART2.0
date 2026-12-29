@@ -10,6 +10,9 @@
  *
  * Vista previa (ADR-98): con `data-preview` no pide ni envía nada. Dibuja lo que el editor le manda por `postMessage` (solo el padre, solo del mismo origen) y al enviar valida y muestra el agradecimiento.
  *
+ * Agenda (ADR-104): si la definición trae `booking`, hay un segundo paso con el calendario de horas libres. El orden lo decide la empresa (preguntas primero o calendario primero), pero el envío siempre va
+ * antes que la reserva: la cita se pide con la MISMA llave de idempotencia del envío, y a quien no califica el servidor no le abre la agenda. Al reservar avisa con `salesmart:booking`.
+ *
  * No uses comillas invertidas ni la secuencia dólar-llave en este texto: va dentro de una plantilla de cadena.
  */
 export const FORM_EMBED_VERSION = 1;
@@ -58,6 +61,20 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     'button[disabled]{opacity:.6;cursor:not-allowed}' +
     '.ok{padding:16px;border-radius:10px;background:#e6f6ec;color:#17623a;font-weight:600}' +
     '.bad{padding:12px;border-radius:10px;background:#fbe9e6;color:#8c2a18;font-size:14px}' +
+    '[hidden]{display:none!important}' +
+    '.step{margin:0;font-size:13px;color:#5b5872}.step b{display:block;font-size:17px;color:#1c1b29}.step:focus{outline:none}' +
+    '.cal{display:grid;gap:14px;max-width:520px}' +
+    '.head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:700}.head span:first-letter{text-transform:uppercase}' +
+    'button.nav{width:44px;height:44px;padding:0;background:#f1eefb;color:#1c1b29;font-size:20px;line-height:1}' +
+    '.grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;text-align:center}.wd{font-size:12px;color:#5b5872;padding:4px 0}' +
+    'button.day{height:44px;padding:0;font-weight:700;background:#f1eefb;color:#1c1b29}button.day[disabled]{background:transparent;color:#77748c;font-weight:400;opacity:1}' +
+    '.hours{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}' +
+    'button.hour{min-height:44px;padding:8px 6px;font-size:14px;background:#fff;color:#1c1b29;box-shadow:inset 0 0 0 1px #c9c6dc}' +
+    'button.day[aria-pressed=true],button.hour[aria-pressed=true]{background:#6a44f2;color:#fff;box-shadow:none}' +
+    '.note{margin:0;font-size:13px;color:#5b5872}.dayname{margin:0;font-size:14px;font-weight:700}.dayname:first-letter{text-transform:uppercase}' +
+    '.pick{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:#f1eefb;font-size:14px;font-weight:600}.pick span:first-letter{text-transform:uppercase}.pick button{flex:none}' +
+    'button.link{padding:8px 4px;min-height:44px;background:transparent;color:#5531d6;font-size:14px;text-decoration:underline}' +
+    '.ok p{margin:0 0 8px}.ok p:last-child{margin:0}.ok a{color:#17623a;overflow-wrap:anywhere}.ok .when{font-size:17px}.ok .when:first-letter{text-transform:uppercase}' +
     '.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}';
   try {
     if (typeof CSSStyleSheet === 'function' && root.adoptedStyleSheets !== undefined && CSSStyleSheet.prototype.replaceSync) {
@@ -123,7 +140,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     // El editor avisa cada cambio del borrador; se vuelve a dibujar entero (es una vista previa: no hay nada escrito que conservar)
     window.addEventListener('message', function (ev) {
       if (ev.source !== window.parent || ev.origin !== base || !ev.data || ev.data.type !== 'salesmart:preview' || !ev.data.form) return;
-      var old = root.querySelectorAll('form,.ok,.bad');
+      var old = root.querySelectorAll('form,.ok,.bad,.cal');
       for (var i = 0; i < old.length; i++) if (old[i].parentNode === root) root.removeChild(old[i]);
       render(ev.data.form);
     });
@@ -131,15 +148,41 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     return;
   }
 
-  fetch(base + '/v1/public/forms/' + encodeURIComponent(token), { credentials: 'omit', mode: 'cors' }).then(function (r) {
-    return r.json().then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
-  }).then(function (res) {
+  request('').then(function (res) {
     if (!res.ok) { show(res.status === 403 ? 'Este formulario no está autorizado para este sitio.' : 'El formulario no está disponible por ahora.'); return; }
     render(res.body);
   }).catch(function () { show('No pudimos cargar el formulario. Revisa tu conexión e inténtalo de nuevo.'); });
 
+  function request(path, options) {
+    var init = { credentials: 'omit', mode: 'cors' };
+    if (options) for (var k in options) init[k] = options[k];
+    return fetch(base + '/v1/public/forms/' + encodeURIComponent(token) + path, init).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
+    });
+  }
+
   function render(def) {
     var form = el('form', { novalidate: 'novalidate', 'aria-label': def.name || 'Formulario' });
+    var agenda = def.booking || null;
+    var calendarFirst = agenda !== null && agenda.order === 'calendar_first';
+    // La hora elegida, la llave del envío ya aceptado y lo que respondió el servidor al recibirlo
+    var chosen = null;
+    var accepted = null;
+    var formStep = null;
+    var pickBox = null;
+    var pickText = null;
+    if (agenda) {
+      formStep = stepLine(calendarFirst ? 2 : 1, 'Cuéntanos de ti');
+      form.appendChild(formStep);
+      pickBox = el('div', { class: 'pick' });
+      pickText = el('span');
+      var change = el('button', { type: 'button', class: 'link' }, 'Cambiar');
+      change.addEventListener('click', function () { showCalendar(null); });
+      pickBox.appendChild(pickText);
+      pickBox.appendChild(change);
+      pickBox.hidden = true;
+      form.appendChild(pickBox);
+    }
     var inputs = {};
     var errors = {};
     // Cómo se lee cada campo: texto, la opción elegida o true en una casilla marcada; '' = sin contestar
@@ -244,6 +287,12 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       captchaWarn = el('div', { class: 'bad', role: 'alert' }, CAPTCHA_DOWN);
       captchaWarn.hidden = true;
       form.appendChild(captchaWarn);
+    }
+    // Se dibuja cuando el formulario se ve: con el calendario primero, un captcha oculto podría vencer o no dibujarse
+    var captchaStarted = false;
+    function startCaptcha() {
+      if (captchaStarted || provider !== 'turnstile') return;
+      captchaStarted = true;
       if (!def.captcha.site_key) down();
       else {
         var holder = el('div', { slot: 'captcha' });
@@ -275,7 +324,36 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     var submit = el('button', { type: 'submit' }, design.button_text || 'Enviar');
     paint(submit, design);
     form.appendChild(submit);
+    var calendar = agenda ? picker(agenda, design, calendarFirst ? 1 : 2, onPick) : null;
+    form.hidden = true;
     root.appendChild(form);
+    if (calendar) root.appendChild(calendar.node);
+    // El editor puede pedir que la vista previa abra directo en el calendario
+    if (calendar && (calendarFirst || (preview && def.screen === 'calendar'))) showCalendar(null);
+    else showForm(false);
+
+    function showForm(focus) {
+      if (calendar) calendar.node.hidden = true;
+      form.hidden = false;
+      if (pickBox) {
+        pickBox.hidden = !chosen;
+        if (chosen) pickText.textContent = whenText(chosen, agenda.timezone);
+      }
+      startCaptcha();
+      if (focus) formStep.focus();
+    }
+    function showCalendar(note) {
+      form.hidden = true;
+      calendar.show(accepted ? 'Agendar' : calendarFirst ? 'Continuar' : 'Agendar', note);
+    }
+    // iso = null: no hay horas que elegir y la persona sigue con sus datos
+    function onPick(iso) {
+      chosen = iso;
+      if (!accepted && calendarFirst) { showForm(true); return; }
+      if (preview) { sample(iso); return; }
+      if (iso === null) { finish(accepted.message, accepted.redirect_url); return; }
+      reserve(iso);
+    }
 
     // La llave de idempotencia y el identificador del evento duran lo que dura UN envío (incluidos sus reintentos)
     var attempt = null;
@@ -304,7 +382,12 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       if (!box.checked) { consentErr.textContent = 'Debes aceptar el consentimiento para enviar el formulario'; consentErr.hidden = false; bad = true; }
       if (provider === 'turnstile' && !captchaToken) { say(captchaDown ? CAPTCHA_DOWN : 'Completa la verificación para continuar.'); bad = true; }
       if (bad) return;
-      if (preview) { thanks(def.thanks_message); return; }
+      if (preview) {
+        if (!agenda) thanks(def.thanks_message);
+        else if (calendarFirst && chosen) sample(chosen);
+        else showCalendar(null);
+        return;
+      }
       if (!attempt) attempt = { key: uuid(), eventId: uuid() };
       var t = tracking();
       var body = { values: values, consent: true, hp: hp.value, event_id: attempt.eventId, source_url: pageUrl() };
@@ -313,12 +396,10 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       if (t.fbc) body.fbc = t.fbc;
       if (t.fbp) body.fbp = t.fbp;
       submit.disabled = true;
-      fetch(base + '/v1/public/forms/' + encodeURIComponent(token) + '/submit', {
-        method: 'POST', mode: 'cors', credentials: 'omit',
+      request('/submit', {
+        method: 'POST',
         headers: { 'content-type': 'application/json', 'idempotency-key': attempt.key },
         body: JSON.stringify(body)
-      }).then(function (r) {
-        return r.json().catch(function () { return null; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
       }).then(function (res) {
         if (res.ok && res.body && res.body.ok) { done(res.body); return; }
         submit.disabled = false;
@@ -349,18 +430,283 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
 
     function done(res) {
       var detail = { event_id: res.event_id, form: token };
-      try { window.dispatchEvent(new CustomEvent('salesmart:lead', { detail: detail })); } catch (e) { /* sin CustomEvent */ }
-      if (inFrame) { try { window.parent.postMessage({ type: 'salesmart:lead', form: token, event_id: res.event_id }, '*'); } catch (e) { /* sin padre */ } }
-      var dest = res.redirect_url;
-      if (typeof dest === 'string' && dest.indexOf('https://') === 0) { window.location.assign(dest); return; }
-      thanks(res.message);
+      // Con preguntas que filtran, la página puede contar aparte a quien califica
+      if (res.booking) detail.qualified = res.booking.status !== 'not_qualified';
+      announce('salesmart:lead', detail);
+      if (!calendar || !res.booking || res.booking.status !== 'open') { finish(res.message, res.redirect_url); return; }
+      accepted = res;
+      if (chosen) reserve(chosen);
+      else if (calendar.empty()) finish(res.message, res.redirect_url);
+      else showCalendar(null);
     }
-    function thanks(msg) {
+
+    // La cita se pide con la llave del envío: el servidor sabe de quién es y repetir la petición no reserva dos veces
+    function reserve(iso) {
+      showCalendar(null);
+      calendar.busy(true);
+      request('/book', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'idempotency-key': attempt.key },
+        body: JSON.stringify({ starts_at: iso })
+      }).then(function (res) {
+        calendar.busy(false);
+        if (res.ok && res.body && res.body.ok) {
+          announce('salesmart:booking', { form: token, starts_at: res.body.starts_at });
+          booked(res.body);
+          return;
+        }
+        var code = res.body && res.body.error && res.body.error.code;
+        if (code === 'SLOT_TAKEN') { chosen = null; calendar.reload('Esa hora se acaba de ocupar. Elige otra.'); }
+        else if (code === 'ALREADY_BOOKED') thanks('Ya tienes una cita agendada. Si necesitas cambiarla, escríbenos.');
+        else if (res.status === 404 || code === 'BOOKING_UNAVAILABLE' || code === 'NOT_QUALIFIED') thanks('Recibimos tus datos, pero no pudimos abrir la agenda. Te escribiremos para coordinar la hora.');
+        else calendar.say(res.status === 429 ? 'Demasiados intentos. Inténtalo de nuevo en un momento.' : 'No pudimos agendar. Inténtalo de nuevo.');
+      }).catch(function () {
+        calendar.busy(false);
+        calendar.say('No pudimos agendar. Revisa tu conexión e inténtalo de nuevo.');
+      });
+    }
+    function sample(iso) {
+      booked({ starts_at: iso, timezone: agenda.timezone, video: agenda.video ? { state: 'ready', url: 'https://meet.google.com/abc-defg-hij' } : null, place: agenda.place || null, whatsapp: agenda.whatsapp === true, message: def.thanks_message, redirect_url: null });
+    }
+    function booked(res) {
+      clearAll();
+      var panel = el('div', { class: 'ok', role: 'status', tabindex: '-1' });
+      panel.appendChild(el('p', null, 'Tu cita quedó agendada'));
+      panel.appendChild(el('p', { class: 'when' }, whenText(res.starts_at, res.timezone)));
+      panel.appendChild(el('p', null, zoneText(res.starts_at, res.timezone)));
+      var url = res.video && safe(res.video.url);
+      if (url) {
+        var line = el('p', null, 'Enlace de la reunión: ');
+        line.appendChild(el('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url));
+        panel.appendChild(line);
+      } else if (res.video) panel.appendChild(el('p', null, res.whatsapp && res.video.state === 'pending' ? 'Te enviaremos el enlace de la reunión por WhatsApp.' : 'Te enviaremos el enlace de la reunión.'));
+      if (res.place) panel.appendChild(el('p', null, res.place));
+      if (res.message) panel.appendChild(el('p', null, res.message));
+      var dest = safe(res.redirect_url);
+      // Si el enlace solo se ve aquí (no saldrá por WhatsApp), no se lleva a la persona a otra página sin que lo pida
+      if (dest && (res.whatsapp || !res.video)) { window.location.assign(dest); return; }
+      if (dest) {
+        var next = el('p');
+        next.appendChild(el('a', { href: dest }, 'Continuar'));
+        panel.appendChild(next);
+      }
+      root.appendChild(panel);
+      if (!preview) panel.focus();
+    }
+    function finish(msg, redirect) {
+      var dest = safe(redirect);
+      if (dest) { window.location.assign(dest); return; }
+      thanks(msg);
+    }
+    function clearAll() {
       if (form.parentNode) form.parentNode.removeChild(form);
+      if (calendar && calendar.node.parentNode) calendar.node.parentNode.removeChild(calendar.node);
       var held = host.querySelectorAll('[slot=captcha]');
       for (var i = 0; i < held.length; i++) held[i].parentNode.removeChild(held[i]);
+    }
+    function thanks(msg) {
+      clearAll();
       root.appendChild(el('div', { class: 'ok', role: 'status' }, msg || 'Gracias, recibimos tus datos.'));
     }
+  }
+
+  function safe(url) { return typeof url === 'string' && url.indexOf('https://') === 0 ? url : null; }
+  function announce(name, detail) {
+    try { window.dispatchEvent(new CustomEvent(name, { detail: detail })); } catch (e) { /* sin CustomEvent */ }
+    if (!inFrame) return;
+    var msg = { type: name };
+    for (var k in detail) msg[k] = detail[k];
+    try { window.parent.postMessage(msg, '*'); } catch (e) { /* sin padre */ }
+  }
+  function stepLine(n, title) {
+    var p = el('p', { class: 'step', tabindex: '-1' }, 'Paso ' + n + ' de 2');
+    p.appendChild(el('b', null, title));
+    return p;
+  }
+
+  // Las horas llegan como instantes: se muestran en la zona de la empresa (la de la cita) y, si la persona está en otra, también en la suya
+  function fmt(options, zone) {
+    var o = {};
+    for (var k in options) o[k] = options[k];
+    if (zone) o.timeZone = zone;
+    return new Intl.DateTimeFormat('es', o);
+  }
+  var DAY = { weekday: 'long', day: 'numeric', month: 'long' };
+  var HOUR = { hour: 'numeric', minute: '2-digit', hour12: true };
+  function hourText(iso, zone) { return fmt(HOUR, zone).format(new Date(iso)); }
+  function whenText(iso, zone) { return fmt(DAY, zone).format(new Date(iso)) + ', ' + hourText(iso, zone); }
+  function zoneText(iso, zone) {
+    var text = 'Hora de ' + String(zone).split('/').pop().replace(/_/g, ' ');
+    var mine = iso ? whenText(iso) : '';
+    return iso && mine !== whenText(iso, zone) ? text + '. En tu zona horaria: ' + mine + '.' : text;
+  }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  // Los días 'AAAA-MM-DD' se manejan en UTC: son fechas del calendario, no instantes
+  function utc(day) { return new Date(day + 'T00:00:00Z'); }
+  function monthOf(day) { return day.slice(0, 7); }
+  function addMonth(month, by) {
+    var d = utc(month + '-01');
+    d.setUTCMonth(d.getUTCMonth() + by);
+    return d.toISOString().slice(0, 7);
+  }
+  function daysIn(month) { return new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).getUTCDate(); }
+
+  // Horas de ejemplo para la vista previa del editor: los próximos días de lunes a viernes
+  function sampleSlots(zone) {
+    var out = [];
+    var now = new Date();
+    for (var i = 1; out.length < 12; i++) {
+      var d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + i));
+      if (d.getUTCDay() === 0 || d.getUTCDay() === 6) continue;
+      var shift = 0;
+      fmt({ hour: 'numeric', hourCycle: 'h23' }, zone).formatToParts(new Date(d.getTime() + 43200000)).forEach(function (p) { if (p.type === 'hour') shift = 12 - Number(p.value); });
+      out.push({ date: d.toISOString().slice(0, 10), slots: [9, 10, 11, 15, 16].map(function (h) { return new Date(d.getTime() + (h + shift) * 3600000).toISOString(); }) });
+    }
+    return Promise.resolve({ ok: true, status: 200, body: { timezone: zone, days: out, next_from: null } });
+  }
+
+  function picker(agenda, design, step, onPick) {
+    var node = el('section', { class: 'cal', 'aria-label': 'Elige el día y la hora' });
+    node.hidden = true;
+    var title = stepLine(step, 'Elige el día y la hora');
+    var info = el('p', { class: 'note' }, agenda.type_name + ' · ' + agenda.duration_minutes + ' minutos');
+    var warn = el('div', { class: 'bad', role: 'alert' });
+    warn.hidden = true;
+    var body = el('div', { class: 'cal' });
+    var status = el('p', { class: 'note', role: 'status' });
+    var go = el('button', { type: 'button' });
+    paint(go, design);
+    [title, info, warn, body, status, go].forEach(function (n) { node.appendChild(n); });
+
+    var days = {};
+    // Desde dónde seguir pidiendo: '' = todavía no se pidió nada; null = no hay más
+    var next = '';
+    var month = null;
+    var day = null;
+    var hour = null;
+    var failed = false;
+    var working = false;
+    var round = 0;
+
+    function known() { return Object.keys(days).sort(); }
+    function say(msg) { warn.textContent = msg || ''; warn.hidden = !msg; }
+    // Pide horas hasta cubrir el mes que se mira (cada respuesta trae un par de semanas)
+    function load(mine) {
+      if (mine !== round) return;
+      failed = false;
+      var need = next === '' || (next !== null && (month === null || monthOf(next) <= month));
+      if (!need) { working = false; draw(); return; }
+      working = true;
+      draw();
+      (preview ? sampleSlots(agenda.timezone) : request('/slots' + (next ? '?from=' + next : ''))).then(function (res) {
+        if (mine !== round) return;
+        if (!res.ok || !res.body) throw new Error('sin horas');
+        (res.body.days || []).forEach(function (d) { if (d.slots.length) days[d.date] = d.slots; });
+        next = res.body.next_from || null;
+        if (month === null && known().length) month = monthOf(known()[0]);
+        load(mine);
+      }).catch(function () {
+        if (mine !== round) return;
+        working = false;
+        failed = true;
+        draw();
+      });
+    }
+    function move(by) {
+      month = addMonth(month, by);
+      day = null;
+      hour = null;
+      load(++round);
+    }
+    function clean(n) { while (n.firstChild) n.removeChild(n.firstChild); }
+    function pressed(b, on) {
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (on) paint(b, { button_color: design.button_color });
+    }
+
+    function draw(focusOn) {
+      clean(body);
+      var all = known();
+      if (month !== null) {
+        var head = el('div', { class: 'head' });
+        var back = el('button', { type: 'button', class: 'nav', 'aria-label': 'Mes anterior' }, '‹');
+        back.disabled = working || !all.length || monthOf(all[0]) >= month;
+        back.addEventListener('click', function () { move(-1); });
+        var fwd = el('button', { type: 'button', class: 'nav', 'aria-label': 'Mes siguiente' }, '›');
+        fwd.disabled = working || (next === null && (!all.length || monthOf(all[all.length - 1]) <= month));
+        fwd.addEventListener('click', function () { move(1); });
+        head.appendChild(back);
+        head.appendChild(el('span', { 'aria-live': 'polite' }, fmt({ month: 'long', year: 'numeric' }, 'UTC').format(utc(month + '-01'))));
+        head.appendChild(fwd);
+        body.appendChild(head);
+        var grid = el('div', { class: 'grid' });
+        ['lu', 'ma', 'mi', 'ju', 'vi', 'sá', 'do'].forEach(function (w) { grid.appendChild(el('span', { class: 'wd', 'aria-hidden': 'true' }, w)); });
+        for (var gap = (utc(month + '-01').getUTCDay() + 6) % 7; gap > 0; gap--) grid.appendChild(el('span', { 'aria-hidden': 'true' }));
+        for (var n = 1; n <= daysIn(month); n++) grid.appendChild(dayButton(month + '-' + pad(n), n));
+        body.appendChild(grid);
+        if (day) {
+          body.appendChild(el('p', { class: 'dayname' }, fmt(DAY, 'UTC').format(utc(day))));
+          var list = el('div', { class: 'hours', role: 'group', 'aria-label': 'Horas libres' });
+          days[day].forEach(function (iso) { list.appendChild(hourButton(iso)); });
+          body.appendChild(list);
+          body.appendChild(el('p', { class: 'note' }, zoneText(hour, agenda.timezone)));
+        }
+      }
+      status.textContent = working ? 'Buscando horas libres…' : failed ? 'No pudimos cargar las horas libres.' : month === null ? 'No hay horas libres por ahora. Te escribiremos para coordinar.' : day ? '' : all.some(function (d) { return monthOf(d) === month; }) ? 'Toca un día para ver sus horas.' : 'No hay horas libres este mes.';
+      status.hidden = !status.textContent;
+      go.hidden = working || (month !== null && !failed && !day);
+      go.textContent = failed ? 'Reintentar' : month === null ? 'Continuar' : label;
+      go.disabled = !failed && month !== null && !hour;
+      if (focusOn) { var f = body.querySelector('[data-at="' + focusOn + '"]'); if (f) f.focus(); }
+    }
+    function dayButton(date, n) {
+      var b = el('button', { type: 'button', class: 'day', 'data-at': date, 'aria-label': fmt(DAY, 'UTC').format(utc(date)) }, String(n));
+      if (!days[date]) { b.disabled = true; return b; }
+      pressed(b, date === day);
+      b.addEventListener('click', function () { day = date; hour = null; say(''); draw(date); });
+      return b;
+    }
+    function hourButton(iso) {
+      var b = el('button', { type: 'button', class: 'hour', 'data-at': iso }, hourText(iso, agenda.timezone));
+      pressed(b, iso === hour);
+      b.addEventListener('click', function () { hour = iso; say(''); draw(iso); });
+      return b;
+    }
+    var label = 'Agendar';
+    go.addEventListener('click', function () {
+      if (failed) { load(++round); return; }
+      if (month === null) onPick(null);
+      else if (hour) onPick(hour);
+    });
+    function restart() {
+      days = {};
+      next = '';
+      month = null;
+      day = null;
+      hour = null;
+      load(++round);
+    }
+    return {
+      node: node,
+      say: say,
+      empty: function () { return next === null && month === null; },
+      busy: function (on) {
+        var all = node.querySelectorAll('button');
+        for (var i = 0; i < all.length; i++) all[i].disabled = on;
+        if (!on) { draw(); return; }
+        status.textContent = 'Agendando…';
+        status.hidden = false;
+      },
+      reload: function (msg) { say(msg); restart(); },
+      show: function (text, note) {
+        var hidden = node.hidden;
+        label = text;
+        say(note);
+        node.hidden = false;
+        if (next === '' && !working) restart(); else draw();
+        if (hidden && step === 2 && !preview) title.focus();
+      }
+    };
   }
 
   // El botón que eligió la empresa. Por propiedades de estilo (no por texto CSS): un valor raro se ignora y no choca con la política de contenido de la página

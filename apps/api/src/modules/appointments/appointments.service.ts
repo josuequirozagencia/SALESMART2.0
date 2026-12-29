@@ -127,16 +127,19 @@ export interface AppointmentScope {
 type Row = typeof appointments.$inferSelect;
 type TypeRow = typeof appointmentTypes.$inferSelect;
 
-/** Quién agenda (V28, PR 6): una persona (con su alcance) o la IA (el agente que atiende la conversación). Fija el origen de la auditoría, `created_by` y `created_via`. */
-export type AppointmentActor = { readonly kind: 'user'; readonly userId: string } | { readonly kind: 'ai'; readonly agentId: string };
+/** Quién agenda (V28, PR 6): una persona (con su alcance), la IA (el agente que atiende la conversación) o el visitante de un formulario público (ADR-104). Fija el origen de la auditoría, `created_by` y `created_via`. */
+export type AppointmentActor = { readonly kind: 'user'; readonly userId: string } | { readonly kind: 'ai'; readonly agentId: string } | { readonly kind: 'form'; readonly formId: string };
+const ACTOR_VIA = { user: 'manual', ai: 'ai', form: 'form' } as const;
+const ACTOR_SOURCE = { user: 'manual', ai: 'ai', form: 'api' } as const;
 
 /** Los hechos de la conversación con que se agenda: los da quien llama (una persona, con la conversación que puede ver, o la IA, con la que atiende). */
 export interface BookingFacts {
-  readonly conversationId: string;
+  /** Nula solo en la cita de un formulario sin conexión de WhatsApp (ADR-104): sin conversación no hay recordatorios ni confirmación por chat. */
+  readonly conversationId: string | null;
   readonly contactId: string;
   readonly ownerId: string | null;
   readonly queueId: string | null;
-  readonly channelId: string;
+  readonly channelId: string | null;
   readonly lastInboundAt: Date | null;
   /** Proveedor de la conexión (`meta`, `evolution`, `zernio`…): decide si hay ventana de 24 h y plantillas. */
   readonly provider: string | null;
@@ -369,17 +372,17 @@ export class AppointmentsService implements OnModuleInit {
   /**
    * El NÚCLEO de agendar (V28, PR 6): lo comparten la persona y la IA. Quien llama ya comprobó lo suyo (alcance, responsable, conexión, consentimiento); aquí está lo común: recordatorios, videollamada,
    * confirmación, reserva atómica con sus bloqueos, la cita, los recordatorios, la auditoría con el origen del actor y los efectos de agendar (etiqueta, `Schedule` a Meta, etapa de cita, Google, hecho
-   * para las reglas). Con `rules` (solo la IA) se exige además horario, anticipación, horizonte y rejilla. Si otra petición con la MISMA llave ganó la carrera, devuelve esa cita en `twin`.
+   * para las reglas). Con `rules` (la IA y los formularios) se exige además horario, anticipación, horizonte y rejilla. Si otra petición con la MISMA llave ganó la carrera, devuelve esa cita en `twin`.
    */
-  async bookAs(tx: TenantTx, actor: AppointmentActor, key: string, input: CreateAppointmentDto, f: BookingFacts, o: { type: TypeRow | null; agendaId: string | null; timeZone: string; canForce: boolean; rules?: BookingRules }): Promise<{ appt: Row | null; twin: Row | null }> {
+  async bookAs(tx: TenantTx, actor: AppointmentActor, key: string, input: CreateAppointmentDto, f: BookingFacts, o: { type: TypeRow | null; agendaId: string | null; timeZone: string; canForce: boolean; rules?: BookingRules; confirmationTemplate?: { id: string; params: Record<string, string> } }): Promise<{ appt: Row | null; twin: Row | null }> {
     const { type, agendaId } = o;
     const userId = actor.kind === 'user' ? actor.userId : null;
-    const source = actor.kind === 'user' ? 'manual' : 'ai';
+    const source = ACTOR_SOURCE[actor.kind];
     const now = new Date();
     const startsAt = new Date(input.starts_at);
     this.assertFuture(startsAt, now);
     const offsets = [...(input.reminders ?? [])].sort((a, b) => b - a);
-    const tpl = await this.checkReminders(tx, { offsets, startsAt, now, channelId: f.channelId, lastInboundAt: f.lastInboundAt, noWindow: f.provider !== null && !hasWindow(f.provider), templatesAvailable: f.provider !== 'zernio', limit: this.limitFor(f.provider, f.source), templateId: input.reminder_template_id ?? null, params: input.reminder_params ?? {} });
+    const tpl = await this.checkReminders(tx, { offsets, startsAt, now, channelId: f.channelId ?? '', lastInboundAt: f.lastInboundAt, noWindow: f.provider !== null && !hasWindow(f.provider), templatesAvailable: f.provider !== 'zernio', limit: this.limitFor(f.provider, f.source), templateId: input.reminder_template_id ?? null, params: input.reminder_params ?? {} });
 
     const video = input.video_call === true;
     if (video) await this.assertVideoAvailable(tx, input.calendar_event);
@@ -416,14 +419,16 @@ export class AppointmentsService implements OnModuleInit {
         videoCall: video,
         confirmationText: confirmation,
         confirmationState: confirmation !== null ? 'pending' : null,
+        confirmationTemplateId: confirmation !== null ? (o.confirmationTemplate?.id ?? null) : null,
+        confirmationParams: confirmation !== null ? (o.confirmationTemplate?.params ?? {}) : {},
         idempotencyKey: key,
         createdBy: userId,
-        createdVia: actor.kind === 'user' ? 'manual' : 'ai',
+        createdVia: ACTOR_VIA[actor.kind],
       })
       .returning();
     const appt = a!;
     await this.insertReminders(tx, appt.id, offsets, startsAt, now);
-    await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, type_id: appt.typeId, agenda_id: appt.agendaId, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null, ...(actor.kind === 'ai' ? { agent_id: actor.agentId } : {}) }, source });
+    await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, type_id: appt.typeId, agenda_id: appt.agendaId, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null, ...(actor.kind === 'ai' ? { agent_id: actor.agentId } : actor.kind === 'form' ? { form_id: actor.formId } : {}) }, source });
     if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, field: 'forced', newValue: forced, source });
 
     // Efectos de agendar (F13): etiqueta + Schedule a Meta por la CITA, y la oportunidad pasa a la etapa de cita
@@ -431,7 +436,7 @@ export class AppointmentsService implements OnModuleInit {
     const oppId = await this.opportunities.moveToAppointmentStage(tx, appt.contactId, userId);
     if (oppId) await tx.update(appointments).set({ opportunityId: oppId }).where(eq(appointments.id, appt.id));
     await this.calendar?.markDirty(tx, appt.id, appt.calendarSync);
-    this.realtime?.touchHere(f.conversationId);
+    if (f.conversationId) this.realtime?.touchHere(f.conversationId);
     // Al final: las condiciones de una regla ven ya la etiqueta y la etapa que dejó la cita
     await this.emit(tx, 'appointment_scheduled', appt);
     return { appt, twin: null };
@@ -911,6 +916,8 @@ export class AppointmentsService implements OnModuleInit {
     const extras = { fecha: whenParts(a.startsAt, tz).fecha, hora: whenParts(a.startsAt, tz).hora, tipo: a.kind, hecho: facts.fact, asesor: advisor, agenda: facts.agenda, enlace_videollamada: url } as const;
     const base = { contactName: contact?.name ?? '', contactPhone: null, agentName: advisor, orgName, extras };
 
+    if (a.confirmationTemplateId) return this.confirmWithTemplate(tx, a, a.confirmationTemplateId, conv, { base, url, linkFailed: meeting.state === 'failed', now, skip });
+
     if (awaitingLink) {
       // Ya salió la confirmación sin el enlace: cuando está listo va aparte; si falló o pasó mucho tiempo, se da por terminada
       if (!url) return meeting.state === 'failed' || now.getTime() - a.createdAt.getTime() > CONFIRMATION_FOLLOWUP_MAX_MS ? { state: 'sent', reason: 'link_unavailable' } : 'wait';
@@ -931,6 +938,43 @@ export class AppointmentsService implements OnModuleInit {
     if (out.missing.length > 0) return skip('missing_variable', `falta el dato de ${out.missing.map((m) => `{{${m}}}`).join(', ')}`);
     const messageId = await this.queueText(tx, a, conv, out.text, now);
     return { state: a.videoCall && !url && meeting.state !== 'failed' ? 'sent_awaiting_link' : 'sent', messageId };
+  }
+
+  /**
+   * La confirmación con una plantilla aprobada (ADR-104): la cita de un formulario por WhatsApp oficial nace sin un mensaje del cliente, así que no hay ventana de 24 h. Si la plantilla lleva el enlace de la
+   * videollamada, espera a que Google lo entregue; sin él no sale (una plantilla no admite un hueco vacío) y el equipo lo ve en una nota interna.
+   */
+  private async confirmWithTemplate(
+    tx: TenantTx,
+    a: Row,
+    templateId: string,
+    conv: { channelId: string; provider: string },
+    o: { base: Omit<Parameters<typeof resolveQuickReply>[1], 'custom'>; url: string | null; linkFailed: boolean; now: Date; skip: (reason: string, why: string) => Promise<{ state: 'skipped' | 'sent'; reason: string }> },
+  ): Promise<'wait' | { state: 'sent' | 'skipped'; reason?: string; messageId?: string }> {
+    const needsLink = Object.values(a.confirmationParams).some((v) => variablesIn(v).includes('enlace_videollamada'));
+    if (needsLink && a.videoCall && !o.url && !o.linkFailed && o.now.getTime() - a.createdAt.getTime() < CONFIRMATION_FOLLOWUP_MAX_MS) return 'wait';
+    const params: Record<string, string> = {};
+    const missing: string[] = [];
+    for (const [k, v] of Object.entries(a.confirmationParams)) {
+      const r = resolveQuickReply(v, { ...o.base, custom: {} });
+      missing.push(...r.missing);
+      params[k] = r.text.replace(/\s+/g, ' ').trim().slice(0, 200);
+    }
+    if (missing.length > 0) return o.skip('missing_variable', `falta el dato de ${missing.map((m) => `{{${m}}}`).join(', ')}`);
+    if (!supportsTemplates(conv.provider)) return o.skip('template_unavailable', 'la conexión no admite plantillas');
+    try {
+      const row = await this.templates.getSendable(tx, conv.channelId, templateId);
+      const p = this.templates.prepare(row, params);
+      const meta = { auto: 'appointment_confirmation', template: { id: row.id, name: row.name, language: row.language, category: row.category, buttons: p.rendered.buttons, send: p.send } };
+      const [m] = await tx
+        .insert(messages)
+        .values({ conversationId: a.conversationId!, channelAccountId: conv.channelId, direction: 'out', senderType: 'automation', kind: 'template', body: renderedText(p.rendered), meta, status: 'queued', sentAt: o.now, attempts: 0, nextAttemptAt: o.now })
+        .returning({ id: messages.id });
+      return { state: 'sent', messageId: m!.id };
+    } catch (e) {
+      if (e instanceof NotFoundError || e instanceof ConflictError || e instanceof ValidationError) return o.skip('template_unavailable', 'la plantilla ya no se puede enviar');
+      throw e;
+    }
   }
 
   private async contactFacts(tx: TenantTx, contactId: string): Promise<{ name: string } | null> {

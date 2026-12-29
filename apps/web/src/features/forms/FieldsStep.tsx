@@ -2,14 +2,14 @@ import { useState } from 'react';
 import type { CustomField } from '../../lib/types';
 import { Button, Field, Input } from '../../ui/controls';
 import { Icon } from '../../ui/Icon';
-import { hasPlaceholder, isChoice, isFixed, KINDS, MAX_FIELDS, moveField, newField, QUICK_ADD, targetsFor, withKind, type Draft, type DraftField, type Edit } from './formDraft';
+import { disqualifying, hasPlaceholder, isChoice, isFixed, KINDS, MAX_FIELDS, moveField, newField, QUICK_ADD, targetsFor, withDisqualify, withKind, withOptions, type Draft, type DraftField, type Edit } from './formDraft';
 import { areaCls, checkCls, selectCls, STEP_TITLE } from './parts';
 import type { FieldKind } from './useForms';
 import { useReorder } from './useReorder';
 
 const small = '!px-3 !py-1.5 !text-[12.5px] max-md:min-h-11';
 
-function FieldEditor({ f, all, custom, onChange }: { f: DraftField; all: readonly DraftField[]; custom: readonly CustomField[]; onChange: (f: DraftField) => void }) {
+function FieldEditor({ f, all, custom, booking, onChange }: { booking: boolean; f: DraftField; all: readonly DraftField[]; custom: readonly CustomField[]; onChange: (f: DraftField) => void }) {
   const fixed = isFixed(f);
   return (
     <div className="grid gap-3 border-t border-line p-3">
@@ -31,8 +31,17 @@ function FieldEditor({ f, all, custom, onChange }: { f: DraftField; all: readonl
           )}
         </Field>
       </div>
-      {isChoice(f.kind) ? <Field label="Opciones" hint="Una por línea.">{(p) => <textarea {...p} className={areaCls} value={(f.options ?? []).join('\n')} onChange={(e) => onChange({ ...f, options: e.target.value.split('\n') })} />}</Field> : null}
-      <label className={checkCls}><input type="checkbox" checked={f.required} disabled={fixed} onChange={(e) => onChange({ ...f, required: e.target.checked })} />Obligatorio</label>
+      {isChoice(f.kind) ? <Field label="Opciones" hint="Una por línea.">{(p) => <textarea {...p} className={areaCls} value={(f.options ?? []).join('\n')} onChange={(e) => onChange(withOptions(f, e.target.value.split('\n')))} />}</Field> : null}
+      {isChoice(f.kind) && booking ? (
+        <fieldset className="grid min-w-0 gap-1 rounded-xl border border-line p-3">
+          <legend className="px-1 text-[12.5px] font-semibold">Respuestas que no califican</legend>
+          <p className="text-[12.5px] text-muted">Quien elija una de estas no ve el calendario: ve el mensaje que escribiste en el paso Agenda. Sus datos igual te llegan.</p>
+          {[...new Set((f.options ?? []).map((o) => o.trim()).filter(Boolean))].map((o) => (
+            <label key={o} className={checkCls}><input type="checkbox" checked={disqualifying(f).includes(o)} onChange={(e) => onChange(withDisqualify(f, o, e.target.checked))} />{o}</label>
+          ))}
+        </fieldset>
+      ) : null}
+      <label className={checkCls}><input type="checkbox" checked={f.required} disabled={fixed || disqualifying(f).length > 0} onChange={(e) => onChange({ ...f, required: e.target.checked })} />Obligatorio</label>
       {fixed ? <p className="text-[12.5px] text-muted">Este campo no se quita: sin {f.maps_to === 'name' ? 'nombre' : 'teléfono'} no se puede atender al cliente.</p> : null}
     </div>
   );
@@ -55,7 +64,7 @@ export function FieldsStep({ d, edit, custom }: { d: Draft; edit: Edit; custom: 
     setOpen(f.uid);
   };
   return (
-    <div className="grid gap-4">
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       <Field label="Nombre del formulario" required hint="Solo lo ve tu equipo.">{(p) => <Input {...p} value={d.name} maxLength={80} onChange={(e) => edit({ name: e.target.value })} />}</Field>
       <section aria-label="Agregar un campo" className="grid gap-2">
         <h2 className={STEP_TITLE}>Agregar un campo</h2>
@@ -65,10 +74,10 @@ export function FieldsStep({ d, edit, custom }: { d: Draft; edit: Edit; custom: 
           ))}
         </div>
       </section>
-      <section aria-label="Preguntas" className="grid gap-2">
+      <section aria-label="Preguntas" className="grid grid-cols-[minmax(0,1fr)] gap-2">
         <h2 className={STEP_TITLE}>Campos <span className="font-normal text-muted">({rows.length})</span></h2>
         <p className="text-[12.5px] text-muted">Arrástralos por los puntos para cambiar el orden y toca uno para editarlo.</p>
-        <ol ref={listRef} aria-label="Campos del formulario" className="grid gap-2">
+        <ol ref={listRef} aria-label="Campos del formulario" className="grid grid-cols-[minmax(0,1fr)] gap-2">
           {rows.map((f, i) => {
             const expanded = open === f.uid;
             const label = f.label.trim() || 'Sin etiqueta';
@@ -80,7 +89,7 @@ export function FieldsStep({ d, edit, custom }: { d: Draft; edit: Edit; custom: 
                   </button>
                   <button type="button" aria-expanded={expanded} aria-label={`Editar «${label}»`} onClick={() => setOpen(expanded ? null : f.uid)} className="flex min-h-12 min-w-0 flex-1 items-center gap-2 text-left">
                     <Icon name={KINDS[f.kind].icon} size={16} className="shrink-0 text-muted" />
-                    <span className="min-w-0 flex-1"><span className="block truncate text-[13.5px] font-semibold">{label}{f.required ? <span aria-hidden="true" className="text-crit"> *</span> : null}</span><span className="block text-[12px] text-muted">{KINDS[f.kind].label}{f.required ? ' · obligatorio' : ''}</span></span>
+                    <span className="min-w-0 flex-1"><span className="block truncate text-[13.5px] font-semibold">{label}{f.required ? <span aria-hidden="true" className="text-crit"> *</span> : null}</span><span className="block text-[12px] text-muted">{KINDS[f.kind].label}{f.required ? ' · obligatorio' : ''}{d.booking && disqualifying(f).length > 0 ? ' · filtra' : ''}</span></span>
                     <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={16} className="shrink-0 text-muted" />
                   </button>
                   {isFixed(f) ? null : (
@@ -89,7 +98,7 @@ export function FieldsStep({ d, edit, custom }: { d: Draft; edit: Edit; custom: 
                 </div>
                 {expanded ? (
                   <>
-                    <FieldEditor f={f} all={rows} custom={custom} onChange={(n) => set(rows.map((x) => (x === f ? n : x)))} />
+                    <FieldEditor f={f} all={rows} custom={custom} booking={d.booking} onChange={(n) => set(rows.map((x) => (x === f ? n : x)))} />
                     <div className="flex gap-1.5 px-3 pb-3">
                       <Button className={small} disabled={i === 0} aria-label={`Subir «${label}»`} onClick={() => move(i, i - 1)}>↑ Subir</Button>
                       <Button className={small} disabled={i === rows.length - 1} aria-label={`Bajar «${label}»`} onClick={() => move(i, i + 1)}>↓ Bajar</Button>

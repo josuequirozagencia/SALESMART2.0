@@ -1,8 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
-import { agentChannels, agentFollowUps, agentFollowUpSteps, agentFollowUpStepTemplates, agents, channelAccounts, contacts, Database, formFields, forms, formSubmissions, pipelines, pipelineStages, queues, tags, type TenantTx } from '../../db';
+import { agendas, agentChannels, agentFollowUps, agentFollowUpSteps, agentFollowUpStepTemplates, agents, appointments, appointmentTypes, calendarConnections, channelAccounts, contacts, Database, formFields, forms, formSubmissions, pipelines, pipelineStages, queues, tags, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ValidationError, type ErrorDetail } from '../../errors';
 import { TenantContext } from '../../tenant';
+import { FormBookingService, formBookingKey } from '../appointments';
 import { writeAudit } from '../audit';
 import { CustomValuesService } from '../custom-fields';
 import { FormRoutesService, OrgDirectoryService, OrgMembersService } from '../organizations';
@@ -24,6 +25,8 @@ export interface FieldView {
   required: boolean;
   options: string[] | null;
   placeholder: string | null;
+  /** Respuestas que no califican para agendar (ADR-104). */
+  disqualify: string[] | null;
 }
 export interface FormCard {
   id: string;
@@ -53,6 +56,9 @@ export interface FormDetail extends FormCard {
   allowed_domains: string[];
   phone_prefix: string;
   follow_up: { task: boolean; channel_id: string | null; template_id: string | null; params: Record<string, string>; text: string | null; ai: boolean };
+  /** Agenda del formulario (ADR-104); `type_id` nulo = no agenda. */
+  booking: { type_id: string | null; agenda_id: string | null; order: 'form_first' | 'calendar_first'; channel_id: string | null; template_id: string | null; params: Record<string, string> };
+  disqualified_message: string;
   fields: FieldView[];
   /** Qué le falta para poder publicarse (vacío = lista). */
   missing: string[];
@@ -65,13 +71,28 @@ export interface SubmissionView {
   source_url: string | null;
   utm: Record<string, string>;
   values: Record<string, unknown>;
+  /** Sus respuestas no pasaron el filtro para agendar. */
+  disqualified: boolean;
+  /** La cita que reservó con este envío. */
+  appointment: { id: string; starts_at: string; status: string } | null;
 }
 
 /** Por qué el agente de una conexión puede (o no) seguir a un lead que no contesta: `ready`, o lo que falta. */
 export type SequenceState = 'ready' | 'agent_off' | 'disabled' | 'no_steps' | 'needs_template';
 export interface FormOptions {
   advisors: Array<{ id: string; name: string }>;
+  /** Google Calendar conectado: sin él una videollamada se agenda, pero sin enlace. */
+  google_connected: boolean;
+  /** Zona de la empresa: las horas que ofrece un formulario con agenda. */
+  timezone: string;
   channels: Array<{ id: string; name: string; kind: 'official' | 'qr'; agent: { id: string; name: string; sequence: SequenceState } | null }>;
+}
+interface BookingChoice {
+  typeId: string | null;
+  agendaId: string | null;
+  channelId: string | null;
+  templateId: string | null;
+  params: Record<string, string>;
 }
 interface FollowUpChoice {
   channelId: string | null;
@@ -79,6 +100,8 @@ interface FollowUpChoice {
   text: string | null;
   ai: boolean;
 }
+/** Datos de ejemplo con los que se prueba la plantilla de la confirmación; sus claves son las variables que se pueden usar. El asesor queda fuera: una cita puede nacer sin asesor. */
+const BOOKING_SAMPLE: Readonly<Record<string, string>> = { nombre: 'Ana Pérez', primer_nombre: 'Ana', empresa: 'Tu empresa', fecha: 'lunes, 4 de enero', hora: '10:00', tipo: 'Diagnóstico', enlace_videollamada: 'https://meet.google.com/abc-defg-hij' };
 const OFFICIAL = 'meta_cloud';
 const QR: readonly string[] = ['evolution', 'waha'];
 
@@ -94,8 +117,8 @@ type FormRow = typeof forms.$inferSelect;
 type FieldRow = typeof formFields.$inferSelect;
 
 const bad = (path: string, code: string, message: string): ValidationError => new ValidationError([{ path, code, message }]);
-const specOf = (f: FieldRow): FieldSpec => ({ key: f.key, kind: f.kind as FieldSpec['kind'], label: f.label, mapsTo: f.mapsTo, required: f.required, options: f.options, placeholder: f.placeholder });
-const fieldView = (f: FieldRow): FieldView => ({ id: f.id, key: f.key, kind: f.kind, label: f.label, maps_to: f.mapsTo, required: f.required, options: f.options, placeholder: f.placeholder });
+const specOf = (f: FieldRow): FieldSpec => ({ key: f.key, kind: f.kind as FieldSpec['kind'], label: f.label, mapsTo: f.mapsTo, required: f.required, options: f.options, placeholder: f.placeholder, disqualify: f.disqualify });
+const fieldView = (f: FieldRow): FieldView => ({ id: f.id, key: f.key, kind: f.kind, label: f.label, maps_to: f.mapsTo, required: f.required, options: f.options, placeholder: f.placeholder, disqualify: f.disqualify });
 
 /**
  * Formularios embebibles de la empresa (M9.1, ADR-09/54; F07): armar el formulario (campos, destino, dominios), publicarlo o pausarlo y ver lo recibido. Solo quien administra formularios
@@ -110,6 +133,7 @@ export class FormsService {
     @Inject(TemplatesService) private readonly templates: TemplatesService,
     @Inject(OrgDirectoryService) private readonly directory: OrgDirectoryService,
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
+    @Inject(FormBookingService) private readonly booking: FormBookingService,
   ) {}
 
   // ------------------------------------------------------------------ lectura
@@ -130,19 +154,22 @@ export class FormsService {
   }
 
   async get(id: string): Promise<FormDetail> {
-    const { row, fields, n, last } = await this.db.withTenant(async (tx) => {
+    const { assignable } = await this.directory.current(); // identidad: antes de la transacción
+    const { row, fields, n, last, missing } = await this.db.withTenant(async (tx) => {
       const row = await this.byId(tx, id);
       const fields = await tx.select().from(formFields).where(eq(formFields.formId, id)).orderBy(asc(formFields.position));
       const [s] = await tx.select({ n: sql<number>`count(*)::int`, last: sql<Date | null>`max(${formSubmissions.createdAt})` }).from(formSubmissions).where(eq(formSubmissions.formId, id));
-      return { row, fields, n: s?.n ?? 0, last: s?.last ?? null };
+      return { row, fields, n: s?.n ?? 0, last: s?.last ?? null, missing: await this.missing(tx, row, fields, assignable) };
     });
     const token = (await this.tokens([id])).get(id) ?? '';
-    return { ...this.card(row, fields.length, n, last, token), queue_id: row.queueId, owner_id: row.ownerId, design: { button_color: row.buttonColor, button_shape: row.buttonShape, button_text: row.buttonText }, pipeline_id: row.pipelineId, stage_id: row.stageId, extra_tag_id: row.extraTagId, consent_text: row.consentText, thanks_message: row.thanksMessage, redirect_url: row.redirectUrl, allowed_domains: row.allowedDomains, phone_prefix: row.phonePrefix, follow_up: { task: row.followUpTask, channel_id: row.followUpChannelId, template_id: row.followUpTemplateId, params: row.followUpParams, text: row.followUpText, ai: row.followUpAi }, fields: fields.map(fieldView), missing: this.missing(fields) };
+    return { ...this.card(row, fields.length, n, last, token), queue_id: row.queueId, owner_id: row.ownerId, design: { button_color: row.buttonColor, button_shape: row.buttonShape, button_text: row.buttonText }, pipeline_id: row.pipelineId, stage_id: row.stageId, extra_tag_id: row.extraTagId, consent_text: row.consentText, thanks_message: row.thanksMessage, redirect_url: row.redirectUrl, allowed_domains: row.allowedDomains, phone_prefix: row.phonePrefix, follow_up: { task: row.followUpTask, channel_id: row.followUpChannelId, template_id: row.followUpTemplateId, params: row.followUpParams, text: row.followUpText, ai: row.followUpAi }, booking: { type_id: row.bookingTypeId, agenda_id: row.bookingAgendaId, order: row.bookingOrder as 'form_first' | 'calendar_first', channel_id: row.bookingChannelId, template_id: row.bookingTemplateId, params: row.bookingParams }, disqualified_message: row.disqualifiedMessage, fields: fields.map(fieldView), missing };
   }
 
   /** Lo que el editor ofrece para elegir (ADR-98): las personas que pueden recibir leads y las conexiones de WhatsApp por las que sale el seguimiento, con el agente de IA de cada una. */
   async options(): Promise<FormOptions> {
     const people = await this.members.assignable();
+    const { timeZone: timezone } = await this.directory.current();
+    const google = await this.db.withTenant(async (tx) => (await tx.select({ status: calendarConnections.status }).from(calendarConnections).limit(1))[0]?.status === 'connected');
     const rows = await this.db.withTenant((tx) =>
       tx
         .select({
@@ -165,6 +192,8 @@ export class FormsService {
     );
     return {
       advisors: people.map((p) => ({ id: p.id, name: p.name })),
+      google_connected: google,
+      timezone,
       channels: rows.map((r) => {
         const kind = r.provider === OFFICIAL ? ('official' as const) : ('qr' as const);
         return { id: r.id, name: r.name, kind, agent: r.agentId && r.agentName ? { id: r.agentId, name: r.agentName, sequence: sequenceOf(kind, r) } : null };
@@ -187,8 +216,10 @@ export class FormsService {
         .limit(q.limit + 1);
       const page = rows.slice(0, q.limit);
       const last = page.at(-1);
+      const booked = page.length > 0 ? await tx.select({ key: appointments.idempotencyKey, id: appointments.id, startsAt: appointments.startsAt, status: appointments.status }).from(appointments).where(inArray(appointments.idempotencyKey, page.map(({ s }) => formBookingKey(s.id)))) : [];
+      const byKey = new Map(booked.map((b) => [b.key, { id: b.id, starts_at: b.startsAt.toISOString(), status: b.status }]));
       return {
-        items: page.map(({ s, contactName }) => ({ id: s.id, at: s.createdAt.toISOString(), contact: { id: s.contactId, name: contactName }, contact_created: s.contactCreated, source_url: s.sourceUrl, utm: s.utm, values: s.payload })),
+        items: page.map(({ s, contactName }) => ({ id: s.id, at: s.createdAt.toISOString(), contact: { id: s.contactId, name: contactName }, contact_created: s.contactCreated, source_url: s.sourceUrl, utm: s.utm, values: s.payload, disqualified: s.disqualified, appointment: byKey.get(formBookingKey(s.id)) ?? null })),
         next_cursor: rows.length > q.limit && last ? Buffer.from(`${last.s.createdAt.toISOString()}|${last.s.id}`).toString('base64url') : null,
       };
     });
@@ -240,6 +271,7 @@ export class FormsService {
         const cur = await this.byId(tx, id, true);
         await this.assertDestination(tx, { queueId: patch.queue_id, pipelineId: patch.pipeline_id !== undefined ? patch.pipeline_id : cur.pipelineId, stageId: patch.stage_id, extraTagId: patch.extra_tag_id, stageGiven: patch.stage_id !== undefined, pipelineGiven: patch.pipeline_id !== undefined, curStageId: cur.stageId });
         const follow = await this.assertFollowUp(tx, cur, patch);
+        const book = await this.assertBooking(tx, cur, patch);
         const set: Partial<typeof forms.$inferInsert> = { updatedAt: new Date() };
         const changes: Array<{ field: string; oldValue: unknown; newValue: unknown }> = [];
         const note = <K extends keyof typeof forms.$inferInsert>(field: string, key: K, oldV: unknown, newV: (typeof forms.$inferInsert)[K]): void => {
@@ -272,6 +304,13 @@ export class FormsService {
         note('follow_up_text', 'followUpText', cur.followUpText, follow.text);
         note('follow_up_ai', 'followUpAi', cur.followUpAi, follow.ai);
         if (patch.follow_up_params !== undefined) note('follow_up_params', 'followUpParams', cur.followUpParams, patch.follow_up_params);
+        note('booking_type_id', 'bookingTypeId', cur.bookingTypeId, book.typeId);
+        note('booking_agenda_id', 'bookingAgendaId', cur.bookingAgendaId, book.agendaId);
+        note('booking_channel_id', 'bookingChannelId', cur.bookingChannelId, book.channelId);
+        note('booking_template_id', 'bookingTemplateId', cur.bookingTemplateId, book.templateId);
+        note('booking_params', 'bookingParams', cur.bookingParams, book.params);
+        if (patch.booking_order !== undefined) note('booking_order', 'bookingOrder', cur.bookingOrder, patch.booking_order);
+        if (patch.disqualified_message !== undefined) note('disqualified_message', 'disqualifiedMessage', cur.disqualifiedMessage, patch.disqualified_message);
         if (changes.length === 0) return;
         await tx.update(forms).set(set).where(eq(forms.id, id));
         for (const c of changes) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: c.field, oldValue: c.oldValue, newValue: c.newValue, source: 'manual' });
@@ -288,7 +327,7 @@ export class FormsService {
     const specs: FieldSpec[] = input.fields.map((f) => {
       const key = f.key ?? keyFromLabel(f.label, taken);
       taken.add(key);
-      return { key, kind: f.kind, label: f.label, mapsTo: f.maps_to, required: f.required, options: f.options ?? null, placeholder: f.placeholder?.trim() || null };
+      return { key, kind: f.kind, label: f.label, mapsTo: f.maps_to, required: f.required, options: f.options ?? null, placeholder: f.placeholder?.trim() || null, disqualify: f.disqualify?.length ? f.disqualify : null };
     });
     const issues = validateStructure(specs);
     if (issues.length > 0) throw new ValidationError(issues);
@@ -305,7 +344,7 @@ export class FormsService {
       }
       const before = await tx.select({ key: formFields.key }).from(formFields).where(eq(formFields.formId, id));
       await tx.delete(formFields).where(eq(formFields.formId, id));
-      await tx.insert(formFields).values(specs.map((s, i) => ({ formId: id, position: i, key: s.key, kind: s.kind, label: s.label, mapsTo: s.mapsTo, required: s.required, options: s.options ? [...s.options] : null, placeholder: s.placeholder })));
+      await tx.insert(formFields).values(specs.map((s, i) => ({ formId: id, position: i, key: s.key, kind: s.kind, label: s.label, mapsTo: s.mapsTo, required: s.required, options: s.options ? [...s.options] : null, placeholder: s.placeholder, disqualify: s.disqualify ? [...s.disqualify] : null })));
       await tx.update(forms).set({ updatedAt: new Date() }).where(eq(forms.id, id));
       await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'fields', oldValue: { keys: before.map((b) => b.key) }, newValue: { keys: specs.map((s) => s.key) }, source: 'manual' });
     });
@@ -314,10 +353,11 @@ export class FormsService {
 
   /** Publica el formulario: desde ese momento recibe envíos. Debe estar completo. */
   async publish(id: string): Promise<FormDetail> {
+    const { assignable } = await this.directory.current();
     await this.db.withTenant(async (tx) => {
       const cur = await this.byId(tx, id, true);
       const fields = await tx.select().from(formFields).where(eq(formFields.formId, id)).orderBy(asc(formFields.position));
-      const missing = this.missing(fields);
+      const missing = await this.missing(tx, cur, fields, assignable);
       if (missing.length > 0) throw new ConflictError('FORM_INCOMPLETE', `Antes de publicar: ${missing.join('; ')}`);
       await this.setStatus(tx, cur, 'published');
     });
@@ -354,8 +394,68 @@ export class FormsService {
   }
 
   /** Qué le falta a un formulario para poder publicarse. Los dominios NO son un requisito (ADR-98): el enlace público funciona sin ellos; solo hacen falta para incrustarlo en otra página. */
-  private missing(fields: readonly FieldRow[]): string[] {
-    return validateStructure(fields.map(specOf)).map((i) => i.message);
+  private async missing(tx: TenantTx, f: FormRow, fields: readonly FieldRow[], assignable: ReadonlySet<string>): Promise<string[]> {
+    const agenda = f.bookingTypeId ? await this.booking.problem(tx, { typeId: f.bookingTypeId, agendaId: f.bookingAgendaId, ownerId: f.ownerId, queueId: f.queueId }, assignable) : null;
+    return [...validateStructure(fields.map(specOf)).map((i) => i.message), ...(agenda ? [agenda] : [])];
+  }
+
+  /**
+   * La agenda del formulario y por dónde sale la confirmación (ADR-104). Quitar el tipo de cita quita lo demás; cambiar de conexión quita la plantilla. Por QR sale el texto del tipo de cita; WhatsApp oficial
+   * necesita una plantilla aprobada, porque el lead aún no escribió.
+   */
+  private async assertBooking(tx: TenantTx, cur: FormRow, patch: UpdateFormDto): Promise<BookingChoice> {
+    const same: BookingChoice = { typeId: cur.bookingTypeId, agendaId: cur.bookingAgendaId, channelId: cur.bookingChannelId, templateId: cur.bookingTemplateId, params: cur.bookingParams };
+    if (patch.booking_type_id === undefined && patch.booking_agenda_id === undefined && patch.booking_channel_id === undefined && patch.booking_template_id === undefined && patch.booking_params === undefined) return same;
+    const typeId = patch.booking_type_id !== undefined ? patch.booking_type_id : same.typeId;
+    if (typeId === null) {
+      if (patch.booking_agenda_id || patch.booking_channel_id || patch.booking_template_id) throw bad('booking_type_id', 'required', 'Elige primero el tipo de cita');
+      return { typeId: null, agendaId: null, channelId: null, templateId: null, params: {} };
+    }
+    const agendaId = patch.booking_agenda_id !== undefined ? patch.booking_agenda_id : same.agendaId;
+    const channelId = patch.booking_channel_id !== undefined ? patch.booking_channel_id : same.channelId;
+    const kept = channelId === same.channelId ? same : { templateId: null, params: {} };
+    const templateId = channelId === null ? null : patch.booking_template_id !== undefined ? patch.booking_template_id : kept.templateId;
+    const params: Record<string, string> = templateId === null ? {} : (patch.booking_params ?? kept.params);
+    const [type] = await tx.select({ modality: appointmentTypes.modality }).from(appointmentTypes).where(and(eq(appointmentTypes.id, typeId), isNull(appointmentTypes.archivedAt))).limit(1);
+    if (!type) throw bad('booking_type_id', 'not_found', 'El tipo de cita no existe o está archivado');
+    if (agendaId) {
+      const [a] = await tx.select({ id: agendas.id }).from(agendas).where(and(eq(agendas.id, agendaId), isNull(agendas.archivedAt))).limit(1);
+      if (!a) throw bad('booking_agenda_id', 'not_found', 'La agenda no existe o está archivada');
+    }
+    const next: BookingChoice = { typeId, agendaId, channelId, templateId, params };
+    if (channelId === null) {
+      if (patch.booking_template_id) throw bad('booking_channel_id', 'needs_channel', 'Elige la conexión de WhatsApp por la que sale la confirmación');
+      return next;
+    }
+    const [ch] = await tx.select({ provider: channelAccounts.provider }).from(channelAccounts).where(and(eq(channelAccounts.id, channelId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'))).limit(1);
+    if (!ch || (ch.provider !== OFFICIAL && !QR.includes(ch.provider))) throw bad('booking_channel_id', 'not_found', 'La conexión no existe, está desactivada o no es de WhatsApp');
+    if (QR.includes(ch.provider)) {
+      if (templateId !== null) throw bad('booking_template_id', 'not_supported', 'WhatsApp por QR no usa plantillas: sale el mensaje de confirmación del tipo de cita');
+      return next;
+    }
+    if (templateId === null) throw bad('booking_template_id', 'needs_both', 'WhatsApp oficial necesita una plantilla aprobada para enviar la confirmación');
+    let row;
+    try {
+      row = await this.templates.getSendable(tx, channelId, templateId);
+    } catch (e) {
+      if (e instanceof NotFoundError) throw bad('booking_template_id', 'not_found', 'La plantilla no existe en esa conexión');
+      if (e instanceof ConflictError) throw bad('booking_template_id', 'not_sendable', e.message);
+      throw e;
+    }
+    const resolved: Record<string, string> = {};
+    for (const [k, v] of Object.entries(params)) {
+      const text = v.replace(/\{\{\s*([a-z_]+)\s*\}\}/gi, (m, name: string) => BOOKING_SAMPLE[name.toLowerCase()] ?? m);
+      if (/\{\{[^}]*\}\}/.test(text)) throw bad(`booking_params.${k}`, 'unknown_variable', `Solo puedes usar ${Object.keys(BOOKING_SAMPLE).map((n) => `{{${n}}}`).join(', ')}`);
+      if (type.modality !== 'video' && /enlace_videollamada/i.test(v)) throw bad(`booking_params.${k}`, 'unknown_variable', 'Este tipo de cita no es una videollamada: no tiene enlace');
+      resolved[k] = text;
+    }
+    try {
+      this.templates.prepare(row, resolved);
+    } catch (e) {
+      if (e instanceof ValidationError) throw new ValidationError(e.details.map((d) => ({ ...d, path: 'booking_params.' + d.path })));
+      throw e;
+    }
+    return next;
   }
 
   private async setStatus(tx: TenantTx, cur: FormRow, to: 'published' | 'paused'): Promise<void> {

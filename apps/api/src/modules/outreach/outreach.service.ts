@@ -114,6 +114,24 @@ export class OutreachService {
     return { sent: true, conversationId: conv.id, messageId: m };
   }
 
+  /**
+   * Solo abre —o reutiliza— la conversación del contacto en una conexión de WhatsApp oficial o por QR, SIN escribir nada (ADR-104: la confirmación de la cita sale después, cuando el enlace está listo).
+   * Null si el contacto pidió la baja o la conexión ya no sirve.
+   */
+  async openConversation(tx: TenantTx, i: Pick<TextOutreach, 'contactId' | 'phone' | 'channelId' | 'queueId' | 'ownerId' | 'now'>): Promise<string | null> {
+    const [c] = await tx.select({ consent: contacts.consent }).from(contacts).where(and(eq(contacts.id, i.contactId), isNull(contacts.deletedAt))).limit(1);
+    if (!c || c.consent === 'revoked') return null;
+    const [ch] = await tx
+      .select({ id: channelAccounts.id, queueId: channelAccounts.queueId })
+      .from(channelAccounts)
+      .where(and(eq(channelAccounts.id, i.channelId), isNull(channelAccounts.deletedAt), eq(channelAccounts.status, 'active'), inArray(channelAccounts.provider, ['meta_cloud', 'evolution', 'waha'])))
+      .limit(1);
+    if (!ch) return null;
+    const conv = await this.openAndAssign(tx, i, ch.queueId);
+    if (conv.created) this.realtime.touchHere(conv.id, { created: true });
+    return conv.id;
+  }
+
   /** En Zernio se escribe a SU conversación: si ya hubo una con este contacto se reutiliza; si no, queda marcada para abrirla con la plantilla (ADR-85). */
   private async socialPeer(tx: TenantTx, i: Pick<TemplateOutreach, 'contactId' | 'phone' | 'channelId'>): Promise<string> {
     const [previous] = await tx
