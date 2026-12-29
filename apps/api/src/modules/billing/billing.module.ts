@@ -5,11 +5,12 @@ import { AiModule } from '../ai';
 import { MailModule } from '../../mail';
 import { OrganizationsModule } from '../organizations';
 import { PlatformModule } from '../platform';
-import { BillingController, CreditPacksController, PaymentWebhookController } from './billing.controller';
+import { BillingController, BillingNextPlanController, CreditPacksController, PaymentWebhookController } from './billing.controller';
 import { BillingService } from './billing.service';
 import { PaymentDunningJob } from './payment-dunning.job';
 import { PaymentDunningService } from './payment-dunning.service';
 import { PaymentWebhookService } from './payment-webhook.service';
+import { SubscriptionCancelService } from './subscription-cancel.service';
 import { KunfuPayProvider } from './kunfupay.provider';
 import { FakePaymentProvider } from './payment.fake';
 import { NoPaymentProvider, PAYMENT_PROVIDER, type PaymentProvider } from './payment.ports';
@@ -20,9 +21,10 @@ import { NoPaymentProvider, PAYMENT_PROVIDER, type PaymentProvider } from './pay
  */
 @Module({
   imports: [AiModule, MailModule, OrganizationsModule, PlatformModule],
-  controllers: [BillingController, CreditPacksController, PaymentWebhookController],
+  controllers: [BillingController, BillingNextPlanController, CreditPacksController, PaymentWebhookController],
   providers: [
     BillingService,
+    SubscriptionCancelService,
     PaymentWebhookService,
     PaymentDunningService,
     PaymentDunningJob,

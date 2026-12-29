@@ -14,12 +14,13 @@ beforeEach(() => {
 });
 afterEach(() => Object.defineProperty(window, 'location', { configurable: true, value: original }));
 
+const NEW = { kind: 'new' as const, credit: null, due_today: null, at: null, pay_from: null };
 const overview = (over: Partial<BillingOverview> = {}): BillingOverview => ({
   payments_available: true,
   plan: null,
   usage: { users: { used: 1, max: null }, connections: { used: 0, max: null }, queues: { used: 1, max: null } },
   subscription: null,
-  plans: [{ id: 'pro', name: 'Pro', description: 'Para equipos', price_amount: '29.90', currency: 'USD', billing_period: 'monthly', max_users: 10, max_connections: null, max_queues: null }],
+  plans: [{ id: 'pro', name: 'Pro', description: 'Para equipos', price_amount: '29.90', currency: 'USD', billing_period: 'monthly', max_users: 10, max_connections: null, max_queues: null, change: { ...NEW } }],
   credit_packs: [{ id: 'k500', name: '500 créditos', credits: 500, price_amount: '10.00', currency: 'USD' }],
   orders: [],
   ...over,
@@ -54,6 +55,64 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
     expect(screen.getByText(/No se borra nada, pero no podrás agregar más/)).toBeInTheDocument();
   });
 
+  it('subir de plan: dice lo que se paga hoy y el descuento, y lleva a pagar', async () => {
+    const [pro] = overview().plans;
+    const api = mockApi({
+      ...authed(ME_ADMIN),
+      'GET /billing': () => ({ body: overview({ plan: { id: 'b', name: 'Business' }, subscription: { plan_id: 'b', status: 'active', current_period_end: '2027-02-01T12:00:00Z', plan_applied: true, next_plan_id: null }, plans: [{ ...pro!, change: { ...NEW, kind: 'pay', credit: '5.80', due_today: '24.10' } }] }) }),
+      'POST /billing/checkout': () => err(409, 'PLAN_CHANGE_UNSUPPORTED', 'Ese plan se cobra en otra moneda. Escríbenos para cambiarlo'),
+    });
+    renderApp('/settings/billing');
+    const plans = await screen.findByRole('list', { name: 'Planes' });
+    expect(plans).toHaveTextContent(/Hoy pagas \$\s?24,10: descontamos \$\s?5,80/);
+    await userEvent.setup().click(within(plans).getByRole('button', { name: 'Cambiar a Pro' }));
+    expect(await screen.findByText(/se cobra en otra moneda/)).toBeInTheDocument();
+    expect(api.last('POST /billing/checkout')?.body).toEqual({ item: 'plan', plan_id: 'pro' });
+  });
+
+  it('bajar de plan: explica qué pasa y qué excede antes de confirmar; después queda elegido', async () => {
+    const [pro] = overview().plans;
+    const base = overview({
+      plan: { id: 'b', name: 'Business' },
+      usage: { users: { used: 5, max: 9 }, connections: { used: 2, max: 9 }, queues: { used: 1, max: null } },
+      subscription: { plan_id: 'b', status: 'active', current_period_end: '2027-02-10T12:00:00Z', plan_applied: true, next_plan_id: null },
+      plans: [{ ...pro!, id: 'basic', name: 'Basic', max_users: 3, max_connections: 2, change: { ...NEW, kind: 'later', at: '2027-02-10T12:00:00Z', pay_from: '2027-02-07T12:00:00Z' } }],
+    });
+    const api = mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: base }), 'PUT /billing/next-plan': () => ({ body: { ...base, subscription: { ...base.subscription!, status: 'cancelled', next_plan_id: 'basic' } } }) });
+    renderApp('/settings/billing');
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole('button', { name: 'Bajar a Basic' }));
+    const ask = screen.getByRole('group', { name: 'Confirmar Basic' });
+    expect(ask).toHaveTextContent('Conservas tu plan actual hasta el 10 de febrero');
+    expect(ask).toHaveTextContent('Hoy usas 5 usuarios (incluye 3). No se borra nada');
+    expect(api.last('PUT /billing/next-plan')).toBeUndefined();
+    await u.click(within(ask).getByRole('button', { name: 'Confirmar' }));
+    expect(await screen.findByText('Elegido. Podrás pagarlo desde el 7 de febrero.')).toBeInTheDocument();
+    expect(screen.getByText(/Elegiste bajar a Basic/)).toBeInTheDocument();
+    expect(api.last('PUT /billing/next-plan')?.body).toEqual({ plan_id: 'basic' });
+  });
+
+  it('al ir a pagar no vuelve a pedir la página (en Safari se veía un error falso); al volver se pone al día y el botón queda libre', async () => {
+    let fails = false;
+    const api = mockApi({
+      ...authed(ME_ADMIN),
+      'GET /billing': () => (fails ? err(500, 'INTERNAL', 'x') : { body: overview() }),
+      'POST /billing/checkout': () => ({ status: 201, body: { replayed: false, order: { checkout_url: 'https://pagos.example.invalid/checkout/x' } } }),
+    });
+    renderApp('/settings/billing');
+    const buy = await screen.findByRole('button', { name: 'Comprar' });
+    const before = api.count('GET /billing');
+    await userEvent.setup().click(buy);
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(api.count('GET /billing')).toBe(before);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    fails = true; // la vuelta puede coincidir con un corte: lo ya cargado se queda, sin alarmar
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(api.count('GET /billing')).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Comprar' })).toBeEnabled());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('sin pasarela los botones están apagados y lo explica; un error del servidor se muestra', async () => {
     mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview({ payments_available: false }) }) });
     renderApp('/settings/billing');
@@ -63,8 +122,8 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
   });
 
   it('al volver de la pasarela avisa; la compra pendiente ofrece terminar el pago; el plan actual lo dice', async () => {
-    const pending = { id: 'o2', kind: 'credits' as const, item_name: '500 créditos', credits: 500, billing_period: null, amount: '10.00', currency: 'USD', status: 'pending' as const, checkout_url: 'https://pagos.example.invalid/checkout/y', failure_reason: null, created_at: new Date().toISOString(), paid_at: null };
-    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview({ plan: { id: 'pro', name: 'Pro' }, subscription: { plan_id: 'pro', status: 'active', current_period_end: '2027-01-26T10:00:00Z', plan_applied: true }, orders: [pending] }) }) });
+    const pending = { id: 'o2', kind: 'credits' as const, item_name: '500 créditos', credits: 500, billing_period: null, amount: '10.00', discount: '0.00', currency: 'USD', status: 'pending' as const, checkout_url: 'https://pagos.example.invalid/checkout/y', failure_reason: null, created_at: new Date().toISOString(), paid_at: null };
+    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview({ plan: { id: 'pro', name: 'Pro' }, subscription: { plan_id: 'pro', status: 'active', current_period_end: '2027-01-26T10:00:00Z', plan_applied: true, next_plan_id: null }, plans: [{ ...overview().plans[0]!, change: { ...NEW, kind: 'current' } }], orders: [pending] }) }) });
     renderApp('/settings/billing?pago=listo');
     expect(await screen.findByText(/Recibimos tu pago/)).toBeInTheDocument();
     expect(await screen.findByText('Es tu plan actual')).toBeInTheDocument();
@@ -76,7 +135,7 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
   });
 
   it('una suscripción con el cobro fallido o cancelada lo explica, con la fecha hasta la que está pagada', async () => {
-    const sub = (status: 'past_due' | 'cancelled') => ({ plan: { id: 'pro', name: 'Pro' }, subscription: { plan_id: 'pro', status, current_period_end: '2027-01-26T10:00:00Z', plan_applied: true } });
+    const sub = (status: 'past_due' | 'cancelled') => ({ plan: { id: 'pro', name: 'Pro' }, subscription: { plan_id: 'pro', status, current_period_end: '2027-01-26T10:00:00Z', plan_applied: true, next_plan_id: null } });
     mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview(sub('past_due')) }) });
     const { unmount } = renderApp('/settings/billing');
     expect(await screen.findByText(/El último cobro no se pudo hacer/)).toBeInTheDocument();
@@ -84,7 +143,7 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
     unmount();
     mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview(sub('cancelled')) }) });
     renderApp('/settings/billing');
-    expect(await screen.findByText(/Cancelaste el cobro automático/)).toBeInTheDocument();
+    expect(await screen.findByText(/El cobro automático está detenido/)).toBeInTheDocument();
   });
 
   it('si la pasarela no crea el cobro, muestra el motivo del servidor', async () => {

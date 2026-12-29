@@ -5,8 +5,9 @@ import { TenantContext } from '../../tenant';
 import { APP_LOGGER } from '../../tokens';
 import { AttributionEndpointsService } from '../organizations';
 import { PaymentDunningService } from './payment-dunning.service';
+import { SubscriptionCancelService } from './subscription-cancel.service';
 
-/** Cada 10 minutos: pone al día el cobro pendiente de cada empresa y manda los avisos de pago fallido que toquen (ADR-103). Un fallo en una empresa no frena a las demás. */
+/** Cada 10 minutos: reintenta detener las suscripciones reemplazadas, pone al día el cobro pendiente de cada empresa y manda los avisos de pago fallido que toquen (ADR-103). Un fallo en una empresa no frena a las demás. */
 @Injectable()
 export class PaymentDunningJob implements ScheduledJob {
   readonly name = 'payment-dunning';
@@ -14,6 +15,7 @@ export class PaymentDunningJob implements ScheduledJob {
 
   constructor(
     @Inject(PaymentDunningService) private readonly dunning: PaymentDunningService,
+    @Inject(SubscriptionCancelService) private readonly cancels: SubscriptionCancelService,
     @Inject(AttributionEndpointsService) private readonly orgs: AttributionEndpointsService,
     @Inject(APP_LOGGER) private readonly log: AppLogger,
   ) {}
@@ -23,8 +25,9 @@ export class PaymentDunningJob implements ScheduledJob {
     for (const organizationId of await this.orgs.activeClientOrgIds()) {
       try {
         done += await TenantContext.run({ organizationId }, async () => {
+          const stopped = await this.cancels.runDue(now);
           const changed = await this.dunning.sync(now);
-          return (changed ? 1 : 0) + (await this.dunning.notices(now));
+          return stopped + (changed ? 1 : 0) + (await this.dunning.notices(now));
         });
       } catch (e) {
         this.log.warn({ organization_id: organizationId, err: e instanceof Error ? e.name : 'desconocido' }, 'no se pudo revisar el cobro pendiente de una empresa');

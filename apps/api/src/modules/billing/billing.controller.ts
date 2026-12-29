@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Req } from '@nestjs/common';
+import { Body, Controller, Get, Header, Headers, HttpCode, Inject, Param, Patch, Post, Put, Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { z } from 'zod';
 import { TooManyAttemptsError, ValidationError } from '../../errors';
@@ -11,6 +11,8 @@ import { PaymentWebhookService } from './payment-webhook.service';
 const idParam = new ZodValidationPipe(z.uuid());
 const keySchema = z.string().trim().min(8).max(100).regex(/^[A-Za-z0-9_.:-]+$/, 'solo letras, números y _ . : -');
 const checkoutSchema = z.discriminatedUnion('item', [z.strictObject({ item: z.literal('plan'), plan_id: z.uuid() }), z.strictObject({ item: z.literal('credits'), credit_pack_id: z.uuid() })]);
+
+const nextPlanSchema = z.strictObject({ plan_id: z.uuid() });
 
 /** La llave de idempotencia es obligatoria al pagar: un doble clic o un reintento de red no debe abrir dos cobros. */
 function keyOf(raw: string | undefined): string {
@@ -40,6 +42,20 @@ export class BillingController {
   @Header('Cache-Control', 'no-store')
   checkout(@Headers('idempotency-key') key: string | undefined, @Body(new ZodValidationPipe(checkoutSchema)) b: CheckoutItem) {
     return this.billing.checkout(b, keyOf(key));
+  }
+}
+
+/** Bajar de plan: elegir el que sigue cuando termine lo pagado. */
+@AllowWhenPaused()
+@RequirePermission('billing.manage')
+@Controller('billing/next-plan')
+export class BillingNextPlanController {
+  constructor(@Inject(BillingService) private readonly billing: BillingService) {}
+
+  @Put()
+  @Header('Cache-Control', 'no-store')
+  choose(@Body(new ZodValidationPipe(nextPlanSchema)) b: { plan_id: string }) {
+    return this.billing.chooseNextPlan(b.plan_id);
   }
 }
 

@@ -5,6 +5,9 @@
  */
 export const PAYMENT_PROVIDER = Symbol('PAYMENT_PROVIDER');
 
+/** El servicio de «Proveedores» de la pasarela (ADR-103). */
+export const PAYMENT_SERVICE = 'payments';
+
 export type PaymentProviderKey = 'kunfupay' | 'fake';
 
 export interface PaymentCredentials {
@@ -25,6 +28,8 @@ export interface CheckoutInput {
   readonly cancelUrl: string;
   /** Para una suscripción en una pasarela que la cobra sobre un producto propio (`needsSubscriptionProduct`): el producto ya creado para este plan y precio. */
   readonly product?: ProviderProduct;
+  /** El código del descuento del primer cobro (`firstPayment` del producto). */
+  readonly voucher?: string;
 }
 
 /** Lo que la pasarela necesita para crear el producto de un plan (una vez por plan y precio). */
@@ -35,6 +40,8 @@ export interface SubscriptionProductInput {
   readonly amount: string;
   readonly currency: string;
   readonly interval: 'month' | 'year';
+  /** Un descuento que vale solo para el primer cobro (al subir de plan). El producto es solo de esa compra: nunca se guarda ni se reutiliza. */
+  readonly firstPayment?: { readonly code: string; readonly discount: string };
 }
 
 /** Un producto de suscripción en la pasarela: el producto y el plan de pago que se cobran. */

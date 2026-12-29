@@ -53,6 +53,7 @@ export function BillingPage() {
   const [params] = useSearchParams();
   const back = params.get('pago');
   const d = q.data;
+  const next = d?.plans.find((p) => p.id === d.subscription?.next_plan_id);
   return (
     <div className="grid gap-4">
       <SettingsNav />
@@ -60,7 +61,7 @@ export function BillingPage() {
         {back === 'listo' ? <Alert kind="ok">Recibimos tu pago. En cuanto la pasarela lo confirme, se activa tu plan o se suman tus créditos (suele tardar unos segundos).</Alert> : null}
         {back === 'cancelado' ? <Alert kind="info">No se hizo ningún cobro. Puedes intentarlo de nuevo cuando quieras.</Alert> : null}
         {q.isLoading ? <Spinner label="Cargando tu plan" /> : null}
-        {q.isError ? <Alert>{friendlyError(q.error, 'No pudimos cargar tu plan.')}</Alert> : null}
+        {q.isError && !d ? <Alert>{friendlyError(q.error, 'No pudimos cargar tu plan.')}</Alert> : null}
         {d ? (
           <>
             <div className="rounded-2xl border border-line bg-surface p-4">
@@ -71,7 +72,9 @@ export function BillingPage() {
               {d.subscription?.status === 'past_due' ? (
                 <p className="text-[13px] text-warn">El último cobro no se pudo hacer. Paga tu plan de nuevo aquí abajo para no quedar en pausa; no se borra nada y la cuenta se reactiva sola al pagar.</p>
               ) : null}
-              {d.subscription?.status === 'cancelled' ? <p className="text-[13px] text-muted">Cancelaste el cobro automático. Tu plan quedó pagado hasta el {day(d.subscription.current_period_end)}. Después tienes 3 días para pagar un plan; si no, la cuenta queda en pausa, sin borrar nada.</p> : null}
+              {d.subscription?.status === 'cancelled' ? <p className="text-[13px] text-muted">
+                  {next ? `Elegiste bajar a ${next.name}. ` : 'El cobro automático está detenido. '}Tu plan está pagado hasta el {day(d.subscription.current_period_end)}. Después tienes 3 días para pagar {next ? next.name : 'un plan'}; si no, la cuenta queda en pausa, sin borrar nada.
+                </p> : null}
             </div>
             <div className="grid gap-2">
               <h2 className="text-[14px] font-bold">Planes</h2>
