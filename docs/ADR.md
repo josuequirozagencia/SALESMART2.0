@@ -1622,6 +1622,14 @@ Cierra M8.5: el agente en vivo, además de contestar, puede **guardar datos en l
 - **Alternativas:** contar desde el primer mensaje sin reiniciar (descartada: contestaría a medias a quien escribe en varios mensajes); retrasar el envío de la respuesta ya redactada (descartada: no agrupa los mensajes y gasta créditos en respuestas que quedan viejas).
 - **Desventajas:** un cliente que escribe sin parar pospone la respuesta; el pase a una persona que pide el cliente también espera. El tiempo real suma hasta 5 s de la tarea y lo que tarde el modelo.
 
+### Enmienda (2026-12-29): resumen para quien recibe un chat de la IA
+
+**Decisión (aprobada por el responsable):** cuando el agente pasa una conversación a una persona, puede dejar una **nota interna** con cuatro líneas (qué busca, qué preguntó, qué se le respondió, siguiente paso). Por agente y **apagado por omisión** (`agents.handoff_summary_enabled`); solo en los pases del agente, no cuando una persona interviene por su cuenta.
+- **Cómo:** el único método que cambia el estado del agente marca `ai_conversation_state.summary_next_at`; la tarea `agent-replies` lo escribe **después** de contestar a los clientes y fuera de la transacción del pase. El pase no espera ni depende del resumen.
+- **Datos:** hasta 30 mensajes recientes (con las transcripciones de audio), sin notas internas ni el teléfono del contacto; la conversación se trata como dato, no como instrucciones; el texto no se registra en los registros del servidor.
+- **Créditos:** «reservar y liquidar» con un tipo de uso nuevo, `summary`; sin créditos o sin clave no hay resumen; un fallo pasajero se reintenta hasta 3 veces. No se pide con el motivo `ai_error`, y reanudar al agente lo cancela.
+- **Alternativas descartadas:** resumir dentro del mismo turno (retrasaría el pase y lo perdería si la IA falla) y una tabla o pantalla aparte (la nota ya se ve donde trabaja el asesor).
+
 ## ADR-54 — Formularios, automatizaciones y WhatsApp QR (M9)
 **Estado: las decisiones del plan (`docs/M9_PLAN.md` §6, ocho) están APROBADAS el 2026-10-27 por el responsable de producto. Las precisiones de cada rebanada se anotan abajo; las de M9.1 y M9.2 están APROBADAS el 2026-10-27.** Aplica ADR-09 (formularios), ADR-31 (QR), ADR-13 (recordatorios) y las reglas de seguridad §9 (rutas públicas con token, límites, validación e idempotencia; HTTP saliente con lista de permitidos).
 

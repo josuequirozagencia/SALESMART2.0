@@ -251,6 +251,7 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
   const toggleStage = (id: string): void => setRules((cur) => (cur.some((r) => r.stage_id === id) ? cur.filter((r) => r.stage_id !== id) : [...cur, { stage_id: id, when: '' }]));
   const setWhen = (id: string, when: string): void => setRules((cur) => cur.map((r) => (r.stage_id === id ? { ...r, when } : r)));
   const [suggestions, setSuggestions] = useState(a.suggestions_enabled ?? false);
+  const [summarize, setSummarize] = useState(a.handoff_summary_enabled ?? false);
   const [shareProducts, setShareProducts] = useState(a.share_products_enabled ?? false);
   const [sharePrices, setSharePrices] = useState(a.share_prices ?? false);
   const shareable = o.shareable_products ?? 0;
@@ -288,7 +289,7 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
       return;
     }
     try {
-      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: chosen, tasks_enabled: tasks, update_name_enabled: updateName, qualify_enabled: qualify, qualify_notes: qualifyNotes.trim(), pipeline_enabled: stagesOn, pipeline_create: createOpp, pipeline_stages: rules.filter((r) => stageIds.has(r.stage_id)), suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices, agenda_enabled: agendaOn, agenda_mode: agendaMode, agenda_id: agendaMode === 'shared' ? agendaId : null } });
+      await m.update.mutateAsync({ id: a.id, patch: { reply_delay_seconds: delayTotal, split_enabled: split, split_blocks: Number(blocks), transfer_enabled: transfer, transfer_queue_id: transfer && queue ? queue : null, always_on: always, capture_fields: chosen, tasks_enabled: tasks, update_name_enabled: updateName, qualify_enabled: qualify, qualify_notes: qualifyNotes.trim(), pipeline_enabled: stagesOn, pipeline_create: createOpp, pipeline_stages: rules.filter((r) => stageIds.has(r.stage_id)), handoff_summary_enabled: summarize, suggestions_enabled: suggestions, read_images: readImages, transcribe_audio: listens, audio_fallback_text: fallbackOn ? (fallback.trim() || FALLBACK_DEFAULT) : null, share_products_enabled: shareProducts, share_prices: sharePrices, agenda_enabled: agendaOn, agenda_mode: agendaMode, agenda_id: agendaMode === 'shared' ? agendaId : null } });
       // Los tipos de cita solo se mandan si cambiaron (V28 PR 6)
       if (JSON.stringify([...typeIds].sort()) !== JSON.stringify([...(a.appointment_type_ids ?? [])].sort())) await m.setAppointmentTypes.mutateAsync({ id: a.id, ids: typeIds });
       // Solo se mandan conexiones que existen y están vivas (las de `options`): una eliminada nunca debe viajar en el guardado (V29)
@@ -321,6 +322,10 @@ function BehaviorTab({ a, o }: { a: Agent; o: AgentOptions }) {
             {(f) => <select {...f} className={selectCls} value={queue} onChange={(e) => setQueue(e.target.value)}><option value="">El departamento de la conexión</option>{o.queues.map((q) => <option key={q.id} value={q.id}>{q.name}</option>)}</select>}
           </Field>
         ) : null}
+        <label className="flex items-start gap-2 text-[13.5px] font-semibold">
+          <input type="checkbox" checked={summarize} onChange={(e) => setSummarize(e.target.checked)} className="mt-1" />
+          <span>Resumir la conversación al pasarla<span className="block text-[12.5px] font-normal text-muted">Cuando el agente pasa un chat, deja una nota interna con lo que busca el cliente, lo que preguntó y lo que falta. El cliente no la ve. Cada resumen gasta créditos de IA.</span></span>
+        </label>
       </section>
       <section aria-label="Datos y tareas" className="grid gap-2">
         <h3 className="text-[13.5px] font-bold">Qué puede hacer con los datos del cliente</h3>

@@ -1450,6 +1450,13 @@
       "when": 1802100000000,
       "tag": "0206_cambio_de_plan",
       "breakpoints": true
+    },
+    {
+      "idx": 207,
+      "version": "7",
+      "when": 1802200000000,
+      "tag": "0207_resumen_al_pasar",
+      "breakpoints": true
     }
   ]
 }

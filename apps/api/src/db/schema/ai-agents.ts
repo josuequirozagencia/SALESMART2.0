@@ -59,6 +59,8 @@ export const agents = tenantTable(
     readImages: boolean('read_images').notNull().default(false),
     /** El agente escucha las notas de voz del cliente (transcripción; ADR-70, rebanada S5b). Por omisión apagado. */
     transcribeAudio: boolean('transcribe_audio').notNull().default(false),
+    /** Al pasar una conversación a una persona, el agente deja una nota interna con el resumen (gasta créditos). Apagado por omisión. */
+    handoffSummaryEnabled: boolean('handoff_summary_enabled').notNull().default(false),
     /** V23-D: texto fijo que el agente envía (una vez por conversación) cuando no puede escuchar un audio; null = no envía nada. */
     audioFallbackText: text('audio_fallback_text'),
     /** V26 · 26.3 (ADR-78): el agente puede enviar las fotos de los productos del departamento de la conversación. */

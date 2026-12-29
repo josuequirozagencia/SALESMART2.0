@@ -39,6 +39,7 @@ import { AgentSeatReleaseService } from './runtime/agent-seat-release.service';
 import { AgentReplyBus } from './runtime/agent-reply.bus';
 import { ConversationAiController } from './runtime/conversation-ai.controller';
 import { ReplySuggestionService } from './runtime/reply-suggestion.service';
+import { HandoffSummaryService } from './runtime/handoff-summary.service';
 
 /** El adaptador de IA que dice la configuración (las pruebas registran el suyo sobreescribiendo `AI_PROVIDER`). */
 export function buildAiProvider(cfg: AppConfig): AIProvider {
@@ -66,6 +67,7 @@ export function buildAiProvider(cfg: AppConfig): AIProvider {
     AgentRuntimeService,
     AgentMediaService,
     ReplySuggestionService,
+    HandoffSummaryService,
     AgentReplyBus,
     AgentRuntimeJob,
     KnowledgeProcessorService,

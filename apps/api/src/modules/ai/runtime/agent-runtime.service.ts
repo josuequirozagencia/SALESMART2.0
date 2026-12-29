@@ -578,7 +578,14 @@ export class AgentRuntimeService {
   private async setState(tx: TenantTx, conversationId: string, agentId: string, to: { status: 'active' | 'paused' | 'handed_off'; reason: HandoffReason | PauseReason | null }, now: Date, source: 'manual' | 'automation' | 'ai', agentName?: string, outside?: 'device' | 'external'): Promise<void> {
     const [cur] = await tx.select({ status: aiConversationState.status, reason: aiConversationState.reason, version: aiConversationState.version }).from(aiConversationState).where(eq(aiConversationState.conversationId, conversationId)).for('update').limit(1);
     if (!cur || (cur.status === to.status && cur.reason === to.reason)) return;
-    await tx.update(aiConversationState).set({ status: to.status, reason: to.reason, version: cur.version + 1, emptyReplies: 0, lastOutcome: null, processingStartedAt: null, updatedAt: now }).where(eq(aiConversationState.conversationId, conversationId));
+    // Resumen del pase (si el agente lo tiene activado): se pide aquí y lo escribe la tarea, fuera de esta transacción. Con la IA caída o al reanudar no hay nada que resumir
+    const summary =
+      to.status === 'handed_off' && to.reason !== 'ai_error'
+        ? { summaryNextAt: sql`CASE WHEN (SELECT a.handoff_summary_enabled FROM agents a WHERE a.id = ${agentId}) THEN ${now.toISOString()}::timestamptz END`, summaryAttempts: 0 }
+        : to.status === 'active' || to.status === 'handed_off'
+          ? { summaryNextAt: null }
+          : {};
+    await tx.update(aiConversationState).set({ status: to.status, reason: to.reason, version: cur.version + 1, emptyReplies: 0, lastOutcome: null, processingStartedAt: null, updatedAt: now, ...summary }).where(eq(aiConversationState.conversationId, conversationId));
     const [conv] = await tx.select({ channelAccountId: conversations.channelAccountId }).from(conversations).where(eq(conversations.id, conversationId)).limit(1);
     const name = agentName ?? (await tx.select({ name: agents.name }).from(agents).where(eq(agents.id, agentId)).limit(1))[0]?.name ?? 'de IA';
     if (conv) {

@@ -34,6 +34,9 @@ export const aiConversationState = tenantTable(
     lastOutcome: text('last_outcome'),
     nextAttemptAt: ts('next_attempt_at').notNull().defaultNow(),
     processingStartedAt: ts('processing_started_at'),
+    /** Cuándo toca escribir el resumen del pase a una persona; null = no hay ninguno pendiente. Al tomarlo se adelanta (arrendamiento). */
+    summaryNextAt: ts('summary_next_at'),
+    summaryAttempts: integer('summary_attempts').notNull().default(0),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },
@@ -46,8 +49,9 @@ export const aiConversationState = tenantTable(
     check('ai_conversation_state_outcome_valid', sql`${t['lastOutcome']!} IS NULL OR ${t['lastOutcome']!} = 'out_of_hours'`),
     check('ai_conversation_state_empty_valid', sql`${t['emptyReplies']!} >= 0`),
     check('ai_conversation_state_reason_by_status', sql`(${t['status']!} = 'active') = (${t['reason']!} IS NULL)`),
-    check('ai_conversation_state_counts_valid', sql`${t['version']!} >= 1 AND ${t['turns']!} >= 0 AND ${t['unsupportedStreak']!} >= 0 AND ${t['attempts']!} >= 0`),
+    check('ai_conversation_state_counts_valid', sql`${t['version']!} >= 1 AND ${t['turns']!} >= 0 AND ${t['unsupportedStreak']!} >= 0 AND ${t['attempts']!} >= 0 AND ${t['summaryAttempts']!} >= 0`),
     index('ai_conversation_state_due_idx').on(t['organizationId']!, t['nextAttemptAt']!).where(sql`${t['status']!} = 'active'`),
+    index('ai_conversation_state_summary_idx').on(t['organizationId']!, t['summaryNextAt']!).where(sql`${t['summaryNextAt']!} IS NOT NULL`),
   ],
 );
 
