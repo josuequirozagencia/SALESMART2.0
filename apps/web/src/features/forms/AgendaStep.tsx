@@ -4,6 +4,8 @@ import type { TemplateList } from '../../lib/types';
 import { Alert, Button, Field, Input } from '../../ui/controls';
 import { MODALITY_LABEL } from '../appointments/AppointmentTypeDialog';
 import { useAgendaList, type AppointmentTypeList } from '../appointments/useAgendas';
+import { defaultWeek, summarizeWeek, validateWeek } from '../sla/hours';
+import { HoursEditor } from '../sla/HoursEditor';
 import { disqualifying, type Draft, type Edit } from './formDraft';
 import { areaCls, checkCls, selectCls, STEP_TITLE } from './parts';
 import type { BookingOrder, FormOptions } from './useForms';
@@ -57,7 +59,7 @@ export function AgendaStep({ d, edit, options, types, templates, onFields }: { d
                 </select>
               )}
             </Field>
-            <Field label="Horarios de" hint="Se ofrecen las horas de atención que no estén ocupadas por otra cita.">
+            <Field label="Horarios de" hint="Una hora ocupada por otra cita de esta agenda no se ofrece.">
               {(p) => (
                 <select {...p} className={selectCls} value={d.booking_agenda} onChange={(e) => edit({ booking_agenda: e.target.value })}>
                   <option value="">{own ? `La agenda del tipo de cita: ${own.name}` : advisor ? `El asesor del formulario: ${advisor.name}` : 'Elige una agenda'}</option>
@@ -67,6 +69,30 @@ export function AgendaStep({ d, edit, options, types, templates, onFields }: { d
               )}
             </Field>
             {type && !d.booking_agenda && !own && !advisor ? <Alert kind="info">Falta decir de quién son los horarios: elige una agenda, o un asesor en el paso Destino. Las agendas se crean en <Link to="/settings/appointments" className="font-semibold underline">Configuración › Citas</Link>.</Alert> : null}
+          </section>
+
+          <section aria-label="Horarios para agendar" className="grid gap-2">
+            <h2 className={STEP_TITLE}>Horarios para agendar</h2>
+            <div role="radiogroup" aria-label="Horarios para agendar" className="grid gap-2 min-[560px]:grid-cols-2">
+              {[
+                { own: false, label: 'Las horas de atención', text: 'Las que ya tiene la agenda o el asesor.' },
+                { own: true, label: 'Solo los horarios que yo elija', text: 'Días y horas propios de este formulario.' },
+              ].map((o) => {
+                const on = (d.booking_days !== null) === o.own;
+                return (
+                  <button key={o.label} type="button" role="radio" aria-checked={on} onClick={() => (on ? undefined : edit({ booking_days: o.own ? defaultWeek() : null }))} className={`grid content-start gap-1 rounded-xl border p-3 text-left ${on ? 'border-accent bg-accent-soft' : 'border-line bg-surface'}`}>
+                    <span className={`text-[13.5px] font-semibold ${on ? 'text-accent' : ''}`}>{o.label}</span>
+                    <span className="text-[12.5px]">{o.text}</span>
+                  </button>
+                );
+              })}
+            </div>
+            {d.booking_days ? (
+              <>
+                <HoursEditor value={d.booking_days} onChange={(booking_days) => edit({ booking_days })} />
+                <p className="text-[12.5px] text-muted">{validateWeek(d.booking_days) === null ? `Se agenda: ${summarizeWeek(d.booking_days)}. ` : ''}Los feriados y las horas ya ocupadas no se ofrecen.</p>
+              </>
+            ) : null}
           </section>
 
           <section aria-label="Qué se muestra primero" className="grid gap-2">

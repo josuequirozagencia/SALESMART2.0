@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
-import type { TemplateList } from '../../lib/types';
+import type { TemplateList, WeekHours } from '../../lib/types';
 
 export type FieldKind = 'text' | 'long_text' | 'email' | 'phone' | 'number' | 'select' | 'radio' | 'checkbox' | 'date';
 /** Formas del botón de enviar (ADR-98). */
@@ -77,8 +77,10 @@ export interface FormDetail extends FormCard {
   /** Seguimiento de cada envío: tarea para el responsable y, opcionalmente, un primer mensaje de WhatsApp (plantilla en la conexión oficial, `text` por QR). `params`: valor de cada variable de la plantilla por su clave (`body:1`). `ai`: después arranca la secuencia del agente. */
   follow_up: { task: boolean; channel_id: string | null; template_id: string | null; params: Record<string, string>; text: string | null; ai: boolean };
   /** Agenda del formulario (ADR-104); sin `type_id`, solo recoge datos. `channel_id`: por dónde sale la confirmación con el enlace (plantilla en la oficial; por QR, el texto del tipo de cita). */
-  booking: { type_id: string | null; agenda_id: string | null; order: BookingOrder; channel_id: string | null; template_id: string | null; params: Record<string, string> };
+  booking: { type_id: string | null; agenda_id: string | null; order: BookingOrder; channel_id: string | null; template_id: string | null; params: Record<string, string>; /** Horario propio del formulario; null = las horas de atención de la agenda */ days: WeekHours | null };
   disqualified_message: string;
+  heading: string | null;
+  intro: string | null;
   fields: FormField[];
   /** Qué le falta para poder publicarse. */
   missing: string[];
@@ -112,7 +114,10 @@ export type FormPatch = Partial<{
   booking_channel_id: string | null;
   booking_template_id: string | null;
   booking_params: Record<string, string>;
+  booking_days: WeekHours | null;
   disqualified_message: string;
+  heading: string | null;
+  intro: string | null;
 }>;
 
 export interface FormSubmission {

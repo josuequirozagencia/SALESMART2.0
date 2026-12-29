@@ -18,6 +18,7 @@ interface Sent { path: string; method: string; key: string | undefined; body: Re
 type Reply = { status: number; body: unknown };
 let sent: Sent[] = [];
 let definition: ReturnType<typeof define>;
+let extra: Record<string, unknown> = {};
 let slots: (from: string | null) => unknown;
 let onSubmit: () => Reply;
 let onBook: () => Reply;
@@ -26,7 +27,7 @@ const booked = (extra: Record<string, unknown> = {}): Reply => ({ status: 200, b
 const conflict = (code: string): Reply => ({ status: 409, body: { error: { code, message: 'x', details: [] } } });
 
 async function embed(order: 'form_first' | 'calendar_first'): Promise<ShadowRoot> {
-  definition = define(order);
+  definition = { ...define(order), ...extra };
   const s = document.createElement('script');
   s.src = `${BASE}/v1/embed/v1.js`;
   s.setAttribute('data-form', TOKEN);
@@ -58,6 +59,7 @@ async function choose(r: ShadowRoot, day = 'martes, 5 de enero', index = 1): Pro
 const paths = () => sent.map((s) => s.path);
 
 beforeEach(() => {
+  extra = {};
   sent = [];
   slots = () => ({ timezone: ZONE, duration_minutes: 30, days: [{ date: '2027-01-05', slots: [at('2027-01-05', 9), at('2027-01-05', 15)] }], next_from: null });
   onSubmit = () => lead('open');
@@ -178,7 +180,7 @@ describe('calendario primero', () => {
     await choose(r, 'martes, 5 de enero', 0);
     button(cal(r), 'Continuar').click();
     expect(form(r).hidden).toBe(false);
-    expect(text(r.querySelector('.pick span'))).toBe('martes, 5 de enero, 9:00 a. m.');
+    expect(text(r.querySelector('.pick span'))).toBe('martes, 5 de enero, 9:00 a. m. a 9:30 a. m.');
     button(form(r), 'Cambiar').click();
     await choose(r);
     button(cal(r), 'Continuar').click();
@@ -229,5 +231,73 @@ describe('el enlace al terminar', () => {
   it('un enlace que no es https no se dibuja', async () => {
     const r = await finish(booked({ video: { state: 'ready', url: 'javascript:alert(1)' } }));
     expect(r.querySelector('.ok a')).toBeNull();
+  });
+});
+
+describe('encabezado', () => {
+  const about = (r: ShadowRoot) => r.querySelector<HTMLElement>('.about')!;
+  const INTRO = ['**Qué veremos:**', '- Tus **anuncios** actuales', '- Tu [sitio](https://ejemplo.test/a?b=1)', '', 'Más en https://ejemplo.test/info.', '<img src=x onerror=alert(1)> [malo](javascript:alert(1))'].join('\n');
+  const withHeader = (): void => {
+    extra = { heading: 'Agenda tu auditoría', intro: INTRO, booking: { ...define('calendar_first').booking, modality: 'video' } };
+  };
+
+  it('muestra título, duración, videollamada y el texto con sus formatos, sin interpretar HTML ni enlaces que no sean https', async () => {
+    withHeader();
+    const r = await embed('form_first');
+    expect(text(about(r).querySelector('h2'))).toBe('Agenda tu auditoría');
+    expect([...about(r).querySelectorAll('ul.meta li')].map(text)).toEqual(['30 minutos', 'Videollamada: recibes el enlace con la confirmación']);
+    const body = about(r).querySelector('.text')!;
+    expect([...body.querySelectorAll('li')].map(text)).toEqual(['Tus anuncios actuales', 'Tu sitio']);
+    expect([...body.querySelectorAll('strong')].map(text)).toEqual(['Qué veremos:', 'anuncios']);
+    expect([...body.querySelectorAll('a')].map((a) => [text(a), a.getAttribute('href'), a.rel])).toEqual([['sitio', 'https://ejemplo.test/a?b=1', 'noopener noreferrer'], ['https://ejemplo.test/info', 'https://ejemplo.test/info', 'noopener noreferrer']]);
+    expect(body.querySelector('img')).toBeNull();
+    expect(text(body)).toContain('[malo](javascript:alert(1))');
+  });
+
+  it('sigue a la vista en el calendario y al terminar; la hora elegida aparece junto al título, con su final y su zona', async () => {
+    withHeader();
+    const r = await embed('calendar_first');
+    const pick = () => about(r).querySelector<HTMLElement>('.pick')!;
+    expect(pick().hidden).toBe(true);
+    await choose(r);
+    button(cal(r), 'Continuar').click();
+    expect(form(r).hidden).toBe(false);
+    expect(pick().hidden).toBe(false);
+    expect(text(pick())).toContain('martes, 5 de enero, 3:00 p. m. a 3:30 p. m.');
+    expect(text(pick())).toContain('Hora de Guayaquil');
+    button(pick(), 'Cambiar').click();
+    expect(pick().hidden).toBe(true);
+    await choose(r);
+    button(cal(r), 'Continuar').click();
+    fill(r);
+    await vi.waitFor(() => expect(r.querySelector('.ok')).not.toBeNull());
+    expect(text(about(r).querySelector('h2'))).toBe('Agenda tu auditoría');
+    expect(pick().hidden).toBe(true);
+  });
+
+  it('la vista previa del editor lo dibuja, lo reemplaza al cambiar y ofrece las horas propias del formulario', async () => {
+    const s = document.createElement('script');
+    s.src = `${BASE}/v1/embed/v1.js`;
+    s.setAttribute('data-preview', '1');
+    document.body.appendChild(s);
+    Object.defineProperty(document, 'currentScript', { configurable: true, value: s });
+    new Function(FORM_EMBED_SCRIPT)();
+    Reflect.deleteProperty(document, 'currentScript');
+    const r = document.querySelector<HTMLElement>('[data-salesmart-form]')!.shadowRoot!;
+    const days = { mon: [['19:00', '20:30']], tue: [], wed: [], thu: [], fri: [], sat: [], sun: [] };
+    const say = (heading: string) => window.dispatchEvent(new MessageEvent('message', { data: { type: 'salesmart:preview', form: { ...define('calendar_first'), captcha: null, screen: 'calendar', heading, intro: INTRO, booking: { ...define('calendar_first').booking, modality: 'video', days } } }, origin: BASE, source: window }));
+    say('Uno');
+    say('Dos');
+    expect([...r.querySelectorAll('h2')].map(text)).toEqual(['Dos']);
+    await vi.waitFor(() => expect(r.querySelector('button.day:not([disabled])')).not.toBeNull());
+    const day = r.querySelector<HTMLButtonElement>('button.day:not([disabled])')!;
+    expect(day.getAttribute('aria-label')).toMatch(/^lunes/);
+    day.click();
+    expect([...r.querySelectorAll('button.hour')].map(text)).toEqual(['7:00 p. m.', '7:30 p. m.', '8:00 p. m.']);
+  });
+
+  it('sin encabezado se ve como antes', async () => {
+    const r = await embed('form_first');
+    expect(r.querySelector('.about')).toBeNull();
   });
 });

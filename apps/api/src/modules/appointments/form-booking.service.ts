@@ -26,6 +26,8 @@ export interface FormAgenda {
   /** El asesor fijo del formulario: sin agenda compartida, se ofrecen sus horas. */
   readonly ownerId: string | null;
   readonly queueId: string | null;
+  /** Días y horas propios del formulario; null = los de la agenda. */
+  readonly days: number[][][] | null;
 }
 type TypeRow = typeof appointmentTypes.$inferSelect;
 interface Resolved {
@@ -39,6 +41,7 @@ export interface FormAgendaInfo {
   readonly typeName: string;
   readonly durationMinutes: number;
   readonly timeZone: string;
+  readonly modality: TypeRow['modality'];
 }
 export interface FormSlots extends FormAgendaInfo {
   readonly days: Array<{ date: string; slots: string[] }>;
@@ -79,7 +82,7 @@ export class FormBookingService {
   async info(a: FormAgenda): Promise<FormAgendaInfo | null> {
     const dir = await this.directory.current();
     const r = await this.db.withTenant((tx) => this.resolve(tx, a, dir.assignable));
-    return r ? { typeName: r.type.name, durationMinutes: r.type.durationMinutes, timeZone: dir.timeZone } : null;
+    return r ? { typeName: r.type.name, durationMinutes: r.type.durationMinutes, timeZone: dir.timeZone, modality: r.type.modality } : null;
   }
 
   /** Lo que le falta a la configuración para poder ofrecer horas, dicho para quien edita el formulario. */
@@ -119,7 +122,7 @@ export class FormBookingService {
         const start = instantAt(next, 0, timeZone);
         const end = addDays(next, PAGE_DAYS);
         const until = instantAt(end, 0, timeZone);
-        const found = start.getTime() >= horizon ? [] : await this.booking.slots(tx, { agendaId: r.agendaId, ownerId: r.ownerId, queueId: a.queueId, timeZone }, rulesOf(r.type), r.type.durationMinutes, { from: start, until }, PAGE_DAYS * 96, now);
+        const found = start.getTime() >= horizon ? [] : await this.booking.slots(tx, { agendaId: r.agendaId, ownerId: r.ownerId, queueId: a.queueId, timeZone, days: a.days }, rulesOf(r.type), r.type.durationMinutes, { from: start, until }, PAGE_DAYS * 96, now);
         for (const s of found) {
           const day = dayText(localDate(s.startsAt, timeZone));
           days.set(day, [...(days.get(day) ?? []), s.startsAt]);
@@ -130,6 +133,7 @@ export class FormBookingService {
         typeName: r.type.name,
         durationMinutes: r.type.durationMinutes,
         timeZone,
+        modality: r.type.modality,
         days: [...days].map(([date, all]) => {
           // Menos horas que elegir: las de en punto y y media, salvo que ese día no haya ninguna o la cita sea más corta
           const round = r.type.durationMinutes < STEP_MINUTES ? all : all.filter((d) => localDate(d, timeZone).minutes % STEP_MINUTES === 0);
@@ -166,7 +170,7 @@ export class FormBookingService {
     const { row, type } = made;
     if (made.created && row.ownerId === null) await this.notices.unassigned(row.id);
     const video = row.videoCall ? ((await this.calendar?.syncNow(row.id, VIDEO_WAIT_MS)) ?? { state: 'pending' as const, url: null }) : type.modality === 'video' ? { state: 'failed' as const, url: null } : null;
-    return { typeName: type.name, durationMinutes: row.durationMinutes, timeZone: dir.timeZone, startsAt: row.startsAt, video, place: type.modality === 'video' ? null : type.location, whatsapp: row.confirmationState !== null && row.confirmationState !== 'skipped' };
+    return { typeName: type.name, durationMinutes: row.durationMinutes, timeZone: dir.timeZone, modality: type.modality, startsAt: row.startsAt, video, place: type.modality === 'video' ? null : type.location, whatsapp: row.confirmationState !== null && row.confirmationState !== 'skipped' };
   }
 
   private attempt(p: Parameters<FormBookingService['book']>[0], dir: { timeZone: string; assignable: ReadonlySet<string> }, withOwner: boolean): Promise<{ row: typeof appointments.$inferSelect; type: TypeRow; created: boolean }> {
@@ -215,7 +219,7 @@ export class FormBookingService {
       ...(video ? { video_call: true } : {}),
       ...(text ? { confirmation_text: text } : {}),
     };
-    const out = await this.appointments.bookAs(tx, { kind: 'form', formId: p.formId }, key, input, facts, { type, agendaId: r.agendaId, timeZone: dir.timeZone, canForce: false, rules: rulesOf(type), ...(opened && p.confirm?.template ? { confirmationTemplate: p.confirm.template } : {}) });
+    const out = await this.appointments.bookAs(tx, { kind: 'form', formId: p.formId }, key, input, facts, { type, agendaId: r.agendaId, timeZone: dir.timeZone, canForce: false, rules: rulesOf(type), days: p.agenda.days, ...(opened && p.confirm?.template ? { confirmationTemplate: p.confirm.template } : {}) });
     if (out.appt && conv && wantsVideo && !video) {
       await tx.insert(messages).values({ conversationId: conv.id, channelAccountId: conv.channelId, direction: 'out', senderType: 'system', kind: 'note', body: 'El cliente agendó una videollamada desde el formulario, pero Google Calendar no está conectado: envíale el enlace de la reunión.', status: 'internal', sentAt: new Date() });
     }

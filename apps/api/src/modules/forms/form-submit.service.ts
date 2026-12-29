@@ -29,6 +29,9 @@ type FormRow = typeof forms.$inferSelect;
 export interface PublicForm {
   id: string;
   name: string;
+  /** Lo que se lee antes de contestar. `intro` es texto con marcas simples: la página lo dibuja con nodos. */
+  heading: string | null;
+  intro: string | null;
   fields: Array<{ key: string; kind: string; label: string; required: boolean; options: string[] | null; placeholder: string | null }>;
   consent_text: string;
   thanks_message: string;
@@ -37,7 +40,7 @@ export interface PublicForm {
   design: { button_color: string; button_shape: string; button_text: string };
   captcha: { provider: 'turnstile' | 'fake' | 'none'; site_key: string | null };
   /** El paso del calendario (ADR-104); null = este formulario no agenda (o su agenda no está disponible y solo recibe el lead). */
-  booking: { order: 'form_first' | 'calendar_first'; type_name: string; duration_minutes: number; timezone: string } | null;
+  booking: { order: 'form_first' | 'calendar_first'; type_name: string; duration_minutes: number; timezone: string; modality: string } | null;
 }
 
 export interface SubmitResult {
@@ -66,7 +69,7 @@ export interface BookResult {
 
 /** Cuánto tiempo después de enviar el formulario se puede elegir la hora. */
 const BOOK_WINDOW_MS = 24 * 60 * 60_000;
-const agendaOf = (f: FormRow): FormAgenda | null => (f.bookingTypeId ? { typeId: f.bookingTypeId, agendaId: f.bookingAgendaId, ownerId: f.ownerId, queueId: f.queueId } : null);
+const agendaOf = (f: FormRow): FormAgenda | null => (f.bookingTypeId ? { typeId: f.bookingTypeId, agendaId: f.bookingAgendaId, ownerId: f.ownerId, queueId: f.queueId, days: f.bookingDays } : null);
 
 interface Loaded {
   form: FormRow;
@@ -117,13 +120,15 @@ export class FormSubmitService {
         form: {
           id: token,
           name: form.name,
+          heading: form.heading,
+          intro: form.intro,
           fields: fields.map((f) => ({ key: f.key, kind: f.kind, label: f.label, required: f.required, options: f.options ? [...f.options] : null, placeholder: f.placeholder })),
           consent_text: form.consentText,
           thanks_message: form.thanksMessage,
           redirect_url: form.redirectUrl,
           design: { button_color: form.buttonColor, button_shape: form.buttonShape, button_text: form.buttonText },
           captcha: { provider: this.cfg.signup.captchaProvider, site_key: this.cfg.signup.captchaProvider === 'turnstile' ? (this.cfg.providers.turnstileSiteKey ?? null) : this.cfg.signup.captchaProvider === 'fake' ? 'fake' : null },
-          booking: info ? { order: form.bookingOrder as 'form_first' | 'calendar_first', type_name: info.typeName, duration_minutes: info.durationMinutes, timezone: info.timeZone } : null,
+          booking: info ? { order: form.bookingOrder as 'form_first' | 'calendar_first', type_name: info.typeName, duration_minutes: info.durationMinutes, timezone: info.timeZone, modality: info.modality } : null,
         },
       };
     }).then((r) => r.form);
