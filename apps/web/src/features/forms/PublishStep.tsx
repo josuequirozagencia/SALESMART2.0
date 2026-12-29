@@ -55,9 +55,14 @@ export function PublishStep({ form, d, edit, busy, onPublish, onPause, onDelete 
         {domainsOf(d.domains).length === 0 ? <Alert kind="info">Para usar el código en tu página, escribe antes su dominio. El enlace para compartir funciona sin esto.</Alert> : null}
         <CodeBlock label="Código para incrustar (recomendado)" code={script} />
         <CodeBlock label="Código de iframe" code={iframe} />
-        <CodeBlock label="Para medir con el Pixel de Meta (opcional)" code={pixel} />
-        <p className="text-[12.5px] text-muted">Con el código para incrustar, tu página recibe el evento «salesmart:lead» con el identificador que también enviamos a Meta: así el Pixel y la API de Conversiones cuentan el mismo lead una sola vez. En un iframe el navegador no comparte las cookies de tu sitio, así que la coincidencia es menor.</p>
-        {d.booking ? <p className="text-[12.5px] text-muted">Cuando alguien reserva, tu página recibe además «salesmart:booking». Y en «salesmart:lead», <code>e.detail.qualified</code> dice si la persona pasó el filtro.</p> : null}
+        {d.mark_lead ? (
+          <>
+            <CodeBlock label="Para medir con el Pixel de Meta (opcional)" code={pixel} />
+            <p className="text-[12.5px] text-muted">Con el código para incrustar, tu página recibe el evento «salesmart:lead» con el identificador que también enviamos a Meta: así el Pixel y la API de Conversiones cuentan el mismo lead una sola vez. En un iframe el navegador no comparte las cookies de tu sitio, así que la coincidencia es menor.</p>
+          </>
+        ) : <p className="text-[12.5px] text-muted">Este formulario no marca «Lead» al enviar, así que tu página no necesita código del Pixel para el Lead: lo mandamos a Meta cuando la persona recibe la etiqueta. Al enviar, tu página recibe el evento «salesmart:submit».</p>}
+        {d.booking && !d.mark_lead ? <p className="text-[12.5px] text-muted">Cuando alguien reserva, tu página recibe además «salesmart:booking».</p> : null}
+        {d.booking && d.mark_lead ? <p className="text-[12.5px] text-muted">Cuando alguien reserva, tu página recibe además «salesmart:booking». Y en «salesmart:lead», <code>e.detail.qualified</code> dice si la persona pasó el filtro.</p> : null}
       </section>
       <section aria-label="Borrar" className="grid gap-2 border-t border-line pt-3">
         {confirm ? (

@@ -54,6 +54,8 @@ export interface MetaSettingsView {
   grace_minutes: number;
   test_event_code: string | null;
   enabled: boolean;
+  /** ¿El Lead sin clic de anuncio sale al pixel con el teléfono con huella? */
+  lead_without_click: boolean;
   last_error: string | null;
   last_check_at: string | null;
   /** Último evento que Meta confirmó haber recibido: distinto de «el token puede leer el dataset» (`last_check_at`). */
@@ -135,6 +137,7 @@ export class MetaSettingsService {
         grace_minutes: s?.graceMinutes ?? DEFAULT_GRACE_MINUTES,
         test_event_code: s?.testEventCode ?? null,
         enabled: s?.enabled ?? false,
+        lead_without_click: s?.leadWithoutClick ?? false,
         last_error: s?.lastError ?? null,
         last_check_at: s?.lastCheckAt?.toISOString() ?? null,
         last_event_at: last?.at?.toISOString() ?? null,
@@ -147,6 +150,12 @@ export class MetaSettingsService {
   async graceMs(tx: TenantTx): Promise<number> {
     const [s] = await tx.select({ g: metaSettings.graceMinutes }).from(metaSettings).limit(1);
     return (s?.g ?? DEFAULT_GRACE_MINUTES) * 60_000;
+  }
+
+  /** ¿La empresa del contexto quiere enviar al pixel el Lead de quien no trae clic de anuncio? Dentro de la transacción de quien llama. */
+  async leadWithoutClick(tx: TenantTx): Promise<boolean> {
+    const [s] = await tx.select({ on: metaSettings.leadWithoutClick }).from(metaSettings).limit(1);
+    return s?.on ?? false;
   }
 
   /** Para el envío: las credenciales abiertas de la empresa del contexto (null si no hay, está apagada o no se pueden abrir). Nunca se registran. */
@@ -208,6 +217,7 @@ export class MetaSettingsService {
       const [cur] = await tx.select().from(metaSettings).for('update').limit(1);
       const nextWaba = input.waba_id === undefined ? (cur?.wabaId ?? null) : input.waba_id;
       const nextMessaging = input.messaging_dataset_id === undefined ? (cur?.messagingDatasetId ?? null) : input.messaging_dataset_id;
+      const nextNoClick = input.lead_without_click ?? cur?.leadWithoutClick ?? false;
       const values = {
         datasetId: input.dataset_id,
         wabaId: nextWaba,
@@ -215,6 +225,7 @@ export class MetaSettingsService {
         graceMinutes: input.grace_minutes,
         testEventCode: input.test_event_code ?? null,
         enabled: input.enabled,
+        leadWithoutClick: nextNoClick,
         ...(sealed ? { credentialsSealed: sealed.sealed, keyVersion: sealed.keyVersion, tokenLast4: token!.slice(-4), lastError: null, lastCheckAt: now } : {}),
         updatedAt: now,
       };
@@ -227,6 +238,7 @@ export class MetaSettingsService {
           ['grace_minutes', cur.graceMinutes, input.grace_minutes],
           ['test_event_code', cur.testEventCode, input.test_event_code ?? null],
           ['enabled', cur.enabled, input.enabled],
+          ['lead_without_click', cur.leadWithoutClick, nextNoClick],
         ];
         for (const [field, before, after] of changes) if (before !== after) await writeAudit(tx, { entityType: 'meta_settings', entityId: cur.id, field, oldValue: before, newValue: after, source: 'manual' });
         if (sealed) await writeAudit(tx, { entityType: 'meta_settings', entityId: cur.id, field: 'access_token', source: 'manual' });

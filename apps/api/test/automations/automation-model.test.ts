@@ -15,7 +15,10 @@ describe('disparador', () => {
     expect(triggerSchema.safeParse({ type: 'message_received', filter: { channel_id: 'x' } }).success).toBe(false);
     expect(triggerSchema.safeParse({ type: 'stage_changed', filter: { pipeline_id: U1, to_stage_id: U2, to_status: 'won' } }).success).toBe(true);
     expect(triggerSchema.safeParse({ type: 'stage_changed', filter: { to_status: 'archived' } }).success).toBe(false);
-    expect(triggerSchema.safeParse({ type: 'field_changed', filter: {} }).success).toBe(false); // el campo es obligatorio
+    expect(triggerSchema.safeParse({ type: 'field_changed', filter: {} }).success).toBe(true); // sin campo: cualquiera
+    expect(triggerSchema.safeParse({ type: 'field_changed', filter: { value: 'corte' } }).success).toBe(false); // un valor sin campo no dice nada
+    expect(triggerSchema.safeParse({ type: 'form_submitted', filter: {} }).success).toBe(true);
+    expect(triggerSchema.safeParse({ type: 'form_submitted', filter: { form_id: 'x' } }).success).toBe(false);
     expect(triggerSchema.safeParse({ type: 'field_changed', filter: { field: 'servicio', value: 'corte' } }).success).toBe(true);
     expect(triggerSchema.safeParse({ type: 'field_changed', filter: { field: 'Mal Nombre' } }).success).toBe(false);
     expect(triggerSchema.safeParse({ type: 'sale_created', filter: { algo: 1 } }).success).toBe(false); // estricto
@@ -43,6 +46,11 @@ describe('disparador', () => {
     expect(matchesTrigger('field_changed', { field: 'servicio', value: 'corte' }, f)).toBe(true);
     expect(matchesTrigger('field_changed', { field: 'servicio', value: 'barba' }, f)).toBe(false);
     expect(matchesTrigger('field_changed', { field: 'otro' }, f)).toBe(false);
+    expect(matchesTrigger('field_changed', {}, f)).toBe(true);
+    const s = e({ type: 'form_submitted', formId: 'f1', submissionId: 's1', disqualified: false } as never);
+    expect(matchesTrigger('form_submitted', {}, s)).toBe(true);
+    expect(matchesTrigger('form_submitted', { form_id: 'f1' }, s)).toBe(true);
+    expect(matchesTrigger('form_submitted', { form_id: 'f2' }, s)).toBe(false);
   });
 
   it('el contexto guardado solo lleva identificadores y valores cortos, nunca texto de mensajes', () => {

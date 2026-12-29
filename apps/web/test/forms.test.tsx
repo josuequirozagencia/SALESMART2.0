@@ -15,7 +15,7 @@ const FIELDS: FormField[] = [
 ];
 const detail = (over: Partial<FormDetail> = {}): FormDetail => ({
   id: 'f1', name: 'Landing de cursos', description: null, status: 'draft', field_count: 3, submissions: 0, last_submission_at: null, public_token: '8a1d2e3f-0000-4000-8000-000000000001', created_at: AT,
-  queue_id: null, pipeline_id: null, stage_id: null, extra_tag_id: null, consent_text: 'Acepto que me contacten por WhatsApp y por teléfono para atender mi solicitud.', thanks_message: '¡Gracias! Recibimos tus datos y te contactaremos en breve.', redirect_url: null,
+  queue_id: null, pipeline_id: null, stage_id: null, extra_tag_id: null, mark_lead: false, consent_text: 'Acepto que me contacten por WhatsApp y por teléfono para atender mi solicitud.', thanks_message: '¡Gracias! Recibimos tus datos y te contactaremos en breve.', redirect_url: null,
   allowed_domains: [], phone_prefix: '+593', follow_up: { task: true, channel_id: null, template_id: null, params: {}, text: null, ai: false }, owner_id: null, design: { button_color: '#6a44f2', button_shape: 'rounded', button_text: 'Enviar' }, booking: { type_id: null, agenda_id: null, order: 'form_first', channel_id: null, template_id: null, params: {}, days: null }, disqualified_message: '¡Gracias! Por ahora no podemos agendarte.', heading: null, intro: null, fields: FIELDS, missing: [], ...over,
 });
 const card = (d: FormDetail): FormCard => ({ id: d.id, name: d.name, description: d.description, status: d.status, field_count: d.fields.length, submissions: d.submissions, last_submission_at: d.last_submission_at, public_token: d.public_token, created_at: d.created_at });
@@ -323,6 +323,20 @@ describe('Formularios · destino', () => {
     expect(w.calls['fields']).toBeUndefined();
   });
 
+  it('«Marcar como Lead al enviar» nace apagado, explica qué pasa y se guarda solo', async () => {
+    const w = world();
+    mockApi(server(w));
+    const d = await open('Destino');
+    const box = d.getByLabelText('Marcar como Lead al enviar');
+    expect(box).not.toBeChecked();
+    expect(d.getByText(/Nadie queda como Lead solo por enviar/)).toBeInTheDocument();
+    await userEvent.click(box);
+    expect(d.getByText(/Todos los que envían reciben la etiqueta/)).toBeInTheDocument();
+    await saveAll();
+    await waitFor(() => expect(w.calls['patch']).toHaveLength(1));
+    expect(w.calls['patch']![0]!.body).toEqual({ mark_lead: true });
+  });
+
   it('avisa si el asesor elegido ya no puede recibir leads', async () => {
     mockApi(server(world({ form: detail({ owner_id: 'u9' }) })));
     const d = await open('Destino');
@@ -500,7 +514,7 @@ describe('Formularios · publicación', () => {
   });
 
   it('muestra el enlace público, el código para incrustar, el iframe y el del Pixel, con el token del formulario; sin dominios avisa que el código no funcionará', async () => {
-    mockApi(server(world({ form: detail({ status: 'published' }) })));
+    mockApi(server(world({ form: detail({ status: 'published', mark_lead: true }) })));
     const d = await open('Publicación');
     const token = '8a1d2e3f-0000-4000-8000-000000000001';
     const page = `${window.location.origin}/v1/public/forms/${token}/page`;
@@ -512,6 +526,13 @@ describe('Formularios · publicación', () => {
     expect(code.getByLabelText('Código de iframe')).toHaveTextContent(`<iframe src="${page}"`);
     expect(code.getByLabelText('Para medir con el Pixel de Meta (opcional)')).toHaveTextContent("fbq('track', 'Lead', {}, { eventID: e.detail.event_id })");
     expect(code.getByRole('button', { name: 'Copiar Código para incrustar (recomendado)' })).toBeInTheDocument();
+  });
+
+  it('si el formulario no marca «Lead», no ofrece el código del Pixel y explica cuándo sale el Lead', async () => {
+    mockApi(server(world({ form: detail({ status: 'published' }) })));
+    const d = await open('Publicación');
+    expect(d.queryByLabelText('Para medir con el Pixel de Meta (opcional)')).toBeNull();
+    expect(d.getByText(/no marca «Lead» al enviar/)).toBeInTheDocument();
   });
 
   it('borrar pide confirmación; «No» la cancela y «Sí, borrar» lo borra y vuelve a la lista', async () => {

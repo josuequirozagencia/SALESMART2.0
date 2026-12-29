@@ -12,6 +12,8 @@ export const SYSTEM_TAGS: Readonly<Record<SystemTagKey, { name: string; color: s
   appointment: { name: 'Cita agendada', color: '#16a34a' },
   sale: { name: 'Venta', color: '#d97706' },
 };
+/** ¿Una automatización puede poner o quitar esta etiqueta? Las personalizadas y «Lead»; «Cita agendada» y «Venta» solo las pone el sistema. */
+export const isRuleTag = (t: { isSystem: boolean; systemKey: string | null }): boolean => !t.isSystem || t.systemKey === 'lead';
 const KEYS = Object.keys(SYSTEM_TAGS) as SystemTagKey[];
 
 export interface TagView {
@@ -28,7 +30,7 @@ export const toTagView = (r: TagRow): TagView => ({ id: r.id, name: r.name, colo
 
 /**
  * Etiquetas del SISTEMA (M3.3, ADR-45): `Lead`, `Cita agendada` y `Venta`. Nadie las edita ni las borra. `Cita agendada` y `Venta` solo las pone el sistema (citas, ventas); `Lead` la coloca
- * o quita una persona (`setLeadByUser`) y los formularios web la ponen solos. Cada empresa recibe las suyas al primer uso (idempotente). Trabaja DENTRO de la transacción del que llama.
+ * o quita una persona o una automatización (`setLead`), y también los formularios que tengan encendido «Marcar como Lead al enviar». Cada empresa recibe las suyas al primer uso (idempotente). Trabaja DENTRO de la transacción del que llama.
  */
 @Injectable()
 export class SystemTagsService {
@@ -63,20 +65,20 @@ export class SystemTagsService {
   }
 
   /**
-   * Una PERSONA coloca o quita la etiqueta `Lead` de un contacto: es la única etiqueta del sistema que se maneja a mano (decisión del responsable, 2026-11-23: el Lead hacia Meta sale cuando el
-   * asesor la coloca; el sistema ya no la pone al llegar un mensaje). Quien llama comprobó que el contacto es visible para la persona. Devuelve true solo si algo cambió.
+   * Una PERSONA o una AUTOMATIZACIÓN coloca o quita la etiqueta `Lead`: es la única etiqueta del sistema que decide la empresa (decisiones del responsable, 2026-11-23 y 2026-12-29). La usa
+   * `LeadMarkService`, que lleva también el evento hacia Meta. Quien llama comprobó que el contacto es visible para la persona. Devuelve true solo si algo cambió.
    */
-  async setLeadByUser(tx: TenantTx, contactId: string, on: boolean): Promise<boolean> {
+  async setLead(tx: TenantTx, contactId: string, on: boolean, source: 'manual' | 'automation'): Promise<boolean> {
     const tagId = (await this.ensure(tx)).get('lead')!;
     if (on) {
-      const inserted = await tx.insert(contactTags).values({ contactId, tagId, setBy: 'user' }).onConflictDoNothing().returning({ tagId: contactTags.tagId });
+      const inserted = await tx.insert(contactTags).values({ contactId, tagId, setBy: source === 'manual' ? 'user' : 'system' }).onConflictDoNothing().returning({ tagId: contactTags.tagId });
       if (inserted.length === 0) return false;
     } else {
       const removed = await tx.delete(contactTags).where(and(eq(contactTags.contactId, contactId), eq(contactTags.tagId, tagId))).returning({ tagId: contactTags.tagId });
       if (removed.length === 0) return false;
     }
     await touchContacts(tx, [contactId]);
-    await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'tag', oldValue: on ? null : 'lead', newValue: on ? 'lead' : null, source: 'manual' });
+    await writeAudit(tx, { entityType: 'contact', entityId: contactId, field: 'tag', oldValue: on ? null : 'lead', newValue: on ? 'lead' : null, source });
     await this.bus.emit(tx, { contactId, tagName: SYSTEM_TAGS.lead.name, tagKind: 'system', op: on ? 'add' : 'remove', origin: 'local' });
     return true;
   }

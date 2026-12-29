@@ -21,6 +21,8 @@ export const saveSettingsSchema = z
     grace_minutes: z.number().int().min(0).max(1440),
     test_event_code: testEventCode.optional(),
     enabled: z.boolean(),
+    /** Enviar al pixel el Lead de quien no trae clic de anuncio. Si se omite, se conserva. */
+    lead_without_click: z.boolean().optional(),
   })
   .strict();
 export type SaveSettingsDto = z.infer<typeof saveSettingsSchema>;
@@ -31,7 +33,7 @@ export type MessagingDatasetDto = z.infer<typeof messagingDatasetSchema>;
 
 export const eventsQuerySchema = z
   .object({
-    status: z.enum(['pending', 'sent', 'skipped', 'blocked', 'failed', 'expired', 'cancelled']).optional(),
+    status: z.enum(['pending', 'sent', 'skipped', 'blocked', 'failed', 'expired', 'cancelled', 'held']).optional(),
     type: z.enum(['Lead', 'Schedule', 'Purchase', 'SaleCanceled']).optional(),
     cursor: z.string().max(200).optional(),
     limit: z.coerce.number().int().min(1).max(50).optional(),

@@ -147,6 +147,19 @@ describe('el formulario embebible', () => {
     expect(events).toEqual([{ event_id: 'ev-1', form: TOKEN }]);
   });
 
+  it('si el formulario no marca «Lead», avisa del envío pero no del Lead del Pixel', async () => {
+    respond = () => ({ status: 200, body: { ok: true, event_id: 'ev-9', lead: false, message: 'ok', redirect_url: null } });
+    const { shadow } = await embed();
+    const names: string[] = [];
+    const note = (e: Event): void => { names.push(e.type); };
+    for (const x of ['salesmart:lead', 'salesmart:submit']) window.addEventListener(x, note);
+    fillGood(shadow);
+    submit(shadow);
+    await vi.waitFor(() => expect(shadow.querySelector('.ok')).not.toBeNull());
+    for (const x of ['salesmart:lead', 'salesmart:submit']) window.removeEventListener(x, note);
+    expect(names).toEqual(['salesmart:submit']);
+  });
+
   it('manda los parámetros de campaña de la dirección y las cookies de Meta (fbc a partir de fbclid si no hay cookie)', async () => {
     history.replaceState({}, '', '/oferta?utm_source=facebook&utm_campaign=octubre&fbclid=ABC123&otro=x');
     document.cookie = '_fbp=fb.1.1700000000.999';

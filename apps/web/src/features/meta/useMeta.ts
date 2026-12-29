@@ -14,6 +14,8 @@ export interface MetaSettings {
   grace_minutes: number;
   test_event_code: string | null;
   enabled: boolean;
+  /** ¿El Lead sin clic de anuncio sale al pixel con el teléfono con huella? */
+  lead_without_click?: boolean;
   last_error: string | null;
   last_check_at: string | null;
   /** Último evento que Meta confirmó haber recibido (no es lo mismo que comprobar el token). */
@@ -24,7 +26,7 @@ export interface MetaEvent {
   id: string;
   event_id: string;
   type: 'Lead' | 'Schedule' | 'Purchase' | 'SaleCanceled';
-  status: 'pending' | 'sent' | 'skipped' | 'blocked' | 'failed' | 'expired' | 'cancelled';
+  status: 'pending' | 'sent' | 'skipped' | 'blocked' | 'failed' | 'expired' | 'cancelled' | 'held';
   attempts: number;
   contact: { id: string; name: string } | null;
   send_after: string;
@@ -41,7 +43,7 @@ export interface MetaEvent {
   delivery?: { dataset_id: string; test_code: string | null; events_received: number | null; trace_id: string | null } | null;
 }
 export interface MetaEventList { items: MetaEvent[]; next_cursor: string | null }
-export interface SaveMetaInput { dataset_id: string; access_token?: string; waba_id?: string | null; messaging_dataset_id?: string | null; grace_minutes: number; test_event_code: string | null; enabled: boolean }
+export interface SaveMetaInput { dataset_id: string; access_token?: string; waba_id?: string | null; messaging_dataset_id?: string | null; grace_minutes: number; test_event_code: string | null; enabled: boolean; lead_without_click?: boolean }
 export type EventStatusFilter = '' | MetaEvent['status'];
 
 export interface MetaBranch {

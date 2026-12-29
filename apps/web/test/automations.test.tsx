@@ -32,8 +32,9 @@ function server(w: World, me = ME_ADMIN): Record<string, Handler> {
   return {
     ...authed(me),
     'GET /custom-fields': () => ({ body: { items: [{ id: 'cf1', entity: 'contact', name: 'Ciudad', key: 'ciudad', type: 'text', options: null, required: false, show_in_form: true, position: 0, archived_at: null, created_at: AT }], access: { manage: me.role === 'client_admin' } } }),
-    'GET /tags': () => ({ body: { items: [{ id: 't0', name: 'Lead', color: '#6a44f2', system_key: 'lead', is_system: true }, { id: 't1', name: 'Nuevo', color: '#aa3366', system_key: null, is_system: false }], access: { manage: true } } }),
+    'GET /tags': () => ({ body: { items: [{ id: 't0', name: 'Lead', color: '#6a44f2', system_key: 'lead', is_system: true }, { id: 't9', name: 'Venta', color: '#6a44f2', system_key: 'sale', is_system: true }, { id: 't1', name: 'Nuevo', color: '#aa3366', system_key: null, is_system: false }], access: { manage: true } } }),
     'GET /pipelines': () => ({ body: { items: [{ id: 'p1', name: 'Ventas', position: 0, appointment_stage_id: null, opportunity_count: 0, stages: [{ id: 's1', name: 'Nuevo lead', position: 0, kind: 'open', is_hidden: false, color: 'violet', opportunity_count: 0 }, { id: 's2', name: 'Ganada', position: 1, kind: 'won', is_hidden: false, color: 'green', opportunity_count: 0 }] }], access: { manage: true, write: true, view_all: true } } as never }),
+    'GET /forms': () => ({ body: { items: [{ id: 'f1', name: 'Landing de cursos' }], limits: { max_forms: 20 } } as never }),
     'GET /queues': () => ({ body: { items: [{ id: 'q1', name: 'Captación' }], limits: { max_queues: 20 } } as never }),
     'GET /channels': () => ({ body: { items: [{ id: 'c1', provider: 'meta_cloud', is_official: true, name: 'WhatsApp Norte', status: 'active' }], vault: { available: true } } as never }),
     'GET /contacts/owners': () => ({ body: { items: [{ id: 'u1', name: 'Ana Pérez', email: 'ana@empresa.test', role: 'client_admin' }, { id: 'u9', name: 'Carolina Vera', email: 'caro@empresa.test', role: 'advisor' }] } }),
@@ -138,8 +139,9 @@ describe('Automatizaciones · editor', () => {
     await userEvent.selectOptions(screen.getByLabelText('Condición 1: etiqueta'), 'Nuevo');
     await userEvent.click(screen.getByRole('button', { name: 'Agregar acción' }));
     await userEvent.selectOptions(screen.getByLabelText('Acción 1: qué hacer'), 'Poner una etiqueta');
-    // las etiquetas del sistema no se ofrecen en las acciones
-    expect(within(screen.getByLabelText('Acción 1: etiqueta')).queryByRole('option', { name: 'Lead' })).not.toBeInTheDocument();
+    // de las del sistema solo se ofrece «Lead», avisando que manda el evento
+    expect(within(screen.getByLabelText('Acción 1: etiqueta')).getAllByRole('option').map((o) => o.textContent)).toEqual(expect.arrayContaining(['Lead (envía el evento a Meta)', 'Nuevo']));
+    expect(within(screen.getByLabelText('Acción 1: etiqueta')).queryByRole('option', { name: /Venta/ })).not.toBeInTheDocument();
     await userEvent.selectOptions(screen.getByLabelText('Acción 1: etiqueta'), 'Nuevo');
     await userEvent.click(screen.getByRole('button', { name: 'Guardar como borrador' }));
     await waitFor(() => expect(w.calls['create']).toHaveLength(1));
@@ -152,6 +154,31 @@ describe('Automatizaciones · editor', () => {
     });
     // queda abierta la regla guardada, con sus pestañas
     expect(await screen.findByRole('tab', { name: 'Historial' })).toBeInTheDocument();
+  });
+
+  it('calificar un lead: al enviarse un formulario o cambiar cualquier campo, con los campos llenos, pone «Lead»', async () => {
+    const w = world({ rule: null });
+    mockApi(server(w));
+    renderApp('/automations/new');
+    await userEvent.type(await screen.findByLabelText(/^Nombre/), 'Calificar');
+    await userEvent.selectOptions(screen.getByLabelText('Cuando ocurre'), 'Se envía un formulario');
+    await userEvent.selectOptions(await screen.findByLabelText('Formulario (opcional)'), 'Landing de cursos');
+    await userEvent.selectOptions(screen.getByLabelText('Cuando ocurre'), 'Cambia un campo del contacto');
+    const campo = screen.getByLabelText('Campo');
+    expect(campo).toHaveValue(''); // «Cualquier campo»
+    expect(screen.queryByLabelText('Cuando pase a este valor (opcional)')).not.toBeInTheDocument();
+    await userEvent.selectOptions(campo, 'Ciudad');
+    await userEvent.type(screen.getByLabelText('Cuando pase a este valor (opcional)'), 'Quito');
+    await userEvent.selectOptions(campo, 'Cualquier campo');
+    await userEvent.click(screen.getByRole('button', { name: 'Agregar condición' }));
+    await userEvent.selectOptions(screen.getByLabelText('Condición 1: campo'), 'Campo: Ciudad');
+    await userEvent.selectOptions(screen.getByLabelText('Condición 1: comparación'), 'no está vacío');
+    await userEvent.click(screen.getByRole('button', { name: 'Agregar acción' }));
+    await userEvent.selectOptions(screen.getByLabelText('Acción 1: qué hacer'), 'Poner una etiqueta');
+    await userEvent.selectOptions(screen.getByLabelText('Acción 1: etiqueta'), 'Lead (envía el evento a Meta)');
+    await userEvent.click(screen.getByRole('button', { name: 'Guardar como borrador' }));
+    await waitFor(() => expect(w.calls['create']).toHaveLength(1));
+    expect(w.calls['create']![0]!.body).toMatchObject({ trigger: { type: 'field_changed', filter: {} }, conditions: [{ field: 'custom:ciudad', op: 'not_empty' }], actions: [{ type: 'add_tag', tag_id: 't0' }] });
   });
 
   it('el nombre es obligatorio y no se manda nada al servidor sin él', async () => {

@@ -1464,6 +1464,13 @@
       "when": 1802300000000,
       "tag": "0208_formulario_encabezado_y_horarios",
       "breakpoints": true
+    },
+    {
+      "idx": 209,
+      "version": "7",
+      "when": 1802400000000,
+      "tag": "0209_etiqueta_lead_configurable",
+      "breakpoints": true
     }
   ]
 }

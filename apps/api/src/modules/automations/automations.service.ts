@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
-import { agendas, appointmentTypes, automationRuns, automationRunSteps, automations, automationSettings, channelAccounts, contacts, Database, pipelines, pipelineStages, queues, tags, type TenantTx } from '../../db';
+import { agendas, appointmentTypes, automationRuns, automationRunSteps, automations, automationSettings, channelAccounts, contacts, Database, forms, pipelines, pipelineStages, queues, tags, type TenantTx } from '../../db';
 import { ConflictError, NotFoundError, ValidationError, type ErrorDetail } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
@@ -9,6 +9,7 @@ import { OrgMembersService } from '../organizations';
 import { LibraryService } from '../library';
 import { availableVariables, unknownAutomaticVariables } from '../message-variables';
 import { networkOf, supportsTemplateSend } from '../conversations';
+import { isRuleTag } from '../tags';
 import { TemplatesService } from '../templates';
 import { hostAllowed, parseDestination } from './address-guard';
 import { ACTION_LABEL, definitionSchema, MAX_AUTOMATIONS, MAX_HTTP_ACTIONS, type ActionDef, type ConditionDef, type TriggerDef } from './automation-model';
@@ -273,7 +274,10 @@ export class AutomationsService {
     }
     const trigChannel = f['channel_id'] as string | undefined;
     if (trigChannel && !(await exists.channel(trigChannel, false))) add('trigger.filter.channel_id', 'La conexión no existe');
-    if (def.trigger.type === 'field_changed' && !fields.has(f['field'] as string)) add('trigger.filter.field', 'Ese campo no existe o está archivado');
+    if (def.trigger.type === 'field_changed' && f['field'] !== undefined && !fields.has(f['field'] as string)) add('trigger.filter.field', 'Ese campo no existe o está archivado');
+
+    const trigForm = f['form_id'] as string | undefined;
+    if (trigForm && (await tx.select({ id: forms.id }).from(forms).where(and(eq(forms.id, trigForm), isNull(forms.deletedAt))).limit(1)).length === 0) add('trigger.filter.form_id', 'Ese formulario no existe');
 
     // Condiciones
     for (const [i, c] of def.conditions.entries()) {
@@ -331,7 +335,7 @@ export class AutomationsService {
         case 'remove_tag': {
           const t = await exists.tag(a.tag_id);
           if (!t) add(`${p}.tag_id`, 'La etiqueta no existe');
-          else if (t.isSystem) add(`${p}.tag_id`, 'Las etiquetas del sistema solo las pone el sistema', 'system_tag');
+          else if (!isRuleTag(t)) add(`${p}.tag_id`, '«Cita agendada» y «Venta» solo las pone el sistema', 'system_tag');
           break;
         }
         case 'create_task':

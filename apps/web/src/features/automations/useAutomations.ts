@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 
-export type TriggerType = 'contact_created' | 'message_received' | 'opportunity_created' | 'stage_changed' | 'field_changed' | 'sale_created' | 'contact_qualified' | 'appointment_scheduled' | 'appointment_rescheduled' | 'appointment_cancelled' | 'appointment_completed' | 'follow_up_activated' | 'follow_up_step_sent' | 'follow_up_finished_no_reply' | 'follow_up_replied';
+export type TriggerType = 'contact_created' | 'message_received' | 'opportunity_created' | 'stage_changed' | 'field_changed' | 'sale_created' | 'form_submitted' | 'contact_qualified' | 'appointment_scheduled' | 'appointment_rescheduled' | 'appointment_cancelled' | 'appointment_completed' | 'follow_up_activated' | 'follow_up_step_sent' | 'follow_up_finished_no_reply' | 'follow_up_replied';
 /** Los disparadores de citas (V28): son los únicos que admiten condiciones sobre la cita. */
 export const isAppointmentTrigger = (t: TriggerType): boolean => t.startsWith('appointment_');
 /** Los disparadores del seguimiento de la IA (ADR-87): admiten condiciones sobre el seguimiento, igual que cualquier otro disparador. */
@@ -12,7 +12,7 @@ export type AutomationStatus = 'draft' | 'active' | 'paused';
 
 export interface Trigger {
   type: TriggerType;
-  /** Según el disparador: `source`, `channel_id`, `pipeline_id`, `to_stage_id`, `to_status`, `field`, `value` o `step` (el paso: el servidor lo guarda y lo devuelve como número, así que se lee siempre con `String()`). */
+  /** Según el disparador: `source`, `channel_id`, `pipeline_id`, `to_stage_id`, `to_status`, `form_id`, `field`, `value` o `step` (el paso: el servidor lo guarda y lo devuelve como número, así que se lee siempre con `String()`). */
   filter: Record<string, string>;
 }
 /** `field`: `custom:<variable>`, `tag`, `source`, `owner`, `consent` o, con un disparador de citas, `appointment_type|agenda|owner|created_by|status`. */

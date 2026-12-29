@@ -16,6 +16,7 @@ import { APPOINTMENT_REFUSAL, NO_TARGET } from './automation-actions.service';
 import { AutomationEnqueueService, needsFollowUpFacts } from './automation-enqueue.service';
 import { ACTION_LABEL, actionSchema, meetsConditions, waitText, type ActionDef, type ConditionDef, type ContactFacts } from './automation-model';
 import { DEFAULT_LOST_REASON } from '../opportunities';
+import { isRuleTag } from '../tags';
 
 /** Qué haría una acción con este contacto, ahora: `do` la haría, `skip` la omitiría (ya estaba hecho, no hay a quién…), `fail` no podría (algo que nombra ya no existe). */
 export interface DryStep {
@@ -195,7 +196,7 @@ export class AutomationDryRunService {
       case 'add_tag':
       case 'remove_tag': {
         const [t] = await tx.select().from(tags).where(and(eq(tags.id, a.tag_id), isNull(tags.deletedAt))).limit(1);
-        if (!t || t.isSystem) return fail('La etiqueta ya no existe o es del sistema');
+        if (!t || !isRuleTag(t)) return fail('La etiqueta ya no existe o es del sistema');
         const has = k.tagIds.has(a.tag_id);
         if (a.type === 'add_tag') return has ? skip('El contacto ya tiene la etiqueta') : doIt(`Pondría la etiqueta «${t.name}»`);
         return has ? doIt(`Quitaría la etiqueta «${t.name}»`) : skip('El contacto no tiene la etiqueta');

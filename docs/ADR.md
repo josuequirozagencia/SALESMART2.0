@@ -4534,3 +4534,21 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 - **Horario propio (`forms.booking_days`):** por omisión se ofrecen las horas de atención de la agenda o del asesor. Un horario propio las **reemplaza** (no las recorta: permite atender fuera del horario habitual), y vale igual al ofrecer (`slots`) y al reservar (`book`, dentro de los candados). Feriados, citas ya ocupadas, cupo, descanso, anticipación y horizonte siguen contando. Quitar el tipo de cita lo borra.
 - **Corregido de paso:** la vista previa del editor mostraba fechas en lugar de horas.
 - **Sin hacer:** logo en el encabezado; bloquear fechas sueltas solo para un formulario (hoy se usan los feriados de la empresa).
+
+## ADR-105 — La etiqueta «Lead» la pone la empresa con su criterio (cambia ADR-45, ADR-54 y ADR-55)
+
+**Estado:** pedido por el responsable el 2026-12-29 («el Lead debe ser una opción manual o por automatización, no por defecto, para enviar a Meta un evento más específico»). Precisiones PROPUESTAS. Migración `0209` (`when` 1802400000000): `forms.mark_lead`, `meta_settings.lead_without_click` y dos restricciones ampliadas; ninguna tabla ni política nueva.
+
+**Decisión.** Hay UN solo hecho que manda el evento Lead a Meta: que el contacto reciba la etiqueta «Lead». La ponen una persona (como desde el 2026-11-23), una automatización con las condiciones que defina el administrador o un formulario que lo tenga encendido. «Cita agendada» y «Venta» siguen siendo solo del sistema.
+
+**Cómo funciona:**
+- **Automatizaciones:** «Poner una etiqueta» y «Quitar una etiqueta» admiten «Lead». Pasan por el mismo camino que el botón (`LeadMarkService.markIn`), en la transacción del paso, con auditoría de origen `automation`: un evento por contacto, y quitarla lo cancela si no salió. Dos disparadores para calificar: `field_changed` **sin campo** (cualquier campo; las condiciones dicen cuáles deben estar llenos) y `form_submitted` (un formulario o cualquiera; se anuncia al final del envío, con los datos ya guardados, una vez por envío).
+- **Formularios (`forms.mark_lead`):** los nuevos nacen apagados; **los que existían conservan el comportamiento de antes (encendido)** hasta que alguien lo cambie. Apagado, el envío no etiqueta y su evento queda **en espera** (`meta_events.status = 'held'`, uno por contacto, con los datos de la visita: clic, navegador y página). Al poner la etiqueta sale ese evento, con la hora de la calificación. Si otro formulario sí marca Lead, lo que esperaba se descarta.
+- **Página del cliente:** `salesmart:lead` (el que cuenta el Pixel) solo se anuncia si el formulario marca Lead; `salesmart:submit` se anuncia siempre.
+- **Sin clic de anuncio (`meta_settings.lead_without_click`, apagado por omisión):** quien pasa de la landing a WhatsApp no trae el clic y su Lead se omitía. Encendido, sale al pixel como conversión de chat (`action_source: chat`) con el teléfono y el correo con huella SHA-256. No sale si ya hay otro Lead de ese contacto enviado o en cola. Un Lead omitido se vuelve a evaluar al quitar y poner la etiqueta.
+
+**Seguridad y multiempresa:** todo dentro de la transacción de la empresa (RLS); el servidor comprueba que la etiqueta y el formulario de una regla sean de esa empresa; teléfono y correo nunca van en claro; solo quien tiene `integrations.manage` cambia la opción de Meta.
+
+**Alternativas descartadas:** apagar también los formularios existentes (cortaría de golpe los eventos con los que hoy optimizan las campañas); guardar el evento solo al calificar (se perderían los datos de la visita); un evento distinto para los calificados (parte la optimización y obliga a rehacer campañas).
+
+**Límites conocidos:** el evento en espera guarda huellas, dirección IP y navegador hasta que se use, sin vencimiento propio. Meta atribuye mejor cuanto antes se califica: una calificación muy tardía puede quedar fuera de la ventana de atribución del anuncio. El Lead sin clic incluye a quienes no vinieron de un anuncio. **Sin hacer:** que la landing pase su clic a WhatsApp con un código corto. **Sin validar** contra Meta real (que relacione el Lead por teléfono) ni en navegador real.

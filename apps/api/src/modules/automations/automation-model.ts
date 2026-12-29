@@ -24,7 +24,10 @@ const FILTERS = {
   message_received: z.strictObject({ channel_id: uuid.optional() }),
   opportunity_created: z.strictObject({ pipeline_id: uuid.optional() }),
   stage_changed: z.strictObject({ pipeline_id: uuid.optional(), to_stage_id: uuid.optional(), to_status: z.enum(['open', 'won', 'lost']).optional() }),
-  field_changed: z.strictObject({ field: varKey, value: z.string().trim().max(200).optional() }),
+  field_changed: z
+    .strictObject({ field: varKey.optional(), value: z.string().trim().max(200).optional() })
+    .refine((f) => f.field !== undefined || f.value === undefined, { path: ['value'], message: 'Para esperar un valor, elige antes el campo' }),
+  form_submitted: z.strictObject({ form_id: uuid.optional() }),
   sale_created: z.strictObject({}),
   // Prospecto calificado (ADR-102): se puede acotar a quién lo marcó
   contact_qualified: z.strictObject({ by: z.enum(['ai', 'manual']).optional() }),
@@ -47,6 +50,7 @@ export const TRIGGER_LABEL: Record<DomainEventType, string> = {
   stage_changed: 'Una oportunidad cambia de etapa',
   field_changed: 'Cambia un campo del contacto',
   sale_created: 'Se registra una venta',
+  form_submitted: 'Se envía un formulario',
   contact_qualified: 'Un contacto queda como prospecto calificado',
   appointment_scheduled: 'Se agenda una cita',
   appointment_rescheduled: 'Se reprograma una cita',
@@ -79,9 +83,11 @@ export function matchesTrigger(type: DomainEventType, filter: Readonly<Record<st
     case 'stage_changed':
       return (filter['pipeline_id'] === undefined || filter['pipeline_id'] === e.pipelineId) && (filter['to_stage_id'] === undefined || filter['to_stage_id'] === e.toStageId) && (filter['to_status'] === undefined || filter['to_status'] === e.status);
     case 'field_changed':
-      return filter['field'] === e.field && (filter['value'] === undefined || String(filter['value']).trim().toLowerCase() === (e.newValue ?? '').trim().toLowerCase());
+      return (filter['field'] === undefined || filter['field'] === e.field) && (filter['value'] === undefined || String(filter['value']).trim().toLowerCase() === (e.newValue ?? '').trim().toLowerCase());
     case 'follow_up_step_sent':
       return filter['step'] === undefined || filter['step'] === e.step;
+    case 'form_submitted':
+      return filter['form_id'] === undefined || filter['form_id'] === e.formId;
     case 'contact_qualified':
       return filter['by'] === undefined || filter['by'] === e.by;
     case 'sale_created':
@@ -111,6 +117,8 @@ export function contextOf(e: DomainEvent): Record<string, unknown> {
       return { field: e.field, old_value: e.oldValue, new_value: e.newValue };
     case 'sale_created':
       return { sale_id: e.saleId, total: e.total };
+    case 'form_submitted':
+      return { form_id: e.formId, submission_id: e.submissionId, disqualified: e.disqualified };
     case 'contact_qualified':
       return { by: e.by, ...(e.conversationId ? { conversation_id: e.conversationId } : {}) };
     case 'appointment_scheduled':

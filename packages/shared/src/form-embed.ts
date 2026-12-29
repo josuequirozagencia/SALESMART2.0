@@ -5,7 +5,7 @@
  *
  * Diseño: una función autoejecutable en JavaScript clásico (sin `eval`, sin HTML construido con texto del servidor: todo se arma con `createElement` y `textContent`),
  * que dibuja el formulario dentro de un Shadow DOM (la hoja de estilos de la página no lo toca ni él toca la de la página), pide la definición pública del formulario,
- * valida lo mínimo, manda el envío con una llave de idempotencia estable entre reintentos y avisa a la página con el evento `salesmart:lead` (con el `event_id` que el
+ * valida lo mínimo, manda el envío con una llave de idempotencia estable entre reintentos y avisa a la página con `salesmart:submit` y, si el formulario marca «Lead» al enviar, también con `salesmart:lead` (con el `event_id` que el
  * Pixel debe usar para deduplicar). El captcha (Turnstile) se dibuja en el documento y se proyecta con una ranura: no funciona bien dentro de un Shadow DOM.
  *
  * Vista previa (ADR-98): con `data-preview` no pide ni envía nada. Dibuja lo que el editor le manda por `postMessage` (solo el padre, solo del mismo origen) y al enviar valida y muestra el agradecimiento.
@@ -462,7 +462,9 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       var detail = { event_id: res.event_id, form: token };
       // Con preguntas que filtran, la página puede contar aparte a quien califica
       if (res.booking) detail.qualified = res.booking.status !== 'not_qualified';
-      announce('salesmart:lead', detail);
+      announce('salesmart:submit', detail);
+      // El Lead del Pixel se cuenta aquí solo si el formulario marca «Lead» al enviar; si no, lo manda el servidor cuando la persona califica
+      if (res.lead !== false) announce('salesmart:lead', detail);
       if (!calendar || !res.booking || res.booking.status !== 'open') { finish(res.message, res.redirect_url); return; }
       accepted = res;
       if (chosen) reserve(chosen);
