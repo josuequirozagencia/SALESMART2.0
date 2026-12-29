@@ -24,6 +24,7 @@ const agent = (over: Partial<Agent> = {}): Agent => ({
   always_on: true,
   capture_fields: [],
   tasks_enabled: false,
+  handoff_summary_enabled: false,
   suggestions_enabled: false,
   read_images: false,
   transcribe_audio: false,
@@ -320,7 +321,7 @@ describe('Agentes IA · Comportamiento', () => {
     await userEvent.click(d.getByLabelText(/Responder a toda hora/));
     await userEvent.click(conns.getByRole('checkbox', { name: 'Atender «WhatsApp Norte»' }));
     await userEvent.click(d.getByRole('button', { name: 'Guardar' }));
-    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ reply_delay_seconds: 0, split_enabled: true, split_blocks: 4, transfer_enabled: true, transfer_queue_id: 'q1', always_on: false, capture_fields: [], tasks_enabled: false, update_name_enabled: false, qualify_enabled: false, qualify_notes: '', pipeline_enabled: false, pipeline_create: false, pipeline_stages: [], suggestions_enabled: false, read_images: false, transcribe_audio: false, audio_fallback_text: null, share_products_enabled: false, share_prices: false, agenda_enabled: false, agenda_mode: 'owner', agenda_id: null }));
+    await waitFor(() => expect(w.calls['patch']![0]!.body).toEqual({ reply_delay_seconds: 0, split_enabled: true, split_blocks: 4, transfer_enabled: true, transfer_queue_id: 'q1', always_on: false, capture_fields: [], tasks_enabled: false, update_name_enabled: false, qualify_enabled: false, qualify_notes: '', pipeline_enabled: false, pipeline_create: false, pipeline_stages: [], handoff_summary_enabled: false, suggestions_enabled: false, read_images: false, transcribe_audio: false, audio_fallback_text: null, share_products_enabled: false, share_prices: false, agenda_enabled: false, agenda_mode: 'owner', agenda_id: null }));
     await waitFor(() => expect(w.calls['channels']![0]!.body).toEqual({ channel_ids: ['c1'] }));
     expect(await d.findByText('Cambios guardados.')).toBeInTheDocument();
   });

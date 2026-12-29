@@ -55,6 +55,7 @@ export interface AgentDetail extends AgentCard {
   split_blocks: number;
   transfer_enabled: boolean;
   transfer_queue_id: string | null;
+  handoff_summary_enabled: boolean;
   always_on: boolean;
   reply_delay_seconds: number;
   capture_fields: string[];
@@ -326,6 +327,7 @@ export class AgentsService {
             changes.push({ field: 'pipeline_stages', oldValue: cur.pipelineRules.map((r) => r.stage_id), newValue: next.map((r) => r.stage_id) });
           }
         }
+        if (patch.handoff_summary_enabled !== undefined) note('handoff_summary_enabled', cur.handoffSummaryEnabled, patch.handoff_summary_enabled, () => (set.handoffSummaryEnabled = patch.handoff_summary_enabled!));
         if (patch.suggestions_enabled !== undefined) note('suggestions_enabled', cur.suggestionsEnabled, patch.suggestions_enabled, () => (set.suggestionsEnabled = patch.suggestions_enabled!));
         if (patch.read_images !== undefined) note('read_images', cur.readImages, patch.read_images, () => (set.readImages = patch.read_images!));
         if (patch.audio_fallback_text !== undefined) note('audio_fallback_text', cur.audioFallbackText === null ? 'sin texto' : 'con texto', patch.audio_fallback_text === null ? 'sin texto' : 'con texto', () => (set.audioFallbackText = patch.audio_fallback_text ?? null));
@@ -580,6 +582,7 @@ export class AgentsService {
       pipeline_enabled: r.pipelineEnabled,
       pipeline_stages: r.pipelineRules,
       pipeline_create: r.pipelineCreate,
+      handoff_summary_enabled: r.handoffSummaryEnabled,
       suggestions_enabled: r.suggestionsEnabled,
       read_images: r.readImages,
       transcribe_audio: r.transcribeAudio,

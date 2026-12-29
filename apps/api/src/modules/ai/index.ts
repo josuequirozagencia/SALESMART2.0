@@ -24,3 +24,4 @@ export { composePrompt, unknownAgentVariables, AGENT_BUILT_IN, COVERS, type Cove
 export { MAX_CHUNKS_PER_AGENT } from './knowledge/vector-store';
 export { AgentTestService, FRAGMENTS_PER_TURN, type TurnView } from './agents/agent-test.service';
 export { buildChatMessages, splitReply, trimReply, estimateInputTokens, MAX_HISTORY_TURNS } from './agents/agent-chat';
+export { HandoffSummaryService } from './runtime/handoff-summary.service';

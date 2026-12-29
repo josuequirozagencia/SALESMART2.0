@@ -105,7 +105,7 @@ export class AiTeamService {
           ) x GROUP BY x.with_ai`)
       ).rows;
       const [spent] = seesCredits
-        ? (await tx.execute<{ n: string }>(sql`SELECT COALESCE(sum(-credits), 0)::text AS n FROM ai_ledger WHERE kind IN ('use', 'suggest', 'follow_up') AND created_at >= ${from}::timestamptz AND created_at < ${to}::timestamptz`)).rows
+        ? (await tx.execute<{ n: string }>(sql`SELECT COALESCE(sum(-credits), 0)::text AS n FROM ai_ledger WHERE kind IN ('use', 'suggest', 'follow_up', 'summary') AND created_at >= ${from}::timestamptz AND created_at < ${to}::timestamptz`)).rows
         : [undefined];
 
       const time = (who: 'ai' | 'human') => {

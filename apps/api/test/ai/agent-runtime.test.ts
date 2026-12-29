@@ -10,7 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
-import { AGENT_FRESH_MS, AgentRuntimeService, AI_PROVIDER, AiModule, AiProviderError, asksForPerson, FakeAiProvider, HANDOFF_MESSAGE, KnowledgeProcessorService, MAX_AGENT_TURNS } from '../../src/modules/ai';
+import { AGENT_FRESH_MS, AgentRuntimeJob, AgentRuntimeService, AI_PROVIDER, AiModule, AiProviderError, asksForPerson, FakeAiProvider, HANDOFF_MESSAGE, HandoffSummaryService, KnowledgeProcessorService, MAX_AGENT_TURNS } from '../../src/modules/ai';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
 import { AiLimitsService, AiModelPricesService, AiPricingService } from '../../src/modules/platform';
@@ -655,6 +655,106 @@ describe('concurrencia y aislamiento', () => {
     expect(await aiMessages(b.id)).toHaveLength(1);
     expect((await ledger(ORG_A)).filter((l) => l['kind'] === 'use')).toHaveLength(0);
     expect((await ledger(ORG_B)).filter((l) => l['kind'] === 'use').length).toBeGreaterThan(0);
+  });
+});
+
+describe('resumen para quien recibe el chat (nota interna)', () => {
+  const RESUMEN = 'Qué busca: corte para su hijo\nQué preguntó: horarios\nQué se le respondió: se le pasó con una persona\nSiguiente paso: ofrecer horarios';
+  const summarize = (at: Date = new Date(), org = ORG_A) => TenantContext.run({ organizationId: org }, () => app.get(HandoffSummaryService).runDue(at));
+  const pending = async (conv: string) => (await state(conv))?.['summary_next_at'] ?? null;
+  const summaryNotes = async (conv: string) => (await notes(conv)).filter((b) => b.startsWith('Resumen de '));
+
+  async function asksForHuman(patch: Record<string, unknown> = { handoff_summary_enabled: true }): Promise<{ id: string; contact: string }> {
+    await liveAgent({ patch });
+    const c = await mkConv();
+    await inbound(c.id, 'Busco un corte para mi hijo, quiero hablar con un asesor');
+    await tick();
+    ai.chatReply = () => RESUMEN;
+    return c;
+  }
+
+  it('al pasar el chat deja una nota interna que el cliente no recibe, cobrada como «summary» y una sola vez; no le llegan al modelo las notas ni el teléfono', async () => {
+    const c = await asksForHuman();
+    expect(await pending(c.id)).not.toBeNull();
+    await admin.query(`INSERT INTO messages(id, organization_id, conversation_id, channel_account_id, direction, sender_type, kind, body, status, sent_at) VALUES (gen_random_uuid(), $1, $2, $3, 'out', 'system', 'note', 'NOTA-SECRETA', 'internal', now())`, [ORG_A, c.id, channelA]);
+    expect(await summarize(new Date(Date.now() + 1000))).toBe(1);
+    expect(await summaryNotes(c.id)).toEqual([`Resumen de Sofía (IA)\n${RESUMEN}`]);
+    const [note] = (await messagesOf(c.id)).filter((m) => String(m['body']).startsWith('Resumen de '));
+    expect(note).toMatchObject({ kind: 'note', status: 'internal', sender_type: 'system' });
+    expect((await aiMessages(c.id)).map((m) => m['body'])).toEqual([HANDOFF_MESSAGE]);
+    const sent = JSON.stringify(chats().at(-1));
+    expect(sent).toContain('Busco un corte para mi hijo');
+    expect(sent).not.toContain('NOTA-SECRETA');
+    expect(sent).not.toContain('+593');
+    const charged = (await ledger()).filter((l) => l['kind'] === 'summary');
+    expect(charged).toHaveLength(1);
+    expect(Number(charged[0]!['credits'])).toBeLessThan(0);
+    expect(await pending(c.id)).toBeNull();
+    expect(await summarize(new Date(Date.now() + 10 * MIN))).toBe(0);
+    expect(await summaryNotes(c.id)).toHaveLength(1);
+  });
+
+  it('con la opción apagada (por omisión) no se pide ni se cobra nada', async () => {
+    const c = await asksForHuman({});
+    expect(await pending(c.id)).toBeNull();
+    expect(await summarize(new Date(Date.now() + 1000))).toBe(0);
+    expect(await summaryNotes(c.id)).toHaveLength(0);
+    expect(chats()).toHaveLength(0);
+  });
+
+  it('un fallo pasajero se reintenta más tarde y a los tres se abandona sin molestar el pase', async () => {
+    const c = await asksForHuman();
+    let at = Date.now() + 1000;
+    for (let i = 0; i < 3; i++) {
+      ai.failNext(new AiProviderError('ocupado', true));
+      expect(await summarize(new Date(at))).toBe(1);
+      at += 5 * MIN;
+    }
+    expect(await pending(c.id)).toBeNull();
+    expect(await summaryNotes(c.id)).toHaveLength(0);
+    expect((await ledger()).filter((l) => l['kind'] === 'summary')).toHaveLength(0);
+    expect((await admin.query(`SELECT 1 FROM ai_holds WHERE status = 'active'`)).rowCount).toBe(0);
+    expect(await state(c.id)).toMatchObject({ status: 'handed_off', reason: 'requested' });
+  });
+
+  it('sin créditos no hay resumen y no se insiste', async () => {
+    await admin.query(`UPDATE trial_config SET welcome_credits = 0`);
+    app.get(OrgDirectoryService).invalidate();
+    const c = await asksForHuman();
+    expect(await summarize(new Date(Date.now() + 1000))).toBe(1);
+    expect(await pending(c.id)).toBeNull();
+    expect(await summaryNotes(c.id)).toHaveLength(0);
+    expect(chats()).toHaveLength(0);
+  });
+
+  it('si el pase es porque la IA está caída, no se pide resumen', async () => {
+    await liveAgent({ patch: { handoff_summary_enabled: true } });
+    const c = await mkConv();
+    await inbound(c.id, 'Hola');
+    let at = Date.now();
+    for (let i = 0; i < 5; i++) {
+      ai.failNext(new AiProviderError('ocupado', true));
+      await tick(new Date(at));
+      at += 5 * MIN;
+    }
+    expect(await state(c.id)).toMatchObject({ status: 'handed_off', reason: 'ai_error' });
+    expect(await pending(c.id)).toBeNull();
+  });
+
+  it('si reanudan al agente antes de escribirlo, ya no hay resumen', async () => {
+    const c = await asksForHuman();
+    expect((await call('POST', `/conversations/${c.id}/ai/resume`, T.alice)).status).toBe(200);
+    expect(await pending(c.id)).toBeNull();
+    expect(await summarize(new Date(Date.now() + 1000))).toBe(0);
+  });
+
+  it('la pasada de otra empresa no lo toca; la tarea periódica sí lo escribe', async () => {
+    const c = await asksForHuman();
+    expect(await summarize(new Date(Date.now() + 1000), ORG_B)).toBe(0);
+    expect(await summaryNotes(c.id)).toHaveLength(0);
+    await app.get(AgentRuntimeJob).run(new Date(Date.now() + 1000));
+    expect(await summaryNotes(c.id)).toHaveLength(1);
+    expect((await ledger(ORG_B)).filter((l) => l['kind'] === 'summary')).toHaveLength(0);
   });
 });
 

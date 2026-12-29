@@ -30,6 +30,8 @@ export const updateAgentSchema = z
     split_blocks: z.number().int().min(1).max(5),
     transfer_enabled: z.boolean(),
     transfer_queue_id: z.uuid().nullable(),
+    /** Al pasar la conversación a una persona, dejar una nota interna con el resumen (gasta créditos). */
+    handoff_summary_enabled: z.boolean(),
     always_on: z.boolean(),
     /** Segundos de espera desde el último mensaje del cliente antes de contestar (hasta 10 minutos). */
     reply_delay_seconds: z.number().int().min(0).max(600),

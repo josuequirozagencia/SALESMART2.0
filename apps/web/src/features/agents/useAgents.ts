@@ -47,6 +47,8 @@ export interface Agent extends AgentCard {
   pipeline_stages?: Array<{ stage_id: string; when: string }>;
   pipeline_create?: boolean;
   /** Las personas del equipo pueden pedirle un borrador de respuesta en el Inbox (v11 S4). */
+  /** Al pasar la conversación a una persona, deja una nota interna con el resumen. */
+  handoff_summary_enabled: boolean;
   suggestions_enabled: boolean;
   /** El agente lee las imágenes del cliente (v13 S5, ADR-70). */
   read_images: boolean;
@@ -140,6 +142,7 @@ export type AgentPatch = Partial<{
   pipeline_enabled?: boolean;
   pipeline_stages?: Array<{ stage_id: string; when: string }>;
   pipeline_create?: boolean;
+  handoff_summary_enabled: boolean;
   suggestions_enabled: boolean;
   read_images: boolean;
   transcribe_audio: boolean;
