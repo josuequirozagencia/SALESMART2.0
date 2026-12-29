@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { weekSchema } from '../sla';
 import { BUTTON_SHAPES, FIELD_KINDS, MAX_DOMAINS, MAX_FIELDS, MAX_OPTIONS } from './form-model';
 
 const name = z.string().trim().min(1).max(80);
@@ -14,6 +15,9 @@ export const updateFormSchema = z
   .strictObject({
     name,
     description,
+    /** Lo que ve el visitante antes de contestar; vacío = sin encabezado o sin texto. */
+    heading: z.string().trim().max(120).nullable(),
+    intro: z.string().trim().max(2000).nullable(),
     queue_id: z.uuid().nullable(),
     /** Asesor fijo (ADR-98): recibe los leads que aún no tienen responsable. */
     owner_id: z.uuid().nullable(),
@@ -36,6 +40,8 @@ export const updateFormSchema = z
     /** Agenda del formulario (ADR-104): el tipo de cita que reserva el visitante (null = el formulario no agenda) y dónde. */
     booking_type_id: z.uuid().nullable(),
     booking_agenda_id: z.uuid().nullable(),
+    /** Días y horas para agendar propios del formulario; null = los de la agenda. */
+    booking_days: weekSchema.nullable(),
     booking_order: z.enum(BOOKING_ORDERS),
     /** La conexión de WhatsApp que envía la confirmación con el enlace; la oficial necesita una plantilla. */
     booking_channel_id: z.uuid().nullable(),

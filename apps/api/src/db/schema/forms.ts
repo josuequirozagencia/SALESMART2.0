@@ -23,6 +23,9 @@ export const forms = tenantTable(
     id: uuid('id').primaryKey().$defaultFn(uuidv7),
     name: text('name').notNull(),
     description: text('description'),
+    /** Encabezado y texto que ve el visitante sobre (o junto a) el formulario. `intro` admite `**negrita**`, viñetas `- ` y enlaces `https://`: la página lo dibuja con nodos, nunca como HTML. */
+    heading: text('heading'),
+    intro: text('intro'),
     status: text('status').notNull().default('draft'),
     queueId: uuid('queue_id'),
     /** Asesor fijo (ADR-98): recibe los leads de este formulario mientras pueda recibir trabajo; si no puede, reparte el departamento. Un contacto que ya tiene responsable lo conserva. */
@@ -54,6 +57,8 @@ export const forms = tenantTable(
     bookingTypeId: uuid('booking_type_id'),
     /** La agenda compartida donde caen las citas; nulo = la del tipo y, sin ella, la agenda personal del asesor fijo. */
     bookingAgendaId: uuid('booking_agenda_id'),
+    /** Días y horas en que se puede agendar desde este formulario (la misma forma que `agendas.days`); nulo = las horas de atención de la agenda. */
+    bookingDays: jsonb('booking_days').$type<number[][][]>(),
     /** Qué ve primero el visitante: las preguntas (`form_first`) o el calendario (`calendar_first`). */
     bookingOrder: text('booking_order').notNull().default('form_first'),
     /** La conexión de WhatsApp por la que sale la confirmación con el enlace; nulo = solo se muestra en pantalla. */
@@ -93,6 +98,9 @@ export const forms = tenantTable(
     check('forms_booking_order_valid', sql`${t['bookingOrder']!} IN ('form_first', 'calendar_first')`),
     check('forms_booking_consistent', sql`(${t['bookingTypeId']!} IS NOT NULL OR num_nonnulls(${t['bookingAgendaId']!}, ${t['bookingChannelId']!}) = 0) AND (${t['bookingChannelId']!} IS NOT NULL OR ${t['bookingTemplateId']!} IS NULL)`),
     check('forms_booking_params_shape', sql`jsonb_typeof(${t['bookingParams']!}) = 'object' AND length(${t['bookingParams']!}::text) <= 4000`),
+    check('forms_booking_days_shape', sql`${t['bookingDays']!} IS NULL OR (${t['bookingTypeId']!} IS NOT NULL AND jsonb_typeof(${t['bookingDays']!}) = 'array' AND jsonb_array_length(${t['bookingDays']!}) = 7)`),
+    check('forms_heading_len', sql`${t['heading']!} IS NULL OR length(btrim(${t['heading']!})) BETWEEN 1 AND 120`),
+    check('forms_intro_len', sql`${t['intro']!} IS NULL OR length(btrim(${t['intro']!})) BETWEEN 1 AND 2000`),
     check('forms_disqualified_len', sql`length(btrim(${t['disqualifiedMessage']!})) BETWEEN 1 AND 300`),
     check('forms_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 80`),
     check('forms_description_len', sql`${t['description']!} IS NULL OR length(${t['description']!}) <= 300`),

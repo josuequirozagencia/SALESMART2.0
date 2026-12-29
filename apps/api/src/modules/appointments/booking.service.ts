@@ -26,6 +26,8 @@ export interface BookingTarget {
   /** El departamento de la conversación: su horario vale para la agenda personal sin horario propio. */
   readonly queueId: string | null;
   readonly timeZone: string;
+  /** Horario que reemplaza al de la agenda o la persona (el de un formulario, ADR-104): los feriados y las citas ya tomadas siguen contando. */
+  readonly days?: number[][][] | null;
 }
 
 /** Las reglas del tipo de cita que se exigen en una reserva AUTOMÁTICA (la IA): anticipación mínima y horizonte. Además exigen horario de atención y rejilla de 15 minutos. */
@@ -164,6 +166,11 @@ export class BookingService {
   }
 
   private async calendar(tx: TenantTx, t: BookingTarget, resource: Resource): Promise<Calendar> {
+    const own = await this.agendaCalendar(tx, t, resource);
+    return t.days ? { ...own, week: weekFromJson(t.days) } : own;
+  }
+
+  private async agendaCalendar(tx: TenantTx, t: BookingTarget, resource: Resource): Promise<Calendar> {
     if (t.agendaId) {
       const base = (await this.sla.calendars(tx, t.timeZone)).forQueue(resource.inheritQueueId);
       return resource.agendaDays ? { ...base, week: weekFromJson(resource.agendaDays) } : base;

@@ -7,6 +7,7 @@ import { FormBookingService, formBookingKey } from '../appointments';
 import { writeAudit } from '../audit';
 import { CustomValuesService } from '../custom-fields';
 import { FormRoutesService, OrgDirectoryService, OrgMembersService } from '../organizations';
+import { parseWeek, weekFromJson, weekHasOpenTime, weekToInput, weekToJson } from '../sla';
 import { TemplatesService } from '../templates';
 import { resolveParam, resolveText } from './form-follow-up.service';
 import { customKeyOf, keyFromLabel, normalizeDomains, validateStructure, type FieldSpec } from './form-model';
@@ -43,6 +44,9 @@ export interface FormCard {
   created_at: string;
 }
 export interface FormDetail extends FormCard {
+  /** Encabezado y texto que ve el visitante. */
+  heading: string | null;
+  intro: string | null;
   queue_id: string | null;
   /** Asesor fijo de los leads de este formulario; null = los reparte el departamento. */
   owner_id: string | null;
@@ -57,7 +61,7 @@ export interface FormDetail extends FormCard {
   phone_prefix: string;
   follow_up: { task: boolean; channel_id: string | null; template_id: string | null; params: Record<string, string>; text: string | null; ai: boolean };
   /** Agenda del formulario (ADR-104); `type_id` nulo = no agenda. */
-  booking: { type_id: string | null; agenda_id: string | null; order: 'form_first' | 'calendar_first'; channel_id: string | null; template_id: string | null; params: Record<string, string> };
+  booking: { type_id: string | null; agenda_id: string | null; days: ReturnType<typeof weekToInput> | null; order: 'form_first' | 'calendar_first'; channel_id: string | null; template_id: string | null; params: Record<string, string> };
   disqualified_message: string;
   fields: FieldView[];
   /** Qué le falta para poder publicarse (vacío = lista). */
@@ -90,6 +94,7 @@ export interface FormOptions {
 interface BookingChoice {
   typeId: string | null;
   agendaId: string | null;
+  days: number[][][] | null;
   channelId: string | null;
   templateId: string | null;
   params: Record<string, string>;
@@ -162,7 +167,7 @@ export class FormsService {
       return { row, fields, n: s?.n ?? 0, last: s?.last ?? null, missing: await this.missing(tx, row, fields, assignable) };
     });
     const token = (await this.tokens([id])).get(id) ?? '';
-    return { ...this.card(row, fields.length, n, last, token), queue_id: row.queueId, owner_id: row.ownerId, design: { button_color: row.buttonColor, button_shape: row.buttonShape, button_text: row.buttonText }, pipeline_id: row.pipelineId, stage_id: row.stageId, extra_tag_id: row.extraTagId, consent_text: row.consentText, thanks_message: row.thanksMessage, redirect_url: row.redirectUrl, allowed_domains: row.allowedDomains, phone_prefix: row.phonePrefix, follow_up: { task: row.followUpTask, channel_id: row.followUpChannelId, template_id: row.followUpTemplateId, params: row.followUpParams, text: row.followUpText, ai: row.followUpAi }, booking: { type_id: row.bookingTypeId, agenda_id: row.bookingAgendaId, order: row.bookingOrder as 'form_first' | 'calendar_first', channel_id: row.bookingChannelId, template_id: row.bookingTemplateId, params: row.bookingParams }, disqualified_message: row.disqualifiedMessage, fields: fields.map(fieldView), missing };
+    return { ...this.card(row, fields.length, n, last, token), heading: row.heading, intro: row.intro, queue_id: row.queueId, owner_id: row.ownerId, design: { button_color: row.buttonColor, button_shape: row.buttonShape, button_text: row.buttonText }, pipeline_id: row.pipelineId, stage_id: row.stageId, extra_tag_id: row.extraTagId, consent_text: row.consentText, thanks_message: row.thanksMessage, redirect_url: row.redirectUrl, allowed_domains: row.allowedDomains, phone_prefix: row.phonePrefix, follow_up: { task: row.followUpTask, channel_id: row.followUpChannelId, template_id: row.followUpTemplateId, params: row.followUpParams, text: row.followUpText, ai: row.followUpAi }, booking: { type_id: row.bookingTypeId, agenda_id: row.bookingAgendaId, days: row.bookingDays ? weekToInput(weekFromJson(row.bookingDays)) : null, order: row.bookingOrder as 'form_first' | 'calendar_first', channel_id: row.bookingChannelId, template_id: row.bookingTemplateId, params: row.bookingParams }, disqualified_message: row.disqualifiedMessage, fields: fields.map(fieldView), missing };
   }
 
   /** Lo que el editor ofrece para elegir (ADR-98): las personas que pueden recibir leads y las conexiones de WhatsApp por las que sale el seguimiento, con el agente de IA de cada una. */
@@ -281,6 +286,8 @@ export class FormsService {
         };
         if (patch.name !== undefined) note('name', 'name', cur.name, patch.name);
         if (patch.description !== undefined) note('description', 'description', cur.description, patch.description?.trim() || null);
+        if (patch.heading !== undefined) note('heading', 'heading', cur.heading, patch.heading || null);
+        if (patch.intro !== undefined && (patch.intro || null) !== cur.intro) note('intro', 'intro', { length: cur.intro?.length ?? 0 }, patch.intro || null);
         if (patch.queue_id !== undefined) note('queue_id', 'queueId', cur.queueId, patch.queue_id);
         if (patch.owner_id !== undefined) note('owner_id', 'ownerId', cur.ownerId, patch.owner_id);
         if (patch.button_color !== undefined) note('button_color', 'buttonColor', cur.buttonColor, patch.button_color);
@@ -306,6 +313,7 @@ export class FormsService {
         if (patch.follow_up_params !== undefined) note('follow_up_params', 'followUpParams', cur.followUpParams, patch.follow_up_params);
         note('booking_type_id', 'bookingTypeId', cur.bookingTypeId, book.typeId);
         note('booking_agenda_id', 'bookingAgendaId', cur.bookingAgendaId, book.agendaId);
+        note('booking_days', 'bookingDays', cur.bookingDays, book.days);
         note('booking_channel_id', 'bookingChannelId', cur.bookingChannelId, book.channelId);
         note('booking_template_id', 'bookingTemplateId', cur.bookingTemplateId, book.templateId);
         note('booking_params', 'bookingParams', cur.bookingParams, book.params);
@@ -395,7 +403,7 @@ export class FormsService {
 
   /** Qué le falta a un formulario para poder publicarse. Los dominios NO son un requisito (ADR-98): el enlace público funciona sin ellos; solo hacen falta para incrustarlo en otra página. */
   private async missing(tx: TenantTx, f: FormRow, fields: readonly FieldRow[], assignable: ReadonlySet<string>): Promise<string[]> {
-    const agenda = f.bookingTypeId ? await this.booking.problem(tx, { typeId: f.bookingTypeId, agendaId: f.bookingAgendaId, ownerId: f.ownerId, queueId: f.queueId }, assignable) : null;
+    const agenda = f.bookingTypeId ? await this.booking.problem(tx, { typeId: f.bookingTypeId, agendaId: f.bookingAgendaId, ownerId: f.ownerId, queueId: f.queueId, days: f.bookingDays }, assignable) : null;
     return [...validateStructure(fields.map(specOf)).map((i) => i.message), ...(agenda ? [agenda] : [])];
   }
 
@@ -404,12 +412,12 @@ export class FormsService {
    * necesita una plantilla aprobada, porque el lead aún no escribió.
    */
   private async assertBooking(tx: TenantTx, cur: FormRow, patch: UpdateFormDto): Promise<BookingChoice> {
-    const same: BookingChoice = { typeId: cur.bookingTypeId, agendaId: cur.bookingAgendaId, channelId: cur.bookingChannelId, templateId: cur.bookingTemplateId, params: cur.bookingParams };
-    if (patch.booking_type_id === undefined && patch.booking_agenda_id === undefined && patch.booking_channel_id === undefined && patch.booking_template_id === undefined && patch.booking_params === undefined) return same;
+    const same: BookingChoice = { typeId: cur.bookingTypeId, agendaId: cur.bookingAgendaId, days: cur.bookingDays, channelId: cur.bookingChannelId, templateId: cur.bookingTemplateId, params: cur.bookingParams };
+    if (patch.booking_type_id === undefined && patch.booking_agenda_id === undefined && patch.booking_days === undefined && patch.booking_channel_id === undefined && patch.booking_template_id === undefined && patch.booking_params === undefined) return same;
     const typeId = patch.booking_type_id !== undefined ? patch.booking_type_id : same.typeId;
     if (typeId === null) {
-      if (patch.booking_agenda_id || patch.booking_channel_id || patch.booking_template_id) throw bad('booking_type_id', 'required', 'Elige primero el tipo de cita');
-      return { typeId: null, agendaId: null, channelId: null, templateId: null, params: {} };
+      if (patch.booking_agenda_id || patch.booking_days || patch.booking_channel_id || patch.booking_template_id) throw bad('booking_type_id', 'required', 'Elige primero el tipo de cita');
+      return { typeId: null, agendaId: null, days: null, channelId: null, templateId: null, params: {} };
     }
     const agendaId = patch.booking_agenda_id !== undefined ? patch.booking_agenda_id : same.agendaId;
     const channelId = patch.booking_channel_id !== undefined ? patch.booking_channel_id : same.channelId;
@@ -422,7 +430,14 @@ export class FormsService {
       const [a] = await tx.select({ id: agendas.id }).from(agendas).where(and(eq(agendas.id, agendaId), isNull(agendas.archivedAt))).limit(1);
       if (!a) throw bad('booking_agenda_id', 'not_found', 'La agenda no existe o está archivada');
     }
-    const next: BookingChoice = { typeId, agendaId, channelId, templateId, params };
+    let days = same.days;
+    if (patch.booking_days !== undefined) {
+      const parsed = patch.booking_days ? parseWeek(patch.booking_days) : null;
+      if (parsed && !parsed.ok) throw bad(`booking_days.${parsed.path}`, 'invalid_hours', parsed.message);
+      if (parsed?.ok && !weekHasOpenTime(parsed.week)) throw bad('booking_days', 'invalid_hours', 'Elige al menos un día con horas para agendar, o usa el horario de la agenda');
+      days = parsed?.ok ? weekToJson(parsed.week) : null;
+    }
+    const next: BookingChoice = { typeId, agendaId, days, channelId, templateId, params };
     if (channelId === null) {
       if (patch.booking_template_id) throw bad('booking_channel_id', 'needs_channel', 'Elige la conexión de WhatsApp por la que sale la confirmación');
       return next;

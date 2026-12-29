@@ -5,6 +5,7 @@ import { Icon } from '../../ui/Icon';
 import { disqualifying, hasPlaceholder, isChoice, isFixed, KINDS, MAX_FIELDS, moveField, newField, QUICK_ADD, targetsFor, withDisqualify, withKind, withOptions, type Draft, type DraftField, type Edit } from './formDraft';
 import { areaCls, checkCls, selectCls, STEP_TITLE } from './parts';
 import type { FieldKind } from './useForms';
+import { HeadingSection } from './HeadingSection';
 import { useReorder } from './useReorder';
 
 const small = '!px-3 !py-1.5 !text-[12.5px] max-md:min-h-11';
@@ -66,6 +67,7 @@ export function FieldsStep({ d, edit, custom }: { d: Draft; edit: Edit; custom: 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
       <Field label="Nombre del formulario" required hint="Solo lo ve tu equipo.">{(p) => <Input {...p} value={d.name} maxLength={80} onChange={(e) => edit({ name: e.target.value })} />}</Field>
+      <HeadingSection d={d} edit={edit} />
       <section aria-label="Agregar un campo" className="grid gap-2">
         <h2 className={STEP_TITLE}>Agregar un campo</h2>
         <div className="flex flex-wrap gap-2">

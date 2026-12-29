@@ -50,11 +50,16 @@ async function answer(page: Page, name: string, phone: string, option: string): 
   await page.locator('input[name=consent]').check();
   await page.getByRole('button', { name: 'Enviar' }).click();
 }
-/** Elige el primer día con horas y devuelve la hora elegida. */
-async function choose(page: Page): Promise<string> {
+/** Elige un día con horas (el primero, o uno entero) y devuelve la hora elegida. A hoy pueden faltarle las horas que ya pasaron o que están muy cerca: quien compara la lista completa pide `fullDay`. */
+async function choose(page: Page, fullDay = false): Promise<string> {
   const calendar = page.getByRole('region', { name: 'Elige el día y la hora' });
-  await expect(calendar.locator('button.day:not([disabled])').first()).toBeVisible();
-  await calendar.locator('button.day:not([disabled])').first().click();
+  const days = calendar.locator('button.day:not([disabled])');
+  await expect(days.first()).toBeVisible();
+  if (fullDay && (await days.count()) > 1) await days.nth(1).click();
+  else {
+    if (fullDay) await calendar.getByRole('button', { name: 'Mes siguiente' }).click(); // hoy es el último día del mes
+    await days.first().click();
+  }
   const hour = calendar.locator('button.hour').first();
   const text = await hour.innerText();
   await hour.click();
@@ -148,5 +153,56 @@ for (const { width, dark } of [{ width: 1024, dark: true }, { width: 360, dark: 
     await answer(visitor, 'Lucía Paredes', '0984217730', 'Más de $500 al mes');
     await expect(visitor.getByText('Tu cita quedó agendada')).toBeVisible({ timeout: 20_000 });
     await expect(visitor.locator('.when')).toContainText(hour);
+  });
+}
+
+for (const width of [1280, 390]) {
+  test(`encabezado y horario propio, a ${width} px: el visitante lee el detalle y solo ve las horas elegidas`, async ({ page, request, context }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const email = await createAccount(request, uniqueEmail(`adr104-enc-${width}`));
+    await seed(request, email);
+    await openEditor(page, email);
+    await configure(page);
+    await page.getByLabel('Título').fill('Agenda de auditoría de marketing');
+    await page.getByLabel('Texto', { exact: true }).fill('**Descubre por qué tus anuncios no convierten**\n\n- Revisamos tus campañas de Meta Ads\n- Detectamos dónde se pierden tus clientes\n- Te llevas un plan de acción\n\nMira ejemplos en https://ejemplo.test/casos');
+    if (width >= 1024) await expect(preview(page).getByRole('heading', { name: 'Agenda de auditoría de marketing' })).toBeVisible();
+    await noOverflow(page, width);
+    await page.screenshot({ path: `test-results/adr104-encabezado-editor-${width}.png`, fullPage: true });
+    await page.getByRole('tab', { name: 'Agenda' }).click();
+    await page.getByRole('radio', { name: /Primero el calendario/ }).click();
+    await page.getByRole('radio', { name: /Solo los horarios que yo elija/ }).click();
+    for (const day of ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']) {
+      const open = page.getByLabel(`${day} abierto`);
+      if (!(await open.isChecked())) await open.check();
+      await page.getByLabel(`${day} tramo 1 desde`).fill('19:00');
+      await page.getByLabel(`${day} tramo 1 hasta`).fill('20:30');
+    }
+    if (width >= 1024) {
+      await preview(page).locator('button.day:not([disabled])').first().click();
+      await expect(preview(page).locator('button.hour')).toHaveText([/^7:00/, /^7:30/, /^8:00/]);
+    }
+    await noOverflow(page, width);
+    expect((await page.evaluate(auditContrast)).low).toEqual([]);
+    await page.screenshot({ path: `test-results/adr104-horarios-editor-${width}.png`, fullPage: true });
+    const link = await publish(page);
+
+    const visitor = await context.newPage();
+    await visitor.setViewportSize({ width, height: 900 });
+    await visitor.goto(link);
+    await expect(visitor.getByRole('heading', { name: 'Agenda de auditoría de marketing' })).toBeVisible();
+    await expect(visitor.getByText('30 minutos', { exact: true })).toBeVisible();
+    await choose(visitor, true);
+    // La agenda atiende de 9 a 17: aquí solo salen las del formulario
+    await expect(visitor.locator('button.hour')).toHaveText([/^7:00/, /^7:30/, /^8:00/]);
+    await noOverflow(visitor, width);
+    expect((await visitor.evaluate(auditContrast)).low).toEqual([]);
+    await visitor.screenshot({ path: `test-results/adr104-encabezado-calendario-${width}.png`, fullPage: true });
+    await visitor.getByRole('button', { name: 'Continuar' }).click();
+    await expect(visitor.locator('.about .pick')).toContainText('7:00');
+    await visitor.screenshot({ path: `test-results/adr104-encabezado-preguntas-${width}.png`, fullPage: true });
+    await answer(visitor, 'Lucía Paredes', '0984217730', 'Más de $500 al mes');
+    await expect(visitor.getByText('Tu cita quedó agendada')).toBeVisible({ timeout: 20_000 });
+    await expect(visitor.getByRole('heading', { name: 'Agenda de auditoría de marketing' })).toBeVisible();
+    await visitor.screenshot({ path: `test-results/adr104-encabezado-listo-${width}.png`, fullPage: true });
   });
 }

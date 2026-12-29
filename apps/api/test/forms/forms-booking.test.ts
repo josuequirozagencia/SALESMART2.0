@@ -158,7 +158,7 @@ describe('configuración de la agenda del formulario', () => {
     const type = await mkType(T.alice);
     const agenda = await mkAgenda(T.alice);
     const f = await good<Form>(call('POST', '/forms', T.alice, { name: 'Uno' }), 201);
-    expect(f.booking).toEqual({ type_id: null, agenda_id: null, order: 'form_first', channel_id: null, template_id: null, params: {} });
+    expect(f.booking).toEqual({ type_id: null, agenda_id: null, days: null, order: 'form_first', channel_id: null, template_id: null, params: {} });
     const channel = await qr();
     const set = await good<Form & { disqualified_message: string }>(call('PATCH', `/forms/${f.id}`, T.alice, { booking_type_id: type, booking_agenda_id: agenda, booking_order: 'calendar_first', booking_channel_id: channel, disqualified_message: 'Por ahora no podemos ayudarte.' }));
     expect(set).toMatchObject({ booking: { type_id: type, agenda_id: agenda, order: 'calendar_first', channel_id: channel }, disqualified_message: 'Por ahora no podemos ayudarte.', missing: [] });
@@ -205,7 +205,7 @@ describe('agendar desde el formulario', () => {
   it('formulario → horas → cita: guarda el lead, crea la cita con su origen, ocupa la hora y repetir devuelve la misma', async () => {
     const f = await ready({ booking_type_id: await mkType(T.alice), booking_agenda_id: await mkAgenda(T.alice) });
     const def = await pub('GET', `/public/forms/${f.public_token}`);
-    expect(def.body.booking).toEqual({ order: 'form_first', type_name: 'Diagnóstico', duration_minutes: 30, timezone: TZ });
+    expect(def.body.booking).toEqual({ order: 'form_first', type_name: 'Diagnóstico', duration_minutes: 30, timezone: TZ, modality: 'in_person' });
     expect(JSON.stringify(def.body)).not.toMatch(/disqualif|agenda_id/); // el visitante no ve qué respuestas filtran
     const free = await slots(f.public_token);
     expect(free.length).toBeGreaterThan(10);
@@ -227,6 +227,55 @@ describe('agendar desde el formulario', () => {
     const subs = await good<{ items: Row[] }>(call('GET', `/forms/${f.id}/submissions`, T.alice));
     expect(subs.items[0]).toMatchObject({ disqualified: false, appointment: { id: a!['id'], starts_at: at, status: 'scheduled' } });
     expect(await rows(`SELECT 1 FROM notifications WHERE type = 'appointment_unassigned'`)).toHaveLength(1);
+  });
+
+  it('horario propio del formulario: solo ofrece y solo acepta esas horas, aunque la agenda atienda otras; quitarlo vuelve a las de la agenda', async () => {
+    const agenda = await mkAgenda(T.alice, { days: { mon: [['08:00', '12:00']] } });
+    const own = { mon: [['19:00', '20:00']], wed: [['10:00', '11:00'], ['15:00', '15:30']] };
+    const f = await ready({ booking_type_id: await mkType(T.alice), booking_agenda_id: agenda, booking_days: own });
+    const saved = await good<{ booking: { days: Row } }>(call('GET', `/forms/${f.id}`, T.alice));
+    expect(saved.booking.days).toEqual({ sun: [], tue: [], thu: [], fri: [], sat: [], ...own });
+    const local = (iso: string): string => new Intl.DateTimeFormat('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZone: TZ }).format(new Date(iso));
+    const free = await slots(f.public_token);
+    expect(new Set(free.map(local))).toEqual(new Set(['Mon 19:00', 'Mon 19:30', 'Wed 10:00', 'Wed 10:30', 'Wed 15:00']));
+    const { key } = await send(f.public_token);
+    // Una hora que la agenda sí atiende, pero el formulario no ofrece (lunes 08:00)
+    const monday = free.find((s) => local(s) === 'Mon 19:00')!;
+    const out = await book(f.public_token, key, new Date(new Date(monday).getTime() - 11 * 3_600_000 + 7 * DAY).toISOString());
+    expect([out.status, code(out)]).toEqual([409, 'SLOT_TAKEN']);
+    expect(out.body.error.details.every((d) => free.includes(d.message) || /^(Mon 19|Wed 1[05])/.test(local(d.message)))).toBe(true);
+    expect((await book(f.public_token, key, monday)).status).toBe(200);
+    expect(await slots(f.public_token)).not.toContain(monday);
+    // Lo que no es un horario se rechaza; otra empresa no puede tocarlo
+    const status = async (b: Row, token = T.alice): Promise<number> => (await call('PATCH', `/forms/${f.id}`, token, b)).status;
+    for (const days of [{}, { mon: [] }, { mon: [['12:00', '09:00']] }, { mon: [['09:00', '12:00'], ['11:00', '13:00']] }, { lunes: [['09:00', '12:00']] }]) expect(await status({ booking_days: days }), JSON.stringify(days)).toBe(400);
+    expect(await status({ booking_days: own }, T.bob)).toBe(404);
+    await good(call('PATCH', `/forms/${f.id}`, T.alice, { booking_days: null }));
+    expect(new Set((await slots(f.public_token)).map((s) => local(s).slice(0, 6)))).toEqual(new Set(['Mon 08', 'Mon 09', 'Mon 10', 'Mon 11']));
+    // Dejar de agendar suelta también el horario; sin tipo de cita no se puede poner
+    await good(call('PATCH', `/forms/${f.id}`, T.alice, { booking_days: own }));
+    expect((await good<{ booking: { days: unknown } }>(call('PATCH', `/forms/${f.id}`, T.alice, { booking_type_id: null }))).booking.days).toBeNull();
+    expect(await status({ booking_days: own })).toBe(400);
+  });
+
+  it('horario propio con la agenda personal del asesor: reemplaza al suyo y sus citas siguen ocupando', async () => {
+    const f = await ready({ booking_type_id: await mkType(T.alice), owner_id: IDS.carol, booking_days: { tue: [['20:00', '21:00']] } });
+    const free = await slots(f.public_token);
+    expect(free.length).toBeGreaterThanOrEqual(2);
+    const { key } = await send(f.public_token);
+    expect((await book(f.public_token, key, free[0]!)).status).toBe(200);
+    expect(await slots(f.public_token)).not.toContain(free[0]);
+  });
+
+  it('encabezado y texto: se guardan, salen en la definición pública y vacíos se quitan', async () => {
+    const intro = '**Agenda tu auditoría**\n- 30 minutos\n- https://ejemplo.test';
+    const f = await ready({ heading: '  Agenda de auditoría ', intro });
+    expect((await pub('GET', `/public/forms/${f.public_token}`)).body).toMatchObject({ heading: 'Agenda de auditoría', intro });
+    expect(await rows(`SELECT new_value FROM audit_logs WHERE entity_id = $1 AND field = 'heading'`, [f.id])).toHaveLength(1);
+    expect((await call('PATCH', `/forms/${f.id}`, T.alice, { heading: 'x'.repeat(121) })).status).toBe(400);
+    expect((await call('PATCH', `/forms/${f.id}`, T.alice, { intro: 'x'.repeat(2001) })).status).toBe(400);
+    await good(call('PATCH', `/forms/${f.id}`, T.alice, { heading: '', intro: ' ' }));
+    expect((await pub('GET', `/public/forms/${f.public_token}`)).body).toMatchObject({ heading: null, intro: null });
   });
 
   it('quien no pasa el filtro queda como lead, lee el otro mensaje y no puede agendar', async () => {

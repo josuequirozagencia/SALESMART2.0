@@ -374,7 +374,7 @@ export class AppointmentsService implements OnModuleInit {
    * confirmación, reserva atómica con sus bloqueos, la cita, los recordatorios, la auditoría con el origen del actor y los efectos de agendar (etiqueta, `Schedule` a Meta, etapa de cita, Google, hecho
    * para las reglas). Con `rules` (la IA y los formularios) se exige además horario, anticipación, horizonte y rejilla. Si otra petición con la MISMA llave ganó la carrera, devuelve esa cita en `twin`.
    */
-  async bookAs(tx: TenantTx, actor: AppointmentActor, key: string, input: CreateAppointmentDto, f: BookingFacts, o: { type: TypeRow | null; agendaId: string | null; timeZone: string; canForce: boolean; rules?: BookingRules; confirmationTemplate?: { id: string; params: Record<string, string> } }): Promise<{ appt: Row | null; twin: Row | null }> {
+  async bookAs(tx: TenantTx, actor: AppointmentActor, key: string, input: CreateAppointmentDto, f: BookingFacts, o: { type: TypeRow | null; agendaId: string | null; timeZone: string; canForce: boolean; rules?: BookingRules; days?: number[][][] | null; confirmationTemplate?: { id: string; params: Record<string, string> } }): Promise<{ appt: Row | null; twin: Row | null }> {
     const { type, agendaId } = o;
     const userId = actor.kind === 'user' ? actor.userId : null;
     const source = ACTOR_SOURCE[actor.kind];
@@ -392,7 +392,7 @@ export class AppointmentsService implements OnModuleInit {
     const durationMinutes = input.duration_minutes ?? type?.durationMinutes ?? 30;
     // La reserva es atómica (V28, D11/D14): se toman los bloqueos y solo entonces se mira si cabe. Mientras se esperaba, otra petición con la MISMA llave pudo crear la cita
     let twin: Row | undefined;
-    const forced = await this.booking.reserve(tx, { agendaId, ownerId: f.ownerId, queueId: f.queueId, timeZone: o.timeZone, startsAt, durationMinutes, force: input.force === true, canForce: o.canForce, ...(o.rules ? { rules: o.rules } : {}) }, async () => {
+    const forced = await this.booking.reserve(tx, { agendaId, ownerId: f.ownerId, queueId: f.queueId, timeZone: o.timeZone, startsAt, durationMinutes, force: input.force === true, canForce: o.canForce, ...(o.rules ? { rules: o.rules } : {}), ...(o.days ? { days: o.days } : {}) }, async () => {
       [twin] = await tx.select().from(appointments).where(eq(appointments.idempotencyKey, key)).limit(1);
       return twin !== undefined;
     });

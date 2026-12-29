@@ -1,5 +1,6 @@
-import type { CustomField, CustomFieldType } from '../../lib/types';
+import type { CustomField, CustomFieldType, WeekHours } from '../../lib/types';
 import type { IconName } from '../../ui/Icon';
+import { cloneWeek, validateWeek, WEEKDAYS } from '../sla/hours';
 import type { BookingOrder, FieldKind, FormDesign, FormDetail, FormField, FormPatch } from './useForms';
 
 /**
@@ -75,7 +76,11 @@ export interface Draft {
   booking_channel: string;
   booking_template: string;
   booking_params: Record<string, string>;
+  /** Horario propio para agendar; null = las horas de atención de la agenda. */
+  booking_days: WeekHours | null;
   disqualified_message: string;
+  heading: string;
+  intro: string;
 }
 export type Edit = (patch: Partial<Draft>) => void;
 
@@ -113,7 +118,10 @@ export function draftOf(f: FormDetail): Draft {
     booking_channel: f.booking.channel_id ?? '',
     booking_template: f.booking.template_id ?? '',
     booking_params: f.booking.params,
+    booking_days: f.booking.days ? cloneWeek(f.booking.days) : null,
     disqualified_message: f.disqualified_message,
+    heading: f.heading ?? '',
+    intro: f.intro ?? '',
   };
 }
 
@@ -190,6 +198,27 @@ export function withDisqualify(f: DraftField, option: string, on: boolean): Draf
 /** Los campos como los recibe la API (sin lo que es de la pantalla). */
 export const fieldsToSave = (d: Draft): FormField[] => d.fields.map((f) => ({ ...(f.key ? { key: f.key } : {}), kind: f.kind, label: f.label.trim(), maps_to: f.maps_to, required: f.required, options: isChoice(f.kind) ? cleanOptions(f.options) : null, placeholder: f.placeholder?.trim() ? f.placeholder.trim() : null, disqualify: disqualifying(f).length > 0 ? disqualifying(f) : null }));
 
+export type Mark = 'bold' | 'list' | 'link';
+/** Pone una marca de formato en el texto elegido (`from`–`to`) y dice qué queda marcado. Sin nada elegido deja una palabra de ejemplo para escribir encima. */
+export function applyMark(text: string, from: number, to: number, mark: Mark): { text: string; from: number; to: number } {
+  if (mark === 'list') {
+    const start = text.lastIndexOf('\n', from - 1) + 1;
+    const lines = text.slice(start, to).split('\n');
+    const all = lines.every((l) => l.startsWith('- '));
+    const next = lines.map((l) => (all ? l.slice(2) : l.startsWith('- ') ? l : `- ${l}`)).join('\n');
+    return { text: text.slice(0, start) + next + text.slice(to), from: start + next.length, to: start + next.length };
+  }
+  const picked = text.slice(from, to);
+  const inner = picked.trim() || 'texto';
+  const lead = picked.trim() ? picked.slice(0, picked.indexOf(inner)) : '';
+  const tail = picked.trim() ? picked.slice(lead.length + inner.length) : picked;
+  const [open, close] = mark === 'bold' ? ['**', '**'] : ['[', '](https://)'];
+  const at = from + lead.length + open!.length;
+  const out = `${text.slice(0, from)}${lead}${open}${inner}${close}${tail}${text.slice(to)}`;
+  // En un enlace con su texto ya elegido, lo que falta es la dirección
+  return mark === 'link' && picked.trim() ? { text: out, from: at + inner.length + 2, to: at + inner.length + 10 } : { text: out, from: at, to: at + inner.length };
+}
+
 export const domainsOf = (text: string): string[] => text.split('\n').map((d) => d.trim()).filter(Boolean);
 
 /** Todo lo que no son los campos, como lo recibe la API. */
@@ -223,12 +252,15 @@ export function patchOf(d: Draft): Required<Omit<FormPatch, 'description'>> {
     booking_channel_id: confirm ? d.booking_channel : null,
     booking_template_id: confirm && d.booking_template ? d.booking_template : null,
     booking_params: confirm && d.booking_template ? d.booking_params : {},
+    booking_days: d.booking && d.booking_type ? d.booking_days : null,
     disqualified_message: d.disqualified_message.trim(),
+    heading: d.heading.trim() || null,
+    intro: d.intro.trim() || null,
   };
 }
 
 const FOLLOW_KEYS = ['follow_up_channel_id', 'follow_up_template_id', 'follow_up_params', 'follow_up_text', 'follow_up_ai'] as const;
-const BOOKING_KEYS = ['booking_type_id', 'booking_agenda_id', 'booking_channel_id', 'booking_template_id', 'booking_params'] as const;
+const BOOKING_KEYS = ['booking_type_id', 'booking_agenda_id', 'booking_channel_id', 'booking_template_id', 'booking_params', 'booking_days'] as const;
 
 /** Qué hay que mandar para que lo guardado (`base`) quede como el borrador: los campos enteros si algo cambió, y del resto solo lo distinto. */
 export function changesOf(base: Draft, d: Draft): { fields: FormField[] | null; patch: FormPatch | null } {
@@ -262,6 +294,12 @@ export function problemOf(d: Draft, variables: readonly { id: string }[] | null,
   if (d.consent_text.trim().length < 10) return at('fields', 'Escribe el texto del consentimiento (al menos 10 caracteres).');
   if (d.booking) {
     if (!d.booking_type) return at('agenda', 'Elige el tipo de cita que se va a agendar.');
+    if (d.booking_days) {
+      const days = d.booking_days;
+      if (WEEKDAYS.every((w) => days[w.key].length === 0)) return at('agenda', 'Abre al menos un día en los horarios para agendar, o usa las horas de atención de la agenda.');
+      const wrong = validateWeek(days);
+      if (wrong) return at('agenda', wrong);
+    }
     if (booking.official && !d.booking_template) return at('agenda', 'Elige la plantilla con la que sale la confirmación, o deja «No enviar por WhatsApp».');
     if (d.booking_template && booking.variables?.some((v) => (d.booking_params[v.id] ?? '').trim() === '')) return at('agenda', 'Escribe un valor para cada variable de la plantilla.');
     if (!d.disqualified_message.trim()) return at('agenda', 'Escribe el mensaje para quien no califica.');
@@ -280,14 +318,17 @@ export interface PreviewBooking {
   type_name: string;
   duration_minutes: number;
   timezone: string;
+  modality: string;
   video: boolean;
   place: string | null;
 }
 export function previewOf(d: Draft, validColor: string, booking: PreviewBooking | null = null, step?: StepKey) {
   return {
-    booking: d.booking && booking ? { ...booking, order: d.booking_order, whatsapp: d.booking_channel !== '' } : null,
+    booking: d.booking && booking ? { ...booking, order: d.booking_order, days: d.booking_days && validateWeek(d.booking_days) === null ? d.booking_days : null, whatsapp: d.booking_channel !== '' } : null,
     screen: step === 'agenda' ? 'calendar' : 'start',
     name: d.name,
+    heading: d.heading.trim() || null,
+    intro: d.intro.trim() || null,
     consent_text: d.consent_text,
     thanks_message: d.thanks_message,
     captcha: null,

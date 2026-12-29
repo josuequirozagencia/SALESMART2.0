@@ -43,7 +43,7 @@ function Editor({ form }: { form: FormDetail }) {
   const bookTemplates = useFollowUpTemplates(booksOfficial ? d.booking_channel : '').data?.items ?? null;
   const types = useTypeList(false);
   const type = types.data?.items.find((t) => t.id === d.booking_type);
-  const previewBooking = type ? { type_name: type.name, duration_minutes: type.duration_minutes, timezone: options?.timezone ?? 'UTC', video: type.modality === 'video', place: type.modality === 'video' ? null : type.location } : null;
+  const previewBooking = type ? { type_name: type.name, duration_minutes: type.duration_minutes, timezone: options?.timezone ?? 'UTC', modality: type.modality, video: type.modality === 'video', place: type.modality === 'video' ? null : type.location } : null;
   const dirty = isDirty(base, d);
 
   // Una versión más nueva del servidor (otra pestaña, otra persona) reemplaza lo que se ve solo si aquí no hay nada a medias

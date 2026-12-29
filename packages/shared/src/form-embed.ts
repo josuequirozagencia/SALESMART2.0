@@ -13,6 +13,9 @@
  * Agenda (ADR-104): si la definición trae `booking`, hay un segundo paso con el calendario de horas libres. El orden lo decide la empresa (preguntas primero o calendario primero), pero el envío siempre va
  * antes que la reserva: la cita se pide con la MISMA llave de idempotencia del envío, y a quien no califica el servidor no le abre la agenda. Al reservar avisa con `salesmart:booking`.
  *
+ * Encabezado (ADR-104): con `heading` o `intro` el formulario lleva al lado (arriba en el teléfono) un panel con el título, la duración, cómo es la cita, la hora elegida y el texto. El texto admite `**negrita**`,
+ * viñetas `- ` y enlaces `https://` o `[texto](https://…)`; se arma con nodos, nunca como HTML.
+ *
  * No uses comillas invertidas ni la secuencia dólar-llave en este texto: va dentro de una plantilla de cadena.
  */
 export const FORM_EMBED_VERSION = 1;
@@ -75,6 +78,12 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     '.pick{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;background:#f1eefb;font-size:14px;font-weight:600}.pick span:first-letter{text-transform:uppercase}.pick button{flex:none}' +
     'button.link{padding:8px 4px;min-height:44px;background:transparent;color:#5531d6;font-size:14px;text-decoration:underline}' +
     '.ok p{margin:0 0 8px}.ok p:last-child{margin:0}.ok a{color:#17623a;overflow-wrap:anywhere}.ok .when{font-size:17px}.ok .when:first-letter{text-transform:uppercase}' +
+    '.wrap{container-type:inline-size;max-width:940px;margin:0 auto}.cols{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}.main{min-width:0}' +
+    '.about{display:grid;gap:14px;align-content:start;min-width:0;overflow-wrap:anywhere}.about h2{margin:0;font-size:22px;line-height:1.25}' +
+    '.meta{display:grid;gap:10px;margin:0;padding:0;list-style:none;font-size:14px;font-weight:600;color:#4a4761}.meta li{display:flex;gap:10px;align-items:flex-start}.meta svg{width:20px;height:20px;flex:none}' +
+    '.about .pick{gap:10px;background:transparent;padding:0;align-items:flex-start;color:#4a4761}.about .pick span{flex:1;min-width:0}.about .pick small{display:block;font-size:13px;font-weight:400}.about button.link{padding:0 4px;min-height:44px;margin-top:-12px}' +
+    '.text{display:grid;gap:10px;font-size:15px}.text p,.text ul{margin:0}.text ul{padding-left:20px;display:grid;gap:4px}.text a{color:#5531d6}' +
+    '@container (min-width:720px){.cols{grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:36px}.about{padding-right:30px;border-right:1px solid #e3e1ee}.about h2{font-size:26px}}' +
     '.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}';
   try {
     if (typeof CSSStyleSheet === 'function' && root.adoptedStyleSheets !== undefined && CSSStyleSheet.prototype.replaceSync) {
@@ -136,11 +145,24 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     root.appendChild(box);
   }
 
+  // Los valores fijos van antes del corte de la vista previa: lo que se define después, allí no existe
+  var DAY = { weekday: 'long', day: 'numeric', month: 'long' };
+  var HOUR = { hour: 'numeric', minute: '2-digit', hour12: true };
+  // Trazos de los íconos del encabezado: calendario, reloj, cámara, teléfono, lugar y enlace
+  var ICONS = {
+    calendar: ['M4 6h16v14H4z', 'M4 10h16', 'M8 3v4', 'M16 3v4'],
+    clock: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 7v5l3 2'],
+    video: ['M3 7h12v10H3z', 'M15 11l6-3v8l-6-3'],
+    phone: ['M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z'],
+    in_person: ['M12 21s7-6 7-11a7 7 0 1 0-14 0c0 5 7 11 7 11z', 'M12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z'],
+    link: ['M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1', 'M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1']
+  };
+  var HOW = { video: 'Videollamada: recibes el enlace con la confirmación', phone: 'Llamada telefónica', in_person: 'Presencial', link: 'Reunión en línea' };
   if (preview) {
     // El editor avisa cada cambio del borrador; se vuelve a dibujar entero (es una vista previa: no hay nada escrito que conservar)
     window.addEventListener('message', function (ev) {
       if (ev.source !== window.parent || ev.origin !== base || !ev.data || ev.data.type !== 'salesmart:preview' || !ev.data.form) return;
-      var old = root.querySelectorAll('form,.ok,.bad,.cal');
+      var old = root.querySelectorAll('form,.ok,.bad,.cal,.wrap');
       for (var i = 0; i < old.length; i++) if (old[i].parentNode === root) root.removeChild(old[i]);
       render(ev.data.form);
     });
@@ -171,6 +193,9 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     var formStep = null;
     var pickBox = null;
     var pickText = null;
+    var about = def.heading || def.intro ? aboutPanel(def, agenda) : null;
+    // Con encabezado, el formulario y el calendario van en su propia columna
+    var stage = about ? about.stage : root;
     if (agenda) {
       formStep = stepLine(calendarFirst ? 2 : 1, 'Cuéntanos de ti');
       form.appendChild(formStep);
@@ -181,7 +206,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       pickBox.appendChild(pickText);
       pickBox.appendChild(change);
       pickBox.hidden = true;
-      form.appendChild(pickBox);
+      if (about) { pickBox.insertBefore(icon('calendar'), pickBox.firstChild); about.meta.appendChild(pickBox); } else form.appendChild(pickBox);
     }
     var inputs = {};
     var errors = {};
@@ -324,10 +349,11 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     var submit = el('button', { type: 'submit' }, design.button_text || 'Enviar');
     paint(submit, design);
     form.appendChild(submit);
-    var calendar = agenda ? picker(agenda, design, calendarFirst ? 1 : 2, onPick) : null;
+    var calendar = agenda ? picker(agenda, design, calendarFirst ? 1 : 2, onPick, about !== null) : null;
     form.hidden = true;
-    root.appendChild(form);
-    if (calendar) root.appendChild(calendar.node);
+    if (about) root.appendChild(about.node);
+    stage.appendChild(form);
+    if (calendar) stage.appendChild(calendar.node);
     // El editor puede pedir que la vista previa abra directo en el calendario
     if (calendar && (calendarFirst || (preview && def.screen === 'calendar'))) showCalendar(null);
     else showForm(false);
@@ -337,13 +363,17 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       form.hidden = false;
       if (pickBox) {
         pickBox.hidden = !chosen;
-        if (chosen) pickText.textContent = whenText(chosen, agenda.timezone);
+        if (chosen) {
+          pickText.textContent = rangeText(chosen, agenda);
+          if (about) pickText.appendChild(el('small', null, zoneText(chosen, agenda.timezone)));
+        }
       }
       startCaptcha();
       if (focus) formStep.focus();
     }
     function showCalendar(note) {
       form.hidden = true;
+      if (about) pickBox.hidden = true;
       calendar.show(accepted ? 'Agendar' : calendarFirst ? 'Continuar' : 'Agendar', note);
     }
     // iso = null: no hay horas que elegir y la persona sigue con sus datos
@@ -490,7 +520,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
         next.appendChild(el('a', { href: dest }, 'Continuar'));
         panel.appendChild(next);
       }
-      root.appendChild(panel);
+      stage.appendChild(panel);
       if (!preview) panel.focus();
     }
     function finish(msg, redirect) {
@@ -499,6 +529,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       thanks(msg);
     }
     function clearAll() {
+      if (pickBox) pickBox.hidden = true;
       if (form.parentNode) form.parentNode.removeChild(form);
       if (calendar && calendar.node.parentNode) calendar.node.parentNode.removeChild(calendar.node);
       var held = host.querySelectorAll('[slot=captcha]');
@@ -506,7 +537,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     }
     function thanks(msg) {
       clearAll();
-      root.appendChild(el('div', { class: 'ok', role: 'status' }, msg || 'Gracias, recibimos tus datos.'));
+      stage.appendChild(el('div', { class: 'ok', role: 'status' }, msg || 'Gracias, recibimos tus datos.'));
     }
   }
 
@@ -517,6 +548,75 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     var msg = { type: name };
     for (var k in detail) msg[k] = detail[k];
     try { window.parent.postMessage(msg, '*'); } catch (e) { /* sin padre */ }
+  }
+  function icon(name) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    var set = { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' };
+    for (var k in set) svg.setAttribute(k, set[k]);
+    ICONS[name].forEach(function (d) { var p = document.createElementNS(ns, 'path'); p.setAttribute('d', d); svg.appendChild(p); });
+    return svg;
+  }
+  function aboutPanel(def, agenda) {
+    var node = el('div', { class: 'wrap' });
+    var cols = el('div', { class: 'cols' });
+    var side = el('div', { class: 'about' });
+    var stage = el('div', { class: 'main' });
+    var meta = el('div', { class: 'meta' });
+    if (def.heading) side.appendChild(el('h2', null, def.heading));
+    if (agenda) {
+      var list = el('ul', { class: 'meta' });
+      var row = function (name, text) {
+        var li = el('li');
+        li.appendChild(icon(name));
+        li.appendChild(el('span', null, text));
+        list.appendChild(li);
+      };
+      row('clock', agenda.duration_minutes + ' minutos');
+      if (HOW[agenda.modality]) row(agenda.modality, HOW[agenda.modality]);
+      meta.appendChild(list);
+      side.appendChild(meta);
+    }
+    if (def.intro) side.appendChild(rich(def.intro));
+    cols.appendChild(side);
+    cols.appendChild(stage);
+    node.appendChild(cols);
+    return { node: node, stage: stage, meta: meta };
+  }
+  // Texto con marcas simples, armado con nodos: párrafos, viñetas, negrita y enlaces https
+  function rich(text) {
+    var out = el('div', { class: 'text' });
+    var list = null;
+    var para = null;
+    String(text).split(/\r?\n/).forEach(function (raw) {
+      var line = raw.trim();
+      var item = /^[-•*]\s+(.+)$/.exec(line);
+      if (item) {
+        para = null;
+        if (!list) { list = el('ul'); out.appendChild(list); }
+        list.appendChild(inline(el('li'), item[1]));
+        return;
+      }
+      list = null;
+      if (!line) { para = null; return; }
+      if (para) para.appendChild(el('br'));
+      else { para = el('p'); out.appendChild(para); }
+      inline(para, line);
+    });
+    return out;
+  }
+  function inline(node, text) {
+    var mark = /\*\*([^*]+)\*\*|\[([^\]]+)\]\((https:\/\/[^\s)]+)\)|https:\/\/[^\s]*[^\s.,;:!?)]/g;
+    var from = 0;
+    var m;
+    while ((m = mark.exec(text)) !== null) {
+      if (m.index > from) node.appendChild(document.createTextNode(text.slice(from, m.index)));
+      if (m[1]) node.appendChild(inline(el('strong'), m[1]));
+      else node.appendChild(el('a', { href: m[3] || m[0], target: '_blank', rel: 'noopener noreferrer' }, m[2] || m[0]));
+      from = m.index + m[0].length;
+    }
+    if (from < text.length) node.appendChild(document.createTextNode(text.slice(from)));
+    return node;
   }
   function stepLine(n, title) {
     var p = el('p', { class: 'step', tabindex: '-1' }, 'Paso ' + n + ' de 2');
@@ -531,10 +631,9 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     if (zone) o.timeZone = zone;
     return new Intl.DateTimeFormat('es', o);
   }
-  var DAY = { weekday: 'long', day: 'numeric', month: 'long' };
-  var HOUR = { hour: 'numeric', minute: '2-digit', hour12: true };
   function hourText(iso, zone) { return fmt(HOUR, zone).format(new Date(iso)); }
   function whenText(iso, zone) { return fmt(DAY, zone).format(new Date(iso)) + ', ' + hourText(iso, zone); }
+  function rangeText(iso, agenda) { return whenText(iso, agenda.timezone) + ' a ' + hourText(new Date(new Date(iso).getTime() + agenda.duration_minutes * 60000).toISOString(), agenda.timezone); }
   function zoneText(iso, zone) {
     var text = 'Hora de ' + String(zone).split('/').pop().replace(/_/g, ' ');
     var mine = iso ? whenText(iso) : '';
@@ -551,25 +650,35 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
   }
   function daysIn(month) { return new Date(Date.UTC(+month.slice(0, 4), +month.slice(5, 7), 0)).getUTCDate(); }
 
-  // Horas de ejemplo para la vista previa del editor: los próximos días de lunes a viernes
-  function sampleSlots(zone) {
+  // Horas de ejemplo para la vista previa del editor: los próximos días, con el horario propio del formulario o, sin él, de lunes a viernes
+  function minutesOf(text) { var p = String(text).split(':'); return Number(p[0]) * 60 + Number(p[1]); }
+  function sampleSlots(agenda) {
     var out = [];
     var now = new Date();
-    for (var i = 1; out.length < 12; i++) {
+    var step = Math.max(30, agenda.duration_minutes || 30);
+    for (var i = 1; out.length < 12 && i < 60; i++) {
       var d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + i));
-      if (d.getUTCDay() === 0 || d.getUTCDay() === 6) continue;
+      var starts = [];
+      if (agenda.days) {
+        (agenda.days[['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'][d.getUTCDay()]] || []).forEach(function (t) {
+          for (var at = minutesOf(t[0]); at + agenda.duration_minutes <= minutesOf(t[1]) && starts.length < 48; at += step) starts.push(at);
+        });
+      } else if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) starts = [540, 600, 660, 900, 960];
+      if (!starts.length) continue;
       var shift = 0;
-      fmt({ hour: 'numeric', hourCycle: 'h23' }, zone).formatToParts(new Date(d.getTime() + 43200000)).forEach(function (p) { if (p.type === 'hour') shift = 12 - Number(p.value); });
-      out.push({ date: d.toISOString().slice(0, 10), slots: [9, 10, 11, 15, 16].map(function (h) { return new Date(d.getTime() + (h + shift) * 3600000).toISOString(); }) });
+      fmt({ hour: 'numeric', hourCycle: 'h23' }, agenda.timezone).formatToParts(new Date(d.getTime() + 43200000)).forEach(function (p) { if (p.type === 'hour') shift = 12 - Number(p.value); });
+      out.push({ date: d.toISOString().slice(0, 10), slots: starts.map(function (at) { return new Date(d.getTime() + (at + shift * 60) * 60000).toISOString(); }) });
     }
-    return Promise.resolve({ ok: true, status: 200, body: { timezone: zone, days: out, next_from: null } });
+    return Promise.resolve({ ok: true, status: 200, body: { timezone: agenda.timezone, days: out, next_from: null } });
   }
 
-  function picker(agenda, design, step, onPick) {
+  function picker(agenda, design, step, onPick, titled) {
     var node = el('section', { class: 'cal', 'aria-label': 'Elige el día y la hora' });
     node.hidden = true;
     var title = stepLine(step, 'Elige el día y la hora');
     var info = el('p', { class: 'note' }, agenda.type_name + ' · ' + agenda.duration_minutes + ' minutos');
+    // El encabezado ya dice qué cita es y cuánto dura
+    info.hidden = titled;
     var warn = el('div', { class: 'bad', role: 'alert' });
     warn.hidden = true;
     var body = el('div', { class: 'cal' });
@@ -598,7 +707,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       if (!need) { working = false; draw(); return; }
       working = true;
       draw();
-      (preview ? sampleSlots(agenda.timezone) : request('/slots' + (next ? '?from=' + next : ''))).then(function (res) {
+      (preview ? sampleSlots(agenda) : request('/slots' + (next ? '?from=' + next : ''))).then(function (res) {
         if (mine !== round) return;
         if (!res.ok || !res.body) throw new Error('sin horas');
         (res.body.days || []).forEach(function (d) { if (d.slots.length) days[d.date] = d.slots; });
