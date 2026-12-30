@@ -515,6 +515,21 @@ describe('Agendar · videollamada de Google Meet y confirmación (V28)', () => {
     await waitFor(() => expect(w.posts).toHaveLength(1));
     expect(w.posts[0]!.body).not.toHaveProperty('video_call');
     expect(w.posts[0]!.body).not.toHaveProperty('confirmation_text');
+    expect(w.posts[0]!.body).not.toHaveProperty('client_emails'); // encendidos por omisión
+  });
+
+  it('«Avisar también por correo» está encendido y se puede apagar para esa cita', async () => {
+    const w = world({ options: VIDEO_OPTIONS });
+    mockApi(server(w));
+    renderApp('/inbox/c1');
+    const d = await openDialog();
+    const sw = d.getByRole('switch', { name: /Avisar también por correo/ });
+    expect(sw).toBeChecked();
+    await userEvent.click(sw);
+    await fillWhen(d, tomorrow(), '10:30');
+    await userEvent.click(d.getByRole('button', { name: 'Agendar' }));
+    await waitFor(() => expect(w.posts).toHaveLength(1));
+    expect(w.posts[0]!.body).toMatchObject({ client_emails: false });
   });
 
   it('con videollamada fuerza el evento en Google y manda video_call; la confirmación propone el texto con el enlace', async () => {
@@ -577,6 +592,19 @@ describe('Agenda · detalle de la videollamada (V28)', () => {
     await openAna();
     return within(await screen.findByRole('dialog', { name: 'Cita' }));
   };
+
+  it('el detalle lista los correos al cliente con su estado y el motivo, sin los que se rehicieron', async () => {
+    const at = new Date(Date.now() + 3_600_000).toISOString();
+    const d = await open(appt({ emails: [
+      { kind: 'confirmation', offset_minutes: null, send_at: at, status: 'sent', reason: null },
+      { kind: 'reminder', offset_minutes: 1440, send_at: at, status: 'cancelled', reason: 'rescheduled' },
+      { kind: 'reminder', offset_minutes: 60, send_at: at, status: 'skipped', reason: 'no_email' },
+    ] }));
+    const list = within(d.getByRole('region', { name: 'Correos al cliente' }));
+    expect(list.getAllByRole('listitem')).toHaveLength(2);
+    expect(list.getByText(/Confirmación/)).toBeInTheDocument();
+    expect(list.getByText('(el cliente no tiene correo)')).toBeInTheDocument();
+  });
 
   it('con el enlace listo lo muestra con «Abrir» como enlace seguro y «Copiar»', async () => {
     const d = await open(appt({ video: video(), confirmation: { state: 'sent', reason: null } }));

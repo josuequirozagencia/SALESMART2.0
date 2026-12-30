@@ -18,6 +18,7 @@ import { OrgDirectoryService, OrgMembersService, pendingPerson } from '../organi
 import { RealtimeService } from '../realtime';
 import { ConversationOwnerBus, type ConversationOwned } from '../queues';
 import { renderedText, TemplatesService, type TemplateView } from '../templates';
+import { AppointmentMailService, EMAIL_DEFAULT_OFFSETS, type AppointmentEmailView } from './appointment-mail.service';
 import { AppointmentAssignmentService } from './appointment-assignment.service';
 import { AppointmentNoticesService } from './appointment-notices.service';
 import { formatWhen, whenParts } from './appointment-text';
@@ -87,6 +88,8 @@ export interface AppointmentView {
   video: { enabled: boolean; state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null; error: string | null };
   /** Cómo va el mensaje de confirmación al cliente; null si no se pidió. */
   confirmation: { state: 'pending' | 'sent' | 'sent_awaiting_link' | 'skipped'; reason: string | null } | null;
+  /** Los correos al cliente y cómo va cada uno (ADR-106). */
+  emails: AppointmentEmailView[];
   /** Quién hizo qué (V28 PR 7): cómo se creó y si la IA la reprogramó o la canceló (para «Creada/Reprogramada/Cancelada por IA»). */
   origin: { created_via: 'manual' | 'ai' | 'automation' | 'form'; rescheduled_by_ai: boolean; cancelled_by_ai: boolean; reschedule_count: number };
 }
@@ -109,7 +112,7 @@ export interface AppointmentOptions {
   /** Textos de confirmación por omisión y las variables que admiten. */
   confirmation: { default_text: string; default_text_video: string; variables: string[] };
   /** Tipos de cita vigentes de la empresa y agendas compartidas vigentes (V28): con ellos se llena «Agendar». Sin tipos, la interfaz ofrece la lista de siempre. */
-  types: Array<{ id: string; name: string; modality: string; duration_minutes: number; default_agenda_id: string | null; confirmation_enabled: boolean; confirmation_text: string | null; reminder_offsets: number[] }>;
+  types: Array<{ id: string; name: string; modality: string; duration_minutes: number; default_agenda_id: string | null; confirmation_enabled: boolean; email_enabled: boolean; confirmation_text: string | null; reminder_offsets: number[] }>;
   agendas: Array<{ id: string; name: string }>;
 }
 export interface AppointmentList {
@@ -145,6 +148,8 @@ export interface BookingFacts {
   readonly provider: string | null;
   /** Fuente del contacto (tope de recordatorios). */
   readonly source: string | null;
+  /** El correo que dejó el cliente en un formulario (ADR-106); sin él se usa el de su ficha. */
+  readonly clientEmail?: string | null;
 }
 const AUDIT = 'appointment';
 /** Cómo se cuenta en la nota interna quién se hizo cargo de la conversación. */
@@ -173,6 +178,7 @@ export class AppointmentsService implements OnModuleInit {
     @Inject(BookingService) private readonly booking: BookingService,
     @Inject(AppointmentAssignmentService) private readonly assignment: AppointmentAssignmentService,
     @Inject(AppointmentNoticesService) private readonly notices: AppointmentNoticesService,
+    @Inject(AppointmentMailService) private readonly mails: AppointmentMailService,
     @Optional() @Inject(RealtimeService) private readonly realtime?: RealtimeService,
     /** Google Calendar (67b, ADR-67): cada cambio de una cita se anota para reconciliarla con el calendario conectado. Opcional: sin el módulo de calendario no pasa nada. */
     @Optional() @Inject(CalendarSyncService) private readonly calendar?: CalendarSyncService,
@@ -257,7 +263,7 @@ export class AppointmentsService implements OnModuleInit {
       const [cal] = await tx.select({ status: calendarConnections.status }).from(calendarConnections).limit(1);
       const calendar: AppointmentOptions['calendar']['state'] = !cal || cal.status === 'disconnected' ? 'none' : (cal.status as 'connected' | 'needs_reconnect' | 'pending_calendar');
       const types = await tx
-        .select({ id: appointmentTypes.id, name: appointmentTypes.name, modality: appointmentTypes.modality, durationMinutes: appointmentTypes.durationMinutes, defaultAgendaId: appointmentTypes.defaultAgendaId, confirmationEnabled: appointmentTypes.confirmationEnabled, confirmationText: appointmentTypes.confirmationText, reminderOffsets: appointmentTypes.reminderOffsets })
+        .select({ id: appointmentTypes.id, name: appointmentTypes.name, modality: appointmentTypes.modality, durationMinutes: appointmentTypes.durationMinutes, defaultAgendaId: appointmentTypes.defaultAgendaId, confirmationEnabled: appointmentTypes.confirmationEnabled, emailEnabled: appointmentTypes.emailEnabled, confirmationText: appointmentTypes.confirmationText, reminderOffsets: appointmentTypes.reminderOffsets })
         .from(appointmentTypes)
         .where(isNull(appointmentTypes.archivedAt))
         .orderBy(asc(sql`lower(${appointmentTypes.name})`));
@@ -282,7 +288,7 @@ export class AppointmentsService implements OnModuleInit {
       calendar: { state: base.calendar },
       video: { available: base.calendar === 'connected' },
       confirmation: { default_text: CONFIRMATION_DEFAULT, default_text_video: CONFIRMATION_DEFAULT_VIDEO, variables: [...BUILT_IN_VARIABLES, ...APPOINTMENT_VARIABLES] },
-      types: base.types.map((t) => ({ id: t.id, name: t.name, modality: t.modality, duration_minutes: t.durationMinutes, default_agenda_id: t.defaultAgendaId, confirmation_enabled: t.confirmationEnabled, confirmation_text: t.confirmationText, reminder_offsets: t.reminderOffsets })),
+      types: base.types.map((t) => ({ id: t.id, name: t.name, modality: t.modality, duration_minutes: t.durationMinutes, default_agenda_id: t.defaultAgendaId, confirmation_enabled: t.confirmationEnabled, email_enabled: t.emailEnabled, confirmation_text: t.confirmationText, reminder_offsets: t.reminderOffsets })),
       agendas: base.agendas,
     };
   }
@@ -398,6 +404,8 @@ export class AppointmentsService implements OnModuleInit {
     });
     if (twin) return { appt: null, twin };
 
+    // Correos (ADR-106): a mano se respeta lo elegido al agendar (encendidos por omisión, con los recordatorios de la cita); la IA y los formularios usan los del tipo (sin el recorte de la ventana de WhatsApp) o los de siempre
+    const emailOffsets = actor.kind === 'user' ? ((input.client_emails ?? type?.emailEnabled ?? true) ? offsets : null) : type?.emailEnabled === false ? null : type && type.reminderOffsets.length > 0 ? [...type.reminderOffsets].sort((x, y) => y - x) : [...EMAIL_DEFAULT_OFFSETS];
     const [a] = await tx
       .insert(appointments)
       .values({
@@ -411,6 +419,8 @@ export class AppointmentsService implements OnModuleInit {
         typeId: type?.id ?? null,
         agendaId,
         reminderText: type?.reminderText ?? null,
+        clientEmail: f.clientEmail ?? null,
+        emailReminderOffsets: emailOffsets,
         notes: input.notes ?? null,
         reminderOffsets: offsets,
         reminderTemplateId: tpl ? input.reminder_template_id! : null,
@@ -428,6 +438,7 @@ export class AppointmentsService implements OnModuleInit {
       .returning();
     const appt = a!;
     await this.insertReminders(tx, appt.id, offsets, startsAt, now);
+    await this.mails.booked(tx, appt, { offsets: emailOffsets }, now);
     await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, newValue: { starts_at: startsAt.toISOString(), kind: appt.kind, type_id: appt.typeId, agenda_id: appt.agendaId, owner_id: appt.ownerId, reminders: offsets, video_call: video, confirmation: confirmation !== null, ...(actor.kind === 'ai' ? { agent_id: actor.agentId } : actor.kind === 'form' ? { form_id: actor.formId } : {}) }, source });
     if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: appt.id, field: 'forced', newValue: forced, source });
 
@@ -553,6 +564,7 @@ export class AppointmentsService implements OnModuleInit {
           const params = input.reminder_params ?? cur.reminderParams;
           const useTemplate = conv && offsets.length > 0 ? await this.checkReminders(tx, { offsets, startsAt, now, channelId: conv.channelId, lastInboundAt: conv.lastInboundAt, noWindow: !hasWindow(conv.provider), templatesAvailable: conv.provider !== 'zernio', limit: this.limitFor(conv.provider, conv.source), templateId, params }) : false;
           change('reminders', 'reminderOffsets', cur.reminderOffsets, offsets);
+          if (input.reminders && cur.emailReminderOffsets) set.emailReminderOffsets = offsets;
           set.reminderTemplateId = useTemplate ? templateId : null;
           set.reminderParams = useTemplate ? params : {};
         }
@@ -561,6 +573,7 @@ export class AppointmentsService implements OnModuleInit {
         if (rebuild) {
           await this.cancelPending(tx, id, 'rescheduled', now);
           await this.insertReminders(tx, id, offsets, startsAt, now);
+          await this.mails.changed(tx, { ...cur, startsAt }, { moved: set.startsAt !== undefined, offsets: set.emailReminderOffsets ?? cur.emailReminderOffsets }, now);
         }
         for (const a of audits) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: a.field, oldValue: a.oldValue, newValue: a.newValue, source: 'manual' });
         if (forced) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'forced', newValue: forced, source: 'manual' });
@@ -581,6 +594,7 @@ export class AppointmentsService implements OnModuleInit {
         const now = new Date();
         await tx.update(appointments).set({ status: 'cancelled', cancelledAt: now, cancelledBy: scope.userId, cancelReason: input.reason, updatedAt: now }).where(eq(appointments.id, id));
         await this.cancelPending(tx, id, 'appointment_cancelled', now);
+        await this.mails.closed(tx, id, 'appointment_cancelled', now);
         await this.closeConfirmation(tx, id, 'appointment_cancelled');
         await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'status', oldValue: 'scheduled', newValue: 'cancelled', source: 'manual' });
         await this.calendar?.markDirty(tx, id, cur.calendarSync);
@@ -606,6 +620,7 @@ export class AppointmentsService implements OnModuleInit {
     const [next] = await tx.update(appointments).set({ startsAt: p.startsAt, rescheduleCount: cur.rescheduleCount + 1, reminderOffsets: offsets, updatedAt: now }).where(eq(appointments.id, cur.id)).returning();
     await this.cancelPending(tx, cur.id, 'rescheduled', now);
     await this.insertReminders(tx, cur.id, offsets, p.startsAt, now);
+    await this.mails.changed(tx, next!, { moved: p.startsAt.getTime() !== cur.startsAt.getTime(), offsets: cur.emailReminderOffsets }, now);
     await writeAudit(tx, { entityType: AUDIT, entityId: cur.id, field: 'starts_at', oldValue: cur.startsAt.toISOString(), newValue: p.startsAt.toISOString(), source: 'ai' });
     await writeAudit(tx, { entityType: AUDIT, entityId: cur.id, field: 'reschedule_count', oldValue: cur.rescheduleCount, newValue: cur.rescheduleCount + 1, source: 'ai' });
     await this.calendar?.markDirty(tx, cur.id, cur.calendarSync);
@@ -621,6 +636,7 @@ export class AppointmentsService implements OnModuleInit {
     const now = new Date();
     const [next] = await tx.update(appointments).set({ status: 'cancelled', cancelledAt: now, cancelledBy: null, cancelReason: p.reason, updatedAt: now }).where(eq(appointments.id, cur.id)).returning();
     await this.cancelPending(tx, cur.id, 'appointment_cancelled', now);
+    await this.mails.closed(tx, cur.id, 'appointment_cancelled', now);
     await this.closeConfirmation(tx, cur.id, 'appointment_cancelled');
     await writeAudit(tx, { entityType: AUDIT, entityId: cur.id, field: 'status', oldValue: 'scheduled', newValue: 'cancelled', source: 'ai' });
     await this.calendar?.markDirty(tx, cur.id, cur.calendarSync);
@@ -638,6 +654,7 @@ export class AppointmentsService implements OnModuleInit {
         const now = new Date();
         await tx.update(appointments).set({ status: 'completed', completedAt: now, updatedAt: now }).where(eq(appointments.id, id));
         await this.cancelPending(tx, id, 'appointment_completed', now);
+        await this.mails.closed(tx, id, 'appointment_completed', now);
         await this.closeConfirmation(tx, id, 'appointment_completed');
         await writeAudit(tx, { entityType: AUDIT, entityId: id, field: 'status', oldValue: 'scheduled', newValue: 'completed', source: 'manual' });
         await this.calendar?.markDirty(tx, id, cur.calendarSync);
@@ -1126,6 +1143,7 @@ export class AppointmentsService implements OnModuleInit {
       for (const l of await tx.select({ id: auditLogs.entityId, source: auditLogs.source }).from(auditLogs).where(and(eq(auditLogs.entityType, AUDIT), eq(auditLogs.field, 'starts_at'), inArray(auditLogs.entityId, moved))).orderBy(asc(auditLogs.at), asc(auditLogs.id))) last.set(l.id, l.source);
       for (const [id, source] of last) if (source === 'ai') aiMoved.add(id);
     }
+    const emails = await this.mails.viewsFor(tx, ids);
     const order = new Map(ids.map((id, i) => [id, i]));
     return rows
       .map((r): AppointmentView => {
@@ -1155,6 +1173,7 @@ export class AppointmentsService implements OnModuleInit {
           video: a.status === 'cancelled' ? { enabled: a.videoCall, state: 'none', url: null, error: null } : this.videoView(a.videoCall, meetings.get(a.id)),
           confirmation: a.confirmationState ? { state: a.confirmationState as NonNullable<AppointmentView['confirmation']>['state'], reason: a.confirmationReason } : null,
           // Una cita cancelada sin persona (`cancelled_by` nulo) la canceló la IA: ninguna otra cosa cancela sola
+          emails: emails.get(a.id) ?? [],
           origin: { created_via: a.createdVia as AppointmentView['origin']['created_via'], rescheduled_by_ai: aiMoved.has(a.id), cancelled_by_ai: a.status === 'cancelled' && a.cancelledBy === null, reschedule_count: a.rescheduleCount },
         };
       })

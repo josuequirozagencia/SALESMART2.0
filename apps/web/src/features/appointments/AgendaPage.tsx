@@ -14,7 +14,7 @@ import { CalendarMark } from './CalendarToggle';
 import { ConfirmationNote, VideoCallBlock } from './VideoCallSection';
 import { AiOriginPills } from './AiOriginPills';
 import { AgendaCalendar, periodLabel, shiftMonth, visibleDays, type AgendaView } from './AgendaCalendar';
-import { offsetLabel, useAgenda, useAppointment, useCancelAppointment, useCompleteAppointment, useRetryVideo, useUpdateAppointment, type AgendaFilters, type Appointment, type Reminder } from './useAppointments';
+import { offsetLabel, useAgenda, useAppointment, useCancelAppointment, useCompleteAppointment, useRetryVideo, useUpdateAppointment, type AgendaFilters, type Appointment, type AppointmentEmail, type Reminder } from './useAppointments';
 import { PAGE_TITLE } from '../../ui/PageHeader';
 
 const SMALL = '!px-3 !py-1.5 !text-[12.5px]';
@@ -28,6 +28,11 @@ const REMINDER_STATUS: Record<Reminder['status'], { label: string; kind: PillKin
   cancelled: { label: 'Cancelado', kind: 'muted' },
 };
 const REASON: Record<string, string> = {
+  no_email: 'el cliente no tiene correo',
+  consent_revoked: 'el cliente pidió no ser contactado',
+  contact_deleted: 'el contacto se eliminó',
+  too_late: 'ya no llegaba a tiempo',
+  send_failed: 'el servicio de correo no lo aceptó',
   window_closed: 'la ventana de 24 h estaba cerrada y no hay plantilla',
   template_unavailable: 'la plantilla ya no está disponible',
   late: 'se atrasó más de 30 minutos',
@@ -143,6 +148,8 @@ function AppointmentDetail({ id, tz, onClose }: { id: string; tz: string; onClos
             )}
             {a.reminder_template ? <p className="text-[12px] text-muted">Plantilla para los que salgan con la ventana de 24 h cerrada: {a.reminder_template.name}</p> : null}
           </section>
+
+          <EmailList appointment={a} tz={tz} />
 
           {a.status === 'scheduled' && a.can.edit && a.calendar ? (
             <section aria-label="Google Calendar" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line p-3">
@@ -301,4 +308,28 @@ function useAgendaRange(tz: string, view: AgendaView, offset: number): { range: 
     const to = zonedToIso(addDays(days[days.length - 1]!, 1), '00:00', tz) ?? new Date(Date.parse(from) + days.length * 86_400_000).toISOString();
     return { range: { from, to }, anchor, today };
   }, [tz, view, offset]);
+}
+
+const EMAIL_LABEL: Record<AppointmentEmail['kind'], string> = { confirmation: 'Confirmación', rescheduled: 'Aviso de cambio de hora', reminder: 'Recordatorio' };
+
+/** Los correos al cliente de esta cita (ADR-106). Lo cancelado por reprogramar no se muestra: ya hay uno nuevo en su lugar. */
+function EmailList({ appointment: a, tz }: { appointment: Appointment; tz: string }) {
+  const emails = (a.emails ?? []).filter((e) => !(e.status === 'cancelled' && e.reason === 'rescheduled'));
+  if (emails.length === 0) return null;
+  return (
+    <section aria-label="Correos al cliente" className="grid gap-1">
+      <span className="text-[13px] font-semibold">Correos al cliente</span>
+      <ul className="grid gap-1">
+        {emails.map((e) => (
+          <li key={`${e.kind}-${e.offset_minutes ?? 0}-${e.send_at}`} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-1.5 text-[13px]">
+            <span>{EMAIL_LABEL[e.kind]}{e.offset_minutes !== null ? `: ${offsetLabel(e.offset_minutes)}` : ''} <span className="text-muted">· {dateTimeIn(e.send_at, tz)}</span></span>
+            <span className="flex items-center gap-2">
+              <Pill kind={REMINDER_STATUS[e.status].kind}>{REMINDER_STATUS[e.status].label}</Pill>
+              {e.reason && e.status !== 'sent' ? <span className="text-[12px] text-muted">({REASON[e.reason] ?? e.reason})</span> : null}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }

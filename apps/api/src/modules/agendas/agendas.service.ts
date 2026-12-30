@@ -44,6 +44,8 @@ export interface TypeView {
   horizon_days: number;
   max_active_per_contact: number;
   confirmation_enabled: boolean;
+  /** Correos al cliente: confirmación, cambio de hora y recordatorios (ADR-106). */
+  email_enabled: boolean;
   confirmation_text: string | null;
   reminder_text: string | null;
   reminder_offsets: number[];
@@ -101,6 +103,7 @@ const typeView = (r: TypeRow): TypeView => ({
   horizon_days: r.horizonDays,
   max_active_per_contact: r.maxActivePerContact,
   confirmation_enabled: r.confirmationEnabled,
+  email_enabled: r.emailEnabled,
   confirmation_text: r.confirmationText,
   reminder_text: r.reminderText,
   reminder_offsets: r.reminderOffsets,
@@ -129,6 +132,7 @@ const TYPE_FIELDS: ReadonlyArray<{ key: keyof UpdateTypeDto; col: keyof TypeRow;
   { key: 'horizon_days', col: 'horizonDays' },
   { key: 'max_active_per_contact', col: 'maxActivePerContact' },
   { key: 'confirmation_enabled', col: 'confirmationEnabled' },
+  { key: 'email_enabled', col: 'emailEnabled' },
   { key: 'confirmation_text', col: 'confirmationText', text: true },
   { key: 'reminder_text', col: 'reminderText', text: true },
   { key: 'reminder_offsets', col: 'reminderOffsets' },
@@ -391,6 +395,7 @@ export class AgendasService {
       horizonDays: pick('horizon_days', 'horizonDays', 14),
       maxActivePerContact: pick('max_active_per_contact', 'maxActivePerContact', 1),
       confirmationEnabled: pick('confirmation_enabled', 'confirmationEnabled', true),
+      emailEnabled: pick('email_enabled', 'emailEnabled', true),
       confirmationText,
       reminderText,
       reminderOffsets: pick<number[]>('reminder_offsets', 'reminderOffsets', []),

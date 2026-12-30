@@ -1,4 +1,4 @@
-import type { PaymentFailedMail, AccessResetMail, AccessResetNoticeMail, CalendarReconnectMail, CompanyDeletedMail, CompanyExportReadyMail, CompanyPurgeNoticeMail, CompanyRecoveredMail, InvitationMail, OwnershipChangeMail, PasswordResetMail, VerificationMail } from './ports';
+import type { AppointmentMail, PaymentFailedMail, AccessResetMail, AccessResetNoticeMail, CalendarReconnectMail, CompanyDeletedMail, CompanyExportReadyMail, CompanyPurgeNoticeMail, CompanyRecoveredMail, InvitationMail, OwnershipChangeMail, PasswordResetMail, VerificationMail } from './ports';
 
 export interface MailContent {
   subject: string;
@@ -9,13 +9,13 @@ export interface MailContent {
 const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 /** Marco común: estilos en línea (los clientes de correo no cargan CSS externo), sin imágenes ni scripts. */
-function frame(title: string, body: string, footer = 'Si no fuiste tú, ignora este correo: no se hará ningún cambio en tu cuenta.'): string {
+function frame(title: string, body: string, footer = 'Si no fuiste tú, ignora este correo: no se hará ningún cambio en tu cuenta.', brand = 'Sales Smart'): string {
   return `<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title></head>
 <body style="margin:0;padding:0;background:#f4f2fc;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#16112e;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f2fc;padding:24px 12px;"><tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:480px;background:#ffffff;border-radius:14px;padding:28px;">
-<tr><td style="font-size:17px;font-weight:700;padding-bottom:18px;"><span style="display:inline-block;width:30px;height:30px;line-height:30px;text-align:center;border-radius:8px;background:#6a44f2;color:#ffffff;margin-right:8px;">S</span>Sales Smart</td></tr>
+<tr><td style="font-size:17px;font-weight:700;padding-bottom:18px;"><span style="display:inline-block;width:30px;height:30px;line-height:30px;text-align:center;border-radius:8px;background:#6a44f2;color:#ffffff;margin-right:8px;">${esc(([...brand.trim()][0] ?? 'S').toUpperCase())}</span>${esc(brand)}</td></tr>
 ${body}
 <tr><td style="font-size:12px;color:#5f5a7a;padding-top:22px;border-top:1px solid #e2def2;">${esc(footer)}</td></tr>
 </table></td></tr></table></body></html>`;
@@ -295,4 +295,36 @@ ${button}`,
   const text = `${headline} — Sales Smart\n\n${leadText}\n\nTu equipo sigue trabajando con normalidad hasta el ${m.pauseWhen}. ${unpaid}, la cuenta queda en pausa. No se borra nada: en cuanto pagues, la cuenta se reactiva sola.\n\n${how}\n\nRecibes este aviso porque administras la facturación de tu empresa en Sales Smart.\n`;
   const name = m.organizationName.slice(0, 60);
   return { subject: reminder ? `Recordatorio: paga el plan de ${name} para no quedar en pausa` : ended ? `Terminó el plan de ${name}` : `No pudimos cobrar el plan de ${name}`, html, text };
+}
+
+const APPOINTMENT_HEADLINE: Record<AppointmentMail['kind'], string> = { confirmation: 'Tu cita está agendada', rescheduled: 'Tu cita cambió de fecha u hora', reminder: 'Recordatorio de tu cita' };
+
+/** ADR-106: el correo de una cita al cliente. Lleva el nombre de la empresa, no el de la plataforma: el cliente no la conoce. */
+export function appointmentMail(m: AppointmentMail): MailContent {
+  if (m.meetingUrl !== null && !/^https:\/\//i.test(m.meetingUrl)) throw new Error('meetingUrl debe ser https');
+  const headline = APPOINTMENT_HEADLINE[m.kind];
+  const hello = m.firstName ? `Hola, ${m.firstName}.` : 'Hola.';
+  const lead = `${hello} ${m.kind === 'reminder' ? 'Te recordamos tu cita con' : m.kind === 'rescheduled' ? 'Estos son los datos nuevos de tu cita con' : 'Estos son los datos de tu cita con'} ${m.organizationName}:`;
+  const rows: Array<[string, string]> = [
+    ['Cita', m.appointmentName],
+    ['Fecha', m.dateText],
+    ['Hora', `${m.timeText} (${m.zoneText})`],
+    ['Duración', `${m.durationMinutes} minutos`],
+    ...(m.place ? ([['Dónde', m.place]] as Array<[string, string]>) : []),
+  ];
+  const pending = m.meetingPending ? 'La cita es por videollamada. Todavía estamos preparando el enlace.' : '';
+  const footer = m.replyTo ? 'Si necesitas cambiar o cancelar tu cita, responde a este correo.' : `Si necesitas cambiar o cancelar tu cita, escríbele a ${m.organizationName} por el medio en que la agendaste.`;
+  const html = frame(
+    headline,
+    `<tr><td style="font-size:22px;font-weight:700;padding-bottom:8px;">${headline}</td></tr>
+<tr><td style="font-size:14px;line-height:1.5;color:#3b3558;padding-bottom:12px;">${esc(lead)}</td></tr>
+<tr><td style="padding-bottom:16px;"><table role="presentation" cellpadding="0" cellspacing="0" style="font-size:14px;line-height:1.7;">${rows.map(([k, v]) => `<tr><td style="color:#5f5a7a;padding-right:14px;vertical-align:top;">${k}</td><td style="font-weight:600;">${esc(v)}</td></tr>`).join('')}</table></td></tr>
+${m.meetingUrl ? `<tr><td align="center" style="padding:2px 0 14px;"><a href="${esc(m.meetingUrl)}" style="display:inline-block;background:#6a44f2;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;border-radius:10px;padding:12px 22px;">Entrar a la videollamada</a></td></tr>
+<tr><td style="font-size:12px;line-height:1.5;color:#5f5a7a;word-break:break-all;padding-bottom:14px;">Si el botón no funciona, copia y pega este enlace en tu navegador:<br>${esc(m.meetingUrl)}</td></tr>` : ''}${pending ? `<tr><td style="font-size:14px;line-height:1.5;color:#3b3558;padding-bottom:14px;">${pending}</td></tr>` : ''}`,
+    footer,
+    m.organizationName,
+  );
+  const text = `${headline}\n\n${lead}\n\n${rows.map(([k, v]) => `${k}: ${v}`).join('\n')}\n${m.meetingUrl ? `\nEnlace de la videollamada: ${m.meetingUrl}\n` : ''}${pending ? `\n${pending}\n` : ''}\n${footer}\n`;
+  const subject = `${m.kind === 'reminder' ? 'Recordatorio: tu cita' : m.kind === 'rescheduled' ? 'Cambió tu cita' : 'Tu cita'} con ${m.organizationName.replace(/\s+/g, ' ').slice(0, 60)}, ${m.dateText} a las ${m.timeText}`;
+  return { subject, html, text };
 }

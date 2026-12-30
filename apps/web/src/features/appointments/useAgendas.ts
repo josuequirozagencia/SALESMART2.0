@@ -38,6 +38,8 @@ export interface AppointmentType {
   horizon_days: number;
   max_active_per_contact: number;
   confirmation_enabled: boolean;
+  /** Correos al cliente (ADR-106); una API anterior no lo manda. */
+  email_enabled?: boolean;
   confirmation_text: string | null;
   reminder_text: string | null;
   reminder_offsets: number[];

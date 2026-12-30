@@ -71,6 +71,10 @@ export const appointments = tenantTable(
     rescheduleCount: integer('reschedule_count').notNull().default(0),
     /** El texto del recordatorio, con sus variables sin resolver, congelado al agendar (D17). Nulo = el texto fijo de siempre. */
     reminderText: text('reminder_text'),
+    /** El correo que dejó el cliente al agendar desde un formulario; nulo = el de la ficha del contacto (ADR-106). */
+    clientEmail: text('client_email'),
+    /** Correos al cliente (ADR-106): los «N minutos antes» de sus recordatorios por correo. Nulo = esta cita no manda correos (anterior a la función o tipo con los correos apagados). */
+    emailReminderOffsets: jsonb('email_reminder_offsets').$type<number[]>(),
   },
   (t) => [
     foreignKey({ name: 'appointments_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
@@ -85,6 +89,8 @@ export const appointments = tenantTable(
     check('appointments_created_via_valid', sql`${t['createdVia']!} IN ('manual', 'ai', 'automation', 'form')`),
     check('appointments_reschedule_count_valid', sql`${t['rescheduleCount']!} >= 0`),
     check('appointments_reminder_text_len', sql`${t['reminderText']!} IS NULL OR length(btrim(${t['reminderText']!})) BETWEEN 1 AND 1000`),
+    check('appointments_client_email_shape', sql`${t['clientEmail']!} IS NULL OR length(${t['clientEmail']!}) BETWEEN 3 AND 254`),
+    check('appointments_email_offsets_shape', sql`${t['emailReminderOffsets']!} IS NULL OR (jsonb_typeof(${t['emailReminderOffsets']!}) = 'array' AND jsonb_array_length(${t['emailReminderOffsets']!}) <= 5)`),
     foreignKey({ name: 'appointments_template_fk', columns: [t['organizationId']!, t['reminderTemplateId']!], foreignColumns: [messageTemplates.organizationId, messageTemplates.id] }),
     check('appointments_status_valid', sql`${t['status']!} IN ('scheduled', 'completed', 'cancelled')`),
     check('appointments_duration_valid', sql`${t['durationMinutes']!} BETWEEN 5 AND 1440`),
@@ -139,5 +145,41 @@ export const appointmentReminders = tenantTable(
     // Lo que la tarea busca cada pasada: los pendientes por vencer
     index('appointment_reminders_due_idx').on(t['organizationId']!, t['sendAt']!).where(sql`${t['status']!} = 'scheduled'`),
     index('appointment_reminders_appointment_idx').on(t['organizationId']!, t['appointmentId']!, t['offsetMinutes']!),
+  ],
+);
+
+/**
+ * Correos de una cita al cliente (ADR-106): confirmación, aviso de cambio de hora y recordatorios. TABLA DE NEGOCIO (tenant), RLS FORZADA, sin DELETE. No guarda la dirección ni el texto: se resuelven al
+ * enviar (la dirección de la cita o la de la ficha). La tarea `appointment-emails` reclama cada fila (`next_attempt_at` hace de arrendamiento), envía FUERA de la transacción y anota el resultado.
+ */
+export const appointmentEmails = tenantTable(
+  'appointment_emails',
+  {
+    id: uuid('id').primaryKey().$defaultFn(uuidv7),
+    appointmentId: uuid('appointment_id').notNull(),
+    /** confirmation | rescheduled | reminder. */
+    kind: text('kind').notNull(),
+    /** Solo en los recordatorios: «N minutos antes». */
+    offsetMinutes: integer('offset_minutes'),
+    sendAt: ts('send_at').notNull(),
+    /** scheduled → sent | skipped | failed | cancelled. */
+    status: text('status').notNull().default('scheduled'),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: ts('next_attempt_at').notNull(),
+    /** Por qué no salió (código; la interfaz lo redacta). */
+    reason: text('reason'),
+    createdAt: ts('created_at').notNull().defaultNow(),
+    resolvedAt: ts('resolved_at'),
+  },
+  (t) => [
+    foreignKey({ name: 'appointment_emails_appointment_fk', columns: [t['organizationId']!, t['appointmentId']!], foreignColumns: [appointments.organizationId, appointments.id] }),
+    check('appointment_emails_kind_valid', sql`${t['kind']!} IN ('confirmation', 'rescheduled', 'reminder')`),
+    check('appointment_emails_offset_valid', sql`(${t['kind']!} = 'reminder') = (${t['offsetMinutes']!} IS NOT NULL) AND (${t['offsetMinutes']!} IS NULL OR ${t['offsetMinutes']!} BETWEEN 1 AND 43200)`),
+    check('appointment_emails_status_valid', sql`${t['status']!} IN ('scheduled', 'sent', 'skipped', 'failed', 'cancelled')`),
+    check('appointment_emails_attempts_valid', sql`${t['attempts']!} BETWEEN 0 AND 10`),
+    check('appointment_emails_reason_len', sql`${t['reason']!} IS NULL OR length(${t['reason']!}) <= 60`),
+    check('appointment_emails_resolved_consistent', sql`(${t['status']!} = 'scheduled') = (${t['resolvedAt']!} IS NULL)`),
+    index('appointment_emails_due_idx').on(t['organizationId']!, t['nextAttemptAt']!).where(sql`${t['status']!} = 'scheduled'`),
+    index('appointment_emails_appointment_idx').on(t['organizationId']!, t['appointmentId']!, t['sendAt']!),
   ],
 );

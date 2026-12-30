@@ -224,12 +224,15 @@ export class FormSubmitService {
       if (sub.disqualified) throw new ConflictError('NOT_QUALIFIED', form.disqualifiedMessage);
       const phoneKey = fields.find((f) => f.mapsTo === 'phone')?.key;
       const phone = phoneKey ? sub.payload[phoneKey] : undefined;
+      const emailKey = fields.find((f) => f.mapsTo === 'email')?.key;
+      const email = emailKey ? sub.payload[emailKey] : undefined;
       const channelId = form.bookingChannelId;
       const r = await this.booking.book({
         agenda,
         formId: form.id,
         submissionId: sub.id,
         contactId: sub.contactId,
+        email: typeof email === 'string' && email.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email : null,
         startsAt: new Date(startsAt),
         confirm:
           channelId && typeof phone === 'string'
