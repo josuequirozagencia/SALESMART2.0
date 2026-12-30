@@ -20,7 +20,8 @@ import { ProductShareService, type PhotoTurn } from '../tools/product-share.serv
 import { AgentMediaService, type MediaImage } from './agent-media.service';
 import { AgentReplyBus } from './agent-reply.bus';
 import { AgentSeatReleaseService } from './agent-seat-release.service';
-import { hasTools } from '../tools/tool-defs';
+import { AGENDA_TOOLS, hasTools } from '../tools/tool-defs';
+import { talksAboutAppointment, wantsAppointmentChange } from '../tools/agenda-intent';
 import { asksForPerson, HANDOFF_MESSAGE, handoffNote, MAX_AGENT_TURNS, MAX_UNSUPPORTED_STREAK, type HandoffReason } from './handoff';
 
 export const AGENT_RUNTIME_BATCH = 5;
@@ -270,11 +271,12 @@ export class AgentRuntimeService {
         .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), text: m.body!.slice(0, 1500) }));
       // Herramientas del agente (M8.5b): se ejecutan en el servidor con lo que el agente tiene permitido
       // V28 PR 7: más las citas que este cliente ya tiene y el agente puede cambiar (si su agenda lo permite)
+      const clientTexts = [...history.filter((m) => m.role === 'user').map((m) => m.text), said];
       const base = await this.tools.qualifyFor(await this.tools.stageFor(await this.tools.nameFor(await this.tools.appointmentsFor(await this.tools.configFor(job.agentId), job.conversationId), job.contactId), job.contactId), job.contactId);
       // V26 · 26.3: si el agente puede enviar fotos y en esta conversación hay qué enviar, se le da el catálogo del departamento
       const photos = settings.shareProductsEnabled ? await this.share.open({ conversationId: job.conversationId, contactId: job.contactId, agentId: job.agentId, agentName: settings.name, sharePrices: settings.sharePrices, clientText: said, turnAt: newest }) : null;
       const config = photos ? { ...base, photos: { catalog: photos.catalog, currency: photos.currency } } : base;
-      const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId: job.agentId, agentName: settings.name, conversationId: job.conversationId, contactId: job.contactId, dryRun: false, now, photos, turnAt: newest, queueId: job.queueId }, call) } : undefined;
+      const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId: job.agentId, agentName: settings.name, conversationId: job.conversationId, contactId: job.contactId, dryRun: false, now, photos, turnAt: newest, queueId: job.queueId, wantsChange: wantsAppointmentChange(clientTexts) }, call) } : undefined;
       const turn = await this.turns.run({ agentId: job.agentId, message: `${said.slice(0, 1000)}${mention}`, history, contactId: job.contactId, kind: 'use', ...(images.length > 0 ? { images } : {}), ...(tools ? { tools } : {}) });
       // Solo metadatos de lo que se leyó (nunca el contenido): cuenta para el tope diario
       await this.media.record(job.agentId, job.conversationId, settings.model, images, 'ok');
@@ -296,7 +298,7 @@ export class AgentRuntimeService {
         }
         return await this.handoff(job, settings.name, 'empty_reply', newest, false, now, route);
       }
-      return await this.finish(job, newest, { replied: turn.replies.length, grounded: turn.grounded }, now, turn.replies, settings.name, route, extra);
+      return await this.finish(job, newest, { replied: turn.replies.length, grounded: turn.grounded, agendaTalk: (config.agenda?.types.length ?? 0) > 0 && (talksAboutAppointment(clientTexts) || turn.toolCalls.some((c) => AGENDA_TOOLS.has(c.tool))) }, now, turn.replies, settings.name, route, extra);
     } catch (e) {
       return this.failed(job, e, now);
     }
@@ -327,7 +329,7 @@ export class AgentRuntimeService {
   }
 
   /** Guarda las respuestas y deja el estado de la conversación al día. Si una persona escribió mientras el agente pensaba, NO envía nada y pausa. */
-  private async finish(job: Claimed, newest: Date, r: { replied: number; grounded: boolean; outcome?: 'out_of_hours' }, now: Date, replies: string[] | null, agentName: string, route: Route, extra: { notes: string[]; transfer: boolean; photos?: PhotoTurn | null } = { notes: [], transfer: false }): Promise<AgentOutcome> {
+  private async finish(job: Claimed, newest: Date, r: { replied: number; grounded: boolean; agendaTalk?: boolean; outcome?: 'out_of_hours' }, now: Date, replies: string[] | null, agentName: string, route: Route, extra: { notes: string[]; transfer: boolean; photos?: PhotoTurn | null } = { notes: [], transfer: false }): Promise<AgentOutcome> {
     return this.db.withTenant(async (tx) => {
       const [c] = await tx.select({ status: conversations.status }).from(conversations).where(eq(conversations.id, job.conversationId)).for('update').limit(1);
       if (!c || c.status === 'closed') {
@@ -347,7 +349,8 @@ export class AgentRuntimeService {
       for (const n of extra.notes) await this.systemNote(tx, job, n, now);
       // Una respuesta que acompaña fotos del catálogo tiene respaldo, aunque no venga de un documento
       const grounded = r.grounded || (extra.photos?.pending.length ?? 0) > 0;
-      const streak = replies === null ? job.unsupportedStreak : grounded ? 0 : job.unsupportedStreak + 1;
+      // Preguntar el día o la hora de una cita no sale de un documento, pero tampoco es «no supo contestar»: no suma a la racha (ni la reinicia). El máximo de respuestas del agente sigue valiendo
+      const streak = replies === null ? job.unsupportedStreak : grounded ? 0 : r.agendaTalk === true ? job.unsupportedStreak : job.unsupportedStreak + 1;
       // V26 · 26.3: las fotos salen después del texto, en esta misma transacción; si no hay texto o la conversación pasa a una persona, no salen
       let lastAt = text?.lastAt ?? null;
       if (extra.photos) {

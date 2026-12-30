@@ -138,7 +138,9 @@ const chatCalls = () => ai.calls.filter((c) => c.kind === 'chat') as unknown as 
 const offered = () => (chatCalls()[0]?.request.tools ?? []).map((t) => t.name);
 const toolReplies = () => chatCalls().at(-1)!.request.messages.filter((m) => m.role === 'tool').map((m) => m.content);
 /** Las horas libres (ISO) que devolvió la herramienta de consulta. */
-const slotsIn = (text: string): string[] => [...text.matchAll(/- (\d{4}-\d{2}-\d{2}T[\d:.]+Z) →/g)].map((m) => m[1]!);
+/** Una hora como la escribe el modelo: la de la empresa (Guayaquil, UTC-5), sin zona. */
+const wall = (d: Date): string => new Date(d.getTime() - 5 * 3_600_000).toISOString().slice(0, 16);
+const slotsIn = (text: string): string[] => [...text.matchAll(/^- .+ \((\d{4}-\d{2}-\d{2})\): (.+)$/gm)].flatMap((m) => m[2]!.split(', ').map((h) => `${m[1]!}T${h}`));
 /** El modelo consulta las horas, agenda la `pick`-ésima libre (con `extra`) y contesta `final`. */
 const modelBooks = (type = 'T1', pick = 0, final = 'Listo, quedó agendada.', extra: Record<string, unknown> = {}): void => {
   ai.chatResult = (req) => {
@@ -254,9 +256,9 @@ describe('en vivo: la IA consulta las horas y agenda', () => {
     const conv = await mkConv();
     await inbound(conv.id, 'Agéndame ya');
     const day = new Date(Date.now() + 3 * 24 * HOUR - 5 * HOUR).toISOString().slice(0, 10);
-    const soon = new Date(Date.now() + 10 * MIN).toISOString();
-    const night = new Date(`${day}T03:00:00-05:00`).toISOString();
-    const offGrid = new Date(`${day}T10:07:00-05:00`).toISOString();
+    const soon = wall(new Date(Date.now() + 10 * MIN));
+    const night = wall(new Date(`${day}T03:00:00-05:00`));
+    const offGrid = wall(new Date(`${day}T10:07:00-05:00`));
     modelCalls([tc('book_appointment', { appointment_type: 'T1', starts_at: soon }), tc('book_appointment', { appointment_type: 'T1', starts_at: night }), tc('book_appointment', { appointment_type: 'T1', starts_at: offGrid })]);
     await tick(later(2));
     expect(await appts()).toHaveLength(0);
@@ -275,7 +277,7 @@ describe('en vivo: la IA consulta las horas y agenda', () => {
     const taken = (await appts())[0]!['starts_at'] as Date;
     await inbound(second.id, 'Yo también');
     ai.calls.length = 0;
-    ai.chatResult = (req) => (req.messages.some((m) => m.role === 'tool') ? { text: 'Esa hora ya no está.' } : { toolCalls: [tc('book_appointment', { appointment_type: 'T1', starts_at: taken.toISOString() })] });
+    ai.chatResult = (req) => (req.messages.some((m) => m.role === 'tool') ? { text: 'Esa hora ya no está.' } : { toolCalls: [tc('book_appointment', { appointment_type: 'T1', starts_at: wall(taken) })] });
     await tick(later(4));
     expect(await appts()).toHaveLength(1);
     expect(toolReplies().join('\n')).toContain('Horas libres cercanas');

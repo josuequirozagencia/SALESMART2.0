@@ -23,10 +23,12 @@ export const TOOL_MOVE_STAGE = 'move_opportunity_stage';
 /** ADR-102: la IA marca al cliente como prospecto calificado (interés + horarios o precios). */
 export const TOOL_QUALIFY = 'qualify_prospect';
 export const TOOL_NAMES = [TOOL_MOVE_STAGE, TOOL_UPDATE_FIELDS, TOOL_CREATE_TASK, TOOL_TRANSFER, TOOL_SHARE_PHOTOS, TOOL_CHECK_AVAILABILITY, TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL, TOOL_UPDATE_NAME, TOOL_QUALIFY] as const;
+/** Las herramientas de la agenda. */
+export const AGENDA_TOOLS: ReadonlySet<string> = new Set([TOOL_CHECK_AVAILABILITY, TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL]);
 export type ToolName = (typeof TOOL_NAMES)[number];
 
 /** Vueltas de «el modelo pide una herramienta → se ejecuta → el modelo sigue» que se permiten en un turno (acota costo y bucles). */
-export const MAX_TOOL_ROUNDS = 2;
+export const MAX_TOOL_ROUNDS = 3;
 /** Herramientas que se atienden de cada respuesta del modelo (el resto se rechaza). */
 export const MAX_CALLS_PER_ROUND = 4;
 /** Largo máximo del texto de argumentos de una herramienta. */
@@ -66,6 +68,10 @@ export interface ContactAppointmentItem {
 
 /** La agenda del agente (V28 PR 6): los tipos permitidos —vigentes y con permiso de la IA—, qué agenda usa y cuántas acciones de agenda puede hacer por conversación. */
 export interface AgendaConfig {
+  /** La zona de la empresa: todas las horas que ve y escribe el modelo están en ella. */
+  readonly timeZone: string;
+  /** Qué día y qué hora es ahora, dicho en esa zona: sin esto el modelo inventa la fecha. */
+  readonly nowText: string;
   readonly types: readonly AgendaTypeItem[];
   readonly mode: 'owner' | 'shared';
   readonly agendaId: string | null;
@@ -238,6 +244,7 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
           appointment_type: { type: 'string', enum: codes, description: 'Código del tipo de cita' },
           from_date: { type: 'string', description: 'Desde qué día mirar (AAAA-MM-DD, en la zona de la empresa). Opcional: sin esto, desde hoy' },
           days: { type: 'integer', minimum: 1, maximum: 7, description: 'Cuántos días mirar (opcional)' },
+          ...(reschedulable(c).length > 0 ? { appointment: { type: 'string', enum: reschedulable(c).map((a) => a.code), description: 'Solo para MOVER una cita que el cliente ya tiene: su código (A1, A2…). Da las horas a las que se puede mover' } } : {}),
           duration_minutes: { type: 'integer', minimum: 5, maximum: 480, description: 'Duración en minutos (opcional; sin esto, la normal del tipo)' },
         },
         required: ['appointment_type'],
@@ -251,7 +258,7 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
         type: 'object',
         properties: {
           appointment_type: { type: 'string', enum: codes, description: 'Código del tipo de cita' },
-          starts_at: { type: 'string', description: 'La hora de inicio EXACTAMENTE como la devolvió check_availability (ISO 8601)' },
+          starts_at: { type: 'string', description: 'Día y hora de inicio, en la hora de la empresa: AAAA-MM-DDTHH:MM (de las que devolvió check_availability)' },
           duration_minutes: { type: 'integer', minimum: 5, maximum: 480, description: 'Duración en minutos (opcional; sin esto, la normal del tipo)' },
           notes: { type: 'string', maxLength: MAX_APPOINTMENT_NOTES, description: 'Algo útil para quien atienda la cita (opcional)' },
         },
@@ -268,7 +275,7 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
         type: 'object',
         properties: {
           appointment: { type: 'string', enum: reschedulable(c).map((a) => a.code), description: 'Código de la cita que ya tiene el cliente (A1, A2…)' },
-          starts_at: { type: 'string', description: 'La nueva hora de inicio EXACTAMENTE como la devolvió check_availability (ISO 8601)' },
+          starts_at: { type: 'string', description: 'Día y hora nuevos, en la hora de la empresa: AAAA-MM-DDTHH:MM (de los que devolvió check_availability)' },
         },
         required: ['appointment', 'starts_at'],
         additionalProperties: false,
@@ -331,11 +338,13 @@ export function agendaGuidance(a: AgendaConfig, mine: readonly ContactAppointmen
   const types = a.types.map((t) => `${t.code} · ${oneLine(t.name, 80)} · ${t.durationMinutes} min${t.modality === 'video' ? ' · videollamada' : t.modality === 'in_person' ? ' · presencial' : ''}`);
   return [
     'AGENDA',
+    `Ahora es ${a.nowText}, hora de la empresa (${a.timeZone}). Todas las horas de esta agenda y las que diga el cliente son en esa hora: no las conviertas.`,
     'Puedes agendar estas citas:',
     ...types.map((t) => `- ${t}`),
     'Reglas:',
-    '- Antes de ofrecer horarios, consulta las horas libres con check_availability. Nunca inventes ni prometas una hora que la herramienta no te dio.',
-    '- Ofrece al cliente dos o tres opciones. Agenda solo cuando elija una hora concreta, y copia esa hora tal cual la devolvió la herramienta.',
+    '- Antes de ofrecer horarios, consulta las horas libres con check_availability. Nunca inventes ni prometas una hora que la herramienta no te dio. Esas horas libres sí puedes decírselas al cliente aunque no estén en los documentos.',
+    '- Cada vez que el cliente diga o elija una hora, vuelve a consultar ese día (from_date) antes de contestar: no te fíes de lo que se ofreció antes. Solo di que una hora no está disponible si no aparece en la lista de ESE día, y di siempre de qué día hablas.',
+    '- Ofrece al cliente dos o tres opciones. Agenda solo cuando elija una hora concreta, con su día y su hora (AAAA-MM-DDTHH:MM).',
     '- Si te dicen que no se pudo agendar, no insistas con la misma hora: ofrece las que te sugieran o pasa a una persona.',
     `- Puedes hacer como máximo ${a.actionLimit} ${a.actionLimit === 1 ? 'acción de agenda' : 'acciones de agenda'} en esta conversación. Después, pásala a una persona.`,
     '- Cuando la cita quede agendada, confírmale al cliente el día, la hora en la zona horaria de la empresa y, si es videollamada, el enlace que te devuelva la herramienta (si todavía no hay enlace, dile que se lo enviarán en un momento).',
@@ -349,7 +358,9 @@ function changesGuidance(mine: readonly ContactAppointmentItem[]): string[] {
   return [
     'Citas que este cliente ya tiene (puedes cambiarlas solo si él lo pide):',
     ...mine.map((a) => `- ${a.code} · ${oneLine(a.typeName, 80)} · ${a.when}${a.canReschedule ? '' : ' · no se puede mover por aquí'}${a.canCancel ? (a.reasonRequired ? ' · para cancelar pídele el motivo' : '') : ' · no se puede cancelar por aquí'}`),
-    '- Para mover una cita, consulta primero las horas libres de su tipo con check_availability y usa una de esas. Para cancelar, confirma antes con el cliente que de verdad quiere cancelar.',
+    `- Si el cliente quiere cambiar la hora o el día de una cita que ya tiene, muévela con ${TOOL_RESCHEDULE}. Nunca uses ${TOOL_BOOK} para eso: quedarían las dos citas.`,
+    '- Para mover una cita no preguntes el motivo. Si el cliente dice una hora sin día, entiende el mismo día de su cita. Consulta ese día con check_availability indicando el código de la cita (A1…) y, si la hora que pidió está libre, muévela de una vez; si no, ofrécele dos o tres de las que haya. No digas que la cita cambió hasta que la herramienta lo confirme.',
+    '- Para cancelar, confirma antes con el cliente que de verdad quiere cancelar.',
     '- Si te dicen que una cita no se puede cambiar (muy cerca de la hora, demasiados cambios o una regla del tipo), no insistas: pasa la conversación a una persona. Nunca cambies al asesor de una cita.',
   ];
 }

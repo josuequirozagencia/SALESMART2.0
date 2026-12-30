@@ -3,7 +3,7 @@ import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { humanOwner } from '../agent-seats';
 import { agendas, appointments, appointmentTypes, channelAccounts, contacts, conversations, Database, type TenantTx } from '../../db';
 import { ConflictError, ValidationError } from '../../errors';
-import { instantAt } from '../../time/zone';
+import { addDays, instantAt, localDate } from '../../time/zone';
 import { CalendarSyncService } from '../calendar';
 import { OrgDirectoryService } from '../organizations';
 import { AppointmentNoticesService } from './appointment-notices.service';
@@ -11,11 +11,10 @@ import { CONFIRMATION_DEFAULT, CONFIRMATION_DEFAULT_VIDEO, AppointmentsService, 
 import type { CreateAppointmentDto } from './appointments.dto';
 import { BookingService, isBookingBusy, parseDay, type BookingRules } from './booking.service';
 
-const DAY = 86_400_000;
 /** Cuánto espera la IA el enlace de la videollamada antes de contestar sin él (el sistema lo envía solo cuando llegue). */
 export const AI_VIDEO_WAIT_MS = 8_000;
-/** Las horas libres que se le ofrecen al modelo en una consulta. */
-export const AI_SLOT_LIMIT = 12;
+/** Tope de horas libres en una consulta. Es alto a propósito: con solo las primeras, el modelo decía «no disponible» de una hora libre que quedaba fuera de la lista. */
+export const AI_SLOT_LIMIT = 300;
 export const AI_MAX_DAYS = 7;
 
 /** Qué agenda usa el agente (D12: la del agente manda). `owner` = la agenda personal de quien atiende la conversación; `shared` = una agenda compartida. */
@@ -32,6 +31,8 @@ export type AiRefusal =
   | 'channel_off'
   | 'consent_revoked'
   | 'max_active'
+  /** El cliente pide mover o cancelar la cita que ya tiene: agendarle otra dejaría las dos. */
+  | 'has_appointment'
   | 'invalid_duration'
   | 'slot_unavailable'
   | 'busy'
@@ -55,7 +56,7 @@ export interface AiRefused {
 }
 
 export type AiSlotsResult =
-  | { readonly status: 'ok'; readonly timeZone: string; readonly typeName: string; readonly durationMinutes: number; readonly slots: Array<{ startsAt: Date; remaining: number }> }
+  | { readonly status: 'ok'; readonly timeZone: string; readonly typeName: string; readonly durationMinutes: number; readonly slots: Array<{ startsAt: Date; remaining: number }>; /** Hay más horas de las que caben en la lista. */ readonly more: boolean }
   | AiRefused;
 
 export type AiBookResult =
@@ -111,20 +112,34 @@ export class AiBookingService {
     @Optional() @Inject(CalendarSyncService) private readonly calendar?: CalendarSyncService,
   ) {}
 
+  /** La zona horaria de la empresa (se lee fuera de la transacción de negocio). */
+  async timeZone(): Promise<string> {
+    return (await this.directory.current()).timeZone;
+  }
+
   // ------------------------------------------------------------------ horas libres
 
   /**
-   * Las horas libres de un tipo, a partir de `from` y por `days` días (máximo 7), en la agenda del agente. Es de solo lectura. Sin conversación (el simulador) usa el horario de la empresa y, con
+   * Las horas libres de un tipo, a partir de `from` y por `days` días completos (máximo 7), en la agenda del agente. Con `movingId` son las horas a las que se puede MOVER esa cita del cliente: su tipo, su
+   * duración, su agenda y su asesor, sin que ella misma ocupe (las mismas reglas que `reschedule`, para no ofrecer una hora que luego se rechaza). Es de solo lectura. Sin conversación (el simulador) usa el horario de la empresa y, con
    * `queueId`, el del departamento.
    */
-  async slots(p: { conversationId: string | null; queueId: string | null; typeId: string; allowedTypeIds: readonly string[]; agenda: AiAgendaSetting; from?: Date | null; fromDay?: string | null; until?: Date | null; days: number; durationMinutes: number | null; limit?: number }): Promise<AiSlotsResult> {
+  async slots(p: { conversationId: string | null; queueId: string | null; typeId: string; allowedTypeIds: readonly string[]; agenda: AiAgendaSetting; from?: Date | null; fromDay?: string | null; until?: Date | null; days: number; durationMinutes: number | null; limit?: number; movingId?: string | null }): Promise<AiSlotsResult> {
     const timeZone = (await this.directory.current()).timeZone;
     const now = new Date();
     return this.db.withTenant(async (tx) => {
-      const type = await this.type(tx, p.typeId, p.allowedTypeIds);
+      let moving: { cur: typeof appointments.$inferSelect; type: TypeRow } | null = null;
+      if (p.movingId && p.conversationId) {
+        const conv = await this.conversation(tx, p.conversationId, false);
+        if (!conv) return refused('conversation_closed', 'La conversación ya no está disponible');
+        const found = await this.owned(tx, conv.contactId, p.movingId, p.allowedTypeIds, false);
+        if ('status' in found) return found;
+        moving = found;
+      }
+      const type = moving?.type ?? (await this.type(tx, p.typeId, p.allowedTypeIds));
       if ('status' in type) return type;
-      const duration = p.durationMinutes ?? type.durationMinutes;
-      if (duration < type.durationMinMinutes || duration > type.durationMaxMinutes) return refused('invalid_duration', `La duración de «${type.name}» debe estar entre ${type.durationMinMinutes} y ${type.durationMaxMinutes} minutos`);
+      const duration = moving?.cur.durationMinutes ?? p.durationMinutes ?? type.durationMinutes;
+      if (!moving && (duration < type.durationMinMinutes || duration > type.durationMaxMinutes)) return refused('invalid_duration', `La duración de «${type.name}» debe estar entre ${type.durationMinMinutes} y ${type.durationMaxMinutes} minutos`);
       let owner: string | null = null;
       let queueId = p.queueId;
       if (p.conversationId) {
@@ -133,13 +148,17 @@ export class AiBookingService {
         owner = await humanOwner(tx, conv.ownerId); // ADR-101: un agente de IA no tiene agenda personal
         queueId = conv.queueId;
       }
-      const target = await this.target(tx, p.agenda, owner, p.conversationId !== null);
+      const target = moving ? { agendaId: moving.cur.agendaId, ownerId: moving.cur.ownerId } : await this.target(tx, p.agenda, owner, p.conversationId !== null);
       if ('status' in target) return target;
-      const dayStart = p.fromDay ? instantAt(parseDay(p.fromDay), 0, timeZone) : null;
-      const from = new Date(Math.max(now.getTime(), p.from?.getTime() ?? dayStart?.getTime() ?? 0));
-      const until = p.until ?? new Date(from.getTime() + Math.min(Math.max(p.days, 1), AI_MAX_DAYS) * DAY);
-      const found = await this.booking.slots(tx, { agendaId: target.agendaId, ownerId: target.ownerId, queueId, timeZone }, rulesOf(type), duration, { from, until }, p.limit ?? AI_SLOT_LIMIT, now);
-      return { status: 'ok', timeZone, typeName: type.name, durationMinutes: duration, slots: found.map((s) => ({ startsAt: s.startsAt, remaining: s.remaining })) };
+      // Días COMPLETOS del calendario de la empresa: cortar a «la hora de ahora» dejaba fuera la tarde del último día. Un día que ya pasó cuenta desde hoy
+      const today = localDate(now, timeZone);
+      const asked = p.fromDay ? parseDay(p.fromDay) : null;
+      const firstDay = asked && instantAt(asked, 0, timeZone).getTime() > now.getTime() ? asked : today;
+      const from = new Date(Math.max(now.getTime(), p.from?.getTime() ?? instantAt(firstDay, 0, timeZone).getTime()));
+      const until = p.until ?? instantAt(addDays(firstDay, Math.min(Math.max(p.days, 1), AI_MAX_DAYS)), 0, timeZone);
+      const limit = p.limit ?? AI_SLOT_LIMIT;
+      const found = await this.booking.slots(tx, { agendaId: target.agendaId, ownerId: target.ownerId, queueId, timeZone }, rulesOf(type), duration, { from, until }, limit, now, moving?.cur.id);
+      return { status: 'ok', timeZone, typeName: type.name, durationMinutes: duration, slots: found.map((s) => ({ startsAt: s.startsAt, remaining: s.remaining })), more: found.length >= limit };
     });
   }
 
@@ -148,7 +167,7 @@ export class AiBookingService {
   /**
    * Agenda una cita de la conversación con las reglas del tipo. Repetir la misma `key` devuelve la misma cita (un reintento del turno no duplica). Con videollamada espera hasta 8 segundos el enlace de Meet.
    */
-  async book(p: { conversationId: string; agentId: string; key: string; typeId: string; allowedTypeIds: readonly string[]; agenda: AiAgendaSetting; startsAt: Date; durationMinutes: number | null; notes: string | null }): Promise<AiBookResult> {
+  async book(p: { conversationId: string; agentId: string; key: string; typeId: string; allowedTypeIds: readonly string[]; agenda: AiAgendaSetting; startsAt: Date; durationMinutes: number | null; notes: string | null; changing?: boolean }): Promise<AiBookResult> {
     const timeZone = (await this.directory.current()).timeZone;
     let made: { id: string; created: boolean; startsAt: Date; endsAt: Date; typeName: string; withAdvisor: boolean; video: boolean; droppedReminders: number } | AiRefused;
     try {
@@ -182,6 +201,20 @@ export class AiBookingService {
 
     const duration = p.durationMinutes ?? type.durationMinutes;
     if (duration < type.durationMinMinutes || duration > type.durationMaxMinutes) return refused('invalid_duration', `La duración de «${type.name}» debe estar entre ${type.durationMinMinutes} y ${type.durationMaxMinutes} minutos`);
+    if (p.changing) {
+      // De cualquier tipo, también uno que el agente no maneja: pidió cambiar su cita, así que una nueva dejaría las dos en la agenda (y en Google)
+      const mine = await tx
+        .select({ typeId: appointments.typeId, canReschedule: appointmentTypes.aiCanReschedule, archivedAt: appointmentTypes.archivedAt })
+        .from(appointments)
+        .leftJoin(appointmentTypes, and(eq(appointmentTypes.organizationId, appointments.organizationId), eq(appointmentTypes.id, appointments.typeId)))
+        .where(and(eq(appointments.contactId, conv.contactId), eq(appointments.status, 'scheduled'), gt(appointments.startsAt, new Date())));
+      if (mine.length > 0) {
+        const movable = mine.some((m) => m.canReschedule === true && m.archivedAt === null && m.typeId !== null && p.allowedTypeIds.includes(m.typeId));
+        return movable
+          ? refused('has_appointment', 'El cliente pidió cambiar la cita que ya tiene: no se le agenda otra, porque quedarían las dos')
+          : refused('has_appointment', 'El cliente pidió cambiar la cita que ya tiene y esa cita no se puede mover por aquí: pasa la conversación a una persona', { transfer: true });
+      }
+    }
     const [active] = await tx
       .select({ n: sql<number>`count(*)::int`, next: sql<Date | null>`min(${appointments.startsAt})` })
       .from(appointments)
@@ -263,7 +296,7 @@ export class AiBookingService {
     if (!type.aiCanReschedule) return refused('not_allowed', `Las citas de «${type.name}» no se pueden reprogramar por aquí: pasa la conversación a una persona`, { transfer: true });
     if (cur.startsAt.getTime() - now < type.aiMinNoticeMinutes * 60_000) return refused('too_close', `Falta menos de ${minutesText(type.aiMinNoticeMinutes)} para esa cita: ya no se puede cambiar por aquí, pasa la conversación a una persona`, { transfer: true });
     if (cur.rescheduleCount >= type.aiMaxReschedules) return refused('max_reschedules', `Esa cita ya se cambió ${cur.rescheduleCount} ${cur.rescheduleCount === 1 ? 'vez' : 'veces'}, que es lo máximo por aquí: pasa la conversación a una persona`, { transfer: true });
-    if (cur.startsAt.getTime() === p.startsAt.getTime()) return refused('same_time', 'La cita ya está a esa hora: no hay nada que cambiar');
+    if (Math.floor(cur.startsAt.getTime() / 60_000) === Math.floor(p.startsAt.getTime() / 60_000)) return refused('same_time', 'La cita ya está a esa hora: no hay nada que cambiar');
     const next = await this.appointments.rescheduleAi(tx, { cur, startsAt: p.startsAt, timeZone, queueId: conv.queueId, facts: { provider: conv.provider, source: conv.source, lastInboundAt: conv.lastInboundAt }, rules: rulesOf(type) });
     return { id: next.id, typeName: type.name, previous: cur.startsAt, startsAt: next.startsAt, withAdvisor: next.ownerId !== null, video: next.videoCall };
   }
@@ -302,14 +335,14 @@ export class AiBookingService {
    * La cita, bloqueada, solo si es de este contacto, sigue agendada, no ha empezado y es de un tipo vigente que el agente tiene permitido. Todo lo demás responde igual («no encontré esa cita»): la IA no
    * puede saber si existe una cita de otro contacto o de otra empresa.
    */
-  private async owned(tx: TenantTx, contactId: string, appointmentId: string, allowed: readonly string[]): Promise<{ cur: typeof appointments.$inferSelect; type: TypeRow } | AiRefused> {
+  private async owned(tx: TenantTx, contactId: string, appointmentId: string, allowed: readonly string[], lock = true): Promise<{ cur: typeof appointments.$inferSelect; type: TypeRow } | AiRefused> {
     const missing = refused('not_found', 'No encontré esa cita entre las del cliente: usa uno de los códigos de la lista');
-    const [cur] = await tx
+    const q = tx
       .select()
       .from(appointments)
       .where(and(eq(appointments.id, appointmentId), eq(appointments.contactId, contactId), eq(appointments.status, 'scheduled'), gt(appointments.startsAt, new Date())))
-      .for('update')
       .limit(1);
+    const [cur] = lock ? await q.for('update') : await q;
     if (!cur || !cur.typeId || !allowed.includes(cur.typeId)) return missing;
     const [type] = await tx.select().from(appointmentTypes).where(and(eq(appointmentTypes.id, cur.typeId), isNull(appointmentTypes.archivedAt))).limit(1);
     return type ? { cur, type } : missing;

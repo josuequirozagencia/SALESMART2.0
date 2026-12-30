@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { humanOwner } from '../../agent-seats';
 import { aiToolCalls, appointmentTypes, contacts, conversations, Database, messages, tasks, type TenantTx } from '../../../db';
 import { ValidationError } from '../../../errors';
@@ -17,6 +17,7 @@ import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
+import { parseCompanyTime, sayWhen, slotsByDay } from './agenda-time';
 import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_MOVE_STAGE, TOOL_NAMES, TOOL_QUALIFY, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type StageTargetItem, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
@@ -36,6 +37,8 @@ export interface ToolContext {
   readonly turnAt?: Date | null;
   /** V28 PR 6: el departamento (en el simulador, el elegido; en vivo, el de la conversación) para el horario de atención. */
   readonly queueId?: string | null;
+  /** El cliente está pidiendo mover o cancelar una cita que ya tiene: mientras no se cambie, no se le agenda otra (quedarían las dos). */
+  readonly wantsChange?: boolean;
 }
 
 export type ToolOutcome = 'done' | 'unchanged' | 'rejected' | 'error' | 'simulated';
@@ -135,6 +138,7 @@ export class AgentToolsService {
   private async agendaConfig(s: { agendaEnabled: boolean; agendaMode: 'owner' | 'shared'; agendaId: string | null; appointmentTypeIds: string[] }): Promise<AgendaConfig | null> {
     if (!s.agendaEnabled || s.appointmentTypeIds.length === 0) return null;
     const limit = (await this.limits.resolve()).agendaActionsPerConversation; // plataforma: ANTES de la transacción de negocio
+    const timeZone = await this.booking.timeZone();
     const rows = await this.db.withTenant((tx) =>
       tx
         .select({ id: appointmentTypes.id, name: appointmentTypes.name, duration: appointmentTypes.durationMinutes, min: appointmentTypes.durationMinMinutes, max: appointmentTypes.durationMaxMinutes, modality: appointmentTypes.modality })
@@ -143,7 +147,7 @@ export class AgentToolsService {
         .orderBy(asc(appointmentTypes.name), asc(appointmentTypes.id)),
     );
     if (rows.length === 0) return null;
-    return { types: rows.map((t, i) => ({ code: `T${i + 1}`, id: t.id, name: t.name, durationMinutes: t.duration, minMinutes: t.min, maxMinutes: t.max, modality: t.modality })), mode: s.agendaMode, agendaId: s.agendaId, actionLimit: limit };
+    return { timeZone, nowText: sayWhen(new Date(), timeZone), types: rows.map((t, i) => ({ code: `T${i + 1}`, id: t.id, name: t.name, durationMinutes: t.duration, minMinutes: t.min, maxMinutes: t.max, modality: t.modality })), mode: s.agendaMode, agendaId: s.agendaId, actionLimit: limit };
   }
 
   /**
@@ -154,7 +158,7 @@ export class AgentToolsService {
     if (!cfg.agenda || conversationId === null) return cfg;
     const { timeZone, items } = await this.booking.upcoming({ conversationId, allowedTypeIds: cfg.agenda.types.map((t) => t.id) });
     if (items.length === 0) return cfg;
-    const appointments: ContactAppointmentItem[] = items.map((a, i) => ({ code: `A${i + 1}`, id: a.id, typeName: a.typeName, when: formatWhen(a.startsAt, timeZone), canReschedule: a.canReschedule, canCancel: a.canCancel, reasonRequired: a.reasonRequired }));
+    const appointments: ContactAppointmentItem[] = items.map((a, i) => ({ code: `A${i + 1}`, id: a.id, typeName: a.typeName, when: sayWhen(a.startsAt, timeZone), canReschedule: a.canReschedule, canCancel: a.canCancel, reasonRequired: a.reasonRequired }));
     return { ...cfg, appointments };
   }
 
@@ -399,11 +403,6 @@ export class AgentToolsService {
     return cfg.agenda ? { agenda: cfg.agenda, setting: { mode: cfg.agenda.mode, agendaId: cfg.agenda.agendaId } } : null;
   }
 
-  /** Dice qué hora es cada una en la zona de la empresa, con su valor exacto para que el modelo lo copie al agendar. */
-  private slotLines(slots: ReadonlyArray<{ startsAt: Date }>, timeZone: string): string[] {
-    return slots.map((s) => `- ${s.startsAt.toISOString()} → ${formatWhen(s.startsAt, timeZone)}`);
-  }
-
   /** Solo lee: nunca escribe ni cuenta como acción de agenda. */
   private async checkAvailability(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
     const a = this.agendaOf(cfg);
@@ -416,10 +415,16 @@ export class AgentToolsService {
     if (fromDay !== undefined && (typeof fromDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fromDay))) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'la fecha debe tener el formato AAAA-MM-DD'));
     const duration = args['duration_minutes'] === undefined ? null : args['duration_minutes'];
     if (duration !== null && (typeof duration !== 'number' || !Number.isInteger(duration))) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'la duración debe ser un número entero de minutos'));
-    const saved = { appointment_type: type.name, days, ...(typeof fromDay === 'string' ? { from_date: fromDay } : {}), ...(duration !== null ? { duration_minutes: duration } : {}) };
+    // Si está moviendo una cita, las horas son las de ESA cita. El modelo la nombra; si no, y el cliente pidió un cambio y solo tiene una, es esa
+    const code = args['appointment'];
+    const movable = (cfg.appointments ?? []).filter((x) => x.canReschedule);
+    const named = code === undefined ? null : movable.find((x) => x.code === code);
+    if (named === undefined) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'no encontré esa cita entre las del cliente: usa uno de los códigos de la lista'));
+    const moving = named ?? (movable.length === 1 && ctx.wantsChange === true && ctx.conversationId !== null && !(await this.changedRecently(ctx.conversationId, ctx.now)) ? movable[0]! : null);
+    const saved = { appointment_type: moving?.typeName ?? type.name, ...(moving ? { moving: true } : {}), days, ...(typeof fromDay === 'string' ? { from_date: fromDay } : {}), ...(duration !== null ? { duration_minutes: duration } : {}) };
     let r;
     try {
-      r = await this.booking.slots({ conversationId: ctx.conversationId, queueId: ctx.queueId ?? null, typeId: type.id, allowedTypeIds: a.agenda.types.map((t) => t.id), agenda: a.setting, fromDay: typeof fromDay === 'string' ? fromDay : null, days, durationMinutes: duration });
+      r = await this.booking.slots({ conversationId: ctx.conversationId, queueId: ctx.queueId ?? null, typeId: type.id, allowedTypeIds: a.agenda.types.map((t) => t.id), agenda: a.setting, fromDay: typeof fromDay === 'string' ? fromDay : null, days, durationMinutes: duration, movingId: moving?.id ?? null });
     } catch (e) {
       if (e instanceof ValidationError) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'esa fecha no existe', { args: saved }));
       throw e;
@@ -429,14 +434,20 @@ export class AgentToolsService {
     const detail =
       r.slots.length === 0
         ? `No hay horas libres para «${r.typeName}» en esos días (zona horaria ${r.timeZone}). Prueba con otros días o pasa la conversación a una persona.`
-        : [`Horas libres para «${r.typeName}» (${r.durationMinutes} min; zona horaria de la empresa ${r.timeZone}). Copia la hora exacta del primer valor al agendar:`, ...this.slotLines(r.slots, r.timeZone)].join('\n');
+        : [
+            `Horas libres para ${moving ? `mover la cita ${moving.code} («${r.typeName}»)` : `«${r.typeName}»`} (${r.durationMinutes} min; hora de la empresa, ${r.timeZone}):`,
+            ...slotsByDay(r.slots.map((s) => s.startsAt), r.timeZone),
+            r.more ? 'Hay más horas después de la última: consulta desde ese día para verlas.' : 'Es la lista completa de esos días.',
+          ].join('\n');
     return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, outcome, detail, { args: saved }));
   }
 
   /** El rechazo de la agenda, dicho al modelo; con las horas cercanas cuando la pedida no sirve. Si no hay con qué ofrecer horas, la conversación pasa a una persona. */
-  private refusal(tool: ToolName, r: AiRefused, args: Record<string, unknown>): ToolResult {
-    const near = r.alternatives.length > 0 ? `\nHoras libres cercanas (copia el valor exacto):\n${r.alternatives.map((d) => `- ${d.toISOString()}`).join('\n')}` : '';
-    return result(tool, 'rejected', `${r.message}${near}`, { args, transfer: r.transfer });
+  private refusal(tool: ToolName, r: AiRefused, args: Record<string, unknown>, agenda?: { asked: Date; timeZone: string }): ToolResult {
+    // Con el día y la hora que se entendieron, el modelo ve si se equivocó de día y puede corregirse en el mismo turno
+    const asked = agenda && (r.reason === 'slot_unavailable' || r.reason === 'invalid') ? `\nPediste ${sayWhen(agenda.asked, agenda.timeZone)}; ahora es ${sayWhen(new Date(), agenda.timeZone)}. Si te equivocaste de día, corrígelo y vuelve a intentarlo.` : '';
+    const near = agenda && r.alternatives.length > 0 ? `\nHoras libres cercanas:\n${slotsByDay(r.alternatives, agenda.timeZone).join('\n')}` : '';
+    return result(tool, 'rejected', `${r.message}${asked}${near}`, { args, transfer: r.transfer });
   }
 
   private async bookAppointment(cfg: ToolConfig, ctx: ToolContext, args: Record<string, unknown>): Promise<ToolResult> {
@@ -445,8 +456,8 @@ export class AgentToolsService {
     const type = a.agenda.types.find((t) => t.code === args['appointment_type']);
     if (!type) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', `elige uno de estos tipos de cita: ${a.agenda.types.map((t) => t.code).join(', ')}`));
     const raw = args['starts_at'];
-    const startsAt = typeof raw === 'string' && raw.length <= 40 ? new Date(raw) : null;
-    if (!startsAt || Number.isNaN(startsAt.getTime())) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', 'la hora de inicio no es válida: copia una de las que devolvió check_availability'));
+    const startsAt = parseCompanyTime(raw, a.agenda.timeZone);
+    if (!startsAt) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', 'la hora de inicio no es válida: usa AAAA-MM-DDTHH:MM con una de las que devolvió check_availability'));
     const duration = args['duration_minutes'] === undefined ? null : args['duration_minutes'];
     if (duration !== null && (typeof duration !== 'number' || !Number.isInteger(duration))) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', 'la duración debe ser un número entero de minutos'));
     const notes = clean(args['notes'], MAX_APPOINTMENT_NOTES);
@@ -468,8 +479,13 @@ export class AgentToolsService {
 
     // La llave sale del turno, el tipo y la hora: reintentar el mismo turno con la misma elección no duplica (se resume para caber en el límite de la columna)
     const key = `ai:${createHash('sha256').update(`${conversationId}:${(ctx.turnAt ?? ctx.now).getTime()}:${type.id}:${startsAt.getTime()}`).digest('hex').slice(0, 48)}`;
-    const r = await this.booking.book({ conversationId, agentId: ctx.agentId, key, typeId: type.id, allowedTypeIds, agenda: a.setting, startsAt, durationMinutes: duration, notes: notes || null });
-    if (r.status === 'refused') return this.finish(ctx, TOOL_BOOK, this.refusal(TOOL_BOOK, r, saved));
+    const r = await this.booking.book({ conversationId, agentId: ctx.agentId, key, typeId: type.id, allowedTypeIds, agenda: a.setting, startsAt, durationMinutes: duration, notes: notes || null, changing: ctx.wantsChange === true && !(await this.changedRecently(conversationId, ctx.now)) });
+    if (r.status === 'refused') {
+      // Ya tiene una cita: si se puede mover por aquí, se le dice al modelo con qué código
+      const movable = r.reason === 'has_appointment' || r.reason === 'max_active' ? (cfg.appointments ?? []).filter((x) => x.canReschedule) : [];
+      const hint = movable.length > 0 ? `. Si el cliente quiere otra hora, mueve la que ya tiene con ${TOOL_RESCHEDULE} (${movable.map((x) => `${x.code} · ${x.typeName} · ${x.when}`).join('; ')})` : '';
+      return this.finish(ctx, TOOL_BOOK, this.refusal(TOOL_BOOK, { ...r, message: `${r.message}${hint}` }, saved, { asked: startsAt, timeZone: a.agenda.timeZone }));
+    }
     const when = formatWhen(r.startsAt, r.timeZone);
     const lines = [`Cita agendada: «${r.typeName}» el ${when} (zona horaria ${r.timeZone}).`];
     if (!r.withAdvisor) lines.push('Todavía no tiene asesor: el equipo la verá y se la asignará.');
@@ -490,6 +506,12 @@ export class AgentToolsService {
     return this.finish(ctx, tool, result(tool, 'rejected', `ya hiciste ${limit} ${limit === 1 ? 'acción de agenda' : 'acciones de agenda'} en esta conversación: pásala a una persona`, { args, transfer: true }));
   }
 
+  /** ¿En esta conversación ya se movió o canceló una cita en las últimas 24 horas? Entonces el pedido de cambio está atendido y una cita nueva es otra cosa. */
+  private async changedRecently(conversationId: string, now: Date): Promise<boolean> {
+    const rows = await this.db.withTenant((tx) => tx.select({ id: aiToolCalls.id }).from(aiToolCalls).where(and(eq(aiToolCalls.conversationId, conversationId), inArray(aiToolCalls.tool, [TOOL_RESCHEDULE, TOOL_CANCEL]), eq(aiToolCalls.outcome, 'done'), gte(aiToolCalls.createdAt, new Date(now.getTime() - 86_400_000)))).limit(1));
+    return rows.length > 0;
+  }
+
   /** La cita que el modelo nombró por su código, entre las del cliente que se le dieron. */
   private pickAppointment(cfg: ToolConfig, code: unknown, need: 'canReschedule' | 'canCancel'): ContactAppointmentItem | null {
     return (cfg.appointments ?? []).find((a) => a.code === code && a[need]) ?? null;
@@ -501,15 +523,15 @@ export class AgentToolsService {
     const item = this.pickAppointment(cfg, args['appointment'], 'canReschedule');
     if (!item) return this.finish(ctx, TOOL_RESCHEDULE, result(TOOL_RESCHEDULE, 'rejected', 'no encontré esa cita entre las del cliente: usa uno de los códigos de la lista'));
     const raw = args['starts_at'];
-    const startsAt = typeof raw === 'string' && raw.length <= 40 ? new Date(raw) : null;
-    if (!startsAt || Number.isNaN(startsAt.getTime())) return this.finish(ctx, TOOL_RESCHEDULE, result(TOOL_RESCHEDULE, 'rejected', 'la hora nueva no es válida: copia una de las que devolvió check_availability'));
+    const startsAt = parseCompanyTime(raw, a.agenda.timeZone);
+    if (!startsAt) return this.finish(ctx, TOOL_RESCHEDULE, result(TOOL_RESCHEDULE, 'rejected', 'la hora nueva no es válida: usa AAAA-MM-DDTHH:MM con una de las que devolvió check_availability'));
     const saved = { appointment: item.typeName, starts_at: startsAt.toISOString() };
-    if (ctx.dryRun || ctx.conversationId === null || ctx.contactId === null) return result(TOOL_RESCHEDULE, 'simulated', `reprogramaría «${item.typeName}» para el ${startsAt.toISOString()}`, { args: saved });
+    if (ctx.dryRun || ctx.conversationId === null || ctx.contactId === null) return result(TOOL_RESCHEDULE, 'simulated', `reprogramaría «${item.typeName}» para el ${sayWhen(startsAt, a.agenda.timeZone)}`, { args: saved });
     const { conversationId, contactId } = ctx;
     const capped = await this.overLimit(ctx, TOOL_RESCHEDULE, conversationId, a.agenda.actionLimit, saved);
     if (capped) return capped;
     const r = await this.booking.reschedule({ conversationId, appointmentId: item.id, allowedTypeIds: a.agenda.types.map((t) => t.id), startsAt });
-    if (r.status === 'refused') return this.finish(ctx, TOOL_RESCHEDULE, this.refusal(TOOL_RESCHEDULE, r, saved));
+    if (r.status === 'refused') return this.finish(ctx, TOOL_RESCHEDULE, this.refusal(TOOL_RESCHEDULE, r, saved, { asked: startsAt, timeZone: a.agenda.timeZone }));
     const before = formatWhen(r.previousStartsAt, r.timeZone);
     const when = formatWhen(r.startsAt, r.timeZone);
     const lines = [`Cita reprogramada: «${r.typeName}» pasó de ${before} a ${when} (zona horaria ${r.timeZone}).`];

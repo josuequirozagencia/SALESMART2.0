@@ -132,7 +132,9 @@ const chatCalls = () => ai.calls.filter((c) => c.kind === 'chat') as unknown as 
 const offered = () => (chatCalls()[0]?.request.tools ?? []).map((t) => t.name);
 const toolReplies = () => chatCalls().at(-1)!.request.messages.filter((m) => m.role === 'tool').map((m) => m.content);
 /** Las horas libres (ISO) que devolvió la herramienta de consulta. */
-const slotsIn = (text: string): string[] => [...text.matchAll(/- (\d{4}-\d{2}-\d{2}T[\d:.]+Z) →/g)].map((m) => m[1]!);
+/** Una hora como la escribe el modelo: la de la empresa (Guayaquil, UTC-5), sin zona. */
+const wall = (d: Date): string => new Date(d.getTime() - 5 * 3_600_000).toISOString().slice(0, 16);
+const slotsIn = (text: string): string[] => [...text.matchAll(/^- .+ \((\d{4}-\d{2}-\d{2})\): (.+)$/gm)].flatMap((m) => m[2]!.split(', ').map((h) => `${m[1]!}T${h}`));
 /** El modelo pide estas herramientas de una vez y contesta `final`. */
 const modelCalls = (calls: Array<ReturnType<typeof tc>>, final = 'Voy a revisar.'): void => {
   ai.chatResult = (req) => (req.messages.some((m) => m.role === 'tool') ? { text: final } : { toolCalls: calls });
@@ -252,7 +254,7 @@ describe('en vivo: la IA reprograma', () => {
     const conv = await mkConv();
     const id = await mkAppt(conv, type, 30);
     await inbound(conv.id, 'Quiero cambiar mi cita');
-    modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: new Date(Date.now() + 3 * DAY).toISOString() })]);
+    modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: wall(new Date(Date.now() + 3 * DAY)) })]);
     await tick(later(2));
     expect(offered()).toContain('cancel_appointment');
     expect(offered()).not.toContain('reschedule_appointment');
@@ -267,7 +269,7 @@ describe('en vivo: la IA reprograma', () => {
     const id = await mkAppt(conv, type, 2); // faltan 2 h y la regla pide 3
     const before = (await apptRow(id))['starts_at'] as Date;
     await inbound(conv.id, 'Quiero cambiar mi cita');
-    modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: new Date(Date.now() + 3 * DAY).toISOString() })]);
+    modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: wall(new Date(Date.now() + 3 * DAY)) })]);
     await tick(later(2));
     expect(((await apptRow(id))['starts_at'] as Date).getTime()).toBe(before.getTime());
     expect(toolReplies().join('\n')).toContain('Falta menos de 3 horas');
@@ -280,7 +282,7 @@ describe('en vivo: la IA reprograma', () => {
     const conv = await mkConv();
     const id = await mkAppt(conv, type, 30, { rescheduleCount: 2 });
     await inbound(conv.id, 'Otra vez quiero cambiarla');
-    modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: new Date(Date.now() + 3 * DAY).toISOString() })]);
+    modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: wall(new Date(Date.now() + 3 * DAY)) })]);
     await tick(later(2));
     expect((await apptRow(id))['reschedule_count']).toBe(2);
     expect(toolReplies().join('\n')).toContain('lo máximo por aquí');
@@ -295,8 +297,8 @@ describe('en vivo: la IA reprograma', () => {
     const before = (await apptRow(id))['starts_at'] as Date;
     await inbound(conv.id, 'Quiero cambiar mi cita');
     const day = new Date(Date.now() + 3 * DAY - 5 * HOUR).toISOString().slice(0, 10);
-    const night = new Date(`${day}T03:00:00-05:00`).toISOString();
-    modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: night }), tc('reschedule_appointment', { appointment: 'A1', starts_at: new Date(Date.now() - HOUR).toISOString() })]);
+    const night = wall(new Date(`${day}T03:00:00-05:00`));
+    modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: night }), tc('reschedule_appointment', { appointment: 'A1', starts_at: wall(new Date(Date.now() - HOUR)) })]);
     await tick(later(2));
     expect(((await apptRow(id))['starts_at'] as Date).getTime()).toBe(before.getTime());
     expect((await toolRows(conv.id)).map((r) => r['outcome'])).toEqual(['rejected', 'rejected']);
@@ -307,7 +309,7 @@ describe('en vivo: la IA reprograma', () => {
     await agenticAgent([type]);
     const conv = await mkConv();
     const id = await mkAppt(conv, type, 30);
-    const at = ((await apptRow(id))['starts_at'] as Date).toISOString();
+    const at = wall(((await apptRow(id))['starts_at'] as Date));
     await inbound(conv.id, 'Déjala como está');
     modelCalls([tc('reschedule_appointment', { appointment: 'A1', starts_at: at })]);
     await tick(later(2));
@@ -515,6 +517,143 @@ describe('tope de acciones y concurrencia', () => {
     await tick(later(8));
     expect((await apptRow(id))['status']).toBe('cancelled');
     expect(await state(conv.id)).toMatchObject({ status: 'active', unsupported_streak: 0 });
+  });
+
+  it('reprogramar conversando: las preguntas de la IA (sin documentos) no pasan la conversación a una persona, y al dar la hora se mueve LA MISMA cita', async () => {
+    const type = await mkType({ name: 'Reunión virtual', ...reschedulable });
+    await agenticAgent([type], { transfer_enabled: false });
+    const conv = await mkConv();
+    const id = await mkAppt(conv, type, 30);
+    const before = (await apptRow(id))['starts_at'] as Date;
+    let at = 0;
+    const says = async (text: string) => {
+      at += 5;
+      await inbound(conv.id, text, new Date(Date.now() + at * 1000));
+      await tick(later(at + 3));
+    };
+    ai.chatReply = () => '¿Podrías decirme la razón?';
+    await says('Quiero reprogramar la reunión');
+    ai.chatReply = () => '¿Qué horario te gustaría?';
+    await says('No puedo a esa hora');
+    expect(await state(conv.id)).toMatchObject({ status: 'active' });
+    modelReschedules();
+    await says('10:45');
+    expect(await appts()).toHaveLength(1);
+    const after = await apptRow(id);
+    expect(after).toMatchObject({ status: 'scheduled', reschedule_count: 1 });
+    expect((after['starts_at'] as Date).getTime()).not.toBe(before.getTime());
+  });
+
+  /** La cita del cliente, pasado mañana a las 10:00 de la empresa. */
+  const at10 = async (id: string): Promise<string> => {
+    const day = wall(new Date(Date.now() + 2 * DAY)).slice(0, 10);
+    await admin.query('UPDATE appointments SET starts_at = $2, duration_minutes = 60 WHERE id = $1', [id, `${day}T10:00:00-05:00`]);
+    return day;
+  };
+
+  it('al mover una cita ofrece TODAS las horas del día, sin que ella misma se estorbe, y una hora ofrecida se acepta', async () => {
+    const type = await mkType({ name: 'Reunión virtual', ...reschedulable });
+    await agenticAgent([type]);
+    const conv = await mkConv();
+    const id = await mkAppt(conv, type, 48);
+    const day = await at10(id);
+    await inbound(conv.id, 'Quiero reprogramar la reunión para las 10:45');
+    ai.chatResult = (req) => {
+      const results = req.messages.filter((m) => m.role === 'tool');
+      if (results.length === 0) return { toolCalls: [tc('check_availability', { appointment_type: 'T1', from_date: day, days: 1 })] };
+      if (results.length === 1) return { toolCalls: [tc('reschedule_appointment', { appointment: 'A1', starts_at: `${day}T10:45` })] };
+      return { text: 'Listo, quedó a las 10:45.' };
+    };
+    await tick(later(2));
+    const offeredTimes = slotsIn(toolReplies().find((t) => t.includes('Horas libres'))!);
+    expect(offeredTimes).toEqual(expect.arrayContaining([`${day}T10:15`, `${day}T10:45`, `${day}T11:00`, `${day}T16:00`]));
+    expect(await appts()).toHaveLength(1);
+    expect(((await apptRow(id))['starts_at'] as Date).toISOString()).toBe(new Date(`${day}T10:45:00-05:00`).toISOString());
+    // El modelo sabe qué día y qué hora es, y la fecha completa de la cita
+    const system = String(chatCalls()[0]!.request.messages[0]!.content);
+    expect(system).toContain(`(${wall(new Date()).slice(0, 10)}) a las`);
+    expect(system).toContain(`(${day}) a las 10:00`);
+  });
+
+  it('si el modelo se equivoca de día, se le dice qué día entendió el servidor y se corrige en el mismo turno', async () => {
+    const type = await mkType({ name: 'Reunión virtual', ...reschedulable });
+    await agenticAgent([type]);
+    const conv = await mkConv();
+    const id = await mkAppt(conv, type, 48);
+    const day = await at10(id);
+    const wrong = wall(new Date(Date.now() - DAY)).slice(0, 10);
+    await inbound(conv.id, 'Quiero mover la cita a las 11');
+    ai.chatResult = (req) => {
+      const results = req.messages.filter((m) => m.role === 'tool');
+      if (results.length === 0) return { toolCalls: [tc('reschedule_appointment', { appointment: 'A1', starts_at: `${wrong}T11:00` })] };
+      if (results.length === 1) return { toolCalls: [tc('reschedule_appointment', { appointment: 'A1', starts_at: `${day}T11:00` })] };
+      return { text: 'Listo, quedó a las 11:00.' };
+    };
+    await tick(later(2));
+    expect(toolReplies()[0]).toContain(`(${wrong}) a las 11:00; ahora es`);
+    expect(((await apptRow(id))['starts_at'] as Date).toISOString()).toBe(new Date(`${day}T11:00:00-05:00`).toISOString());
+  });
+
+  it('hablar de otra cosa sin respaldo sigue pasando a una persona, aunque el agente tenga agenda', async () => {
+    const type = await mkType({ name: 'Consulta', ...reschedulable });
+    await agenticAgent([type]);
+    const conv = await mkConv();
+    await inbound(conv.id, 'Cuéntame sobre la garantía');
+    await tick(later(2));
+    await inbound(conv.id, 'Y sobre los repuestos', new Date(Date.now() + 5000));
+    await tick(later(8));
+    expect(await state(conv.id)).toMatchObject({ status: 'handed_off', reason: 'no_support' });
+  });
+
+  /** El modelo se equivoca: en vez de mover la cita, agenda otra del tipo `code`. */
+  const modelBooks = (code: string): void => {
+    ai.chatResult = (req) => {
+      const results = req.messages.filter((m) => m.role === 'tool');
+      if (results.length === 0) return { toolCalls: [tc('check_availability', { appointment_type: code, days: 3 })] };
+      if (results.length === 1) return { toolCalls: [tc('book_appointment', { appointment_type: code, starts_at: slotsIn(results[0]!.content)[0] })] };
+      return { text: 'Un momento.' };
+    };
+  };
+
+  it('si el cliente pide cambiar su cita, el servidor no deja agendar otra (ni de otro tipo, ni con cupo para varias) y le dice al modelo cuál mover', async () => {
+    const other = await mkType({ name: 'A otro tipo', ...reschedulable, max_active_per_contact: 5 });
+    const type = await mkType({ name: 'Z reunión', ...reschedulable, max_active_per_contact: 5 });
+    await agenticAgent([other, type]);
+    for (const code of ['T1', 'T2']) {
+      const conv = await mkConv();
+      const id = await mkAppt(conv, type, 30);
+      await inbound(conv.id, 'Quiero reprogramar la reunión');
+      modelBooks(code);
+      await tick(later(2));
+      expect(await appts(`contact_id = '${conv.contact}'`)).toEqual([expect.objectContaining({ id })]);
+      expect(toolReplies().join('\n')).toContain('quedarían las dos');
+      expect(toolReplies().join('\n')).toContain('reschedule_appointment (A1 · Z reunión');
+      expect(await state(conv.id)).toMatchObject({ status: 'active' });
+    }
+  });
+
+  it('si esa cita no se puede mover por aquí, tampoco agenda otra: pasa a una persona', async () => {
+    const fixed = await mkType({ name: 'Fija', ai_can_reschedule: false, ai_can_cancel: false });
+    const type = await mkType({ name: 'Consulta', ...reschedulable });
+    await agenticAgent([type]);
+    const conv = await mkConv();
+    await mkAppt(conv, fixed, 30);
+    await inbound(conv.id, 'Quiero cambiar mi cita');
+    modelBooks('T1');
+    await tick(later(2));
+    expect(await appts(`contact_id = '${conv.contact}'`)).toHaveLength(1);
+    expect(await state(conv.id)).toMatchObject({ status: 'handed_off' });
+  });
+
+  it('una cita nueva que no es un cambio se sigue agendando aunque ya tenga otra', async () => {
+    const type = await mkType({ name: 'Consulta', ...reschedulable, max_active_per_contact: 2 });
+    await agenticAgent([type]);
+    const conv = await mkConv();
+    await mkAppt(conv, type, 30);
+    await inbound(conv.id, 'Quiero agendar una cita para mi hermana');
+    modelBooks('T1');
+    await tick(later(2));
+    expect(await appts(`contact_id = '${conv.contact}'`)).toHaveLength(2);
   });
 
   it('el simulador «Probar» no ofrece reprogramar ni cancelar (no hay un cliente con citas) y no escribe nada', async () => {

@@ -6,9 +6,8 @@ import { AiCreditsService } from '../ai-credits.service';
 import { AiGateway, AiUnavailableError, type ChatOutcome } from '../ai-gateway.service';
 import type { ChatMessage, ToolCall } from '../ai.ports';
 import type { ToolResult } from '../tools/agent-tools.service';
-import { MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_RESCHEDULE, toolDefinitions, toolGuidance, type ToolConfig } from '../tools/tool-defs';
+import { MAX_CALLS_PER_ROUND, MAX_TOOL_ROUNDS, AGENDA_TOOLS, toolDefinitions, toolGuidance, type ToolConfig } from '../tools/tool-defs';
 
-const AGENDA_TOOLS: ReadonlySet<string> = new Set([TOOL_CHECK_AVAILABILITY, TOOL_BOOK, TOOL_RESCHEDULE, TOOL_CANCEL]);
 import { creditsFor } from '../credits';
 import { KnowledgeService, type SearchView } from '../knowledge/knowledge.service';
 import { buildChatMessages, estimateInputTokens, splitReply, trimReply } from './agent-chat';

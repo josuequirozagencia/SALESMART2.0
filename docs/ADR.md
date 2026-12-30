@@ -3513,6 +3513,22 @@ Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nu
 - **Otro hallazgo, solo de la prueba:** insertar un mensaje del cliente a mano con `last_inbound_at` distinto de su `sent_at` hace que el agente pase la conversación por `unsupported_media`; el E2E usa la misma hora para ambos, como cuando llega de verdad.
 - **Sin validar:** OpenAI real (que el modelo use las herramientas como el fake), Google Calendar y Meet reales, push real y aparatos reales. Las marcas del fake no prueban que un modelo de verdad elija bien.
 
+### Enmienda «Reprogramar conversando y horas que se cumplen» (2026-12-29, PROPUESTA; sin migraciones)
+
+**Qué pasó.** Un cliente pidió reprogramar y la cita quedó a la hora de siempre. Dos causas distintas:
+
+1. **Pase a una persona a mitad del cambio.** La IA hizo dos preguntas («¿la razón?», «¿qué horario?»); con un agente sin documentos cada una contaba como «sin respaldo» y a la segunda la conversación pasaba a una persona, así que nadie movió la cita.
+2. **Horas ofrecidas y luego rechazadas.** Por código: el modelo no sabía qué día es hoy; la lista de horas libres traía solo las 12 primeras y en UTC; la cita por mover ocupaba su propia hora; y las horas se buscaban en la agenda de quien atiende el chat, no en la de la cita. (Los datos exactos que mandó el modelo en ese caso no se vieron.)
+
+**Decisión.**
+- Mientras se habla de una cita (`agenda-intent.ts`, reglas fijas) o el turno usó la agenda, una pregunta de la IA no suma a «sin respaldo». Los mensajes que solo dicen una hora, un día o un «sí» no cuentan para el límite de 5 mensajes. Hablar de otra cosa sin respaldo sigue pasando a una persona.
+- Si el cliente pidió cambiar su cita, el servidor no deja agendarle otra (`has_appointment`): le dice al modelo cuál mover, o pasa a una persona si esa cita no se puede mover por aquí. Se levanta cuando en las últimas 24 h ya se movió o canceló una en esa conversación.
+- El modelo recibe el día y la hora de la empresa, y ve y escribe las horas **siempre en la hora de la empresa** (`AAAA-MM-DDTHH:MM`; una «Z» al final se lee igual, porque nunca se le da una hora en UTC). La lista va por día y completa (hasta 300 horas; si hay más, lo dice).
+- `check_availability` admite `appointment` (la cita por mover): usa su tipo, duración, agenda y asesor, sin que ella misma ocupe. Son las mismas reglas de `reschedule_appointment`.
+- Un rechazo dice qué día y hora se entendió y cuáles hay cerca; las vueltas con herramientas por turno pasan de 2 a 3 para poder corregirse (cada vuelta usada gasta créditos).
+
+**Sin validar:** con OpenAI real (que siga la guía) ni con una conversación real de WhatsApp.
+
 ## ADR-80 — WhatsApp oficial con app de Meta propia por empresa (enmienda a ADR-50 #2) — APROBADO (2026-12-03)
 **Estado: APROBADO por el responsable de producto el 2026-12-03 «con las recomendaciones» (DECIDE 1–6). Se construye en las tres rebanadas de «Impacto».**
 
