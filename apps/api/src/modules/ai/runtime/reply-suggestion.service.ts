@@ -7,6 +7,8 @@ import { AiLimitsService } from '../../platform';
 import { assertCanReply, assertWindowOpen, loadConversation, scopeOf, type InboxAccess } from '../../inbox';
 import { AgentTurnService } from '../agents/agent-turn.service';
 import { AgentsService } from '../agents/agents.service';
+import { AgentToolsService } from '../tools/agent-tools.service';
+import { meetingGuidance } from '../tools/meeting-link';
 import { AgentRuntimeService } from './agent-runtime.service';
 
 /** Cuántos mensajes recientes de la conversación se le dan al modelo como contexto. */
@@ -35,6 +37,7 @@ export class ReplySuggestionService {
     @Inject(AgentRuntimeService) private readonly runtime: AgentRuntimeService,
     @Inject(AgentTurnService) private readonly turns: AgentTurnService,
     @Inject(AiLimitsService) private readonly limits: AiLimitsService,
+    @Inject(AgentToolsService) private readonly tools: AgentToolsService,
   ) {}
 
   async suggest(access: InboxAccess, conversationId: string): Promise<SuggestionView> {
@@ -72,7 +75,7 @@ export class ReplySuggestionService {
       .map((m) => ({ role: m.direction === 'in' ? ('user' as const) : ('assistant' as const), text: m.body!.slice(0, 1500) }));
     const message = pending.map((m) => m.body!).join('\n').slice(0, 1000);
 
-    const r = await this.turns.run({ agentId: ctx.agentId, message, history, contactId: ctx.contactId, kind: 'suggest' }); // sin `tools`: solo responde texto
+    const r = await this.turns.run({ agentId: ctx.agentId, message, history, contactId: ctx.contactId, kind: 'suggest', guidance: meetingGuidance(await this.tools.meetingsFor(conversationId)) }); // sin `tools`: solo responde texto
     await this.db.withTenant((tx) =>
       tx.insert(aiSuggestionRuns).values({ agentId: ctx.agentId, conversationId, userId: TenantContext.current().userId ?? null, grounded: r.grounded, hits: r.hits, tokensIn: r.model.tokensIn, tokensOut: r.model.tokensOut, credits: r.creditsUsed }),
     );

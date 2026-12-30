@@ -667,3 +667,85 @@ describe('tope de acciones y concurrencia', () => {
     expect((await admin.query(`SELECT count(*)::int AS n FROM ai_tool_calls`)).rows[0].n).toBe(0);
   });
 });
+
+describe('el enlace de la videollamada que el cliente ya tiene', () => {
+  const MEET = 'https://meet.google.com/abc-defg-hij';
+  const ASK = 'Puedes enviarme el enlace de la reunión';
+  async function mkMeeting(conv: { id: string; contact: string }, type: string, hours: number, meeting: { state: string; url: string | null }, o: Parameters<typeof mkAppt>[3] = {}): Promise<string> {
+    const id = await mkAppt(conv, type, hours, o);
+    await admin.query(`UPDATE appointments SET video_call = true, calendar_sync = true WHERE id = $1`, [id]);
+    await admin.query(`INSERT INTO appointment_calendar_events(id, organization_id, appointment_id, meeting_state, meeting_url) VALUES (gen_random_uuid(), $1, $2, $3, $4)`, [o.org ?? ORG_A, id, meeting.state, meeting.url]);
+    return id;
+  }
+  const ready = { state: 'ready', url: MEET };
+  const prompt = () => chatCalls().at(-1)!.request.messages.map((m) => m.content).join('\n');
+  const aiTexts = async (conv: string) => (await messagesOf(conv)).filter((m) => m['sender_type'] === 'ai').map((m) => String(m['body']));
+
+  it('se lo da al modelo y sale en el chat, aunque el modelo lo olvide, el agente no tenga agenda y la cita sea de un tipo que no maneja', async () => {
+    const type = await mkType({ name: 'Reunión virtual', ai_can_book: false });
+    await agenticAgent([], { agenda_enabled: false, transfer_enabled: false });
+    const conv = await mkConv();
+    await mkMeeting(conv, type, 30, ready);
+    await inbound(conv.id, ASK);
+    ai.chatReply = () => 'Claro, con gusto.';
+    await tick(later(2));
+    expect(prompt()).toContain(MEET);
+    expect(await aiTexts(conv.id)).toEqual([`Claro, con gusto.\n\nEste es el enlace de tu videollamada: ${MEET}`]);
+    // Tiene respaldo: no suma a la racha que pasa la conversación a una persona
+    expect(await state(conv.id)).toMatchObject({ status: 'active', unsupported_streak: 0 });
+  });
+
+  it('también con la reunión ya empezada; no con una terminada, cancelada o de otro contacto', async () => {
+    const type = await mkType({ name: 'Reunión virtual' });
+    await agenticAgent([type]);
+    const now = await mkConv();
+    await mkMeeting(now, type, -0.2, ready); // empezó hace 12 minutos y dura 30
+    await inbound(now.id, ASK);
+    await tick(later(2));
+    expect((await aiTexts(now.id)).join()).toContain(MEET);
+
+    const other = await mkConv();
+    await mkMeeting(other, type, -2, ready);
+    const gone = await mkMeeting(other, type, 30, ready);
+    await admin.query(`UPDATE appointments SET status = 'cancelled', cancelled_at = now(), cancel_reason = 'No puede' WHERE id = $1`, [gone]);
+    ai.calls.length = 0;
+    await inbound(other.id, ASK);
+    await tick(later(4));
+    expect(chatCalls()).toHaveLength(1);
+    expect(prompt()).not.toContain('meet.google.com');
+    expect((await aiTexts(other.id)).join()).not.toContain('meet.google.com');
+  });
+
+  it('si Google aún no lo entrega, el modelo lo sabe y no se agrega ninguno', async () => {
+    const type = await mkType({ name: 'Reunión virtual' });
+    await agenticAgent([type]);
+    const conv = await mkConv();
+    await mkMeeting(conv, type, 30, { state: 'pending', url: null });
+    await inbound(conv.id, ASK);
+    await tick(later(2));
+    expect(prompt()).toContain('todavía se está creando');
+    expect((await aiTexts(conv.id)).join()).not.toContain('meet.google.com');
+  });
+
+  it('al reprogramar, la herramienta le devuelve el enlace de siempre', async () => {
+    const type = await mkType({ name: 'Consulta', ...reschedulable });
+    await agenticAgent([type]);
+    const conv = await mkConv();
+    await mkMeeting(conv, type, 30, ready);
+    await inbound(conv.id, 'Quiero cambiar mi cita');
+    modelReschedules();
+    await tick(later(2));
+    expect(toolReplies().join('\n')).toContain(`el enlace sigue siendo el mismo; envíaselo al cliente: ${MEET}`);
+  });
+
+  it('la sugerencia de respuesta para la persona también lo conoce', async () => {
+    const type = await mkType({ name: 'Reunión virtual' });
+    await agenticAgent([type], { suggestions_enabled: true });
+    const conv = await mkConv();
+    await mkMeeting(conv, type, 30, ready);
+    await inbound(conv.id, ASK, new Date());
+    const r = await call('POST', `/conversations/${conv.id}/ai/suggest`, T.alice);
+    expect(r.status, await r.clone().text()).toBe(200);
+    expect(prompt()).toContain(MEET);
+  });
+});
