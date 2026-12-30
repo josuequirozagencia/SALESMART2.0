@@ -87,9 +87,15 @@ export class QrOutboundService {
         return this.fail(plan.messageId, 'storage_unavailable');
       }
     }
+    let mimeType = plan.attachment?.mimeType ?? '';
+    // WAHA entrega el audio tal cual al teléfono, que solo abre con seguridad el que tiene la forma de WhatsApp (Evolution lo vuelve a codificar por su cuenta)
+    if (bytes && plan.attachment?.kind === 'audio' && plan.provider === 'waha') {
+      const voice = await this.files.whatsAppVoice(bytes);
+      if (voice) [bytes, mimeType] = [voice, 'audio/ogg'];
+    }
     try {
       const provider = this.connections.adapter(plan.provider);
-      const sent = plan.attachment && bytes ? await provider.sendMedia(creds, plan.instance, { to: plan.to, kind: plan.attachment.kind, bytes, mimeType: plan.attachment.mimeType, filename: plan.attachment.filename, caption: plan.text || null }) : await provider.sendText(creds, plan.instance, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined });
+      const sent = plan.attachment && bytes ? await provider.sendMedia(creds, plan.instance, { to: plan.to, kind: plan.attachment.kind, bytes, mimeType, filename: plan.attachment.filename, caption: plan.text || null }) : await provider.sendText(creds, plan.instance, { to: plan.to, text: plan.text, replyTo: plan.replyTo ?? undefined });
       // El chat donde quedó se guarda para poder editarlo o eliminarlo después (solo en el servidor)
       const jid = sent.remoteJid ? { meta: sql`${messages.meta} || ${JSON.stringify({ remote_jid: sent.remoteJid })}::jsonb` } : {};
       await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sent.externalId, dispatchedAt: new Date(), nextAttemptAt: null, error: null, ...jid }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));

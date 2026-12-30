@@ -4192,6 +4192,18 @@ Una conexión nueva en WAHA es otro canal y los chats quedan atados a la conexi�
 
 **Corrección del 2026-12-22 (QR vencido en WAHA):** si el QR no se escaneaba a tiempo (6 códigos, unos 2,5 minutos) WAHA dejaba la sesión en `FAILED` y «Generar otro QR» respondía «Tuvimos un problema». Ahora `WahaProvider.requestQr` reinicia la sesión (`/restart`) antes de pedir el código y, si sigue fallida, cierra la vinculación y la arranca de cero; espera hasta unos 10 s a que ofrezca el código. Visto en producción al pasar un número de Jakilu a WAHA; **sin validar** el reinicio contra WAHA real.
 
+### Enmienda (2026-12-30) — Notas de voz con el formato de WhatsApp al salir por WAHA — PROPUESTA
+
+**Qué pasó.** Dos clientes de la misma conexión, con audios de dos asesoras (una graba en iPhone y otra en Android), dijeron el 2026-12-30 que no podían abrir la nota de voz. WhatsApp aceptó y entregó los mensajes (dos ticks) y no hubo errores en los registros. WAHA reenvía los bytes tal cual al teléfono, y nuestro OGG/Opus no se parece al de WhatsApp: cabecera de 48 kHz, etiqueta «Lavf…» y un cuadro de 20 ms por paquete. Hay informes públicos de teléfonos que rechazan ese formato aunque el mismo archivo suena en WhatsApp Web. **Es la causa más probable, no está probada.**
+
+**Decisión.** Al enviar un audio por WAHA se reescribe como nota de voz de WhatsApp: Opus mono a 16 kHz, seis cuadros de 20 ms por paquete, etiqueta «WhatsApp», sin capítulos ni metadatos (`attachments/whatsapp-voice.ts`). El archivo guardado no cambia. Un audio que ya es nativo sale intacto, y si la conversión falla sale el original con un aviso en el registro. Evolution, WhatsApp oficial y Zernio no cambian.
+
+**Alternativas.** Que WAHA convierta (`convert: true`; no controla estos detalles); cambiar el archivo al subirlo (afectaría a los demás canales).
+
+**Desventajas.** Una conversión más por envío y algo menos de fidelidad en música: el ajuste es para voz.
+
+**Impacto.** Sin migraciones, rutas ni permisos. **Sin validar:** la reproducción en un iPhone y un Android reales.
+
 ## ADR-92 — WhatsApp por QR sin tope diario ni calentamiento (enmienda a ADR-54 y ADR-72) — APROBADO (2026-12-20, pedido del responsable)
 
 **Decisión.** Se quita el tope diario por conexión QR (20/50/100/250 y 200/350/500/800 con «uso previo»), la casilla «ya tenía uso previo», los avisos de volumen y el tope de campañas del 70 % del cupo del número. Se conservan la pausa mínima de 4 s entre mensajes de una conexión, la pausa mínima de 45 s de las campañas por QR, el «máximo por día» de cada campaña, el tope por asesor, el tope de la empresa por número (1 000 si no fija otro; ahora también por QR), el aviso de riesgo al conectar y al lanzar, y la exclusión de quien pidió la baja o no dio consentimiento. La tarjeta de la conexión muestra cuántos mensajes envió la plataforma en 24 h, sin límite.

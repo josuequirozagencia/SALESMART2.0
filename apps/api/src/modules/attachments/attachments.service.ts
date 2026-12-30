@@ -166,6 +166,17 @@ export class AttachmentsService {
     return key;
   }
 
+  /** Un audio listo para salir como nota de voz por WhatsApp QR, con la forma que graba el propio WhatsApp. null = no se pudo preparar (quien llama envía el original). */
+  async whatsAppVoice(bytes: Buffer): Promise<Buffer | null> {
+    try {
+      return await this.transcoder.toWhatsAppVoice(bytes);
+    } catch (e) {
+      if (!(e instanceof TranscodeError)) throw e;
+      this.log.warn({ err: e.code }, 'no se pudo preparar una nota de voz para WhatsApp QR; sale el audio original');
+      return null;
+    }
+  }
+
   async read(key: string): Promise<Buffer> {
     try {
       return await this.storage.get(key);

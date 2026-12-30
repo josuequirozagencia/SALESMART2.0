@@ -1,6 +1,7 @@
 // Contratos de los puertos de M5.6d (ADR-50): almacenamiento, antivirus y conversor de audio. Cada adaptador real se prueba contra un servidor simulado
 // (S3 por HTTP, clamd por TCP) y debe comportarse igual que su fake. NINGUNO se ha probado todavía contra el servicio real.
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +14,7 @@ import { FakeStorage } from '../../src/modules/attachments/storage.fake';
 import { StorageError, type StorageAdapter } from '../../src/modules/attachments/storage.port';
 import { S3Storage } from '../../src/modules/attachments/storage.s3';
 import { FakeTranscoder, FfmpegTranscoder, NoTranscoder, TranscodeError, type AudioTranscoder } from '../../src/modules/attachments/transcoder';
+import { asNativeVoice, isNativeVoice, readOgg } from '../../src/modules/attachments/whatsapp-voice';
 
 const SECRET = 'clave-secreta-de-prueba-0123456789abcdef';
 const ACCESS = 'AKIAPRUEBA0123456789';
@@ -398,6 +400,37 @@ describe('AudioTranscoder', () => {
     expect((await t.toOggOpus(webm.stdout)).subarray(0, 4).toString('latin1')).toBe('OggS');
     // El grabador sigue convirtiendo a OGG como antes
     expect((await t.toOggOpus(out)).subarray(0, 4).toString('latin1')).toBe('OggS');
+  });
+
+  it.skipIf(!real && process.env['REQUIRE_FFMPEG'] !== '1')('ffmpeg real: la nota de voz para QR sale con la forma de WhatsApp desde WebM, M4A con el índice al final, MP3 y OGG de 48 kHz', async () => {
+    const t = new FfmpegTranscoder('ffmpeg');
+    const dir = mkdtempSync(join(tmpdir(), 'ss-prueba-'));
+    try {
+      for (const [ext, codec] of [['webm', 'libopus'], ['m4a', 'aac'], ['mp3', 'libmp3lame'], ['ogg', 'libopus']] as const) {
+        const path = join(dir, `a.${ext}`);
+        expect(spawnSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-ar', '48000', '-c:a', codec, path]).status, ext).toBe(0);
+        const out = await t.toWhatsAppVoice(readFileSync(path));
+        const ogg = readOgg(out)!;
+        expect(ogg.packets[0]!.readUInt32LE(12), ext).toBe(16000);
+        expect(isNativeVoice(out), ext).toBe(true);
+        expect(ogg.packets.slice(2, -1).filter((p) => (p[0]! & 3) === 3).length, ext).toBeGreaterThan(20);
+        // Se decodifica entera y sin un solo aviso, y dura lo mismo
+        const check = spawnSync('ffmpeg', ['-hide_banner', '-v', 'warning', '-i', 'pipe:0', '-f', 's16le', '-ar', '16000', '-ac', '1', 'pipe:1'], { input: out, maxBuffer: 5_000_000 });
+        expect(check.stderr.toString(), ext).toBe('');
+        expect(Math.abs(check.stdout.length / 32000 - 3), ext).toBeLessThan(0.15);
+        // Lo que ya tiene la forma de WhatsApp (un audio reenviado) no se toca
+        expect(await t.toWhatsAppVoice(out), ext).toBe(out);
+      }
+      expect(await errorOf(t.toWhatsAppVoice(Buffer.from('esto no es audio')))).toBeInstanceOf(TranscodeError);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('la forma de WhatsApp: un OGG cortado, estéreo o que no es OGG no se reescribe', () => {
+    expect(asNativeVoice(Buffer.from('no es un ogg'))).toBeNull();
+    expect(asNativeVoice(Buffer.from('OggS'))).toBeNull();
+    expect(isNativeVoice(Buffer.from('OggS'))).toBe(false);
   });
 
   it('ffmpeg que no existe en el servidor: unavailable; un programa que falla: failed (nunca se cuelga ni lanza otra cosa)', async () => {

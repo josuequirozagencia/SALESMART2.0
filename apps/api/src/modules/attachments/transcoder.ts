@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { asNativeVoice, isNativeVoice } from './whatsapp-voice';
 
 /**
  * Conversión de audio a OGG/Opus (M5.6d, ADR-50): los navegadores graban en WebM/Opus (o MP4/AAC en Safari) y WhatsApp pide OGG/Opus para las notas de voz. Puerto +
@@ -21,6 +22,8 @@ export interface AudioTranscoder {
   readonly name: 'ffmpeg' | 'fake' | 'none';
   /** Convierte el audio a OGG/Opus mono. Lanza `TranscodeError`: `unavailable` si no hay conversor, `failed` si el audio no se pudo leer. */
   toOggOpus(input: Buffer): Promise<Buffer>;
+  /** Nota de voz con la forma exacta que graba WhatsApp (16 kHz), para el canal QR (ver `whatsapp-voice`). La que ya la tiene vuelve igual. Mismos errores. */
+  toWhatsAppVoice(input: Buffer): Promise<Buffer>;
   /** Copia en M4A (AAC) de un audio OGG, para los navegadores que no reproducen OGG (iPhone con iOS anterior al 18.4). Solo acepta OGG. Mismos errores. */
   oggToM4a(input: Buffer): Promise<Buffer>;
 }
@@ -33,6 +36,9 @@ export class NoTranscoder implements AudioTranscoder {
     return Promise.reject(new TranscodeError('unavailable', 'La conversión de audio no está disponible en este servidor'));
   }
   oggToM4a(): Promise<Buffer> {
+    return this.toOggOpus();
+  }
+  toWhatsAppVoice(): Promise<Buffer> {
     return this.toOggOpus();
   }
 }
@@ -48,6 +54,9 @@ export class FakeTranscoder implements AudioTranscoder {
     this.converted.push(input.length);
     return Promise.resolve(Buffer.concat([Buffer.from('OggS'), Buffer.from([0, 2, 0, 0]), input]));
   }
+  toWhatsAppVoice(input: Buffer): Promise<Buffer> {
+    return this.toOggOpus(input);
+  }
   readonly toM4a: number[] = [];
   oggToM4a(input: Buffer): Promise<Buffer> {
     if (this.down) return Promise.reject(new TranscodeError('unavailable', 'La conversión de audio no está disponible'));
@@ -62,7 +71,7 @@ const TIMEOUT_MS = 30_000;
 
 /**
  * ffmpeg como proceso hijo: el audio entra por la entrada estándar y el OGG/Opus sale por la salida estándar (nada toca el disco). Parámetros fijos, nunca construidos
- * con datos de la persona. Con tiempo máximo y tope de salida. La copia en M4A es la única que usa un archivo temporal (el formato no se puede escribir en una tubería): se
+ * con datos de la persona. Con tiempo máximo y tope de salida. La copia en M4A y la nota de voz para QR usan un archivo temporal (el M4A no se puede escribir ni, a veces, leer por una tubería): se
  * borra siempre. Como ese audio lo manda un cliente, se obliga a leerlo como OGG y solo desde la tubería (ni listas ni direcciones que el archivo quiera abrir).
  */
 export class FfmpegTranscoder implements AudioTranscoder {
@@ -71,6 +80,22 @@ export class FfmpegTranscoder implements AudioTranscoder {
 
   toOggOpus(input: Buffer): Promise<Buffer> {
     return this.run(['-i', 'pipe:0', '-vn', '-map_metadata', '-1', '-c:a', 'libopus', '-b:a', '32k', '-ar', '48000', '-ac', '1', '-f', 'ogg', 'pipe:1'], input, true);
+  }
+
+  async toWhatsAppVoice(input: Buffer): Promise<Buffer> {
+    if (isNativeVoice(input)) return input;
+    // De un archivo y no de la tubería: un M4A o MP4 con el índice al final no se puede leer sin volver atrás
+    const dir = await mkdtemp(join(tmpdir(), 'ss-voz-'));
+    try {
+      const source = join(dir, 'entrada');
+      await writeFile(source, input);
+      const ogg = await this.run(['-protocol_whitelist', 'file,pipe', '-i', source, '-vn', '-map_metadata', '-1', '-map_chapters', '-1', '-c:a', 'libopus', '-application', 'voip', '-frame_duration', '20', '-b:a', '24k', '-ar', '16000', '-ac', '1', '-avoid_negative_ts', 'make_zero', '-f', 'ogg', 'pipe:1'], Buffer.alloc(0), true);
+      const voice = asNativeVoice(ogg);
+      if (!voice) throw new TranscodeError('failed', 'No se pudo preparar la nota de voz');
+      return voice;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   async oggToM4a(input: Buffer): Promise<Buffer> {
