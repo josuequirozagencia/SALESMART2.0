@@ -548,6 +548,37 @@ describe('envío por la sesión', () => {
     expect(fake().sent[0]!.media).toBeTruthy();
   });
 
+  it('por WAHA un audio sale reescrito como nota de voz nativa (lo guardado no cambia); si no se puede reescribir, sale el original; por Evolution no se toca', async () => {
+    const { v, conv } = await ready();
+    await admin.query(`UPDATE conversations SET status = 'working', owner_id = $2, assigned_at = now() WHERE id = $1`, [conv, IDS.alice]);
+    const original = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24), Buffer.from('4f707573486561640101000080bb0000000000', 'hex'), Buffer.alloc(200)]);
+    const native = Buffer.from('nota-de-voz-nativa');
+    const voice = vi.spyOn(app.get(AttachmentsService), 'whatsAppVoice').mockResolvedValueOnce(native).mockResolvedValueOnce(null);
+    vi.spyOn(app.get(PlatformCredentialsReader), 'forProvider').mockImplementation((_s: string, provider: string) => Promise.resolve({ provider, values: { base_url: `https://${provider}.ejemplo.com`, api_key: FAKE_QR_KEY } }));
+    const media = vi.spyOn(fake(), 'sendMedia');
+    const sendAudio = async (): Promise<string> => {
+      const up = await fetch(`${base}/conversations/${conv}/attachments`, { method: 'POST', headers: { authorization: `Bearer ${T.alice}`, 'content-type': 'audio/ogg', 'x-filename': 'nota.ogg' }, body: new Uint8Array(original) });
+      expect(up.status, JSON.stringify(await up.clone().json().catch(() => null))).toBe(201);
+      const att = await json<{ id: string }>(up);
+      const sent = await call('POST', `/conversations/${conv}/media`, T.alice, { attachment_id: att.id });
+      expect(sent.status).toBe(201);
+      const id = (await json<{ id: string }>(sent)).id;
+      if ((await msg(id))['status'] !== 'sent') await dispatch(id, new Date(Date.now() + 60_000));
+      expect(await msg(id)).toMatchObject({ status: 'sent', kind: 'audio' });
+      return id;
+    };
+    await sendAudio(); // Evolution
+    expect(voice).not.toHaveBeenCalled();
+    expect(media.mock.calls[0]![2].bytes.equals(original)).toBe(true);
+    await admin.query(`UPDATE channel_accounts SET provider = 'waha' WHERE id = $1`, [v.id]);
+    const id = await sendAudio();
+    expect(media.mock.calls[1]![2]).toMatchObject({ kind: 'audio', mimeType: 'audio/ogg' });
+    expect(media.mock.calls[1]![2].bytes.equals(native)).toBe(true);
+    expect((await admin.query(`SELECT size_bytes FROM message_attachments WHERE message_id = $1`, [id])).rows[0].size_bytes).toBe(original.length);
+    await sendAudio(); // la conversión falla: sale lo de siempre
+    expect(media.mock.calls[2]![2].bytes.equals(original)).toBe(true);
+  });
+
   it('un PNG «como archivo» (?as=file) se guarda como documento y sale por la sesión como documento; otra empresa recibe 404', async () => {
     const { v, conv } = await ready();
     await admin.query(`UPDATE conversations SET status = 'working', owner_id = $2, assigned_at = now() WHERE id = $1`, [conv, IDS.alice]);
