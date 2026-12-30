@@ -20,6 +20,7 @@ import { ProductShareService, type PhotoTurn } from '../tools/product-share.serv
 import { AgentMediaService, type MediaImage } from './agent-media.service';
 import { AgentReplyBus } from './agent-reply.bus';
 import { AgentSeatReleaseService } from './agent-seat-release.service';
+import { givesMeetingLink, meetingGuidance, withMeetingLink } from '../tools/meeting-link';
 import { AGENDA_TOOLS, hasTools, withClientDay } from '../tools/tool-defs';
 import { talksAboutAppointment, wantsAppointmentChange } from '../tools/agenda-intent';
 import { asksForPerson, HANDOFF_MESSAGE, handoffNote, MAX_AGENT_TURNS, MAX_UNSUPPORTED_STREAK, type HandoffReason } from './handoff';
@@ -278,7 +279,9 @@ export class AgentRuntimeService {
       const dated = withClientDay(base, said, now); // el día que nombra el cliente, con su fecha
       const config = photos ? { ...dated, photos: { catalog: photos.catalog, currency: photos.currency } } : dated;
       const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId: job.agentId, agentName: settings.name, conversationId: job.conversationId, contactId: job.contactId, dryRun: false, now, photos, turnAt: newest, queueId: job.queueId, wantsChange: wantsAppointmentChange(clientTexts) }, call) } : undefined;
-      const turn = await this.turns.run({ agentId: job.agentId, message: `${said.slice(0, 1000)}${mention}`, history, contactId: job.contactId, kind: 'use', ...(images.length > 0 ? { images } : {}), ...(tools ? { tools } : {}) });
+      // El enlace de la videollamada que el cliente ya tiene agendada: el agente se lo puede volver a dar
+      const meetings = await this.tools.meetingsFor(job.conversationId);
+      const turn = await this.turns.run({ agentId: job.agentId, message: `${said.slice(0, 1000)}${mention}`, history, contactId: job.contactId, kind: 'use', guidance: meetingGuidance(meetings), ...(images.length > 0 ? { images } : {}), ...(tools ? { tools } : {}) });
       // Solo metadatos de lo que se leyó (nunca el contenido): cuenta para el tope diario
       await this.media.record(job.agentId, job.conversationId, settings.model, images, 'ok');
       const notes = turn.toolCalls.flatMap((c) => (c.summary ? [`El agente ${settings.name} ${c.summary}.`] : []));
@@ -299,7 +302,8 @@ export class AgentRuntimeService {
         }
         return await this.handoff(job, settings.name, 'empty_reply', newest, false, now, route);
       }
-      return await this.finish(job, newest, { replied: turn.replies.length, grounded: turn.grounded, agendaTalk: (config.agenda?.types.length ?? 0) > 0 && (talksAboutAppointment(clientTexts) || turn.toolCalls.some((c) => AGENDA_TOOLS.has(c.tool))) }, now, turn.replies, settings.name, route, extra);
+      const replies = withMeetingLink(turn.replies, said, meetings);
+      return await this.finish(job, newest, { replied: replies.length, grounded: turn.grounded || givesMeetingLink(replies, meetings), agendaTalk: (config.agenda?.types.length ?? 0) > 0 && (talksAboutAppointment(clientTexts) || turn.toolCalls.some((c) => AGENDA_TOOLS.has(c.tool))) }, now, replies, settings.name, route, extra);
     } catch (e) {
       return this.failed(job, e, now);
     }

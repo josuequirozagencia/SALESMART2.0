@@ -18,6 +18,7 @@ import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
 import { DAY_WORDS, dayMatches, nextDays, parseCompanyTime, resolveDay, sayDay, sayWhen, slotsByDay, wallClock, type DayWord } from './agenda-time';
+import type { MeetingItem } from './meeting-link';
 import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_MOVE_STAGE, TOOL_NAMES, TOOL_QUALIFY, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type StageTargetItem, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
@@ -161,6 +162,12 @@ export class AgentToolsService {
     if (items.length === 0) return cfg;
     const appointments: ContactAppointmentItem[] = items.map((a, i) => ({ code: `A${i + 1}`, id: a.id, typeName: a.typeName, when: sayWhen(a.startsAt, timeZone), canReschedule: a.canReschedule, canCancel: a.canCancel, reasonRequired: a.reasonRequired }));
     return { ...cfg, appointments };
+  }
+
+  /** Las videollamadas que el cliente de esta conversación tiene por delante, con su enlace. Con o sin agenda en el agente. */
+  async meetingsFor(conversationId: string): Promise<MeetingItem[]> {
+    const { timeZone, items } = await this.booking.meetings({ conversationId });
+    return items.map((m) => ({ typeName: m.typeName, when: sayWhen(m.startsAt, timeZone), whenText: formatWhen(m.startsAt, timeZone), url: m.url, state: m.state }));
   }
 
   async execute(cfg: ToolConfig, ctx: ToolContext, call: ToolCall): Promise<ToolResult> {
@@ -579,7 +586,7 @@ export class AgentToolsService {
     const before = formatWhen(r.previousStartsAt, r.timeZone);
     const when = formatWhen(r.startsAt, r.timeZone);
     const lines = [`Cita reprogramada: «${r.typeName}» pasó de ${before} a ${when} (zona horaria ${r.timeZone}).`];
-    if (r.video) lines.push('Es una videollamada: el enlace no cambia, sigue siendo el mismo. No inventes otro.');
+    if (r.video) lines.push(r.videoUrl ? `Es una videollamada y el enlace sigue siendo el mismo; envíaselo al cliente: ${r.videoUrl}` : 'Es una videollamada: el enlace no cambia, sigue siendo el mismo. No inventes otro.');
     lines.push('El asesor sigue siendo el mismo y los recordatorios se rehicieron con la hora nueva.');
     const out = result(TOOL_RESCHEDULE, 'done', lines.join('\n'), { args: { ...saved, appointment_id: r.appointmentId }, summary: `reprogramó la cita «${r.typeName}» del ${before} al ${when}` });
     await this.db.withTenant((tx) => this.record(tx, ctx, conversationId, contactId, out, r.appointmentId));

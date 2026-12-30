@@ -1,10 +1,10 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import { and, asc, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { humanOwner } from '../agent-seats';
-import { agendas, appointments, appointmentTypes, channelAccounts, contacts, conversations, Database, type TenantTx } from '../../db';
+import { agendas, appointmentCalendarEvents, appointments, appointmentTypes, channelAccounts, contacts, conversations, Database, type TenantTx } from '../../db';
 import { ConflictError, ValidationError } from '../../errors';
 import { addDays, instantAt, localDate } from '../../time/zone';
-import { CalendarSyncService } from '../calendar';
+import { CalendarSyncService, meetUrlOf } from '../calendar';
 import { OrgDirectoryService } from '../organizations';
 import { AppointmentNoticesService } from './appointment-notices.service';
 import { CONFIRMATION_DEFAULT, CONFIRMATION_DEFAULT_VIDEO, AppointmentsService, type BookingFacts } from './appointments.service';
@@ -85,7 +85,15 @@ export interface AiContactAppointment {
   readonly reasonRequired: boolean;
 }
 
-export type AiRescheduleResult = { readonly status: 'rescheduled'; readonly appointmentId: string; readonly typeName: string; readonly previousStartsAt: Date; readonly startsAt: Date; readonly timeZone: string; readonly withAdvisor: boolean; readonly video: boolean } | AiRefused;
+/** Una videollamada del cliente que aún no termina, con su enlace si Google ya lo entregó. */
+export interface AiContactMeeting {
+  readonly typeName: string;
+  readonly startsAt: Date;
+  readonly url: string | null;
+  readonly state: 'ready' | 'pending' | 'failed';
+}
+
+export type AiRescheduleResult = { readonly status: 'rescheduled'; readonly appointmentId: string; readonly typeName: string; readonly previousStartsAt: Date; readonly startsAt: Date; readonly timeZone: string; readonly withAdvisor: boolean; readonly video: boolean; /** El enlace de siempre, si ya está listo. */ readonly videoUrl: string | null } | AiRefused;
 export type AiCancelResult = { readonly status: 'cancelled'; readonly appointmentId: string; readonly typeName: string; readonly startsAt: Date; readonly timeZone: string } | AiRefused;
 
 const refused = (reason: AiRefusal, message: string, o: { transfer?: boolean; alternatives?: Date[] } = {}): AiRefused => ({ status: 'refused', reason, message, transfer: o.transfer ?? false, alternatives: o.alternatives ?? [] });
@@ -267,6 +275,30 @@ export class AiBookingService {
   }
 
   /**
+   * Las videollamadas del contacto de ESTA conversación que aún no terminan (también la que ya empezó: es cuando más se pide el enlace), de cualquier tipo: es de solo lectura y el cliente ya recibió ese
+   * enlace al agendar, así que no depende de lo que el agente pueda agendar o cambiar.
+   */
+  async meetings(p: { conversationId: string; limit?: number }): Promise<{ timeZone: string; items: AiContactMeeting[] }> {
+    const timeZone = (await this.directory.current()).timeZone;
+    const items = await this.db.withTenant(async (tx) => {
+      const conv = await this.conversation(tx, p.conversationId, false);
+      if (!conv || conv.contactDeleted) return [];
+      const rows = await tx
+        .select({ typeName: appointments.kind, startsAt: appointments.startsAt, state: appointmentCalendarEvents.meetingState, url: appointmentCalendarEvents.meetingUrl })
+        .from(appointments)
+        .leftJoin(appointmentCalendarEvents, and(eq(appointmentCalendarEvents.organizationId, appointments.organizationId), eq(appointmentCalendarEvents.appointmentId, appointments.id)))
+        .where(and(eq(appointments.contactId, conv.contactId), eq(appointments.status, 'scheduled'), eq(appointments.videoCall, true), sql`${appointments.startsAt} + make_interval(mins => ${appointments.durationMinutes}) > now()`))
+        .orderBy(asc(appointments.startsAt), asc(appointments.id))
+        .limit(Math.min(p.limit ?? 3, 10));
+      return rows.map((r): AiContactMeeting => {
+        const url = r.state === 'ready' ? meetUrlOf(r.url) : null;
+        return { typeName: r.typeName, startsAt: r.startsAt, url, state: url ? 'ready' : r.state === 'failed' || r.state === 'ready' ? 'failed' : 'pending' };
+      });
+    });
+    return { timeZone, items };
+  }
+
+  /**
    * Reprograma una cita que el cliente ya tiene. La cita tiene que ser de ESTE contacto y de un tipo que el agente tenga permitido (si no, «no encontré esa cita»: la misma respuesta para una cita de
    * otro contacto, de otra empresa o inexistente). Reglas del tipo para la IA: puede reprogramar, anticipación mínima (la cita actual no puede estar más cerca), máximo de reprogramaciones y, para la hora
    * nueva, las mismas reglas que al agendar. El asesor y la agenda no cambian.
@@ -276,13 +308,13 @@ export class AiBookingService {
     try {
       const made = await this.db.withTenant((tx) => this.rescheduleIn(tx, p, timeZone));
       if ('status' in made) return made;
-      return { status: 'rescheduled', appointmentId: made.id, typeName: made.typeName, previousStartsAt: made.previous, startsAt: made.startsAt, timeZone, withAdvisor: made.withAdvisor, video: made.video };
+      return { status: 'rescheduled', appointmentId: made.id, typeName: made.typeName, previousStartsAt: made.previous, startsAt: made.startsAt, timeZone, withAdvisor: made.withAdvisor, video: made.video, videoUrl: made.videoUrl };
     } catch (e) {
       return this.explain(e);
     }
   }
 
-  private async rescheduleIn(tx: TenantTx, p: Parameters<AiBookingService['reschedule']>[0], timeZone: string): Promise<{ id: string; typeName: string; previous: Date; startsAt: Date; withAdvisor: boolean; video: boolean } | AiRefused> {
+  private async rescheduleIn(tx: TenantTx, p: Parameters<AiBookingService['reschedule']>[0], timeZone: string): Promise<{ id: string; typeName: string; previous: Date; startsAt: Date; withAdvisor: boolean; video: boolean; videoUrl: string | null } | AiRefused> {
     const conv = await this.conversation(tx, p.conversationId, true);
     if (!conv) return refused('conversation_closed', 'La conversación ya no está disponible');
     if (conv.contactDeleted) return refused('conversation_closed', 'El contacto ya no está disponible');
@@ -298,7 +330,9 @@ export class AiBookingService {
     if (cur.rescheduleCount >= type.aiMaxReschedules) return refused('max_reschedules', `Esa cita ya se cambió ${cur.rescheduleCount} ${cur.rescheduleCount === 1 ? 'vez' : 'veces'}, que es lo máximo por aquí: pasa la conversación a una persona`, { transfer: true });
     if (Math.floor(cur.startsAt.getTime() / 60_000) === Math.floor(p.startsAt.getTime() / 60_000)) return refused('same_time', 'La cita ya está a esa hora: no hay nada que cambiar');
     const next = await this.appointments.rescheduleAi(tx, { cur, startsAt: p.startsAt, timeZone, queueId: conv.queueId, facts: { provider: conv.provider, source: conv.source, lastInboundAt: conv.lastInboundAt }, rules: rulesOf(type) });
-    return { id: next.id, typeName: type.name, previous: cur.startsAt, startsAt: next.startsAt, withAdvisor: next.ownerId !== null, video: next.videoCall };
+    const [link] = next.videoCall ? await tx.select({ state: appointmentCalendarEvents.meetingState, url: appointmentCalendarEvents.meetingUrl }).from(appointmentCalendarEvents).where(eq(appointmentCalendarEvents.appointmentId, next.id)).limit(1) : [];
+    const videoUrl = link?.state === 'ready' ? meetUrlOf(link.url) : null;
+    return { id: next.id, typeName: type.name, previous: cur.startsAt, startsAt: next.startsAt, withAdvisor: next.ownerId !== null, video: next.videoCall, videoUrl };
   }
 
   /**
