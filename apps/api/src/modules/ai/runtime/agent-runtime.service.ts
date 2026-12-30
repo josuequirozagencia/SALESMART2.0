@@ -20,7 +20,7 @@ import { ProductShareService, type PhotoTurn } from '../tools/product-share.serv
 import { AgentMediaService, type MediaImage } from './agent-media.service';
 import { AgentReplyBus } from './agent-reply.bus';
 import { AgentSeatReleaseService } from './agent-seat-release.service';
-import { AGENDA_TOOLS, hasTools } from '../tools/tool-defs';
+import { AGENDA_TOOLS, hasTools, withClientDay } from '../tools/tool-defs';
 import { talksAboutAppointment, wantsAppointmentChange } from '../tools/agenda-intent';
 import { asksForPerson, HANDOFF_MESSAGE, handoffNote, MAX_AGENT_TURNS, MAX_UNSUPPORTED_STREAK, type HandoffReason } from './handoff';
 
@@ -275,7 +275,8 @@ export class AgentRuntimeService {
       const base = await this.tools.qualifyFor(await this.tools.stageFor(await this.tools.nameFor(await this.tools.appointmentsFor(await this.tools.configFor(job.agentId), job.conversationId), job.contactId), job.contactId), job.contactId);
       // V26 · 26.3: si el agente puede enviar fotos y en esta conversación hay qué enviar, se le da el catálogo del departamento
       const photos = settings.shareProductsEnabled ? await this.share.open({ conversationId: job.conversationId, contactId: job.contactId, agentId: job.agentId, agentName: settings.name, sharePrices: settings.sharePrices, clientText: said, turnAt: newest }) : null;
-      const config = photos ? { ...base, photos: { catalog: photos.catalog, currency: photos.currency } } : base;
+      const dated = withClientDay(base, said, now); // el día que nombra el cliente, con su fecha
+      const config = photos ? { ...dated, photos: { catalog: photos.catalog, currency: photos.currency } } : dated;
       const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId: job.agentId, agentName: settings.name, conversationId: job.conversationId, contactId: job.contactId, dryRun: false, now, photos, turnAt: newest, queueId: job.queueId, wantsChange: wantsAppointmentChange(clientTexts) }, call) } : undefined;
       const turn = await this.turns.run({ agentId: job.agentId, message: `${said.slice(0, 1000)}${mention}`, history, contactId: job.contactId, kind: 'use', ...(images.length > 0 ? { images } : {}), ...(tools ? { tools } : {}) });
       // Solo metadatos de lo que se leyó (nunca el contenido): cuenta para el tope diario

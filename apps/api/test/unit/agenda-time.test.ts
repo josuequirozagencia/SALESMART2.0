@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nextDays, parseCompanyTime, sayWhen, slotsByDay } from '../../src/modules/ai/tools/agenda-time';
+import { dayMatches, mentionedDay, nextDays, parseCompanyTime, resolveDay, sayDay, sayWhen, slotsByDay } from '../../src/modules/ai/tools/agenda-time';
 
 const TZ = 'America/Guayaquil';
 const at = (iso: string): Date => new Date(iso);
@@ -30,4 +30,29 @@ describe('las horas de la agenda, siempre en la hora de la empresa', () => {
   });
 
   it.each(['10:45', '2026-02-30T10:00', '2026-13-01T10:00', '2026-12-30T25:00', '2026-12-30', 'mañana', '', null, 5, '2026-12-30T10:45:00-99:99'])('«%s» no se entiende', (raw) => expect(parseCompanyTime(raw, TZ)).toBeNull());
+});
+
+describe('el día que nombra el cliente: la fecha la pone el servidor', () => {
+  const now = at('2026-12-30T02:50:00Z'); // martes 29, 21:50 en Guayaquil
+
+  it.each([['hoy', '2026-12-29'], ['mañana', '2026-12-30'], ['pasado mañana', '2026-12-31'], ['jueves', '2026-12-31'], ['viernes', '2027-01-01'], ['lunes', '2027-01-04'], ['martes', '2026-12-29']] as const)('«%s» es %s', (word, day) => {
+    expect(resolveDay(word, now, TZ)).toBe(day);
+  });
+  it('se dice con el nombre que le toca', () => expect(sayDay('2026-12-31')).toMatch(/jueves.*31 de diciembre \(2026-12-31\)/));
+  it('un día de la semana vale para otra semana; «mañana» es un solo día', () => {
+    expect(dayMatches('jueves', '2027-01-07', now, TZ)).toBe(true);
+    expect(dayMatches('jueves', '2027-01-05', now, TZ)).toBe(false);
+    expect(dayMatches('mañana', '2026-12-31', now, TZ)).toBe(false);
+  });
+
+  it.each([
+    ['¿Qué horarios tienes el jueves por la mañana?', 'jueves'],
+    ['Quiero una cita el jueves a las 11:15 de la mañana, ¿se puede?', 'jueves'],
+    ['jueves 11 am', 'jueves'],
+    ['El MIERCOLES a las 3', 'miércoles'],
+    ['mañana en la mañana', 'mañana'],
+    ['pasado mañana a las 9', 'pasado mañana'],
+    ['Para hoy mismo', 'hoy'],
+  ])('«%s» nombra %s', (text, word) => expect(mentionedDay(text)).toBe(word));
+  it.each(['Hola', 'en la mañana', 'el jueves o el viernes', 'el jueves no puedo', 'el próximo jueves', 'el jueves 7', 'jueves 7 de enero', 'mueve mi cita del jueves', 'el jueves de la otra semana', 'el 31/12'])('«%s» no se da por seguro', (text) => expect(mentionedDay(text)).toBeNull());
 });

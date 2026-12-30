@@ -17,7 +17,7 @@ import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
-import { nextDays, parseCompanyTime, sayWhen, slotsByDay } from './agenda-time';
+import { DAY_WORDS, dayMatches, nextDays, parseCompanyTime, resolveDay, sayDay, sayWhen, slotsByDay, wallClock, type DayWord } from './agenda-time';
 import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_MOVE_STAGE, TOOL_NAMES, TOOL_QUALIFY, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type StageTargetItem, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
@@ -410,10 +410,17 @@ export class AgentToolsService {
     if (!a) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'este agente no puede agendar citas'));
     const type = a.agenda.types.find((t) => t.code === args['appointment_type']);
     if (!type) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', `elige uno de estos tipos de cita: ${a.agenda.types.map((t) => t.code).join(', ')}`));
-    const days = args['days'] === undefined ? 3 : args['days'];
+    const word = args['day'];
+    if (word !== undefined && !(DAY_WORDS as readonly unknown[]).includes(word)) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', `day debe ser una de estas palabras: ${DAY_WORDS.join(', ')}`));
+    const time = args['time'] === undefined ? null : /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(args['time']).trim());
+    if (args['time'] !== undefined && !time) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'la hora debe tener el formato HH:MM de 24 horas'));
+    const days = args['days'] === undefined ? (word !== undefined || time ? 1 : 3) : args['days'];
     if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 7) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'los días deben ser un entero entre 1 y 7'));
-    const fromDay = args['from_date'];
-    if (fromDay !== undefined && (typeof fromDay !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(fromDay))) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'la fecha debe tener el formato AAAA-MM-DD'));
+    const rawFrom = args['from_date'];
+    if (rawFrom !== undefined && (typeof rawFrom !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(rawFrom))) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'la fecha debe tener el formato AAAA-MM-DD'));
+    // La palabra del cliente manda sobre la fecha que calculó el modelo, que se equivoca de día; si la fecha cae en ese día de la semana, vale (puede ser el de otra semana)
+    const zone = a.agenda.timeZone;
+    const fromDay = word !== undefined && !(typeof rawFrom === 'string' && dayMatches(word as DayWord, rawFrom, ctx.now, zone)) ? resolveDay(word as DayWord, ctx.now, zone) : rawFrom;
     const duration = args['duration_minutes'] === undefined ? null : args['duration_minutes'];
     if (duration !== null && (typeof duration !== 'number' || !Number.isInteger(duration))) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'la duración debe ser un número entero de minutos'));
     // Si está moviendo una cita, las horas son las de ESA cita. El modelo la nombra; si no, y el cliente pidió un cambio y solo tiene una, es esa
@@ -422,17 +429,30 @@ export class AgentToolsService {
     const named = code === undefined ? null : movable.find((x) => x.code === code);
     if (named === undefined) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'no encontré esa cita entre las del cliente: usa uno de los códigos de la lista'));
     const moving = named ?? (movable.length === 1 && ctx.wantsChange === true && ctx.conversationId !== null && !(await this.changedRecently(ctx.conversationId, ctx.now)) ? movable[0]! : null);
-    const saved = { appointment_type: moving?.typeName ?? type.name, ...(moving ? { moving: true } : {}), days, ...(typeof fromDay === 'string' ? { from_date: fromDay } : {}), ...(duration !== null ? { duration_minutes: duration } : {}) };
+    const saved = { appointment_type: moving?.typeName ?? type.name, ...(moving ? { moving: true } : {}), days, ...(typeof fromDay === 'string' ? { from_date: fromDay } : {}), ...(word !== undefined ? { day: word } : {}), ...(time ? { time: time[0] } : {}), ...(duration !== null ? { duration_minutes: duration } : {}) };
+    const look = (from: string | null, n: number) => this.booking.slots({ conversationId: ctx.conversationId, queueId: ctx.queueId ?? null, typeId: type.id, allowedTypeIds: a.agenda.types.map((t) => t.id), agenda: a.setting, fromDay: from, days: n, durationMinutes: duration, movingId: moving?.id ?? null });
     let r;
     try {
-      r = await this.booking.slots({ conversationId: ctx.conversationId, queueId: ctx.queueId ?? null, typeId: type.id, allowedTypeIds: a.agenda.types.map((t) => t.id), agenda: a.setting, fromDay: typeof fromDay === 'string' ? fromDay : null, days, durationMinutes: duration, movingId: moving?.id ?? null });
+      r = await look(typeof fromDay === 'string' ? fromDay : null, days);
     } catch (e) {
       if (e instanceof ValidationError) return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, 'rejected', 'esa fecha no existe', { args: saved }));
       throw e;
     }
     if (r.status === 'refused') return this.finish(ctx, TOOL_CHECK_AVAILABILITY, this.refusal(TOOL_CHECK_AVAILABILITY, r, saved));
     const outcome: ToolOutcome = ctx.dryRun ? 'simulated' : 'done';
-    const detail =
+    // Si el modelo miró otras fechas y el cliente nombró un día, ese día se añade: contestar «no hay» de un día que no se consultó era el fallo
+    const clientDay = a.agenda.clientDay ?? null;
+    const first = typeof fromDay === 'string' ? fromDay : wallClock(ctx.now, zone).day;
+    const last = wallClock(new Date(Date.parse(`${first}T12:00:00Z`) + (days - 1) * 86_400_000), 'UTC').day;
+    const missing = clientDay && word === undefined && !(typeof rawFrom === 'string' && dayMatches(clientDay.word, rawFrom, ctx.now, zone)) && (clientDay.date < first || clientDay.date > last) ? clientDay : null;
+    const own = missing ? await look(missing.date, 1) : null;
+    const ownText = missing && own && own.status === 'ok' ? [`El cliente dijo «${missing.word}», que es el ${sayDay(missing.date)}. ${own.slots.length === 0 ? 'Ese día no hay horas libres.' : `Horas libres de ESE día:\n${slotsByDay(own.slots.map((x) => x.startsAt), r.timeZone).join('\n')}`}`] : [];
+    // La hora pedida se contesta aquí: el modelo se pierde buscándola en una lista larga
+    const askedDay = missing?.date ?? (typeof fromDay === 'string' ? fromDay : clientDay?.date ?? (days === 1 ? first : null));
+    const hhmm = time ? `${time[1]!.padStart(2, '0')}:${time[2]}` : null;
+    const ofDay = (own?.status === 'ok' ? own.slots : r.slots).map((x) => x.startsAt).filter((x) => wallClock(x, r.timeZone).day === askedDay);
+    const timeText = hhmm && askedDay ? [this.askedTime(ofDay, askedDay, hhmm, r.timeZone)] : [];
+    const list =
       r.slots.length === 0
         ? `No hay horas libres para «${r.typeName}» en esos días (zona horaria ${r.timeZone}). Prueba con otros días o pasa la conversación a una persona.`
         : [
@@ -441,7 +461,25 @@ export class AgentToolsService {
             r.more ? 'Hay más horas después de la última: consulta desde ese día para verlas.' : 'Es la lista completa de esos días.',
             'Al contestar, di el día y la fecha tal como aparecen en esta lista.',
           ].join('\n');
+    const detail = [...timeText, ...ownText, list].join('\n');
     return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, outcome, detail, { args: saved }));
+  }
+
+  /** «Sí está libre» o «no está libre, las más cercanas son…» para la hora exacta que pidió el cliente. */
+  private askedTime(slots: readonly Date[], day: string, hhmm: string, timeZone: string): string {
+    const asked = parseCompanyTime(`${day}T${hhmm}`, timeZone);
+    if (!asked) return '';
+    if (slots.some((x) => x.getTime() === asked.getTime())) return `El ${sayDay(day)} a las ${hhmm} SÍ está libre (${day}T${hhmm}).`;
+    if (slots.length === 0) return `El ${sayDay(day)} a las ${hhmm} NO está libre: ese día no hay horas libres.`;
+    const near = [...slots].sort((x, y) => Math.abs(x.getTime() - asked.getTime()) - Math.abs(y.getTime() - asked.getTime())).slice(0, 3).sort((x, y) => x.getTime() - y.getTime());
+    return `El ${sayDay(day)} a las ${hhmm} NO está libre. Las más cercanas de ese día: ${near.map((x) => wallClock(x, timeZone).time).join(', ')}.`;
+  }
+
+  /** El cliente dijo «el jueves» y el modelo eligió una fecha que no es jueves: no se agenda; se le dice cuál es. Null si no hay nada que corregir. */
+  private wrongDay(agenda: AgendaConfig, startsAt: Date, now: Date): string | null {
+    const c = agenda.clientDay;
+    if (!c || dayMatches(c.word, wallClock(startsAt, agenda.timeZone).day, now, agenda.timeZone)) return null;
+    return `el cliente dijo «${c.word}», que es el ${sayDay(c.date)}, y pediste el ${sayWhen(startsAt, agenda.timeZone)}. Vuelve a intentarlo con la fecha correcta`;
   }
 
   /** El rechazo de la agenda, dicho al modelo; con las horas cercanas cuando la pedida no sirve. Si no hay con qué ofrecer horas, la conversación pasa a una persona. */
@@ -465,6 +503,8 @@ export class AgentToolsService {
     const notes = clean(args['notes'], MAX_APPOINTMENT_NOTES);
     const saved = { appointment_type: type.name, starts_at: startsAt.toISOString(), ...(duration !== null ? { duration_minutes: duration } : {}) };
     const allowedTypeIds = a.agenda.types.map((t) => t.id);
+    const wrong = this.wrongDay(a.agenda, startsAt, ctx.now);
+    if (wrong) return this.finish(ctx, TOOL_BOOK, result(TOOL_BOOK, 'rejected', wrong, { args: saved }));
 
     // Prueba (simulador): no se agenda nada; se comprueba contra las horas libres de verdad si esa hora serviría
     if (ctx.dryRun || ctx.conversationId === null || ctx.contactId === null) {
@@ -528,6 +568,8 @@ export class AgentToolsService {
     const startsAt = parseCompanyTime(raw, a.agenda.timeZone);
     if (!startsAt) return this.finish(ctx, TOOL_RESCHEDULE, result(TOOL_RESCHEDULE, 'rejected', 'la hora nueva no es válida: usa AAAA-MM-DDTHH:MM con una de las que devolvió check_availability'));
     const saved = { appointment: item.typeName, starts_at: startsAt.toISOString() };
+    const wrong = this.wrongDay(a.agenda, startsAt, ctx.now);
+    if (wrong) return this.finish(ctx, TOOL_RESCHEDULE, result(TOOL_RESCHEDULE, 'rejected', wrong, { args: saved }));
     if (ctx.dryRun || ctx.conversationId === null || ctx.contactId === null) return result(TOOL_RESCHEDULE, 'simulated', `reprogramaría «${item.typeName}» para el ${sayWhen(startsAt, a.agenda.timeZone)}`, { args: saved });
     const { conversationId, contactId } = ctx;
     const capped = await this.overLimit(ctx, TOOL_RESCHEDULE, conversationId, a.agenda.actionLimit, saved);
