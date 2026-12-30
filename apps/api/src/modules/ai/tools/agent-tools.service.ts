@@ -17,7 +17,7 @@ import { TaskNoticesService } from '../../task-notices';
 import { AgentsService } from '../agents/agents.service';
 import type { ToolCall } from '../ai.ports';
 import { ProductShareService, type PhotoPreview, type PhotoTurn } from './product-share.service';
-import { parseCompanyTime, sayWhen, slotsByDay } from './agenda-time';
+import { nextDays, parseCompanyTime, sayWhen, slotsByDay } from './agenda-time';
 import { MAX_AI_TASKS_PER_DAY, MAX_APPOINTMENT_NOTES, MAX_CANCEL_REASON, MAX_TASK_DAYS, MAX_TASK_NOTES, MAX_TASK_TITLE, parseArgs, TOOL_BOOK, TOOL_CANCEL, TOOL_CHECK_AVAILABILITY, TOOL_CREATE_TASK, TOOL_MOVE_STAGE, TOOL_NAMES, TOOL_QUALIFY, TOOL_RESCHEDULE, TOOL_SHARE_PHOTOS, TOOL_TRANSFER, TOOL_UPDATE_FIELDS, TOOL_UPDATE_NAME, type AgendaConfig, type ContactAppointmentItem, type StageTargetItem, type ToolConfig, type ToolName } from './tool-defs';
 
 export interface ToolContext {
@@ -147,7 +147,8 @@ export class AgentToolsService {
         .orderBy(asc(appointmentTypes.name), asc(appointmentTypes.id)),
     );
     if (rows.length === 0) return null;
-    return { timeZone, nowText: sayWhen(new Date(), timeZone), types: rows.map((t, i) => ({ code: `T${i + 1}`, id: t.id, name: t.name, durationMinutes: t.duration, minMinutes: t.min, maxMinutes: t.max, modality: t.modality })), mode: s.agendaMode, agendaId: s.agendaId, actionLimit: limit };
+    const now = new Date();
+    return { timeZone, nowText: sayWhen(now, timeZone), calendarText: nextDays(now, timeZone), types: rows.map((t, i) => ({ code: `T${i + 1}`, id: t.id, name: t.name, durationMinutes: t.duration, minMinutes: t.min, maxMinutes: t.max, modality: t.modality })), mode: s.agendaMode, agendaId: s.agendaId, actionLimit: limit };
   }
 
   /**
@@ -438,6 +439,7 @@ export class AgentToolsService {
             `Horas libres para ${moving ? `mover la cita ${moving.code} («${r.typeName}»)` : `«${r.typeName}»`} (${r.durationMinutes} min; hora de la empresa, ${r.timeZone}):`,
             ...slotsByDay(r.slots.map((s) => s.startsAt), r.timeZone),
             r.more ? 'Hay más horas después de la última: consulta desde ese día para verlas.' : 'Es la lista completa de esos días.',
+            'Al contestar, di el día y la fecha tal como aparecen en esta lista.',
           ].join('\n');
     return this.finish(ctx, TOOL_CHECK_AVAILABILITY, result(TOOL_CHECK_AVAILABILITY, outcome, detail, { args: saved }));
   }

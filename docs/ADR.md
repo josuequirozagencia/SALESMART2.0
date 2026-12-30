@@ -3529,6 +3529,8 @@ Migraciones desde la 0163 (la 0162 la usó el retraso de respuesta). La tabla nu
 
 **Sin validar:** con OpenAI real (que siga la guía) ni con una conversación real de WhatsApp.
 
+**Tras la primera prueba con OpenAI real (2026-12-29, simulador en producción):** la IA dijo bien «mañana 30» y «pasado 31», pero a «el jueves» le puso «jueves, 5 de enero», que era martes. Ahora recibe un calendario de los próximos 14 días (nombre y fecha, en la zona de la empresa) y la orden de tomar la fecha de ahí. En la misma prueba apareció un fallo anterior de «dividir respuestas»: lo que iba antes de «11:15 a.m.», de un precio con puntos o de una dirección web se perdía del mensaje; ahora solo se corta en espacios entre oraciones y nunca se pierde texto.
+
 ## ADR-80 — WhatsApp oficial con app de Meta propia por empresa (enmienda a ADR-50 #2) — APROBADO (2026-12-03)
 **Estado: APROBADO por el responsable de producto el 2026-12-03 «con las recomendaciones» (DECIDE 1–6). Se construye en las tres rebanadas de «Impacto».**
 
