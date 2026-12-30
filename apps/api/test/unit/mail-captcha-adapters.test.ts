@@ -1,9 +1,9 @@
 // Contract tests de los adaptadores reales (ADR-37): Resend (correo) y Turnstile (anti-bots), con un `fetch` simulado.
 import { describe, expect, it } from 'vitest';
 import { MemoryMailProvider } from '../../src/mail/fakes';
-import type { MailProvider } from '../../src/mail/ports';
-import { ResendMailProvider } from '../../src/mail/resend.provider';
-import { calendarReconnectMail, companyDeletedMail, companyRecoveredMail, invitationMail, ownershipChangeMail, passwordResetMail, verificationMail } from '../../src/mail/templates';
+import type { AppointmentMail, MailProvider } from '../../src/mail/ports';
+import { fromWithName, ResendMailProvider } from '../../src/mail/resend.provider';
+import { appointmentMail, calendarReconnectMail, companyDeletedMail, companyRecoveredMail, invitationMail, ownershipChangeMail, passwordResetMail, verificationMail } from '../../src/mail/templates';
 import { FakeCaptchaVerifier } from '../../src/modules/auth/signup/fakes';
 import type { CaptchaVerifier } from '../../src/modules/auth/signup/ports';
 import { TurnstileVerifier } from '../../src/modules/auth/signup/turnstile.verifier';
@@ -25,6 +25,41 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 
 const resend = (f: typeof fetch, over: Partial<ConstructorParameters<typeof ResendMailProvider>[0]> = {}) =>
   new ResendMailProvider({ apiKey: KEY, from: 'Sales Smart <no-reply@growthconsulting.digital>', fetchImpl: f, ...over });
+
+const CITA: AppointmentMail = { to: 'a@b.test', kind: 'confirmation', organizationName: 'Barbería <Norte>', replyTo: 'hola@barberia.test', firstName: 'Lucía', appointmentName: 'Diagnóstico', dateText: 'lunes, 4 de enero', timeText: '10:45', zoneText: 'hora de Ecuador', durationMinutes: 30, meetingUrl: 'https://meet.google.com/abc-defg-hij', meetingPending: false, place: null, idempotencyKey: 'appointment-email/1' };
+
+describe('correo de una cita al cliente (ADR-106)', () => {
+  it('sale con el nombre de la empresa, las respuestas van a su correo y la llave evita duplicados', async () => {
+    const { fn, seen } = fakeFetch(ok);
+    await resend(fn).sendAppointment(CITA);
+    const body = JSON.parse(String(seen[0]!.init.body)) as { from: string; reply_to: string; subject: string; html: string; text: string };
+    expect(body.from).toBe('"Barbería Norte" <no-reply@growthconsulting.digital>');
+    expect(body.reply_to).toBe('hola@barberia.test');
+    expect((seen[0]!.init.headers as Record<string, string>)['idempotency-key']).toBe('appointment-email/1');
+    expect(body.subject).toBe('Tu cita con Barbería <Norte>, lunes, 4 de enero a las 10:45');
+    expect(body.html).toContain('href="https://meet.google.com/abc-defg-hij"');
+    expect(body.html).not.toContain('<Norte>');
+    expect(body.html).not.toContain('Sales Smart');
+    for (const t of ['Hola, Lucía.', '10:45 (hora de Ecuador)', '30 minutos', 'https://meet.google.com/abc-defg-hij', 'responde a este correo']) expect(body.text).toContain(t);
+  });
+
+  it('cada aviso dice lo suyo; sin enlace todavía lo explica; un enlace que no sea https se rechaza', () => {
+    expect(appointmentMail({ ...CITA, kind: 'reminder' }).subject).toMatch(/^Recordatorio: tu cita/);
+    expect(appointmentMail({ ...CITA, kind: 'rescheduled' }).subject).toMatch(/^Cambió tu cita/);
+    const m = appointmentMail({ ...CITA, meetingUrl: null, meetingPending: true, replyTo: null, firstName: null });
+    expect(m.text).toContain('estamos preparando el enlace');
+    expect(m.text).toContain('Hola. Estos son');
+    expect(m.text).not.toContain('responde a este correo');
+    expect(appointmentMail({ ...CITA, meetingUrl: null, place: 'Av. 9 de Octubre' }).text).toContain('Dónde: Av. 9 de Octubre');
+    expect(() => appointmentMail({ ...CITA, meetingUrl: 'javascript:alert(1)' })).toThrow();
+  });
+
+  it('un nombre de empresa no puede romper el remitente ni hacerse pasar por otra dirección', () => {
+    expect(fromWithName('Sales Smart <a@x.test>', 'Banco" <soporte@banco.test>\r\nBcc: z@z.test')).toBe('"Banco soporte banco.test Bcc z z.test" <a@x.test>');
+    expect(fromWithName('a@x.test', 'Uno')).toBe('"Uno" <a@x.test>');
+    expect(fromWithName('Sales Smart <a@x.test>', '***')).toBe('Sales Smart <a@x.test>');
+  });
+});
 
 describe('ResendMailProvider', () => {
   it('envía el código con la forma exacta que espera Resend: host fijo, POST, clave en Authorization, remitente, destinatario y contenido', async () => {
@@ -172,6 +207,7 @@ describe('contrato de los puertos: el real y el fake cumplen la misma interfaz',
       await expect(p.sendCompanyDeleted({ to: 'a@b.test', organizationName: 'Empresa', purgeAfter: new Date('2026-11-09T15:00:00Z'), timeZone: 'America/Guayaquil', audience: 'owner' })).resolves.toBeUndefined();
       await expect(p.sendCompanyRecovered({ to: 'a@b.test', organizationName: 'Empresa', audience: 'agency' })).resolves.toBeUndefined();
       await expect(p.sendCalendarReconnect({ to: 'a@b.test', organizationName: 'Empresa', reconnectUrl: 'https://x.test/settings/calendar' })).resolves.toBeUndefined();
+      await expect(p.sendAppointment(CITA)).resolves.toBeUndefined();
     });
   }
   const captchas: Array<[string, CaptchaVerifier, string]> = [['FakeCaptchaVerifier', new FakeCaptchaVerifier(), 'fake-pass'], ['TurnstileVerifier', tvOk(), 'cualquier-token']];

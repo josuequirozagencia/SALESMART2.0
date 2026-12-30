@@ -65,6 +65,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
   const [calendarEvent, setCalendarEvent] = useState(true);
   const [videoCall, setVideoCall] = useState(false);
   const [confirmOn, setConfirmOn] = useState(false);
+  const [emailOn, setEmailOn] = useState(true);
   // El texto de la confirmación propone uno según haya o no videollamada, hasta que la persona lo edita
   const [confirmText, setConfirmText] = useState<string>();
   const [offsets, setOffsets] = useState<number[]>([60]);
@@ -104,6 +105,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
     setOffsets(t.reminder_offsets.length > 0 ? t.reminder_offsets.slice(0, data?.max_reminders ?? 3) : [60]);
     setVideoCall(t.modality === 'video' && (data?.video?.available ?? false));
     setConfirmOn(t.confirmation_enabled);
+    setEmailOn(t.email_enabled ?? true);
     setConfirmText(t.confirmation_text ?? undefined);
   };
   // Al abrir, el primer tipo viene elegido (una sola vez, cuando llegan las opciones)
@@ -140,6 +142,7 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
       ...(data?.calendar.state === 'connected' ? { calendar_event: video ? true : calendarEvent } : {}),
       ...(video ? { video_call: true } : {}),
       ...(confirmOn ? { confirmation_text: confirmShown.trim() } : {}),
+      ...(emailOn ? {} : { client_emails: false }),
       ...(notes.trim() ? { notes: notes.trim() } : {}),
       ...(needsTemplate && template ? { reminder_template_id: template.id, reminder_params: Object.fromEntries(template.variables.map((v) => [v.id, (params[v.id] ?? '').trim()])) } : {}),
       ...(force ? { force: true } : {}),
@@ -216,6 +219,10 @@ export function AppointmentDialog({ c, onClose }: { c: Conversation; onClose: ()
           <CalendarToggle state={data.calendar.state} value={video ? true : calendarEvent} onChange={setCalendarEvent} locked={video} />
           <VideoCallToggle available={data.video?.available ?? false} value={videoCall} onChange={setVideoCall} />
           <ConfirmationSection enabled={confirmOn} onEnabled={setConfirmOn} text={confirmShown} onText={setConfirmText} video={video} variables={data.confirmation?.variables ?? []} error={errors.confirmation} />
+          <label className="flex cursor-pointer items-start gap-3 text-[13.5px]">
+            <input type="checkbox" role="switch" className="mt-1" checked={emailOn} onChange={(e) => setEmailOn(e.target.checked)} />
+            <span className="grid"><span className="font-semibold">Avisar también por correo</span><span className="text-[12.5px] text-muted">Si el contacto tiene correo en su ficha, le llegan la confirmación, los cambios de hora y los recordatorios elegidos.</span></span>
+          </label>
 
           {needsTemplate && !templatesAvailable ? <Alert kind={errors.template ? 'error' : 'info'}>{NO_TEMPLATES}.</Alert> : null}
           {needsTemplate && templatesAvailable ? (

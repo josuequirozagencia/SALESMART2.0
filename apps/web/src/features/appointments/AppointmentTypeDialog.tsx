@@ -71,6 +71,7 @@ export function AppointmentTypeDialog({ type, agendas, variables, onClose }: { t
   });
   const [confirmOn, setConfirmOn] = useState(type?.confirmation_enabled ?? true);
   const [confirmText, setConfirmText] = useState(type ? (type.confirmation_text ?? '') : CONFIRMATION_START);
+  const [emailOn, setEmailOn] = useState(type?.email_enabled ?? true);
   const [reminderText, setReminderText] = useState(type?.reminder_text ?? '');
   const [offsets, setOffsets] = useState<number[]>(type?.reminder_offsets ?? []);
   const [ai, setAi] = useState({ book: type?.ai_can_book ?? false, reschedule: type?.ai_can_reschedule ?? false, cancel: type?.ai_can_cancel ?? false, reason: type?.ai_cancel_requires_reason ?? true });
@@ -113,6 +114,7 @@ export function AppointmentTypeDialog({ type, agendas, variables, onClose }: { t
       horizon_days: v.horizon!,
       max_active_per_contact: v.active!,
       confirmation_enabled: confirmOn,
+      email_enabled: emailOn,
       confirmation_text: confirmText.trim() === '' ? null : confirmText.trim(),
       reminder_text: reminderText.trim() === '' ? null : reminderText.trim(),
       reminder_offsets: offsets,
@@ -211,6 +213,10 @@ export function AppointmentTypeDialog({ type, agendas, variables, onClose }: { t
             <textarea id="reminder-text" className={textareaCls} maxLength={1000} value={reminderText} placeholder={REMINDER_START} onChange={(e) => setReminderText(e.target.value)} />
             <p className="text-[12px] text-muted">Vacío = el texto de siempre. Si a un cliente le falta algún dato de los que usa el texto, ese recordatorio no se envía y queda anotado.</p>
           </div>
+          <label className="flex cursor-pointer items-start gap-3 text-[13.5px]">
+            <input type="checkbox" role="switch" className="mt-1" checked={emailOn} onChange={(e) => setEmailOn(e.target.checked)} />
+            <span className="grid"><span className="font-semibold">Enviar también por correo</span><span className="text-[12.5px] text-muted">Si el cliente dejó su correo, le llegan la confirmación, los cambios de hora y los recordatorios, con el enlace de la videollamada. Las citas de formularios y de la IA sin recordatorios elegidos usan 1 día y 1 hora antes. No cambia las citas ya agendadas.</span></span>
+          </label>
         </section>
 
         <details className="grid gap-3 rounded-xl border border-line p-3">

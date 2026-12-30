@@ -12,6 +12,14 @@ export interface Reminder {
   /** Estado de entrega del mensaje (`queued`, `sent`, `delivered`, `read`, `failed`). */
   delivery: string | null;
 }
+export interface AppointmentEmail {
+  kind: 'confirmation' | 'rescheduled' | 'reminder';
+  offset_minutes: number | null;
+  send_at: string;
+  status: 'scheduled' | 'sent' | 'skipped' | 'failed' | 'cancelled';
+  reason: string | null;
+}
+
 export interface Appointment {
   id: string;
   contact: { id: string; name: string };
@@ -39,6 +47,8 @@ export interface Appointment {
   video?: { enabled: boolean; state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null; error: string | null };
   /** Mensaje de confirmación que se envió al agendar (`null` = no se pidió). */
   confirmation?: { state: 'pending' | 'sent' | 'sent_awaiting_link' | 'skipped'; reason: string | null } | null;
+  /** Correos al cliente (ADR-106); una API anterior no los manda. */
+  emails?: AppointmentEmail[];
   /** Quién hizo qué (V28 PR 7): cómo se creó y si la IA la reprogramó o la canceló. */
   origin?: { created_via: 'manual' | 'ai' | 'automation' | 'form'; rescheduled_by_ai: boolean; cancelled_by_ai: boolean; reschedule_count: number };
 }
@@ -60,7 +70,7 @@ export interface AppointmentOptions {
   /** Textos de confirmación por omisión y las variables que admiten. */
   confirmation?: { default_text: string; default_text_video: string; variables: string[] };
   /** Tipos de cita vigentes y agendas compartidas vigentes de la empresa (V28). Sin tipos, el formulario ofrece la lista de siempre. */
-  types?: Array<{ id: string; name: string; modality: string; duration_minutes: number; default_agenda_id: string | null; confirmation_enabled: boolean; confirmation_text: string | null; reminder_offsets: number[] }>;
+  types?: Array<{ id: string; name: string; modality: string; duration_minutes: number; default_agenda_id: string | null; confirmation_enabled: boolean; email_enabled?: boolean; confirmation_text: string | null; reminder_offsets: number[] }>;
   agendas?: Array<{ id: string; name: string }>;
 }
 export interface AppointmentList { items: Appointment[]; timezone: string }
@@ -85,6 +95,8 @@ export interface CreateAppointmentInput {
   video_call?: boolean;
   /** Texto del mensaje de confirmación; sin él no se envía ninguno. */
   confirmation_text?: string;
+  /** Falso = esta cita no manda correos al cliente (ADR-106). */
+  client_emails?: boolean;
   /** Agendar aunque no haya cupo (solo un administrador). */
   force?: boolean;
 }

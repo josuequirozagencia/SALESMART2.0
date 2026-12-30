@@ -4580,3 +4580,23 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 **Alternativas descartadas:** apagar también los formularios existentes (cortaría de golpe los eventos con los que hoy optimizan las campañas); guardar el evento solo al calificar (se perderían los datos de la visita); un evento distinto para los calificados (parte la optimización y obliga a rehacer campañas).
 
 **Límites conocidos:** el evento en espera guarda huellas, dirección IP y navegador hasta que se use, sin vencimiento propio. Meta atribuye mejor cuanto antes se califica: una calificación muy tardía puede quedar fuera de la ventana de atribución del anuncio. El Lead sin clic incluye a quienes no vinieron de un anuncio. **Sin hacer:** que la landing pase su clic a WhatsApp con un código corto. **Sin validar** contra Meta real (que relacione el Lead por teléfono) ni en navegador real.
+
+## ADR-106 — Correos de la cita al cliente: confirmación, cambio de hora y recordatorios (amplía ADR-37, ADR-51, ADR-67, ADR-79 y ADR-104)
+
+**Estado:** pedido por el responsable el 2026-12-30 («es necesario e importante que se envíe por correo, al correo que haya agregado, y los recordatorios»). Precisiones PROPUESTAS. Migración `0210` (`when` 1802600000000): tabla `appointment_emails` (RLS forzada, sin DELETE), `appointments.client_email|email_reminder_offsets` y `appointment_types.email_enabled` (encendido).
+
+**Decisión.** Toda cita nueva escribe al cliente por correo, además de WhatsApp: confirmación al agendar, aviso si cambia de hora y recordatorios. El correo es un canal aparte: no necesita conversación, plantilla ni ventana de 24 h, y nunca frena ni deshace una cita.
+
+**Cómo funciona:**
+- **A qué correo:** al que el cliente dejó en **ese envío** del formulario (`client_email`), aunque su ficha tenga otro; si no, al de la ficha, leído al enviar. Sin correo queda «no se envió: el cliente no tiene correo».
+- **Qué recordatorios:** a mano, los que elige la persona al agendar; en citas de un formulario o de la IA, los del tipo de cita y, si no eligió ninguno, **1 día y 1 hora antes**.
+- **Interruptores:** por tipo de cita («Enviar también por correo») y por cita al agendar a mano («Avisar también por correo»; `client_emails` en `POST /v1/appointments`). Las citas que ya existían al aplicar la migración no mandan correos (`email_reminder_offsets` nulo).
+- **Contenido:** nombre de la empresa, cita, fecha, hora con su zona («hora de Ecuador»), duración, lugar o botón de la videollamada. El remitente lleva el nombre de la empresa sobre la dirección verificada de la plataforma y las respuestas van al correo de contacto del perfil de la empresa (`Reply-To`), si lo tiene. Nunca las notas internas.
+- **Enlace de Meet:** la confirmación lo espera hasta 10 minutos; después sale diciendo que se está preparando. Los recordatorios lo leen al enviar.
+- **Envío:** se programa en la transacción de la cita y lo envía la tarea `appointment-emails` (15 s, todas las empresas activas): reclama con `SKIP LOCKED` y arrendamiento, envía **fuera** de la transacción y anota el resultado. `Idempotency-Key` por fila (Resend no entrega dos veces el mismo), 5 intentos con espera creciente. Cancelar, completar o reprogramar cancela lo pendiente. No sale a contactos «No contactar» ni si ya es tarde. El estado se ve en el detalle de la cita.
+
+**Seguridad y multiempresa:** RLS y prueba A↔B; el formulario es público, así que lo que escribe el visitante no llega al correo salvo su primer nombre si es solo letras (no se puede usar para mandar textos o enlaces a terceros) y cada envío del formulario agenda una sola cita; el nombre de la empresa se limpia antes de ir al remitente; la dirección no va al registro ni a la auditoría.
+
+**Alternativas descartadas:** invitar al cliente en Google Calendar (solo sirve con Google conectado, expone el calendario y no cubre citas presenciales; ADR-67 lo descartó); enviar dentro de la petición (un fallo del correo afectaría la reserva); un dominio de envío por empresa (cada cliente tendría que configurar su DNS; queda para después).
+
+**Límites conocidos:** todas las empresas comparten el plan de Resend (el gratuito permite 100 correos al día y 3 000 al mes): al agotarse, los correos se reintentan y luego quedan como fallidos. No se escribe al cliente cuando se **cancela** la cita. Sin archivo de calendario (`.ics`) ni textos editables. Sin aviso de rebotes. **Sin validar** con Resend real ni en bandejas reales (spam).

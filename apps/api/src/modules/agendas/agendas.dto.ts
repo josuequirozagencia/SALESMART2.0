@@ -58,6 +58,7 @@ const typeFields = {
   confirmation_text: message.nullable(),
   reminder_text: message.nullable(),
   reminder_offsets: offsets,
+  email_enabled: z.boolean(),
   ai_can_book: z.boolean(),
   ai_can_reschedule: z.boolean(),
   ai_can_cancel: z.boolean(),

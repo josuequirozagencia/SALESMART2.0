@@ -73,6 +73,8 @@ export const appointmentTypes = tenantTable(
     reminderText: text('reminder_text'),
     /** Los «N minutos antes» iniciales de las citas de este tipo. */
     reminderOffsets: jsonb('reminder_offsets').$type<number[]>().notNull().default(sql`'[]'::jsonb`),
+    /** Correos al cliente (ADR-106): confirmación, cambio de hora y recordatorios. */
+    emailEnabled: boolean('email_enabled').notNull().default(true),
     aiCanBook: boolean('ai_can_book').notNull().default(false),
     aiCanReschedule: boolean('ai_can_reschedule').notNull().default(false),
     aiCanCancel: boolean('ai_can_cancel').notNull().default(false),

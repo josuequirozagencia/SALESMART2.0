@@ -136,6 +136,33 @@ export interface PaymentFailedMail {
   payUrl: string | null;
 }
 
+/**
+ * Correo de una cita AL CLIENTE de una empresa (ADR-106): confirmación, cambio de hora o recordatorio. Sale con el nombre de la empresa como remitente (la dirección sigue siendo la de la plataforma). Los datos
+ * que escribió el cliente no viajan aquí salvo su primer nombre, ya reducido a letras: un formulario público no puede usarse para mandar textos o enlaces a terceros.
+ */
+export interface AppointmentMail {
+  to: string;
+  kind: 'confirmation' | 'rescheduled' | 'reminder';
+  organizationName: string;
+  /** Correo de contacto de la empresa: a él llegan las respuestas. */
+  replyTo: string | null;
+  firstName: string | null;
+  appointmentName: string;
+  /** Ya redactadas en la zona de la empresa («lunes 4 de enero», «10:45», «hora de Ecuador»). */
+  dateText: string;
+  timeText: string;
+  zoneText: string;
+  durationMinutes: number;
+  /** El enlace de Meet, solo https. */
+  meetingUrl: string | null;
+  /** La cita es por videollamada y el enlace todavía no existe. */
+  meetingPending: boolean;
+  /** Dirección, teléfono o enlace propio del tipo de cita. */
+  place: string | null;
+  /** Repetir un envío con la misma llave no entrega el correo dos veces. */
+  idempotencyKey: string;
+}
+
 export interface MailProvider {
   /** false = no hay proveedor configurado: el registro responde 503 en lugar de fingir que envió. */
   readonly available: boolean;
@@ -151,4 +178,5 @@ export interface MailProvider {
   sendAccessReset(mail: AccessResetMail): Promise<void>;
   sendAccessResetNotice(mail: AccessResetNoticeMail): Promise<void>;
   sendPaymentFailed(mail: PaymentFailedMail): Promise<void>;
+  sendAppointment(mail: AppointmentMail): Promise<void>;
 }

@@ -33,6 +33,8 @@ export const createAppointmentSchema = z
     video_call: z.boolean().optional(),
     /** Mensaje de confirmación al cliente, con variables ({{fecha}}, {{hora}}, {{enlace_videollamada}}…). Ausente o nulo = no se envía confirmación. */
     confirmation_text: z.string().trim().min(1).max(1000).refine((v) => !/\p{Cc}/u.test(v.replace(/[\n\t]/g, '')), 'caracteres no permitidos').nullable().optional(),
+    /** Correos al cliente: confirmación, cambios de hora y recordatorios (ADR-106). Ausente = lo que diga el tipo de cita (encendidos si no hay tipo). */
+    client_emails: z.boolean().optional(),
     /** Agendar aunque no haya cupo o quien atiende ya tenga otra cita (D14): solo un administrador, y queda auditado. */
     force: z.boolean().optional(),
   })

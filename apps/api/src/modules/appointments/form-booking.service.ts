@@ -153,6 +153,8 @@ export class FormBookingService {
     formId: string;
     submissionId: string;
     contactId: string;
+    /** El correo que dejó en este envío: a él van los correos de la cita, aunque su ficha tenga otro. */
+    email?: string | null;
     startsAt: Date;
     confirm: { template: { id: string; params: Record<string, string> } | null; openConversation: (tx: TenantTx, ownerId: string | null) => Promise<string | null> } | null;
   }): Promise<FormBooked> {
@@ -202,7 +204,7 @@ export class FormBookingService {
 
     const opened = p.confirm ? await p.confirm.openConversation(tx, ownerId ?? lead) : null;
     const conv = await this.conversation(tx, p.contactId, opened);
-    const facts: BookingFacts = { conversationId: conv?.id ?? null, contactId: p.contactId, ownerId, queueId: conv?.queueId ?? p.agenda.queueId, channelId: conv?.channelId ?? null, lastInboundAt: conv?.lastInboundAt ?? null, provider: conv?.provider ?? null, source: contact.source };
+    const facts: BookingFacts = { conversationId: conv?.id ?? null, contactId: p.contactId, ownerId, queueId: conv?.queueId ?? p.agenda.queueId, channelId: conv?.channelId ?? null, lastInboundAt: conv?.lastInboundAt ?? null, provider: conv?.provider ?? null, source: contact.source, clientEmail: p.email ?? null };
 
     // Sin Google conectado la cita se guarda igual (el lead no se pierde), sin videollamada, y el equipo lo ve en la conversación
     const wantsVideo = type.modality === 'video';

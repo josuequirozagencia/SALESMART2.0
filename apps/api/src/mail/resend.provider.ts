@@ -1,5 +1,5 @@
-import { accessResetMail, accessResetNoticeMail, calendarReconnectMail, paymentFailedMail, companyDeletedMail, companyExportReadyMail, companyPurgeNoticeMail, companyRecoveredMail, invitationMail, ownershipChangeMail, passwordResetMail, verificationMail, type MailContent } from './templates';
-import type { AccessResetMail, AccessResetNoticeMail, CalendarReconnectMail, CompanyDeletedMail, CompanyExportReadyMail, CompanyPurgeNoticeMail, CompanyRecoveredMail, InvitationMail, MailProvider, OwnershipChangeMail, PasswordResetMail, PaymentFailedMail, VerificationMail } from './ports';
+import { accessResetMail, appointmentMail, accessResetNoticeMail, calendarReconnectMail, paymentFailedMail, companyDeletedMail, companyExportReadyMail, companyPurgeNoticeMail, companyRecoveredMail, invitationMail, ownershipChangeMail, passwordResetMail, verificationMail, type MailContent } from './templates';
+import type { AccessResetMail, AppointmentMail, AccessResetNoticeMail, CalendarReconnectMail, CompanyDeletedMail, CompanyExportReadyMail, CompanyPurgeNoticeMail, CompanyRecoveredMail, InvitationMail, MailProvider, OwnershipChangeMail, PasswordResetMail, PaymentFailedMail, VerificationMail } from './ports';
 
 export interface ResendOptions {
   apiKey: string;
@@ -9,6 +9,13 @@ export interface ResendOptions {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   baseUrl?: string;
+}
+
+/** El mismo remitente verificado, con el nombre de la empresa a la vista. Fuera lo que podría romper la cabecera o parecer otra dirección. */
+export function fromWithName(from: string, name: string): string {
+  const address = /<([^<>]+)>\s*$/.exec(from)?.[1] ?? from.trim();
+  const clean = name.replace(/[^\p{L}\p{N} .&'-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+  return clean === '' ? from : `"${clean}" <${address}>`;
 }
 
 /**
@@ -74,15 +81,19 @@ export class ResendMailProvider implements MailProvider {
     return this.send(mail.to, () => paymentFailedMail(mail));
   }
 
+  sendAppointment(mail: AppointmentMail): Promise<void> {
+    return this.send(mail.to, () => appointmentMail(mail), { from: fromWithName(this.opts.from, mail.organizationName), ...(mail.replyTo ? { replyTo: mail.replyTo } : {}), idempotencyKey: mail.idempotencyKey });
+  }
+
   /** La plantilla se construye DENTRO de la función asíncrona: un error de plantilla es un rechazo, nunca una excepción síncrona. */
-  private async send(to: string, build: () => MailContent): Promise<void> {
+  private async send(to: string, build: () => MailContent, o: { from?: string; replyTo?: string; idempotencyKey?: string } = {}): Promise<void> {
     const c = build();
     let res: Response;
     try {
       res = await this.fetchImpl(this.url, {
         method: 'POST',
-        headers: { authorization: `Bearer ${this.opts.apiKey}`, 'content-type': 'application/json', 'user-agent': 'sales-smart/2.0' },
-        body: JSON.stringify({ from: this.opts.from, to: [to], subject: c.subject, html: c.html, text: c.text }),
+        headers: { authorization: `Bearer ${this.opts.apiKey}`, 'content-type': 'application/json', 'user-agent': 'sales-smart/2.0', ...(o.idempotencyKey ? { 'idempotency-key': o.idempotencyKey } : {}) },
+        body: JSON.stringify({ from: o.from ?? this.opts.from, to: [to], subject: c.subject, html: c.html, text: c.text, ...(o.replyTo ? { reply_to: o.replyTo } : {}) }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (e) {
