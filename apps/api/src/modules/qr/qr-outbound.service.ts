@@ -5,7 +5,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { AttachmentsService } from '../attachments';
 import type { MediaKind } from '../channels';
-import { DEPENDENCY_WAIT_MS, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
+import { DEPENDENCY_WAIT_MS, messageErrorText, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
 import { QrConnectionsService } from './qr-connections.service';
 import { sendGate } from './qr-limits';
 import { isRetryableQr, QrSessionError, type QrCredentials, type QrProviderName } from './qr-session.port';
@@ -141,12 +141,13 @@ export class QrOutboundService {
   }
 
   private async fail(messageId: string, code: string): Promise<QrDispatch> {
-    await this.db.withTenant((tx) =>
-      tx
+    await this.db.withTenant(async (tx) => {
+      const error = await messageErrorText(tx, messageId, code, ERROR_TEXT[code] ?? ERROR_TEXT['rejected']!);
+      await tx
         .update(messages)
-        .set({ status: 'failed', nextAttemptAt: null, error: ERROR_TEXT[code] ?? ERROR_TEXT['rejected']!, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` })
-        .where(and(eq(messages.id, messageId), eq(messages.status, 'queued'))),
-    );
+        .set({ status: 'failed', nextAttemptAt: null, error, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` })
+        .where(and(eq(messages.id, messageId), eq(messages.status, 'queued')));
+    });
     return { outcome: 'failed', code };
   }
 
@@ -188,7 +189,7 @@ export class QrOutboundService {
         .limit(1);
 
       const failLocal = async (code: string) => {
-        await tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: ERROR_TEXT[code] ?? ERROR_TEXT['rejected']!, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` }).where(eq(messages.id, m.id));
+        await tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: await messageErrorText(tx, m.id, code, ERROR_TEXT[code] ?? ERROR_TEXT['rejected']!), meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` }).where(eq(messages.id, m.id));
         return { kind: 'failed' as const, code };
       };
       const waitLocal = async (code: string, afterMs: number) => {

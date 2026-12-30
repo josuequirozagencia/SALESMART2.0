@@ -28,6 +28,7 @@ import { AgentReplyBus, AgentRuntimeService, AgentTurnService, type AgentReplyEv
 import { writeAudit } from '../audit';
 import { AttachmentsService } from '../attachments';
 import { AutomationEnqueueService } from '../automations';
+import { FOLLOW_UP_NOTE, followUpNoteText, type FollowUpNote } from '../conversations';
 import { windowOf } from '../inbox';
 import { MessageVariablesService } from '../message-variables';
 import { OrgDirectoryService, type OrgDirectory } from '../organizations';
@@ -425,6 +426,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
       }
       const step = l.step!;
       let messageId: string | null = null;
+      const messageIds: string[] = [];
       let templateName: string | null = null;
       if (a.fallback) {
         // La plantilla se arma AQUÍ, con lo que Meta tiene aprobado ahora: pudo pausarse o borrarse después de elegirla
@@ -450,6 +452,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
           .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: 'template', body: built.body, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now, meta: { ...built.meta, agent_id: l.run.agentId, follow_up: step.position, proactive: true } })
           .returning({ id: messages.id });
         messageId = m!.id;
+        messageIds.push(m!.id);
         await tx.update(conversations).set({ lastMessageAt: sql`GREATEST(COALESCE(${conversations.lastMessageAt}, ${now}::timestamptz), ${now}::timestamptz)`, updatedAt: now }).where(eq(conversations.id, l.conv.id));
       } else if (copies.length > 0 && text !== null) {
         // Texto y archivos, EN ORDEN y uno por mensaje (el texto de pie del primero si lleva pie; si no, antes). Mensajes automáticos: no cuentan como respuesta humana
@@ -462,6 +465,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
               .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: 'text', body: part.body, status: 'queued', sentAt: at, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position, ...(i === 0 ? { proactive: true } : {}) } })
               .returning({ id: messages.id });
             messageId = m!.id;
+            messageIds.push(m!.id);
           } else {
             const c = copies.find((x) => x.id === part.fileId)!;
             const [m] = await tx
@@ -469,6 +473,7 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
               .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'automation', kind: part.kind, body: part.caption, status: 'queued', sentAt: at, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position, ...(i === 0 ? { proactive: true } : {}) } })
               .returning({ id: messages.id });
             messageId = m!.id;
+            messageIds.push(m!.id);
             await tx.insert(messageAttachments).values({ id: c.id, conversationId: l.conv.id, messageId: m!.id, direction: 'out', kind: c.file.kind, mimeType: c.file.mimeType, filename: c.file.filename, sizeBytes: c.file.sizeBytes, storageKey: c.key, checksum: c.file.checksum, state: 'ready', scanStatus: c.scan });
           }
         }
@@ -479,12 +484,19 @@ export class FollowUpRunnerService implements OnModuleInit, OnModuleDestroy {
           .values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'ai', kind: 'text', body: text, status: 'queued', sentAt: now, attempts: 0, nextAttemptAt: now, meta: { agent_id: l.run.agentId, follow_up: step.position, proactive: true } })
           .returning({ id: messages.id });
         messageId = m!.id;
+        messageIds.push(m!.id);
         await tx.update(conversations).set({ lastMessageAt: sql`GREATEST(COALESCE(${conversations.lastMessageAt}, ${now}::timestamptz), ${now}::timestamptz)`, updatedAt: now }).where(eq(conversations.id, l.conv.id));
       }
       let automationNote = '';
       if (step.startAutomationId) automationNote = await this.startAutomation(tx, l, step.startAutomationId, id);
-      const note = `Seguimiento ${step.position} enviado por el agente ${l.agentName}${templateName !== null ? ` con la plantilla «${templateName}» (pasaron las 24 h)` : text === null ? ' (sin mensaje)' : ''}${copies.length > 0 ? ` con ${copies.length} ${copies.length === 1 ? 'archivo' : 'archivos'}` : ''}${automationNote}`;
-      await tx.insert(messages).values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: note.slice(0, 2000), status: 'internal', sentAt: now });
+      const note: FollowUpNote = {
+        step: step.position,
+        agent: l.agentName,
+        detail: `${templateName !== null ? ` con la plantilla «${templateName}» (pasaron las 24 h)` : text === null ? ' (sin mensaje)' : ''}${copies.length > 0 ? ` con ${copies.length} ${copies.length === 1 ? 'archivo' : 'archivos'}` : ''}${automationNote}`,
+        message_ids: messageIds,
+      };
+      // Los mensajes solo están EN COLA: la nota no afirma que salieron; el hilo muestra su texto al día según lo que pasó con ellos (`followUpNoteTexts`)
+      await tx.insert(messages).values({ conversationId: l.conv.id, channelAccountId: l.conv.channelAccountId, direction: 'out', senderType: 'system', kind: 'note', body: followUpNoteText(note, messageIds.length > 0 ? 'pending' : 'sent'), status: 'internal', sentAt: now, meta: { [FOLLOW_UP_NOTE]: note } });
       await writeAudit(tx, { entityType: 'conversation', entityId: l.conv.id, field: 'ai_follow_up', oldValue: null, newValue: { step: step.position, mode: step.mode, template: templateName, automation: step.startAutomationId, files: copies.map((c) => ({ kind: c.file.kind, size_bytes: c.file.sizeBytes })) }, source: 'ai' }); // solo tipo y tamaño: nunca el contenido
       await this.resolve(tx, l, 'sent', null, now, false);
       this.realtime.touchHere(l.conv.id, messageId ? { message: { id: messageId, kind: 'created' } } : {});

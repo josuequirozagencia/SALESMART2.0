@@ -6,3 +6,5 @@ export { conversationVisibleTo } from './visibility';
 export type { InboundKind, NormalizedSocialSender, NormalizedMedia, NormalizedMessage, NormalizedReferral, DeliveryState, NormalizedStatus, NormalizedReaction, NormalizedEdit, NormalizedIdentityChange, NormalizedInboundEvent } from './normalized';
 export { DEPENDENCY_WAIT_MS, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from './message-dependencies';
 export { allowsHumanAgent, DAY_MS, hasWindow, HUMAN_AGENT_MS, networkOf, NEW_SOCIAL_PEER, sendPolicy, supportsTemplates, supportsTemplateSend, windowClosedText, type SendPolicy, type SocialNetwork } from './channel-capabilities';
+export { connectionFailureText, messageErrorText } from './connection-error';
+export { FOLLOW_UP_NOTE, followUpNoteState, followUpNoteText, followUpNoteTexts, type FollowUpNote, type FollowUpNoteState } from './follow-up-note';
