@@ -615,6 +615,7 @@ describe('envío por la sesión', () => {
     const old = await queueOut(conv, v.id, 'Muy viejo', { sentAt: new Date(Date.now() - 25 * HOUR) });
     expect(await dispatch(old, new Date(Date.now() + 20 * 60_000))).toEqual({ outcome: 'failed', code: 'qr_session_down' });
     expect(String((await msg(old))['error'])).toContain('24 horas');
+    expect(String((await msg(old))['error'])).toMatch(/por QR «.+»/); // dice qué conexión
   });
 
   it('si Evolution responde que la sesión no está abierta aunque se creyera abierta, el mensaje espera y la conexión queda marcada como caída', async () => {

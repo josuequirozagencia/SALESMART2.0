@@ -5,7 +5,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateHeaderFile, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
 import { AttachmentsService } from '../attachments';
-import { DEPENDENCY_WAIT_MS, networkOf, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
+import { DEPENDENCY_WAIT_MS, messageErrorText, networkOf, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
 import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
 import { QrOutboundService } from '../qr';
 import { RealtimeService } from '../realtime';
@@ -28,6 +28,7 @@ export const BSUID_NO_PHONE_TEXT = 'WhatsApp no nos entregó el teléfono de est
 
 /** Lo que se le muestra a la persona cuando un mensaje no salió (sin datos del cliente ni del proveedor). */
 const ERROR_TEXT: Readonly<Record<string, string>> = {
+  // Los fallos de la conexión llevan además su nombre: `messageErrorText`
   invalid_token: 'WhatsApp rechazó la conexión: el administrador debe actualizar el token en Configuración › Conexiones',
   number_not_found: 'La conexión de WhatsApp ya no existe en Meta: el administrador debe revisarla en Configuración › Conexiones',
   unavailable: 'No pudimos entregarlo a WhatsApp tras varios intentos. Inténtalo de nuevo en unos minutos',
@@ -217,7 +218,7 @@ export class OutboundDispatcher {
     await this.db.withTenant(async (tx) => {
       await tx
         .update(messages)
-        .set({ status: 'failed', nextAttemptAt: null, error: (ERROR_TEXT as Record<string, string>)[failure] ?? (ERROR_TEXT as Record<string, string>).rejected!, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: failure })}::jsonb` })
+        .set({ status: 'failed', nextAttemptAt: null, error: await messageErrorText(tx, plan.messageId, failure, ERROR_TEXT[failure] ?? ERROR_TEXT['rejected']!), meta: sql`${messages.meta} || ${JSON.stringify({ error_code: failure })}::jsonb` })
         .where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued')));
       // Un token rechazado o un número que ya no existe es un problema de la CONEXIÓN: queda visible donde el administrador la revisa
       if (failure === 'invalid_token' || failure === 'number_not_found') {
@@ -344,7 +345,7 @@ export class OutboundDispatcher {
         .limit(1);
 
       const fail = async (code: string, text: string) => {
-        await tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: text, meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` }).where(eq(messages.id, m.id));
+        await tx.update(messages).set({ status: 'failed', nextAttemptAt: null, error: await messageErrorText(tx, m.id, code, text), meta: sql`${messages.meta} || ${JSON.stringify({ error_code: code })}::jsonb` }).where(eq(messages.id, m.id));
         return { kind: 'failed' as const, code };
       };
 

@@ -4612,3 +4612,17 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 **Alternativas descartadas:** invitar al cliente en Google Calendar (solo sirve con Google conectado, expone el calendario y no cubre citas presenciales; ADR-67 lo descartó); enviar dentro de la petición (un fallo del correo afectaría la reserva); un dominio de envío por empresa (cada cliente tendría que configurar su DNS; queda para después).
 
 **Límites conocidos:** todas las empresas comparten el plan de Resend (el gratuito permite 100 correos al día y 3 000 al mes): al agotarse, los correos se reintentan y luego quedan como fallidos. No se escribe al cliente cuando se **cancela** la cita. Sin archivo de calendario (`.ics`) ni textos editables. Sin aviso de rebotes. **Sin validar** con Resend real ni en bandejas reales (spam).
+
+### Enmienda (2026-12-30) a ADR-50, ADR-54 y ADR-68 — El hilo dice lo que pasó de verdad con un envío — pedida por el responsable («Si»); precisiones PROPUESTAS
+
+**Contexto.** En una empresa con una conexión por QR y otra oficial, el token de la oficial venció. El hilo mostraba «Seguimiento 1 enviado» junto a un mensaje fallido, y el error («WhatsApp rechazó la conexión…») no decía cuál de las dos conexiones era.
+
+**Decisiones.**
+1. **La nota de un seguimiento se deriva de sus mensajes.** Guarda en `meta.follow_up_note` el paso, el agente y los ids de los mensajes que creó, y su texto se arma al leer el hilo: «en cola para salir», «enviado», «NO salió» o «salió incompleto». Si se reintenta y sale, vuelve a decir «enviado». El texto guardado ya no afirma el envío.
+2. **Un fallo de la conexión dice cuál.** Token rechazado, número inexistente, conexión apagada, credenciales ilegibles y sesión de QR caída o borrada llevan el nombre y el tipo de la conexión (`messageErrorText`). Los demás fallos no cambian.
+
+**Alternativas.** Corregir la nota en cada punto donde un mensaje falla (cuatro caminos en dos despachadores y los avisos de Meta): más código y fácil de olvidar. Escribir la nota solo al salir: se perdería el rastro de lo que se intentó.
+
+**Impacto.** Sin migraciones, sin permisos ni rutas nuevas; la consulta de los mensajes de la nota va en la misma transacción de la empresa (RLS). Las notas y los errores ya guardados conservan su texto.
+
+**Sin hacer.** La cadena y la Analítica siguen contando el paso como enviado al ponerlo en cola, y el siguiente paso se programa igual aunque el anterior falle. Reacciones y campañas conservan su texto.

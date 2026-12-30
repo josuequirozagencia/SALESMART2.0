@@ -19,6 +19,7 @@ import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { EICAR, StorageGateway } from '../../src/modules/attachments';
 import { whenParts } from '../../src/modules/appointments';
 import { cumulativeMinutes, FollowUpRunnerService, FollowUpsModule, insideOfficialWindow, planParts } from '../../src/modules/follow-ups';
+import { InboxModule } from '../../src/modules/inbox';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
 import { AiLimitsService, AiModelPricesService, AiPricingService } from '../../src/modules/platform';
 import { Argon2idHasher } from '../../src/security';
@@ -26,7 +27,7 @@ import { TenantContext } from '../../src/tenant';
 import { ORG_A, ORG_B, TEST_AUTH_KEY } from '../support/constants';
 import { requireDb } from '../support/harness';
 
-@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, AiModule, FollowUpsModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
+@Module({ imports: [CoreModule, DbModule, AuthModule, OrganizationsModule, AiModule, FollowUpsModule, InboxModule, HttpModule.forRoot({ accessResolver: LocalAccessResolver, imports: [AuthModule] })] })
 class TestAppModule {}
 
 const info = requireDb();
@@ -259,6 +260,29 @@ describe('configuración de los seguimientos (GET y PUT)', () => {
 });
 
 describe('la cadena de seguimientos', () => {
+  it('la nota del seguimiento dice lo que pasó de verdad: en cola, enviado, NO salió, y otra vez enviado si se reintenta', async () => {
+    const { conv } = await armed();
+    expect(await followTick(new Date(Date.now() + 6 * MINUTE))).toBe(1);
+    const sent = (await outMsgs(conv))[1]!;
+    const note = async () => {
+      const r = await call('GET', `/conversations/${conv}/messages`, T.alice);
+      expect(r.status).toBe(200);
+      const items = (await json<{ items: Array<{ is_note: boolean; text: string; extra: unknown }> }>(r)).items.filter((m) => m.is_note && m.text.startsWith('Seguimiento 1'));
+      expect(items).toHaveLength(1);
+      expect(items[0]!.extra).toBeNull(); // los datos internos de la nota no salen por la API
+      return items[0]!.text;
+    };
+    const set = (status: string) => admin.query(`UPDATE messages SET status = $2 WHERE id = $1`, [sent['id'], status]);
+    expect(await note()).toBe('Seguimiento 1 en cola para salir. Lo preparó el agente Sofía');
+    await set('failed');
+    expect(await note()).toBe('Seguimiento 1 NO salió. Lo preparó el agente Sofía. El motivo está en el mensaje');
+    await set('sent');
+    expect(await note()).toBe('Seguimiento 1 enviado por el agente Sofía');
+    // una nota de antes de este cambio (sin datos) conserva su texto
+    await admin.query(`UPDATE messages SET meta = '{}', body = 'Seguimiento 1 enviado por el agente Sofía (antigua)' WHERE conversation_id = $1 AND kind = 'note' AND body LIKE 'Seguimiento 1%'`, [conv]);
+    expect(await note()).toBe('Seguimiento 1 enviado por el agente Sofía (antigua)');
+  });
+
   it('cuando el agente responde se programa el paso 1; llega su hora y la IA lo envía como mensaje «ai» (no humano), con nota interna, crédito «follow_up» y el paso 2 armado desde ese envío', async () => {
     const { agent, conv } = await armed();
     const r1 = await runs();
@@ -276,7 +300,7 @@ describe('la cadena de seguimientos', () => {
     expect(out[1]).toMatchObject({ sender_type: 'ai', status: 'queued', body: 'Con gusto te ayudo' });
     expect(out[1]!['meta']).toMatchObject({ agent_id: agent, follow_up: 1 });
     expect((await ledger()).some((l) => l['kind'] === 'follow_up')).toBe(true);
-    expect((await messagesOf(conv)).some((m) => m['kind'] === 'note' && String(m['body']).includes('Seguimiento 1 enviado por el agente Sofía'))).toBe(true);
+    expect((await messagesOf(conv)).some((m) => m['kind'] === 'note' && String(m['body']).includes('Seguimiento 1 en cola para salir. Lo preparó el agente Sofía'))).toBe(true);
     const r2 = await runs();
     expect(r2.map((x) => [x['step_position'], x['status']])).toEqual([[1, 'sent'], [2, 'pending']]);
     // el paso 2 (texto fijo con variables) sale 60 min después del envío del paso 1
@@ -649,7 +673,7 @@ describe('el envío de los pasos con archivos (v15)', () => {
     const sources = new Set((await filesTable()).map((r) => r['storage_key']));
     for (const a of atts) expect(sources.has(a['storage_key'])).toBe(false);
     expect((await filesTable()).map((r) => r['id']).sort()).toEqual(files.map((f) => f.id).sort());
-    expect((await messagesOf(conv)).some((m) => m['kind'] === 'note' && String(m['body']).includes('Seguimiento 1 enviado por el agente Sofía con 2 archivos'))).toBe(true);
+    expect((await messagesOf(conv)).some((m) => m['kind'] === 'note' && String(m['body']).includes('Seguimiento 1 en cola para salir. Lo preparó el agente Sofía con 2 archivos'))).toBe(true);
     expect((await messagesOf(conv)).filter((m) => m['sender_type'] === 'human')).toEqual([]);
     expect((await runs()).map((r) => [r['step_position'], r['status']])).toEqual([[1, 'sent']]);
   });

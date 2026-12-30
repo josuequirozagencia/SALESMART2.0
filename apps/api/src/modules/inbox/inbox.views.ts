@@ -3,7 +3,7 @@ import type { messages } from '../../db';
 import type { FollowUpMark } from './follow-up-mark';
 import type { PendingChangeView } from './message-changes.service';
 import type { QuoteView } from './message-quotes.service';
-import type { SocialNetwork } from '../conversations';
+import { FOLLOW_UP_NOTE, type SocialNetwork } from '../conversations';
 import type { SlaView } from '../sla';
 import type { TagView } from '../tags';
 import { abilities, myAccessOf, windowOf, type Abilities, type ChannelState, type Collab, type ConversationRow, type InboxScope, type MyAccess, type WindowState } from './inbox.access';
@@ -207,7 +207,7 @@ export function conversationView(p: ConversationParts, scope: InboxScope, now: D
 type MessageRow = typeof messages.$inferSelect;
 
 /** `wa_id`, el código del último error de envío y la hora de la reacción son de uso interno: no se muestran (la reacción se muestra aparte). */
-const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited', 'send_retry', 'forwarded', 'forward_key', 'forward_hash', 'remote_jid', 'deleted', 'client_deleted']);
+const HIDDEN_META = new Set(['wa_id', 'error_code', 'reaction', 'reaction_at', 'my_reaction', 'my_reaction_at', 'template', 'auto', 'ghl_type', 'transcript', 'edited', 'send_retry', 'forwarded', 'forward_key', 'forward_hash', 'remote_jid', 'deleted', 'client_deleted', FOLLOW_UP_NOTE]);
 
 /** La marca de «editado»: solo cuándo y si el texto nuevo está a la vista (el texto anterior es interno). */
 function editedOf(meta: Record<string, unknown>): MessageView['edited'] {

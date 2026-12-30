@@ -8,7 +8,7 @@ import { writeAudit } from '../audit';
 import { AttachmentsService } from '../attachments';
 import { HeldMessagesService } from './held-messages.service';
 import { ContactsService } from '../contacts';
-import { networkOf } from '../conversations';
+import { followUpNoteTexts, networkOf } from '../conversations';
 import { NotificationsService } from '../notifications';
 import { likeEscape, OrgDirectoryService, OrgMembersService } from '../organizations';
 import { ConversationOwnerBus } from '../queues';
@@ -163,7 +163,8 @@ export class InboxService {
       const page = rows.slice(0, q.limit);
       const next = rows.length > q.limit ? encode({ k: page[page.length - 1]!.key, id: page[page.length - 1]!.m.id }) : null;
       const changes = await changesFor(tx, page.map((r) => r.m.id), { userId: scope.userId, viewAll: scope.viewAll, canReply: writes !== null });
-      return { page: page.map((r) => r.m).reverse(), next, writes, changes };
+      const noteTexts = await followUpNoteTexts(tx, page.map((r) => r.m)); // «enviado», «en cola» o «NO salió», según sus mensajes
+      return { page: page.map((r) => (noteTexts.has(r.m.id) ? { ...r.m, body: noteTexts.get(r.m.id)! } : r.m)).reverse(), next, writes, changes };
     });
     const authors = await this.members.labels(data.page.map((m) => m.createdBy).filter((x): x is string => x !== null));
     // Adjuntos: resolver URL firmada por lote para los que tienen attachment (M5.6d)

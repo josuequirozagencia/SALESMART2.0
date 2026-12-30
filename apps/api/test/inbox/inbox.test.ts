@@ -800,7 +800,7 @@ describe('envío: fallos y reintentos', () => {
     const sealed = CredentialVault.fromConfig({ current: { version: 1, key: KEY }, previous: undefined })!.seal({ access_token: 'token-rechazado-0000' }, `channel/${channelA}`);
     await admin.query(`UPDATE channel_accounts SET credentials_sealed = $1, key_version = $2 WHERE id = $3`, [sealed.sealed, sealed.keyVersion, channelA]);
     const m = await ok<Msg>(await reply(T.carol, c.id, 'Hola'), 201);
-    expect(m).toMatchObject({ status: 'failed', error: expect.stringMatching(/token/) });
+    expect(m).toMatchObject({ status: 'failed', error: expect.stringMatching(/conexión oficial de WhatsApp «.+», no por QR, y Meta rechazó su token/) });
     const ch = await ok<{ items: Array<{ last_error: string | null }> }>(await call('GET', '/channels', T.alice));
     expect(ch.items[0]!.last_error).toMatch(/rechaz/);
   });
