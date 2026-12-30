@@ -427,4 +427,17 @@ describe('armar el turno (funciones puras)', () => {
       expect(parts.join(' ')).toContain('Párrafo número 8');
     }
   });
+
+  it.each([
+    'Tu reunión virtual ha sido agendada para mañana, miércoles 30 de diciembre, a las 11:15 a.m. (hora de Guayaquil). En breve, recibirás el enlace para unirte. ¡Nos vemos pronto!',
+    'Tu cita quedó para el jueves 31 de diciembre a las 3:30 p. m. y te enviaremos el enlace a tu correo. El valor es de $1.250.50 e incluye la asesoría. ¿Te queda bien esa hora?',
+    'Puedes ver toda la información en https://www.ejemplo.com/planes?x=1 cuando quieras. También te la puedo enviar por aquí si prefieres. ¿Qué opción te sirve más para empezar hoy?',
+  ])('splitReply: nunca pierde texto ni corta dentro de una hora, un precio o una dirección («%s»)', (text) => {
+    for (const n of [2, 3, 5]) {
+      const parts = splitReply(text, n);
+      expect(parts.length).toBeGreaterThan(1);
+      expect(parts.join(' ')).toBe(text);
+      for (const p of parts) expect(p).toMatch(/^[\p{Lu}¡¿]/u);
+    }
+  });
 });

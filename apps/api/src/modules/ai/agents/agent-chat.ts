@@ -76,6 +76,12 @@ export function trimReply(text: string, max: number): string {
 }
 
 /**
+ * Dónde termina una oración: un signo final y un espacio, si lo que sigue no continúa la frase (minúscula, paréntesis o número: «11:15 a. m. (hora de Guayaquil)»). Solo se corta en espacios, así que nunca se
+ * pierde texto: antes se buscaban oraciones «sin puntos por dentro» y lo que iba antes de «11:15 a.m.» o de una dirección web desaparecía del mensaje.
+ */
+const SENTENCE_END = /(?<=[.!?…])\s+(?![\p{Ll}\d(])/u;
+
+/**
  * Divide una respuesta en hasta `blocks` mensajes (ADR-20: «dividir respuestas»), cortando por párrafos y, si hace falta, por oraciones, de modo que cada mensaje tenga un largo parecido. Nunca
  * devuelve más de `blocks` ni mensajes vacíos; un texto corto queda en uno.
  */
@@ -83,7 +89,7 @@ export function splitReply(text: string, blocks: number): string[] {
   const t = text.trim();
   if (t === '') return [];
   if (blocks <= 1) return [t];
-  const units = t.split(/\n{2,}/).flatMap((p) => (p.includes('\n') || p.length < 160 ? [p.trim()] : (p.match(/[^.!?]+[.!?]+(\s+|$)|[^.!?]+$/g) ?? [p]).map((s) => s.trim())));
+  const units = t.split(/\n{2,}/).flatMap((p) => (p.includes('\n') || p.length < 160 ? [p.trim()] : p.split(SENTENCE_END).map((s) => s.trim())));
   const parts = units.filter((u) => u.length > 0);
   if (parts.length <= 1) return [t];
   const target = Math.ceil(t.length / Math.min(blocks, parts.length));

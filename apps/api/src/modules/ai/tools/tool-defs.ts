@@ -72,6 +72,8 @@ export interface AgendaConfig {
   readonly timeZone: string;
   /** Qué día y qué hora es ahora, dicho en esa zona: sin esto el modelo inventa la fecha. */
   readonly nowText: string;
+  /** Los próximos días con su nombre y su fecha: de aquí sale la fecha de «el jueves». */
+  readonly calendarText: string;
   readonly types: readonly AgendaTypeItem[];
   readonly mode: 'owner' | 'shared';
   readonly agendaId: string | null;
@@ -339,6 +341,8 @@ export function agendaGuidance(a: AgendaConfig, mine: readonly ContactAppointmen
   return [
     'AGENDA',
     `Ahora es ${a.nowText}, hora de la empresa (${a.timeZone}). Todas las horas de esta agenda y las que diga el cliente son en esa hora: no las conviertas.`,
+    `Calendario: ${a.calendarText}.`,
+    '- Si el cliente dice solo un día de la semana («el jueves»), es el primero de ese nombre en el calendario. Toma siempre la fecha de ahí, nunca la calcules, y usa esa fecha en from_date y starts_at.',
     'Puedes agendar estas citas:',
     ...types.map((t) => `- ${t}`),
     'Reglas:',

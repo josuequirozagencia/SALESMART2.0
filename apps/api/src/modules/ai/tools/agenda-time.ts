@@ -1,4 +1,4 @@
-import { instantAt, localDate } from '../../../time/zone';
+import { addDays, instantAt, localDate } from '../../../time/zone';
 
 /**
  * Las horas de la agenda tal como las ve y las escribe el modelo (enmienda al ADR-79). SIEMPRE son la hora de la empresa: antes la lista iba en UTC («15:45Z → 10:45») y el modelo mezclaba las dos, o
@@ -18,6 +18,23 @@ const dayName = (at: Date, timeZone: string): string => new Intl.DateTimeFormat(
 export function sayWhen(at: Date, timeZone: string): string {
   const { day, time } = wallClock(at, timeZone);
   return `${dayName(at, timeZone)} (${day}) a las ${time}`;
+}
+
+/** Cuántos días lleva el calendario que se le da al modelo. */
+const CALENDAR_DAYS = 14;
+
+/**
+ * Los próximos días con su nombre y su fecha: «hoy martes 2026-12-29, mañana miércoles 2026-12-30, …». El modelo no sabe calcular qué día de la semana cae una fecha: sin esta lista, a «el jueves» le puso
+ * «jueves, 5 de enero», que era martes.
+ */
+export function nextDays(now: Date, timeZone: string): string {
+  const today = localDate(now, timeZone);
+  const weekday = new Intl.DateTimeFormat('es-EC', { timeZone: 'UTC', weekday: 'long' });
+  const near = ['hoy ', 'mañana ', 'pasado mañana '];
+  return Array.from({ length: CALENDAR_DAYS }, (_, i) => {
+    const d = addDays(today, i);
+    return `${near[i] ?? ''}${weekday.format(new Date(Date.UTC(d.y, d.m - 1, d.d)))} ${d.y}-${pad(d.m)}-${pad(d.d)}`;
+  }).join(', ');
 }
 
 /** Las horas agrupadas por día, una línea por día: «- miércoles, 30 de diciembre (2026-12-30): 10:30, 10:45, 11:00». */
