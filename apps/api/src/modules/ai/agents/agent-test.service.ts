@@ -7,7 +7,7 @@ import { AiLimitsService } from '../../platform';
 import { AgentTurnService, FRAGMENTS_PER_TURN } from './agent-turn.service';
 import { AgentToolsService } from '../tools/agent-tools.service';
 import { ProductShareService } from '../tools/product-share.service';
-import { hasTools } from '../tools/tool-defs';
+import { hasTools, withClientDay } from '../tools/tool-defs';
 import { AgentsService } from './agents.service';
 import type { TestTurnDto } from './agents.dto';
 
@@ -65,7 +65,8 @@ export class AgentTestService {
     const preview = input.queue_id ? await this.share.preview({ queueId: input.queue_id, contactId: input.contact_id ?? null, enabled: settings.shareProductsEnabled, sharePrices: settings.sharePrices, clientText: [...(input.history ?? []).filter((h) => h.role === 'user').map((h) => h.text), input.message].join('\n') }) : null;
     // Las herramientas se ofrecen igual que en vivo, pero en la prueba solo se VALIDAN: no se escribe nada (dryRun)
     const base = await this.tools.qualifyFor(await this.tools.stageFor(await this.tools.nameFor(await this.tools.configFor(agentId), input.contact_id ?? null), input.contact_id ?? null), input.contact_id ?? null);
-    const config = preview ? { ...base, photos: { catalog: preview.catalog, currency: preview.currency } } : base;
+    const dated = withClientDay(base, input.message, new Date());
+    const config = preview ? { ...dated, photos: { catalog: preview.catalog, currency: preview.currency } } : dated;
     const tools = hasTools(config) ? { config, execute: (call: Parameters<AgentToolsService['execute']>[2]) => this.tools.execute(config, { agentId, agentName: settings.name, conversationId: null, contactId: input.contact_id ?? null, dryRun: true, now: new Date(), preview, queueId: input.queue_id ?? null }, call) } : undefined;
     const r = await this.turns.run({ agentId, message: input.message, history: input.history ?? [], contactId: input.contact_id ?? null, kind: 'test', ...(tools ? { tools } : {}) });
     await this.db.withTenant((tx) => tx.insert(agentTestRuns).values({ agentId, userId, grounded: r.grounded, hits: r.hits, tokensIn: r.model.tokensIn, tokensOut: r.model.tokensOut, credits: r.creditsUsed, createdAt: new Date() }));

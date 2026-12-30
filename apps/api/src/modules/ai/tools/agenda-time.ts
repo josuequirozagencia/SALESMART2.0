@@ -37,6 +37,49 @@ export function nextDays(now: Date, timeZone: string): string {
   }).join(', ');
 }
 
+const WEEKDAYS = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'] as const;
+
+/** Las palabras con las que el modelo nombra un día en las herramientas de agenda: la fecha la pone SIEMPRE el servidor. */
+export const DAY_WORDS = ['hoy', 'mañana', 'pasado mañana', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'] as const;
+export type DayWord = (typeof DAY_WORDS)[number];
+
+const isoDay = (d: { y: number; m: number; d: number }): string => `${d.y}-${pad(d.m)}-${pad(d.d)}`;
+const weekdayOf = (day: string): string => WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()]!;
+
+/** La fecha (`AAAA-MM-DD`) de una de esas palabras: un día de la semana es el primero con ese nombre, contando hoy. */
+export function resolveDay(word: DayWord, now: Date, timeZone: string): string {
+  const today = localDate(now, timeZone);
+  const near = ['hoy', 'mañana', 'pasado mañana'].indexOf(word);
+  if (near >= 0) return isoDay(addDays(today, near));
+  return Array.from({ length: 7 }, (_, i) => isoDay(addDays(today, i))).find((d) => weekdayOf(d) === word)!;
+}
+
+/** ¿Esa fecha puede ser el día que se nombró? Un día de la semana vale para cualquier semana («el jueves» puede ser el 7 que ya se acordó); «hoy» y «mañana» son un solo día. */
+export const dayMatches = (word: DayWord, day: string, now: Date, timeZone: string): boolean => ((WEEKDAYS as readonly string[]).includes(word) ? weekdayOf(day) === word : resolveDay(word, now, timeZone) === day);
+
+/** «jueves, 31 de diciembre (2026-12-31)» */
+export const sayDay = (day: string): string => `${dayName(new Date(`${day}T00:00:00Z`), 'UTC')} (${day})`;
+
+const MONTHS = 'enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre';
+const PLAIN_DAY = '(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)';
+/** Con esto en el mensaje, el día no se puede dar por seguro: una fecha escrita, otra semana, un día que NO le sirve o el día de la cita que ya tiene. */
+const UNSURE = new RegExp(`\\b(?:no|ni|tampoco|proxim[oa]s?|siguientes?|semanas?|que viene|${MONTHS})\\b|\\bdel? ${PLAIN_DAY}\\b|\\b${PLAIN_DAY} \\d{1,2}\\b(?! ?(?::|am|pm|a\\.|p\\.|h))|\\b\\d{1,2}[/-]\\d{1,2}\\b`);
+
+/** El único día que el cliente nombra en su mensaje («el jueves a las 11»), o null si no nombra ninguno, nombra varios o no es seguro. «La mañana» (la parte del día) no cuenta como «mañana». */
+export function mentionedDay(text: string): DayWord | null {
+  const t = text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\b(?:la|las|esta) mananas?\b/g, ' ');
+  if (UNSURE.test(t)) return null;
+  const found = new Set(t.match(new RegExp(`\\bpasado manana\\b|\\bmanana\\b|\\bhoy\\b|\\b${PLAIN_DAY}\\b`, 'g')) ?? []);
+  if (found.size !== 1) return null;
+  const [plain] = found;
+  return DAY_WORDS.find((w) => w.normalize('NFD').replace(/[\u0300-\u036f]/g, '') === plain) ?? null;
+}
+
 /** Las horas agrupadas por día, una línea por día: «- miércoles, 30 de diciembre (2026-12-30): 10:30, 10:45, 11:00». */
 export function slotsByDay(slots: readonly Date[], timeZone: string): string[] {
   const days = new Map<string, { name: string; times: string[] }>();

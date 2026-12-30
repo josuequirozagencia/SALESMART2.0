@@ -1,5 +1,6 @@
 import type { ToolCall, ToolDefinition } from '../ai.ports';
 import type { AiFieldDef } from '../../custom-fields';
+import { DAY_WORDS, mentionedDay, resolveDay, sayDay, type DayWord } from './agenda-time';
 import { catalogGuidance, MAX_PHOTOS_PER_TURN, type CatalogItem } from './product-catalog';
 
 /**
@@ -74,6 +75,8 @@ export interface AgendaConfig {
   readonly nowText: string;
   /** Los próximos días con su nombre y su fecha: de aquí sale la fecha de «el jueves». */
   readonly calendarText: string;
+  /** El día que el cliente nombra en su último mensaje, ya con su fecha (la calcula el servidor); null o ausente si no nombra uno solo. */
+  readonly clientDay?: { readonly word: DayWord; readonly date: string } | null;
   readonly types: readonly AgendaTypeItem[];
   readonly mode: 'owner' | 'shared';
   readonly agendaId: string | null;
@@ -244,7 +247,9 @@ export function toolDefinitions(c: ToolConfig): ToolDefinition[] {
         type: 'object',
         properties: {
           appointment_type: { type: 'string', enum: codes, description: 'Código del tipo de cita' },
-          from_date: { type: 'string', description: 'Desde qué día mirar (AAAA-MM-DD, en la zona de la empresa). Opcional: sin esto, desde hoy' },
+          day: { type: 'string', enum: [...DAY_WORDS], description: 'El día que dijo el cliente, con su palabra («jueves», «mañana»). Úsalo SIEMPRE que lo diga así: el sistema pone la fecha' },
+          time: { type: 'string', description: 'La hora que pidió el cliente (HH:MM de 24 horas), si dijo una: la respuesta dirá si está libre' },
+          from_date: { type: 'string', description: 'Desde qué día mirar (AAAA-MM-DD). Solo si el cliente dio una fecha con número. Sin day ni from_date, desde hoy' },
           days: { type: 'integer', minimum: 1, maximum: 7, description: 'Cuántos días mirar (opcional)' },
           ...(reschedulable(c).length > 0 ? { appointment: { type: 'string', enum: reschedulable(c).map((a) => a.code), description: 'Solo para MOVER una cita que el cliente ya tiene: su código (A1, A2…). Da las horas a las que se puede mover' } } : {}),
           duration_minutes: { type: 'integer', minimum: 5, maximum: 480, description: 'Duración en minutos (opcional; sin esto, la normal del tipo)' },
@@ -335,6 +340,12 @@ export function stageGuidance(s: StageInfo): string {
   return lines.join('\n');
 }
 
+/** La configuración con el día que nombra el cliente en su último mensaje: el modelo recibe la fecha hecha y el servidor puede comprobar lo que haga con ella. */
+export function withClientDay(c: ToolConfig, text: string, now: Date): ToolConfig {
+  const word = c.agenda ? mentionedDay(text) : null;
+  return c.agenda && word ? { ...c, agenda: { ...c.agenda, clientDay: { word, date: resolveDay(word, now, c.agenda.timeZone) } } } : c;
+}
+
 /** Lo que el agente sabe de su agenda: qué tipos de cita puede agendar y cómo hacerlo sin inventar horas. */
 export function agendaGuidance(a: AgendaConfig, mine: readonly ContactAppointmentItem[] = []): string {
   const types = a.types.map((t) => `${t.code} · ${oneLine(t.name, 80)} · ${t.durationMinutes} min${t.modality === 'video' ? ' · videollamada' : t.modality === 'in_person' ? ' · presencial' : ''}`);
@@ -342,12 +353,13 @@ export function agendaGuidance(a: AgendaConfig, mine: readonly ContactAppointmen
     'AGENDA',
     `Ahora es ${a.nowText}, hora de la empresa (${a.timeZone}). Todas las horas de esta agenda y las que diga el cliente son en esa hora: no las conviertas.`,
     `Calendario: ${a.calendarText}.`,
-    '- Si el cliente dice solo un día de la semana («el jueves»), es el primero de ese nombre en el calendario. Toma siempre la fecha de ahí, nunca la calcules, y usa esa fecha en from_date y starts_at.',
+    '- Si el cliente dice solo un día de la semana («el jueves»), es el primero de ese nombre en el calendario. Nunca calcules tú la fecha: en check_availability pon su palabra en day («jueves») y usa la fecha que te devuelva.',
+    ...(a.clientDay ? [`- En su último mensaje el cliente dice «${a.clientDay.word}»: es el ${sayDay(a.clientDay.date)}, salvo que ya estuvieran hablando de otra fecha.`] : []),
     'Puedes agendar estas citas:',
     ...types.map((t) => `- ${t}`),
     'Reglas:',
     '- Antes de ofrecer horarios, consulta las horas libres con check_availability. Nunca inventes ni prometas una hora que la herramienta no te dio. Esas horas libres sí puedes decírselas al cliente aunque no estén en los documentos.',
-    '- Cada vez que el cliente diga o elija una hora, vuelve a consultar ese día (from_date) antes de contestar: no te fíes de lo que se ofreció antes. Solo di que una hora no está disponible si no aparece en la lista de ESE día, y di siempre de qué día hablas.',
+    '- Cada vez que el cliente diga o elija una hora, vuelve a consultar ese día (con la hora en time) antes de contestar: no te fíes de lo que se ofreció antes. Solo di que una hora no está disponible si no aparece en la lista de ESE día, y di siempre de qué día hablas.',
     '- Ofrece al cliente dos o tres opciones. Agenda solo cuando elija una hora concreta, con su día y su hora (AAAA-MM-DDTHH:MM).',
     '- Si te dicen que no se pudo agendar, no insistas con la misma hora: ofrece las que te sugieran o pasa a una persona.',
     `- Puedes hacer como máximo ${a.actionLimit} ${a.actionLimit === 1 ? 'acción de agenda' : 'acciones de agenda'} en esta conversación. Después, pásala a una persona.`,

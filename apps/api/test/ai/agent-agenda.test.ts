@@ -380,6 +380,49 @@ describe('simulador: «Probar» no escribe nada', () => {
   });
 });
 
+describe('el día que nombra el cliente: la fecha la pone el servidor, aunque el modelo se equivoque', () => {
+  /** Un día dentro de tres (nunca hoy, mañana ni pasado) y otro que no es ese; con las palabras y fechas de Guayaquil. */
+  const dayAt = (delta: number): string => new Date(Date.now() - 5 * 3_600_000 + delta * 86_400_000).toISOString().slice(0, 10);
+  const wordOf = (day: string): string => ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'][new Date(`${day}T00:00:00Z`).getUTCDay()]!;
+  const right = dayAt(3);
+  const wrong = dayAt(5);
+  const word = wordOf(right);
+  interface Trace { trace: { tool_calls: Array<{ tool: string; outcome: string; detail: string }> } }
+  const probe = async (message: string, calls: Array<ReturnType<typeof tc>>) => {
+    const agent = await agenticAgent([await mkType({ min_notice_minutes: 0 })]);
+    modelCalls(calls, 'Listo.');
+    const r = await call('POST', `/agents/${agent}/test`, T.alice, { message });
+    expect(r.status, await r.clone().text()).toBe(200);
+    return { calls: (await json<Trace>(r)).trace.tool_calls, system: chatCalls()[0]!.request.messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n') };
+  };
+
+  it('le da la fecha hecha al modelo, y la palabra manda sobre una fecha mal calculada', async () => {
+    const { calls, system } = await probe(`Quiero una cita el ${word}`, [tc('check_availability', { appointment_type: 'T1', day: word, from_date: wrong })]);
+    expect(system).toContain(`el cliente dice «${word}»`);
+    expect(system).toContain(right);
+    expect(new Set(slotsIn(calls[0]!.detail).map((s) => s.slice(0, 10)))).toEqual(new Set([right]));
+  });
+
+  it('contesta si la hora pedida está libre', async () => {
+    const { calls } = await probe(`¿Se puede el ${word} a las 11:15?`, [tc('check_availability', { appointment_type: 'T1', day: word, time: '11:15' }), tc('check_availability', { appointment_type: 'T1', day: word, time: '99:15' }), tc('check_availability', { appointment_type: 'T1', day: 'algún día' })]);
+    expect(calls[0]!.detail).toContain(`a las 11:15 SÍ está libre (${right}T11:15)`);
+    expect(calls.slice(1).map((c) => c.outcome)).toEqual(['rejected', 'rejected']);
+  });
+
+  it('si el modelo mira otras fechas y no la palabra, el día del cliente se añade a la respuesta', async () => {
+    const { calls } = await probe(`¿Se puede el ${word} a las 11:15?`, [tc('check_availability', { appointment_type: 'T1', from_date: wrong, days: 1, time: '11:15' })]);
+    expect(calls[0]!.detail).toContain(`El cliente dijo «${word}»`);
+    expect(calls[0]!.detail).toContain(`${right}T11:15`);
+    expect(new Set(slotsIn(calls[0]!.detail).map((s) => s.slice(0, 10)))).toEqual(new Set([right, wrong]));
+  });
+
+  it('no agenda en un día que no es el que dijo el cliente; en el correcto, sí', async () => {
+    const { calls } = await probe(`Agéndame el ${word} a las 11:15`, [tc('book_appointment', { appointment_type: 'T1', starts_at: `${wrong}T11:15` }), tc('book_appointment', { appointment_type: 'T1', starts_at: `${right}T11:15` })]);
+    expect(calls.map((c) => c.outcome)).toEqual(['rejected', 'simulated']);
+    expect(calls[0]!.detail).toContain(right);
+  });
+});
+
 describe('servicio: idempotencia y concurrencia', () => {
   it('repetir la misma llave devuelve la misma cita y no crea otra', async () => {
     const type = await mkType();
