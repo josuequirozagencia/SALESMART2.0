@@ -26,6 +26,8 @@ export const forms = tenantTable(
     /** Encabezado y texto que ve el visitante sobre (o junto a) el formulario. `intro` admite `**negrita**`, viñetas `- ` y enlaces `https://`: la página lo dibuja con nodos, nunca como HTML. */
     /** ¿Enviar este formulario marca «Lead» (etiqueta y evento a Meta)? Nace apagado: lo marca una persona o una automatización, y mientras tanto el evento espera (`held`). */
     markLead: boolean('mark_lead').notNull().default(false),
+    /** ¿Enviar este formulario pone «Registro completado» (etiqueta y evento CompleteRegistration a Meta)? Nace apagado (ADR-107). */
+    markRegistration: boolean('mark_registration').notNull().default(false),
     heading: text('heading'),
     intro: text('intro'),
     status: text('status').notNull().default('draft'),

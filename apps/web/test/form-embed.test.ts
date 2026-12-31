@@ -386,3 +386,62 @@ describe('la verificación contra robots que no carga se avisa', () => {
     await vi.waitFor(() => expect(sent.filter((s) => s.method === 'POST')).toHaveLength(1));
   });
 });
+
+describe('primer y último clic, y los avisos para el Pixel (ADR-107)', () => {
+  const KEY = 'ss_visits_v1';
+  const DAY = 86_400_000;
+  const stored = () => JSON.parse(localStorage.getItem(KEY) ?? '[]') as Array<{ at: number; utm: Record<string, string>; url: string }>;
+  const open = async (path: string) => { history.replaceState({}, '', path); return embed(); };
+  afterEach(() => { localStorage.clear(); history.replaceState({}, '', '/'); });
+
+  it('recuerda cada llegada con datos de campaña sin repetir una recarga, y las manda con el envío', async () => {
+    localStorage.setItem(KEY, JSON.stringify([{ at: Date.now() - 5 * DAY, utm: { utm_campaign: 'frio', fbclid: 'A' }, url: 'https://x.test/' }]));
+    await open('/oferta?utm_campaign=remarketing&fbclid=B&otro=1');
+    await open('/oferta?utm_campaign=remarketing&fbclid=B&otro=1');
+    const { shadow } = await open('/oferta'); // vuelve directo: no es un clic nuevo
+    fillGood(shadow);
+    submit(shadow);
+    await vi.waitFor(() => expect(sent.filter((s) => s.method === 'POST')).toHaveLength(1));
+    const body = sent.find((s) => s.method === 'POST')!.body as { visits: ReturnType<typeof stored>; utm?: unknown };
+    expect(body.visits.map((v) => v.utm['utm_campaign'])).toEqual(['frio', 'remarketing']);
+    expect(body.visits[1]!.url).toContain('/oferta?utm_campaign=remarketing');
+    expect(body.utm).toBeUndefined();
+  });
+
+  it('el mismo clic de Meta semanas después no cuenta otra vez; los mismos parámetros sin clic, sí', async () => {
+    localStorage.setItem(KEY, JSON.stringify([{ at: Date.now() - 9 * DAY, utm: { fbclid: 'A' }, url: 'https://x.test/' }]));
+    await open('/?fbclid=A');
+    expect(stored()).toHaveLength(1);
+    localStorage.setItem(KEY, JSON.stringify([{ at: Date.now() - 9 * DAY, utm: { utm_campaign: 'bio' }, url: 'https://x.test/' }]));
+    await open('/?utm_campaign=bio');
+    expect(stored()).toHaveLength(2);
+  });
+
+  it('guarda la primera y las cuatro últimas; descarta lo viejo y lo dañado; sin campaña no guarda nada', async () => {
+    const old = Array.from({ length: 5 }, (_, i) => ({ at: Date.now() - (20 - i) * DAY, utm: { utm_campaign: `c${i}` }, url: 'https://x.test/' }));
+    localStorage.setItem(KEY, JSON.stringify([{ at: Date.now() - 400 * DAY, utm: { utm_campaign: 'vieja' } }, null, 7, ...old]));
+    await open('/?utm_campaign=nueva');
+    expect(stored().map((v) => v.utm['utm_campaign'])).toEqual(['c0', 'c2', 'c3', 'c4', 'nueva']);
+    localStorage.setItem(KEY, '{no es json');
+    await open('/');
+    expect(stored()).toEqual([]);
+  });
+
+  it('si el formulario marca «Registro completado» avisa con el identificador que mandó el servidor; si no, no', async () => {
+    const seen: unknown[] = [];
+    const note = (e: Event) => seen.push((e as CustomEvent).detail);
+    window.addEventListener('salesmart:registration', note);
+    respond = () => ({ status: 200, body: { ok: true, event_id: 'ev-1', lead: false, registration_event_id: 'reg:ev-1', message: 'ok', redirect_url: null } });
+    let e = await open('/');
+    fillGood(e.shadow);
+    submit(e.shadow);
+    await vi.waitFor(() => expect(seen).toEqual([{ event_id: 'reg:ev-1', form: TOKEN }]));
+    respond = () => ({ status: 200, body: { ok: true, event_id: 'ev-2', lead: false, registration_event_id: null, message: 'ok', redirect_url: null } });
+    e = await open('/');
+    fillGood(e.shadow);
+    submit(e.shadow);
+    await vi.waitFor(() => expect(sent.filter((s) => s.method === 'POST')).toHaveLength(2));
+    expect(seen).toHaveLength(1);
+    window.removeEventListener('salesmart:registration', note);
+  });
+});

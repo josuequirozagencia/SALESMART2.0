@@ -424,7 +424,7 @@ export interface ContactTag {
   id: string;
   name: string;
   color: string;
-  system_key: 'lead' | 'appointment' | 'sale' | null;
+  system_key: 'lead' | 'registration' | 'appointment' | 'sale' | 'checkout' | null;
   is_system: boolean;
 }
 export interface ContactTouch {

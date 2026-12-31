@@ -151,7 +151,7 @@ async function webLead(queueId: string | null, org = ORG_A): Promise<string> {
   n += 1;
   const contactId = (await admin.query(`INSERT INTO contacts(id, organization_id, name) VALUES (gen_random_uuid(), $1, $2) RETURNING id`, [org, `Registro ${n}`])).rows[0].id as string;
   const eventId = `lead:form:${randomUUID()}`;
-  await inOrg(org, () => app.get(Database).withTenant((tx) => app.get(AttributionService).onFormLead(tx, { contactId, eventId, phone: `+59398100${String(n).padStart(4, '0')}`, email: null, fbc: null, fbp: null, ip: null, userAgent: null, sourceUrl: null, formName: 'Inscripción', queueId, mark: true }, NOW)));
+  await inOrg(org, () => app.get(Database).withTenant((tx) => app.get(AttributionService).onFormLead(tx, { contactId, eventId, phone: `+59398100${String(n).padStart(4, '0')}`, email: null, fbc: null, fbp: null, ip: null, userAgent: null, sourceUrl: null, formName: 'Inscripción', queueId, mark: true, registration: false }, NOW)));
   return eventId;
 }
 const flush = () => run(ORG_A, due());

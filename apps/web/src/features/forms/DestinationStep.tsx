@@ -41,6 +41,15 @@ export function DestinationStep({ d, edit, options }: { d: Draft; edit: Edit; op
         {(p) => <select {...p} className={selectCls} value={d.extra_tag_id} onChange={(e) => edit({ extra_tag_id: e.target.value })}><option value="">Ninguna</option>{tags.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select>}
       </Field>
       <label className="flex items-start gap-2 rounded-xl border border-line p-3 text-[13.5px]">
+        <input type="checkbox" className="mt-1" aria-label="Marcar «Registro completado» al enviar" checked={d.mark_registration} onChange={(e) => edit({ mark_registration: e.target.checked })} />
+        <span>
+          <b>Marcar «Registro completado» al enviar</b>
+          <span className="block text-[12.5px] text-muted">{d.mark_registration
+            ? 'Todos los que envían reciben la etiqueta «Registro completado» y su evento (CompleteRegistration) sale a Meta con los datos del anuncio que los trajo.'
+            : 'Enciéndelo si quieres que Meta optimice tus campañas con las personas que terminan el formulario.'}</span>
+        </span>
+      </label>
+      <label className="flex items-start gap-2 rounded-xl border border-line p-3 text-[13.5px]">
         <input type="checkbox" className="mt-1" aria-label="Marcar como Lead al enviar" checked={d.mark_lead} onChange={(e) => edit({ mark_lead: e.target.checked })} />
         <span>
           <b>Marcar como Lead al enviar</b>

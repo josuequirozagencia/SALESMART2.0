@@ -3,7 +3,7 @@ import { and, asc, desc, eq } from 'drizzle-orm';
 import { contactTouchEvents, Database, type TenantTx } from '../../db';
 import { ContactsService, type ContactScope } from './contacts.service';
 
-export type TouchKind = 'ad_click' | 'form_submit' | 'message_in';
+export type TouchKind = 'ad_click' | 'form_submit' | 'message_in' | 'page_visit';
 
 /** Un toque a registrar. Todo lo opcional puede faltar (un mensaje orgánico no trae anuncio). */
 export interface TouchEventInput {

@@ -46,7 +46,7 @@ function TagDialog({ tag, onClose }: { tag?: ContactTag; onClose: () => void }) 
 }
 
 /**
- * Configuración › Etiquetas (M3.4, ADR-46). Las del SISTEMA (Lead, Cita agendada, Venta) las pone el sistema y no se tocan; las personalizadas las crea el
+ * Configuración › Etiquetas (M3.4, ADR-46). Las del SISTEMA (Lead, Registro completado, Cita agendada, Venta) no se renombran ni se borran; las personalizadas las crea el
  * administrador y se ponen a los contactos al crearlos o editarlos. Borrar una etiqueta no borra contactos.
  */
 export function TagsPage() {
@@ -64,7 +64,7 @@ export function TagsPage() {
     <div className="grid gap-4">
       <SettingsNav />
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-[640px] text-[13.5px] text-muted">Las etiquetas del sistema las pone el sistema solo. Las tuyas sirven para clasificar y filtrar contactos.</p>
+        <p className="max-w-[640px] text-[13.5px] text-muted">Las etiquetas del sistema envían su evento a Meta: «Cita agendada» y «Venta» se ponen solas; «Lead» y «Registro completado», a mano, con una automatización o desde un formulario. Las tuyas sirven para clasificar y filtrar contactos.</p>
         {manage ? <Button variant="primary" onClick={() => setDialog({})}>Nueva etiqueta</Button> : null}
       </div>
       {q.isSuccess && !manage ? <Alert kind="info">Solo el administrador de la empresa puede crear o cambiar etiquetas.</Alert> : null}

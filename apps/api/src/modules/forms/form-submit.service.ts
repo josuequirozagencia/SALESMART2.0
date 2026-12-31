@@ -9,7 +9,8 @@ import type { AppLogger } from '../../logger';
 import { TenantContext } from '../../tenant';
 import { APP_CONFIG, APP_LOGGER } from '../../tokens';
 import { FormBookingService, type FormAgenda } from '../appointments';
-import { AttributionService } from '../attribution';
+import { AdReferralsService } from '../ad-referrals';
+import { adIdOf, AttributionService, type LandingVisit, registrationEventId, scheduleEventId } from '../attribution';
 import { writeAudit } from '../audit';
 import { CAPTCHA_VERIFIER, type CaptchaVerifier } from '../auth';
 import { channelOfForm, ContactsService } from '../contacts';
@@ -49,6 +50,8 @@ export interface SubmitResult {
   event_id: string;
   /** ¿Este envío se marcó como «Lead»? La página solo cuenta el Lead del Pixel cuando es verdadero. */
   lead: boolean;
+  /** El evento «Registro completado» de este envío (el Pixel de la página manda el mismo); null = el formulario no lo marca. */
+  registration_event_id: string | null;
   message: string;
   redirect_url: string | null;
   /** Qué sigue (ADR-104): `open` = ya puede elegir hora (`/book`); `not_qualified` = sus respuestas no pasan el filtro; null = el formulario no agenda. */
@@ -57,6 +60,8 @@ export interface SubmitResult {
 
 export interface BookResult {
   ok: true;
+  /** El mismo identificador del `Schedule` que manda el servidor: el Pixel de la página lo repite y Meta cuenta una sola cita. */
+  event_id: string;
   starts_at: string;
   duration_minutes: number;
   timezone: string;
@@ -101,6 +106,7 @@ export class FormSubmitService {
     @Inject(ContactTaggingService) private readonly tagging: ContactTaggingService,
     @Inject(OpportunitiesService) private readonly opportunities: OpportunitiesService,
     @Inject(AttributionService) private readonly attribution: AttributionService,
+    @Inject(AdReferralsService) private readonly ads: AdReferralsService,
     @Inject(DistributionService) private readonly distribution: DistributionService,
     @Inject(FormFollowUpService) private readonly followUp: FormFollowUpService,
     @Inject(FormBookingService) private readonly booking: FormBookingService,
@@ -166,8 +172,8 @@ export class FormSubmitService {
       const bookable = agenda !== null && (await this.booking.info(agenda)) !== null;
       const reply = (eventId: string, disqualified: boolean | null): SubmitResult =>
         bookable && disqualified === true
-          ? { ok: true, event_id: eventId, lead: form.markLead, message: form.disqualifiedMessage, redirect_url: null, booking: { status: 'not_qualified' } }
-          : { ok: true, event_id: eventId, lead: form.markLead, message: form.thanksMessage, redirect_url: form.redirectUrl, booking: bookable && disqualified === false ? { status: 'open' } : null };
+          ? { ok: true, event_id: eventId, lead: form.markLead, registration_event_id: form.markRegistration ? registrationEventId(eventId) : null, message: form.disqualifiedMessage, redirect_url: null, booking: { status: 'not_qualified' } }
+          : { ok: true, event_id: eventId, lead: form.markLead, registration_event_id: form.markRegistration ? registrationEventId(eventId) : null, message: form.thanksMessage, redirect_url: form.redirectUrl, booking: bookable && disqualified === false ? { status: 'open' } : null };
 
       // Campo trampa: lo llenan los programas, no las personas. Se responde «bien» sin guardar nada (para no enseñarle al programa qué lo delató)
       if (body.hp && body.hp.trim() !== '') return reply(`lead:form:${sha256(idemKey).slice(0, 24)}`, null);
@@ -186,6 +192,7 @@ export class FormSubmitService {
       try {
         const disqualified = agenda !== null && isDisqualified(fields, checked.submission.clean);
         const eventId = await this.db.withTenant((tx) => this.record(tx, form, checked.submission, disqualified, body, idemKey, meta, dir, now));
+        await this.rememberAds(route.organizationId, visitsOf(body, now));
         return reply(eventId, disqualified);
       } catch (e) {
         // Dos envíos con la misma llave a la vez: gana uno; el otro devuelve lo que guardó el primero
@@ -243,7 +250,7 @@ export class FormSubmitService {
               }
             : null,
       });
-      return { ok: true, starts_at: r.startsAt.toISOString(), duration_minutes: r.durationMinutes, timezone: r.timeZone, type_name: r.typeName, video: r.video, place: r.place, whatsapp: r.whatsapp, message: form.thanksMessage, redirect_url: form.redirectUrl };
+      return { ok: true, event_id: scheduleEventId(r.appointmentId), starts_at: r.startsAt.toISOString(), duration_minutes: r.durationMinutes, timezone: r.timeZone, type_name: r.typeName, video: r.video, place: r.place, whatsapp: r.whatsapp, message: form.thanksMessage, redirect_url: form.redirectUrl };
     });
   }
 
@@ -308,12 +315,27 @@ export class FormSubmitService {
         formName: form.name,
         queueId: form.queueId,
         utm: cleanUtm(body.utm),
+        visits: visitsOf(body, now),
         mark: form.markLead,
+        registration: form.markRegistration,
       },
       now,
     );
     await this.events.emit(tx, { type: 'form_submitted', contactId, key: `form_submitted:${submissionId}`, formId: form.id, submissionId, disqualified });
     return eventId;
+  }
+
+  /**
+   * Los anuncios de las llegadas quedan anotados para que la tarea de siempre le pida a Meta su nombre, campaña y miniatura (ADR-55): quien viene de una página no trae la imagen, solo el id. Es un adorno: si
+   * falla, el envío ya está guardado.
+   */
+  private async rememberAds(organizationId: string, visits: readonly LandingVisit[]): Promise<void> {
+    const ids = new Set(visits.map((v) => adIdOf(v.utm)).filter((x): x is string => x !== null));
+    try {
+      for (const sourceId of ids) await this.ads.remember({ sourceId, headline: null, body: null, sourceUrl: null, platform: null }, null, organizationId);
+    } catch (e) {
+      this.log.warn({ err: (e as Error).name }, 'formulario: no se pudo anotar el anuncio de una llegada');
+    }
   }
 
   /** Cada campo personalizado que el formulario llenó queda en la auditoría del contacto con origen `api`. */
@@ -370,4 +392,25 @@ export function cleanUrl(v: string | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+const VISIT_MAX_AGE_MS = 180 * 86_400_000;
+/**
+ * Las llegadas que recordaba el navegador (ADR-107), de la más antigua a la más reciente. Las manda la página: las que no se entienden, del futuro o de hace más de 180 días se descartan sin impedir el envío.
+ * Sin ninguna (una página que no las guarda) vale la llegada actual, si trae datos de campaña.
+ */
+export function visitsOf(body: Pick<PublicSubmitDto, 'visits' | 'utm' | 'source_url'>, now: Date): LandingVisit[] {
+  const out: LandingVisit[] = [];
+  for (const raw of (Array.isArray(body.visits) ? body.visits : []).slice(0, 5) as unknown[]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const v = raw as Record<string, unknown>;
+    const at = typeof v['at'] === 'number' ? v['at'] : NaN;
+    if (!(at <= now.getTime() + 5 * 60_000 && at > now.getTime() - VISIT_MAX_AGE_MS)) continue;
+    const pairs = v['utm'] && typeof v['utm'] === 'object' ? Object.entries(v['utm']).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].trim() !== '') : [];
+    const utm = cleanUtm(Object.fromEntries(pairs));
+    if (Object.keys(utm).length > 0) out.push({ at: new Date(Math.min(at, now.getTime())), utm, url: typeof v['url'] === 'string' ? cleanUrl(v['url']) : null });
+  }
+  const current = cleanUtm(body.utm);
+  if (out.length === 0 && Object.keys(current).length > 0) out.push({ at: now, utm: current, url: cleanUrl(body.source_url) });
+  return out.sort((a, b) => a.at.getTime() - b.at.getTime());
 }

@@ -13,6 +13,9 @@
  * Agenda (ADR-104): si la definición trae `booking`, hay un segundo paso con el calendario de horas libres. El orden lo decide la empresa (preguntas primero o calendario primero), pero el envío siempre va
  * antes que la reserva: la cita se pide con la MISMA llave de idempotencia del envío, y a quien no califica el servidor no le abre la agenda. Al reservar avisa con `salesmart:booking`.
  *
+ * Medición (ADR-107): recuerda el primer y los últimos clics de campaña en `ss_visits_v1` y los manda con el envío. Si el formulario marca «Registro completado», avisa con `salesmart:registration`; ese aviso y el
+ * de la reserva llevan el `event_id` que el Pixel debe usar.
+ *
  * Encabezado (ADR-104): con `heading` o `intro` el formulario lleva al lado (arriba en el teléfono) un panel con el título, la duración, cómo es la cita, la hora elegida y el texto. El texto admite `**negrita**`,
  * viñetas `- ` y enlaces `https://` o `[texto](https://…)`; se arma con nodos, nunca como HTML.
  *
@@ -136,6 +139,25 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     } catch (e) { /* sin parámetros */ }
     return out;
   }
+  // Primer y último clic (ADR-107): la página recuerda en este navegador las llegadas con datos de campaña (la primera y las cuatro últimas) y las manda con el envío. Es almacenamiento propio del sitio.
+  function visits() {
+    var KEY = 'ss_visits_v1', list = [];
+    try { list = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch (e) { list = []; }
+    if (!Array.isArray(list)) list = [];
+    var now = Date.now();
+    list = list.filter(function (v) { return v && typeof v.at === 'number' && v.at > now - 180 * 864e5 && v.at <= now + 6e4 && v.utm && typeof v.utm === 'object'; });
+    var utm = tracking().utm;
+    if (Object.keys(utm).length) {
+      var last = list[list.length - 1];
+      // Recargar la página (el mismo clic de Meta o Google, o los mismos datos hace menos de media hora o desde que se abrió) no es otro clic
+      var opened = window.performance && performance.timeOrigin || now;
+      var same = last && (utm.fbclid || utm.gclid || now - last.at < 18e5 || last.at >= opened) && Object.keys(utm).length === Object.keys(last.utm).length && Object.keys(utm).every(function (k) { return last.utm[k] === utm[k]; });
+      if (!same) list.push({ at: now, utm: utm, url: pageUrl().split('#')[0].slice(0, 500) });
+    }
+    if (list.length > 5) list = [list[0]].concat(list.slice(-4));
+    try { localStorage.setItem(KEY, JSON.stringify(list)); } catch (e) { /* sin almacenamiento: va solo la de ahora */ }
+    return list;
+  }
 
   var CAPTCHA_DOWN = 'No se pudo cargar la verificación contra robots, así que el formulario no se puede enviar. Recarga la página, desactiva el bloqueador de anuncios si usas uno o prueba con otra conexión.';
   var CAPTCHA_WAIT_MS = 12000;
@@ -169,6 +191,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     if (inFrame) window.parent.postMessage({ type: 'salesmart:preview-ready' }, base);
     return;
   }
+  var seen = visits();
 
   request('').then(function (res) {
     if (!res.ok) { show(res.status === 403 ? 'Este formulario no está autorizado para este sitio.' : 'El formulario no está disponible por ahora.'); return; }
@@ -423,6 +446,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       var body = { values: values, consent: true, hp: hp.value, event_id: attempt.eventId, source_url: pageUrl().slice(0, 500) };
       if (captchaToken) body.captcha_token = captchaToken;
       if (Object.keys(t.utm).length) body.utm = t.utm;
+      if (seen.length) body.visits = seen;
       if (t.fbc) body.fbc = t.fbc;
       if (t.fbp) body.fbp = t.fbp;
       submit.disabled = true;
@@ -465,6 +489,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       announce('salesmart:submit', detail);
       // El Lead del Pixel se cuenta aquí solo si el formulario marca «Lead» al enviar; si no, lo manda el servidor cuando la persona califica
       if (res.lead !== false) announce('salesmart:lead', detail);
+      if (res.registration_event_id) announce('salesmart:registration', { event_id: res.registration_event_id, form: token });
       if (!calendar || !res.booking || res.booking.status !== 'open') { finish(res.message, res.redirect_url); return; }
       accepted = res;
       if (chosen) reserve(chosen);
@@ -483,7 +508,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       }).then(function (res) {
         calendar.busy(false);
         if (res.ok && res.body && res.body.ok) {
-          announce('salesmart:booking', { form: token, starts_at: res.body.starts_at });
+          announce('salesmart:booking', { event_id: res.body.event_id, form: token, starts_at: res.body.starts_at });
           booked(res.body);
           return;
         }

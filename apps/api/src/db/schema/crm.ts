@@ -187,7 +187,7 @@ export const tags = tenantTable(
   (t) => [
     check('tags_name_shape', sql`length(btrim(${t['name']!})) BETWEEN 1 AND 60`),
     check('tags_color_shape', sql`${t['color']!} ~ '^#[0-9a-fA-F]{6}$'`),
-    check('tags_system_key_valid', sql`${t['systemKey']!} IS NULL OR ${t['systemKey']!} IN ('lead', 'appointment', 'sale', 'checkout')`),
+    check('tags_system_key_valid', sql`${t['systemKey']!} IS NULL OR ${t['systemKey']!} IN ('lead', 'registration', 'appointment', 'sale', 'checkout')`),
     check('tags_system_consistent', sql`${t['isSystem']!} = (${t['systemKey']!} IS NOT NULL)`),
     uniqueIndex('tags_org_system_key_uq').on(t['organizationId']!, t['systemKey']!).where(sql`${t['systemKey']!} IS NOT NULL`),
     uniqueIndex('tags_org_name_uq').on(t['organizationId']!, sql`lower(${t['name']!})`).where(sql`${t['deletedAt']!} IS NULL`),
@@ -252,7 +252,7 @@ export const metaEvents = tenantTable(
     foreignKey({ name: 'meta_events_channel_fk', columns: [t['organizationId']!, t['channelAccountId']!], foreignColumns: [channelAccounts.organizationId, channelAccounts.id] }),
     foreignKey({ name: 'meta_events_queue_fk', columns: [t['organizationId']!, t['queueId']!], foreignColumns: [queues.organizationId, queues.id] }),
     foreignKey({ name: 'meta_events_contact_fk', columns: [t['organizationId']!, t['contactId']!], foreignColumns: [contacts.organizationId, contacts.id] }),
-    check('meta_events_type_valid', sql`${t['type']!} IN ('Lead', 'Schedule', 'Purchase', 'SaleCanceled', 'InitiateCheckout')`),
+    check('meta_events_type_valid', sql`${t['type']!} IN ('Lead', 'CompleteRegistration', 'Schedule', 'Purchase', 'SaleCanceled', 'InitiateCheckout')`),
     check('meta_events_status_valid', sql`${t['status']!} IN ('pending', 'sent', 'skipped', 'blocked', 'failed', 'expired', 'cancelled', 'held')`),
     check('meta_events_attempts_valid', sql`${t['attempts']!} >= 0`),
     check('meta_events_event_id_shape', sql`length(${t['eventId']!}) BETWEEN 1 AND 200`),
@@ -538,7 +538,7 @@ export const contactTouchEvents = tenantTable(
     id: uuid('id').primaryKey().$defaultFn(uuidv7),
     contactId: uuid('contact_id').notNull(),
     occurredAt: ts('occurred_at').notNull(),
-    /** `ad_click` (clic a un anuncio), `form_submit` (formulario) o `message_in` (primer mensaje). `page_visit` queda reservado. */
+    /** `ad_click` (clic a un anuncio), `form_submit` (formulario) o `message_in` (primer mensaje) o `page_visit` (llegada a la página del formulario desde un anuncio o enlace con utm, ADR-107). */
     kind: text('kind').notNull(),
     /** `meta_ctwa`, `form`, `whatsapp`… (mismo formato que `contacts.source`). */
     source: text('source').notNull(),

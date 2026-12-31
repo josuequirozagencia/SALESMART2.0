@@ -63,6 +63,7 @@ export interface Draft {
   extra_tag_id: string;
   /** Marcar «Lead» al enviar (etiqueta y evento a Meta). */
   mark_lead: boolean;
+  mark_registration: boolean;
   follow_task: boolean;
   follow_channel: string;
   follow_template: string;
@@ -106,6 +107,7 @@ export function draftOf(f: FormDetail): Draft {
     stage_id: f.stage_id ?? '',
     extra_tag_id: f.extra_tag_id ?? '',
     mark_lead: f.mark_lead,
+    mark_registration: f.mark_registration,
     follow_task: f.follow_up.task,
     follow_channel: f.follow_up.channel_id ?? '',
     follow_template: f.follow_up.template_id ?? '',
@@ -240,6 +242,7 @@ export function patchOf(d: Draft): Required<Omit<FormPatch, 'description'>> {
     stage_id: d.pipeline_id && d.stage_id ? d.stage_id : null,
     extra_tag_id: d.extra_tag_id || null,
     mark_lead: d.mark_lead,
+    mark_registration: d.mark_registration,
     follow_up_task: d.follow_task,
     follow_up_channel_id: withMessage ? d.follow_channel : null,
     follow_up_template_id: withMessage && d.follow_template ? d.follow_template : null,
