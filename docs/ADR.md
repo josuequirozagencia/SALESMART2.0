@@ -4626,3 +4626,17 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 **Impacto.** Sin migraciones, sin permisos ni rutas nuevas; la consulta de los mensajes de la nota va en la misma transacción de la empresa (RLS). Las notas y los errores ya guardados conservan su texto.
 
 **Sin hacer.** La cadena y la Analítica siguen contando el paso como enviado al ponerlo en cola, y el siguiente paso se programa igual aunque el anterior falle. Reacciones y campañas conservan su texto.
+
+### Enmienda (2026-12-31) a ADR-50 — Aviso cuando Meta rechaza el token de una conexión — pedida por el responsable («Si»); precisiones PROPUESTAS
+
+**Qué pasó.** Una conexión de WhatsApp oficial quedó con un token que Meta rechazaba desde el 2026-12-29 y nadie lo supo durante casi un día: el error solo se veía en el selector de plantillas o al fallar un mensaje.
+
+1. **Se anota desde cuándo** en `whatsapp_accounts.token_rejected_at` (migración `0211`): al sincronizar plantillas (cada 30 min), al primer rechazo de un envío (sin esperar a los reintentos) y con «Comprobar». Lo borra cualquier sí de Meta (sincronizar, enviar, comprobar) o un token nuevo ya comprobado. Que Meta no responda o no encuentre el número no cambia nada.
+2. **Carrera:** si mientras se preguntaba con el token viejo alguien pegó uno nuevo (`last_check_at` posterior a la pregunta), ese rechazo no se anota.
+3. **Aviso:** motivo `token_rejected` (crítico) en «Salud de las conexiones» y una alerta en la campana, en vivo, a quienes tienen `channels.manage`, en la siguiente pasada de la tarea (cada 5 min). Se retira sola al resolverse. Quien ya la leyó no la recibe otra vez hasta 24 h después, si el rechazo sigue; un rechazo nuevo avisa siempre.
+
+**Alternativas.** Leer el texto de `last_error` o `templates_sync_error` (frágil: es texto para personas y «Meta no respondió» lo pisa) · avisar antes de que venza (exige preguntar a Meta la fecha de vencimiento con el App ID; se puede añadir después) · correo (no pedido).
+
+**Multi-tenancy y seguridad.** Columna en una tabla con RLS ya forzada; ni el token ni datos del cliente salen en la alerta. **Impacto:** la migración es compatible con el código anterior y va ANTES de desplegar.
+
+**Sin hacer:** cuentas de Zernio, QR y GoHighLevel (tienen su propio estado de conexión), correo y push. **Sin validar** con un token vencido real de Meta ni en navegador real.

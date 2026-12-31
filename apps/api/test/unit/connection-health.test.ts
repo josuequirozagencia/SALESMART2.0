@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { alertReasons, describeError, judge, type HealthFacts } from '../../src/modules/connection-health';
 
-const ok: HealthFacts = { lagCount: 10, lagMedianS: 1.2, overdueEvents: 0, failedEvents: 0, sessionState: 'open', silentBusinessHours: 0.5 };
+const ok: HealthFacts = { lagCount: 10, lagMedianS: 1.2, overdueEvents: 0, failedEvents: 0, sessionState: 'open', silentBusinessHours: 0.5, tokenRejected: false };
 
 describe('salud de una conexión (v19 B1)', () => {
   it('sana: retraso de segundos, sin avisos atrasados ni fallidos y sesión abierta', () => {
@@ -25,6 +25,11 @@ describe('salud de una conexión (v19 B1)', () => {
     expect(judge({ ...ok, silentBusinessHours: 6 })).toEqual({ level: 'warn', reasons: ['silent'] });
     expect(judge({ ...ok, silentBusinessHours: 5.9 }).level).toBe('ok');
     expect(judge({ ...ok, lagMedianS: 400, failedEvents: 2, overdueEvents: 1 })).toEqual({ level: 'crit', reasons: ['failed', 'lag', 'backlog'] });
+  });
+
+  it('un token rechazado por Meta es crítico y avisa, aunque lo demás esté sano', () => {
+    expect(judge({ ...ok, sessionState: null, tokenRejected: true })).toEqual({ level: 'crit', reasons: ['token_rejected'] });
+    expect(alertReasons({ ...ok, sessionState: null, tokenRejected: true })).toEqual(['token_rejected']);
   });
 
   it('el silencio solo cuenta con la sesión abierta (una conectando o sin vincular no «calla»)', () => {

@@ -17,11 +17,11 @@ export const ALERT_LAG_WINDOW_MS = 30 * 60_000;
 export const HEALTH_WINDOW_MS = 24 * 3_600_000;
 
 /** Por qué una conexión necesita atención. */
-export type HealthReason = 'lag' | 'silent' | 'failed' | 'backlog' | 'session_down';
+export type HealthReason = 'lag' | 'silent' | 'failed' | 'backlog' | 'session_down' | 'token_rejected';
 export type HealthLevel = 'ok' | 'warn' | 'crit';
 
 /** Las razones que generan una alerta al administrador (la sesión caída ya tiene su aviso propio en Conexiones). */
-export const ALERT_REASONS = ['lag', 'silent', 'failed', 'backlog'] as const;
+export const ALERT_REASONS = ['lag', 'silent', 'failed', 'backlog', 'token_rejected'] as const;
 export type AlertReason = (typeof ALERT_REASONS)[number];
 
 export interface HealthFacts {
@@ -35,6 +35,8 @@ export interface HealthFacts {
   readonly sessionState: 'created' | 'connecting' | 'open' | 'logged_out' | 'closed' | null;
   /** Horas de horario laboral desde el último aviso recibido (o desde que se conectó); null si no aplica. */
   readonly silentBusinessHours: number | null;
+  /** Solo WhatsApp oficial: Meta está rechazando el token guardado (no salen mensajes ni se actualizan las plantillas). */
+  readonly tokenRejected: boolean;
 }
 
 export interface HealthVerdict {
@@ -42,7 +44,7 @@ export interface HealthVerdict {
   readonly reasons: readonly HealthReason[];
 }
 
-/** Juzga una conexión: crítico si hay avisos fallidos, la sesión está caída o el retraso mediano pasa de 5 min; atención por retraso de 1 min, avisos atrasados o silencio en horario laboral. */
+/** Juzga una conexión: crítico si Meta rechaza el token, hay avisos fallidos, la sesión está caída o el retraso mediano pasa de 5 min; atención por retraso de 1 min, avisos atrasados o silencio en horario laboral. */
 export function judge(f: HealthFacts): HealthVerdict {
   const reasons: HealthReason[] = [];
   let level: HealthLevel = 'ok';
@@ -51,6 +53,10 @@ export function judge(f: HealthFacts): HealthVerdict {
   };
   if (f.sessionState === 'closed' || f.sessionState === 'logged_out') {
     reasons.push('session_down');
+    raise('crit');
+  }
+  if (f.tokenRejected) {
+    reasons.push('token_rejected');
     raise('crit');
   }
   if (f.failedEvents > 0) {
@@ -77,9 +83,10 @@ export function judge(f: HealthFacts): HealthVerdict {
   return { level, reasons };
 }
 
-/** ¿Estas razones piden avisar al administrador? Solo las graves: retraso crítico, avisos fallidos, tarea atrasada y silencio prolongado. */
+/** ¿Estas razones piden avisar al administrador? Solo las graves: token rechazado, retraso crítico, avisos fallidos, tarea atrasada y silencio prolongado. */
 export function alertReasons(f: HealthFacts): AlertReason[] {
   const out: AlertReason[] = [];
+  if (f.tokenRejected) out.push('token_rejected');
   if (f.failedEvents > 0) out.push('failed');
   if (f.lagMedianS !== null && f.lagCount >= MIN_LAG_SAMPLES && f.lagMedianS > LAG_CRIT_S) out.push('lag');
   if (f.overdueEvents > 0) out.push('backlog');
@@ -105,4 +112,5 @@ export const ALERT_TEXT: Record<AlertReason, string> = {
   silent: 'Esta conexión lleva horas sin recibir ningún aviso en horario laboral. Puede haberse cortado.',
   failed: 'Hay avisos de esta conexión que no se pudieron procesar. Puedes reintentarlos.',
   backlog: 'Los avisos de esta conexión se están procesando con retraso.',
+  token_rejected: 'Meta rechazó el token de esta conexión: no salen mensajes. Pega un token permanente nuevo.',
 };

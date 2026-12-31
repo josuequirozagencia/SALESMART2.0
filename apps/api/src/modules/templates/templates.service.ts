@@ -6,7 +6,7 @@ import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
 import { writeAudit } from '../audit';
 import { MAX_BYTES } from '../attachments';
-import { ChannelVault, WHATSAPP_PROVIDER, WhatsAppProviderError, type CreatedTemplate, type NewTemplate, type NormalizedTemplate, type WhatsAppCredentials, type WhatsAppProvider } from '../channels';
+import { ChannelVault, noteTokenAccepted, noteTokenRejected, WHATSAPP_PROVIDER, WhatsAppProviderError, type CreatedTemplate, type NewTemplate, type NormalizedTemplate, type WhatsAppCredentials, type WhatsAppProvider } from '../channels';
 import { LibraryService } from '../library';
 import { SOCIAL_CHANNEL_PROVIDER, SocialError, SocialOutboundService } from '../social';
 import { pendingTemplate, validateNewTemplate } from './new-template';
@@ -224,11 +224,15 @@ export class TemplatesService {
   async sync(channelId: string): Promise<SyncSummary> {
     const r = await this.reachable(channelId);
     let list: readonly NormalizedTemplate[];
+    const askedAt = new Date();
     try {
       list = r.via === 'meta' ? await this.provider.listTemplates({ accessToken: r.token }, r.wabaId) : await this.social.listTemplates(r.accountId);
     } catch (e) {
       const p = providerProblem(e);
-      await this.db.withTenant((tx) => this.saveSyncState(tx, channelId, r.via, { error: p.note }));
+      await this.db.withTenant(async (tx) => {
+        await this.saveSyncState(tx, channelId, r.via, { error: p.note });
+        if (r.via === 'meta' && p.code === 'invalid_token') await noteTokenRejected(tx, channelId, askedAt);
+      });
       this.log.warn({ channel_id: channelId, code: p.code }, 'no se pudieron sincronizar las plantillas');
       throw p.error;
     }
@@ -342,6 +346,7 @@ export class TemplatesService {
         removed += 1;
       }
       await this.saveSyncState(tx, channelId, via, { syncedAt: now, error: null });
+      if (via === 'meta') await noteTokenAccepted(tx, channelId);
       return { synced_at: now.toISOString(), total: seen.size, added, updated, removed };
     });
   }

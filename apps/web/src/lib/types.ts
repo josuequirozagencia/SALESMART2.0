@@ -1089,7 +1089,7 @@ export interface AppNotification {
   /** Solo en los avisos de una venta nueva (v13 S4.2). Opcional: los avisos de antes no lo traen. */
   sale?: { id: string; product: string; amount: string; currency: string; seller: { id: string; name: string } | null; contact: { id: string; name: string } } | null;
   /** Solo en las alertas de una conexión (v19 B1). Opcional: los avisos de antes no lo traen. */
-  connection?: { id: string; name: string; reason: 'lag' | 'silent' | 'failed' | 'backlog' } | null;
+  connection?: { id: string; name: string; reason: 'lag' | 'silent' | 'failed' | 'backlog' | 'token_rejected' } | null;
   /** Solo en los avisos de citas (V28). Opcional: los avisos de antes no lo traen. */
   appointment?: { id: string; kind: string; starts_at: string; status: 'scheduled' | 'completed' | 'cancelled'; contact: { id: string; name: string } } | null;
 }

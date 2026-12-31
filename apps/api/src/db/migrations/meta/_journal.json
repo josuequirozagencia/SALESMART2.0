@@ -1478,6 +1478,13 @@
       "when": 1802600000000,
       "tag": "0210_correos_de_cita",
       "breakpoints": true
+    },
+    {
+      "idx": 211,
+      "version": "7",
+      "when": 1802700000000,
+      "tag": "0211_token_rechazado_por_meta",
+      "breakpoints": true
     }
   ]
 }

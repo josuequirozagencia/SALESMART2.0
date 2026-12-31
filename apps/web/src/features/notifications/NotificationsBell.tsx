@@ -15,6 +15,7 @@ const CONNECTION_TEXT = {
   silent: 'lleva horas sin recibir ningún aviso en horario laboral; puede haberse cortado.',
   failed: 'hay avisos que no se pudieron procesar; puedes reintentarlos.',
   backlog: 'los avisos se están procesando con retraso.',
+  token_rejected: 'Meta rechazó su token y no salen mensajes. Pega un token permanente nuevo.',
 } as const;
 
 /** Qué dice un aviso de una cita (V28): sin asesor y choque van a la administración; asignada y cambiada, a quien la atiende. */

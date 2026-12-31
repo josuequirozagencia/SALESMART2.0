@@ -12,7 +12,7 @@ import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
-import { ChannelsModule } from '../../src/modules/channels';
+import { ChannelsModule, FAKE_WHATSAPP_TOKEN, WHATSAPP_PROVIDER, WhatsAppProviderError, type FakeWhatsAppProvider } from '../../src/modules/channels';
 import { ConnectionHealthJob, ConnectionHealthModule, ConnectionHealthService, type ConnectionHealthView } from '../../src/modules/connection-health';
 import { NotificationsModule } from '../../src/modules/notifications';
 import { OrganizationsModule } from '../../src/modules/organizations';
@@ -313,6 +313,43 @@ describe('alertas al administrador', () => {
     const open = (await alerts(IDS.alice)).filter((a) => a.read_at === null);
     expect(open).toHaveLength(1);
     expect(open[0]).toMatchObject({ reason: 'failed', channel: ch['Chip principal'] });
+  });
+
+  it('token rechazado por Meta: avisa una vez a los administradores, no insiste el mismo día aunque la lean, recuerda al día siguiente, y se retira al pegar un token nuevo', async () => {
+    const id = (await ok<{ id: string }>(await call('POST', '/channels', T.alice, { name: 'Oficial', waba_id: '1234567890123', phone_number_id: '1090123456789', access_token: FAKE_WHATSAPP_TOKEN }), 201)).id;
+    const tokenAlerts = async (user = IDS.alice) => (await alerts(user)).filter((a) => a.reason === 'token_rejected');
+    const pass = (at = new Date()): Promise<number> => TenantContext.run({ organizationId: ORG_A }, () => app.get(ConnectionHealthService).alertPass(at));
+    await pass();
+    expect(await tokenAlerts()).toEqual([]);
+    expect(byName(await list(T.alice), 'Oficial')).toMatchObject({ level: 'ok', reasons: [] });
+
+    const provider = app.get<FakeWhatsAppProvider>(WHATSAPP_PROVIDER, { strict: false });
+    const spy = vi.spyOn(provider, 'describeNumber').mockRejectedValueOnce(new WhatsAppProviderError('invalid_token', 'x'));
+    await ok(await call('POST', `/channels/${id}/check`, T.alice));
+    spy.mockRestore();
+    expect(byName(await list(T.alice), 'Oficial')).toMatchObject({ level: 'crit', reasons: ['token_rejected'] });
+    expect(await pass()).toBe(1);
+    expect(await pass()).toBe(0);
+    expect(await tokenAlerts(IDS.carol)).toEqual([]); // la asesora no
+    expect(await tokenAlerts(IDS.bob)).toEqual([]); // la otra empresa tampoco
+    const page = await ok<{ items: Array<{ type: string; connection: { name: string; reason: string } | null }> }>(await call('GET', '/notifications', T.alice));
+    expect(page.items.some((i) => i.connection?.name === 'Oficial' && i.connection.reason === 'token_rejected')).toBe(true);
+
+    // la lee y el problema sigue: ese día no se repite; al siguiente, un recordatorio
+    await ok(await call('POST', '/notifications/read-all', T.alice));
+    await pass();
+    expect(await tokenAlerts()).toHaveLength(1);
+    await pass(new Date(Date.now() + 25 * 3_600_000));
+    expect(await tokenAlerts()).toHaveLength(2);
+
+    // token nuevo: se retira; si Meta lo vuelve a rechazar el mismo día, es un rechazo distinto y avisa otra vez
+    await ok(await call('PATCH', `/channels/${id}`, T.alice, { access_token: FAKE_WHATSAPP_TOKEN }));
+    await pass();
+    expect((await tokenAlerts()).every((a) => a.read_at !== null)).toBe(true);
+    expect(byName(await list(T.alice), 'Oficial').reasons).toEqual([]);
+    await admin.query(`UPDATE whatsapp_accounts SET token_rejected_at = clock_timestamp() WHERE channel_account_id = $1`, [id]);
+    await pass();
+    expect((await tokenAlerts()).filter((a) => a.read_at === null)).toHaveLength(1);
   });
 
   it('la tarea recorre las empresas con conexiones y cada una avisa solo a sus administradores', async () => {

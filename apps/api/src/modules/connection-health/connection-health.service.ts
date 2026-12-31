@@ -61,6 +61,7 @@ export interface HealthList {
 interface Computed {
   view: ConnectionHealthView;
   facts: HealthFacts;
+  tokenRejectedAt: Date | null;
 }
 
 type LagRow = { channel: string; n: number; p50: number | null; p95: number | null; max: number | null; last_at: Date | null; recent_n: number; recent_p50: number | null };
@@ -122,8 +123,11 @@ export class ConnectionHealthService {
         if (c.view.status !== 'active') continue;
         for (const reason of alertReasons(c.facts)) {
           active.add(`${c.view.id}:${reason}`);
-          if (admins.length === 0) continue;
-          const inserted = await tx.insert(notifications).values(admins.map((userId) => ({ userId, type: 'connection_health', channelAccountId: c.view.id, alertReason: reason }))).onConflictDoNothing().returning({ id: notifications.id, userId: notifications.userId });
+          // El token rechazado dura hasta que alguien lo cambia: quien ya leyó la alerta de ESTE rechazo no la recibe de nuevo hasta pasado un día
+          const told = reason === 'token_rejected' ? await this.toldToday(tx, c.view.id, c.tokenRejectedAt, now) : null;
+          const targets = told ? admins.filter((u) => !told.has(u)) : admins;
+          if (targets.length === 0) continue;
+          const inserted = await tx.insert(notifications).values(targets.map((userId) => ({ userId, type: 'connection_health', channelAccountId: c.view.id, alertReason: reason }))).onConflictDoNothing().returning({ id: notifications.id, userId: notifications.userId });
           created += inserted.length;
           fresh.push(...inserted.map((r) => ({ userId: r.userId, notificationId: r.id, type: 'connection_health' })));
         }
@@ -137,6 +141,16 @@ export class ConnectionHealthService {
     // Después de confirmar: la campana de quien está conectado se actualiza al momento
     if (fresh.length > 0) this.realtime?.notify(TenantContext.current().organizationId, fresh);
     return total;
+  }
+
+  /** A quiénes ya se les avisó, en las últimas 24 h, del rechazo del token que empezó en `since`. */
+  private async toldToday(tx: TenantTx, channelId: string, since: Date | null, now: Date): Promise<Set<string>> {
+    const from = new Date(Math.max(since?.getTime() ?? 0, now.getTime() - DAY_MS));
+    const rows = await tx
+      .select({ userId: notifications.userId })
+      .from(notifications)
+      .where(and(eq(notifications.type, 'connection_health'), eq(notifications.channelAccountId, channelId), eq(notifications.alertReason, 'token_rejected'), gt(notifications.createdAt, from)));
+    return new Set(rows.map((r) => r.userId));
   }
 
   // ------------------------------------------------------------------ cálculo
@@ -204,7 +218,7 @@ export class ConnectionHealthService {
       .orderBy(desc(webhookEvents.receivedAt))
       .limit(100);
     const qr = new Map((await tx.select({ id: qrAccounts.channelAccountId, state: qrAccounts.state, lastEventAt: qrAccounts.lastEventAt, connectedAt: qrAccounts.connectedAt, downSince: qrAccounts.downSince }).from(qrAccounts)).map((q) => [q.id, q]));
-    const meta = new Map((await tx.select({ id: whatsappAccounts.channelAccountId, lastEventAt: whatsappAccounts.lastEventAt }).from(whatsappAccounts)).map((w) => [w.id, w.lastEventAt]));
+    const meta = new Map((await tx.select({ id: whatsappAccounts.channelAccountId, lastEventAt: whatsappAccounts.lastEventAt, tokenRejectedAt: whatsappAccounts.tokenRejectedAt }).from(whatsappAccounts)).map((w) => [w.id, w]));
     const cal = (await this.sla.calendars(tx, timeZone)).forQueue(null);
 
     return conns.flatMap((c): Computed[] => {
@@ -213,7 +227,7 @@ export class ConnectionHealthService {
       const lag = lags.find((l) => l.channel === c.id);
       const ev = events.find((e) => e.channel === c.id);
       const q = qr.get(c.id);
-      const lastEvent = [ev?.last_event ?? null, q?.lastEventAt ?? null, meta.get(c.id) ?? null].filter((d): d is Date => d instanceof Date).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+      const lastEvent = [ev?.last_event ?? null, q?.lastEventAt ?? null, meta.get(c.id)?.lastEventAt ?? null].filter((d): d is Date => d instanceof Date).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
       // Horas de horario laboral sin recibir NADA, desde el último aviso (o desde que la sesión se conectó, si aún no llegó ninguno)
       const ref = lastEvent ?? q?.connectedAt ?? null;
       const silentBusinessHours = q && ref ? Math.round((businessSecondsBetween(cal, ref, now) / 3600) * 10) / 10 : null;
@@ -227,6 +241,7 @@ export class ConnectionHealthService {
         failedEvents: ev?.failed ?? 0,
         sessionState: (q?.state as HealthFacts['sessionState'] | undefined) ?? null,
         silentBusinessHours,
+        tokenRejected: Boolean(meta.get(c.id)?.tokenRejectedAt),
       };
       const verdict = c.status === 'active' ? judge(facts) : { level: 'ok' as const, reasons: [] as HealthReason[] };
       const ign: Record<string, number> = {};
@@ -251,7 +266,7 @@ export class ConnectionHealthService {
         level: verdict.level,
         reasons: [...verdict.reasons],
       };
-      return [{ view, facts }];
+      return [{ view, facts, tokenRejectedAt: meta.get(c.id)?.tokenRejectedAt ?? null }];
     });
   }
 }

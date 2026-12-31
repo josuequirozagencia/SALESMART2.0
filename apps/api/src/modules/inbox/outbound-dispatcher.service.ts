@@ -3,7 +3,7 @@ import { and, asc, eq, isNull, like, lte, ne, sql } from 'drizzle-orm';
 import { channelAccounts, contactPhones, conversations, Database, messageAttachments, messages, whatsappAccounts } from '../../db';
 import type { AppLogger } from '../../logger';
 import { APP_LOGGER } from '../../tokens';
-import { bsuidOf, ChannelVault, isRetryableError, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateHeaderFile, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
+import { bsuidOf, ChannelVault, isRetryableError, noteTokenAccepted, noteTokenRejected, phonePeer, WHATSAPP_PROVIDER, WhatsAppProviderError, type MediaKind, type QuotedMessage, type TemplateHeaderFile, type TemplateSendComponent, type WhatsAppErrorCode, type WhatsAppProvider } from '../channels';
 import { AttachmentsService } from '../attachments';
 import { DEPENDENCY_WAIT_MS, messageErrorText, networkOf, PREVIOUS_FAILED_TEXT, previousMessageFailed, previousMessagePending } from '../conversations';
 import { GhlError, GhlOutboundService, type GhlSendPlan } from '../ghl';
@@ -165,6 +165,7 @@ export class OutboundDispatcher {
     let code: string | null = null;
     let extra: { echoIds: readonly string[]; textFailed: boolean; conversationId?: string | undefined } | null = null;
     let retryAfterSeconds: number | undefined;
+    const askedAt = new Date();
     try {
       const credentials = { accessToken: plan.accessToken };
       if (plan.social) {
@@ -200,10 +201,16 @@ export class OutboundDispatcher {
     const done = new Date();
     if (sentId !== null) {
       if (plan.social) await this.markSocialSent(plan, sentId, extra!, done);
-      else await this.db.withTenant((tx) => tx.update(messages).set({ status: 'sent', externalId: sentId, dispatchedAt: done, nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued'))));
+      else
+        await this.db.withTenant(async (tx) => {
+          await tx.update(messages).set({ status: 'sent', externalId: sentId, dispatchedAt: done, nextAttemptAt: null, error: null }).where(and(eq(messages.id, plan.messageId), eq(messages.status, 'queued')));
+          if (!plan.ghl) await noteTokenAccepted(tx, plan.channelAccountId);
+        });
       return { outcome: 'sent' };
     }
     const failure = code ?? 'unavailable';
+    // Al primer rechazo, sin esperar a que el mensaje agote sus intentos: la tarea de salud avisa a los administradores
+    if (failure === 'invalid_token') await this.db.withTenant((tx) => noteTokenRejected(tx, plan.channelAccountId, askedAt));
     // El proveedor pide esperar (429): se respeta su plazo SIN gastar un intento, salvo que el mensaje lleve ya demasiado en cola
     if (plan.social && failure === 'social_rate' && done.getTime() - plan.social.queuedAt.getTime() < SOCIAL_RATE_GIVE_UP_MS) {
       const wait = Math.min(Math.max(retryAfterSeconds ?? 60, 15), 15 * 60) * 1000;

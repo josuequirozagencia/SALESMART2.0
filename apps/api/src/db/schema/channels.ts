@@ -87,6 +87,8 @@ export const whatsappAccounts = tenantTable(
     /** M5.6a: última sincronización de plantillas con Meta y, si la última falló, por qué (sin datos del cliente ni credenciales). */
     templatesSyncedAt: ts('templates_synced_at'),
     templatesSyncError: text('templates_sync_error'),
+    /** Desde cuándo Meta rechaza el token de esta conexión (null = lo acepta). La tarea de salud avisa a los administradores mientras no sea null. */
+    tokenRejectedAt: ts('token_rejected_at'),
     createdAt: ts('created_at').notNull().defaultNow(),
     updatedAt: ts('updated_at').notNull().defaultNow(),
   },

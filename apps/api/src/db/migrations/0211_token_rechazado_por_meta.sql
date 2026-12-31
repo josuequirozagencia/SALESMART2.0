@@ -1,0 +1,5 @@
+-- Alerta «Meta rechazó el token de una conexión» (ADR-50, enmienda 2026-12-31): desde cuándo lo rechaza (`token_rejected_at`) y el motivo `token_rejected` en las alertas de conexión de la campana.
+-- Compatible con el código anterior (una columna nula y un valor más en la restricción), así que se aplica antes de desplegar.
+ALTER TABLE "notifications" DROP CONSTRAINT "notifications_connection_shape";--> statement-breakpoint
+ALTER TABLE "whatsapp_accounts" ADD COLUMN "token_rejected_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "notifications" ADD CONSTRAINT "notifications_connection_shape" CHECK (("notifications"."type" = 'connection_health' AND "notifications"."channel_account_id" IS NOT NULL AND "notifications"."alert_reason" IN ('lag', 'silent', 'failed', 'backlog', 'token_rejected') AND "notifications"."conversation_id" IS NULL AND "notifications"."message_id" IS NULL AND "notifications"."task_id" IS NULL AND "notifications"."sale_id" IS NULL AND "notifications"."actor_id" IS NULL) OR ("notifications"."type" <> 'connection_health' AND "notifications"."channel_account_id" IS NULL AND "notifications"."alert_reason" IS NULL));

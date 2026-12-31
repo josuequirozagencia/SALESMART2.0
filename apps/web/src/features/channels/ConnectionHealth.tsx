@@ -26,6 +26,7 @@ export const IGNORED_LABEL: Record<IgnoredReason, string> = {
 function reasonText(r: HealthReason, c: Health): string {
   switch (r) {
     case 'session_down': return 'La sesión de WhatsApp está caída: vuelve a vincular el número.';
+    case 'token_rejected': return 'Meta rechaza el token de este número: no salen mensajes ni se actualizan las plantillas. Genera un token permanente en Meta y pégalo en «Editar» de esta conexión.';
     case 'failed': return `Hay ${c.events.failed} ${c.events.failed === 1 ? 'aviso que no se pudo procesar' : 'avisos que no se pudieron procesar'}. Puedes reintentarlos abajo.`;
     case 'lag': return `Los mensajes están entrando con ${durationLabel(c.recent_lag_median_s ?? 0)} de retraso (mediana de los últimos 30 min) respecto a la hora de WhatsApp. Revisa abajo el atraso externo e interno para saber dónde se atrasa.`;
     case 'backlog': return `Hay ${c.events.overdue} ${c.events.overdue === 1 ? 'aviso esperando' : 'avisos esperando'} procesarse hace más de 1 minuto.`;

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 
 export type HealthLevel = 'ok' | 'warn' | 'crit';
-export type HealthReason = 'lag' | 'silent' | 'failed' | 'backlog' | 'session_down';
+export type HealthReason = 'lag' | 'silent' | 'failed' | 'backlog' | 'session_down' | 'token_rejected';
 export type IgnoredReason = 'group' | 'status' | 'from_me' | 'no_phone' | 'malformed' | 'receipt' | 'unsupported';
 
 export interface FailedEvent {
