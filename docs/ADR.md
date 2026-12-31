@@ -4626,3 +4626,22 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 **Impacto.** Sin migraciones, sin permisos ni rutas nuevas; la consulta de los mensajes de la nota va en la misma transacción de la empresa (RLS). Las notas y los errores ya guardados conservan su texto.
 
 **Sin hacer.** La cadena y la Analítica siguen contando el paso como enviado al ponerlo en cola, y el siguiente paso se programa igual aunque el anterior falle. Reacciones y campañas conservan su texto.
+
+## ADR-107 — «Registro completado», primer y último clic y recorrido del cliente (amplía ADR-45, ADR-55, ADR-90, ADR-104 y ADR-105)
+
+**Estado:** pedido por el responsable el 2026-12-31 (la etiqueta fija que envía `CompleteRegistration` y ver el recorrido del cliente). Precisiones PROPUESTAS. Migración `0211` (`when` 1802700000000): `forms.mark_registration` y los valores nuevos `registration` (etiqueta) y `CompleteRegistration` (evento).
+
+**Contexto.** Las campañas llevan a una página con el formulario. El Lead sale cuando la empresa pone la etiqueta (ADR-105), pero nada le decía a Meta quién terminó el registro; la cita y la venta de quien llegó por la página se omitían, porque solo se atribuían a clics que abren WhatsApp; y del recorrido solo quedaba la última llegada, la del envío.
+
+**Decisión.**
+1. **Etiqueta del sistema «Registro completado».** No se renombra ni se borra. La ponen una persona, una automatización o un formulario con la casilla encendida (apagada por omisión). Al ponerla sale `CompleteRegistration` una vez, como evento de sitio web con los datos de la visita guardada. Sin formulario detrás, queda omitido con su motivo. Si la empresa ya tenía una etiqueta propia con ese nombre, la suya se conserva y la del sistema se llama «Registro completado (Meta)».
+2. **Cita y venta de quien llegó por la página** (`Schedule`, `Purchase`) salen como eventos de sitio web con los datos de esa visita. Manda, en este orden: la visita con clic de Meta, el clic que abrió WhatsApp, la visita sin clic.
+3. **Sin contar doble.** La página recibe `salesmart:registration` y `salesmart:booking` con el mismo `event_id` que envía el servidor.
+4. **Primer y último clic.** El código del formulario recuerda en el navegador (`ss_visits_v1`, almacenamiento propio del sitio) la primera llegada con datos de campaña y las cuatro últimas, y las manda con el envío. El servidor las guarda como toques `page_visit` y con ellas pone el primer y el último toque del contacto.
+5. **Recorrido** (`GET /v1/contacts/:id/journey`): clics, formularios, primer mensaje, etiquetas, citas, asistencia y ventas, en orden. Se ve en la ficha («Actividad») y en el panel del chat. Los anuncios se anotan en `ad_creatives` por su id para que la tarea de siempre pida a Meta el nombre y la miniatura.
+
+**Seguridad y multiempresa.** Todo bajo RLS; 404 uniforme y prueba A↔B en las tres rutas nuevas. En el recorrido, cada persona ve solo las citas y ventas que su permiso permite. Las llegadas vienen de un navegador ajeno: se leen con tolerancia, a lo sumo 5, no futuras ni de más de 180 días, solo parámetros de campaña conocidos y un id de anuncio de solo dígitos; una mala se descarta sin impedir el envío.
+
+**Alternativas descartadas.** Un identificador de visitante en el servidor con una llamada por página vista (más datos de personas que nunca se registran y otra ruta pública que proteger); reutilizar el evento Lead para los registros (mezcla dos señales y rompe el criterio de ADR-105); una tabla propia para el recorrido (los hechos ya están guardados: se arma al leer).
+
+**Límites conocidos.** El recorrido previo solo se une en el mismo navegador y sitio (Safari puede borrar ese almacenamiento a los 7 días) y no hay historia anterior a la publicación. Para saber el anuncio, cada anuncio debe llevar los parámetros de URL (`utm_ad_id={{ad.id}}`…); para la miniatura y los nombres, el token de Meta necesita `ads_read`. Si el Lead ya salió, una visita posterior por un formulario que no marca el registro no reemplaza la guardada. Quien usa el Pixel con un código propio debe añadir los `eventID`; si no, la cita se contaría dos veces. **Sin validar** contra Meta real.

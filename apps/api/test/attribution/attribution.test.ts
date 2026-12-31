@@ -318,13 +318,13 @@ describe('webhook de atribución', () => {
 });
 
 describe('etiquetas del sistema', () => {
-  it('cada empresa recibe sus tres etiquetas al primer uso (idempotente) y ninguna ruta permite renombrarlas, borrarlas ni ponerlas a mano', async () => {
+  it('cada empresa recibe sus etiquetas al primer uso (idempotente) y ninguna ruta permite renombrarlas, borrarlas ni ponerlas a mano', async () => {
     const first = await json<{ items: Array<{ id: string; name: string; system_key: string; is_system: boolean; color: string }> }>(await call('GET', '/tags', T.alice));
-    expect(first.items.map((t) => [t.name, t.system_key, t.is_system]).sort()).toEqual([['Cita agendada', 'appointment', true], ['Lead', 'lead', true], ['Venta', 'sale', true]]);
+    expect(first.items.map((t) => [t.name, t.system_key, t.is_system]).sort()).toEqual([['Cita agendada', 'appointment', true], ['Lead', 'lead', true], ['Registro completado', 'registration', true], ['Venta', 'sale', true]]);
     expect(first.items.every((t) => /^#[0-9a-f]{6}$/i.test(t.color))).toBe(true);
     const second = await json<typeof first>(await call('GET', '/tags', T.alice));
     expect(second.items.map((t) => t.id).sort()).toEqual(first.items.map((t) => t.id).sort());
-    expect((await admin.query('SELECT count(*)::int AS n FROM tags WHERE organization_id = $1', [ORG_A])).rows[0].n).toBe(3);
+    expect((await admin.query('SELECT count(*)::int AS n FROM tags WHERE organization_id = $1', [ORG_A])).rows[0].n).toBe(4);
     const id = first.items[0]!.id;
     for (const [m, p] of [['PATCH', `/tags/${id}`], ['DELETE', `/tags/${id}`]] as const) {
       const r = await call(m, p, T.alice, { name: 'Otra' });
@@ -571,7 +571,7 @@ describe('base de datos: roles y restricciones', () => {
       expect((await c.query('SELECT count(*)::int AS n FROM meta_events')).rows[0].n).toBe(0);
       await c.query(`SELECT set_config('app.org_id', $1, true)`, [ORG_A]);
       expect((await c.query('SELECT count(*)::int AS n FROM meta_events')).rows[0].n).toBe(1);
-      expect((await c.query('SELECT count(*)::int AS n FROM tags')).rows[0].n).toBe(3);
+      expect((await c.query('SELECT count(*)::int AS n FROM tags')).rows[0].n).toBe(4);
       expect((await c.query('SELECT count(*)::int AS n FROM contact_tags')).rows[0].n).toBe(1);
       await expect(c.query(`INSERT INTO tags(organization_id, id, name) VALUES ('${ORG_B}', gen_random_uuid(), 'Intruso')`)).rejects.toThrow(/row-level security/);
       await c.query('ROLLBACK');

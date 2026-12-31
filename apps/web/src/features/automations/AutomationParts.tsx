@@ -9,7 +9,7 @@ import { useCustomFields } from '../custom-fields/useCustomFields';
 import { useFollowUpTemplates } from '../forms/useForms';
 import { usePipelines } from '../pipelines/usePipelines';
 import { useQueues } from '../queues/useQueues';
-import { useTags } from '../tags/useTags';
+import { isMarkable, useTags } from '../tags/useTags';
 import { ACTION_HINT, ACTION_LABEL, ACTIONS, APPOINTMENT_FIELD_LABEL, APPOINTMENT_STATUS_LABEL, CONSENT_LABEL, CREATED_VIA_LABEL, FOLLOW_UP_FIELD_LABEL, FOLLOW_UP_SILENCE_LABEL, FOLLOW_UP_STATUS_LABEL, HTTP_VARIABLE_HELP, hostCovered, NO_VALUE_OPS, opLabel, opsFor, SOURCE_SUGGESTIONS, TRIGGER_LABEL, TRIGGERS, UNIT_LABEL, YES_NO_LABEL } from './labels';
 import { useForms } from '../forms/useForms';
 import { useAutomations, useAutomationSettings, type Action, type ActionType, type Condition, type Trigger, type TriggerType, type WaitUnit } from './useAutomations';
@@ -34,7 +34,7 @@ export function useRuleOptions() {
   const appointmentTypes = useTypeList(false).data?.items ?? [];
   const agendas = useAgendaList(false).data?.items ?? [];
   const forms = useForms().data?.items ?? [];
-  return { appointmentTypes, agendas, forms, allowedHosts, rules, fields, tags, ruleTags: tags.filter((t) => !t.is_system || t.system_key === 'lead'), pipelines, queues, channels, templateChannels, people };
+  return { appointmentTypes, agendas, forms, allowedHosts, rules, fields, tags, ruleTags: tags.filter((t) => !t.is_system || isMarkable(t)), pipelines, queues, channels, templateChannels, people };
 }
 type Options = ReturnType<typeof useRuleOptions>;
 

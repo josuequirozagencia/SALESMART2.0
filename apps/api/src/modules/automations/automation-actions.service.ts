@@ -7,7 +7,7 @@ import { automations, automationSettings, contactPhones, contacts, conversations
 import { AppError } from '../../errors';
 import { writeAudit } from '../audit';
 import { AgentRuntimeService } from '../ai';
-import { LeadMarkService } from '../attribution';
+import { LeadMarkService, RegistrationMarkService } from '../attribution';
 import { AppointmentAssignmentService, type AssignRefusal } from '../appointments';
 import { ContactsService } from '../contacts';
 import { CustomValuesService } from '../custom-fields';
@@ -96,6 +96,7 @@ export class AutomationActionsService {
     @Inject(AssignmentService) private readonly assignment: AssignmentService,
     @Inject(ContactTaggingService) private readonly tagging: ContactTaggingService,
     @Inject(LeadMarkService) private readonly leads: LeadMarkService,
+    @Inject(RegistrationMarkService) private readonly registrations: RegistrationMarkService,
     @Inject(CustomValuesService) private readonly custom: CustomValuesService,
     @Inject(OutreachService) private readonly outreach: OutreachService,
     @Inject(TaskNoticesService) private readonly taskNotices: TaskNoticesService,
@@ -214,12 +215,13 @@ export class AutomationActionsService {
     const [t] = await tx.select().from(tags).where(and(eq(tags.id, tagId), isNull(tags.deletedAt))).limit(1);
     if (!t || !isRuleTag(t)) throw new ActionFailed('La etiqueta ya no existe o es del sistema');
     if (t.isSystem) {
-      // «Lead»: la etiqueta y su evento hacia Meta van juntos, igual que cuando la pone una persona
+      // «Lead» y «Registro completado»: la etiqueta y su evento hacia Meta van juntos, igual que cuando la pone una persona
       const on = kind === 'add_tag';
-      const r = await this.leads.markIn(tx, ctx.contactId, on, 'automation', ctx.now);
+      const registration = t.systemKey === 'registration';
+      const r = await (registration ? this.registrations : this.leads).markIn(tx, ctx.contactId, on, 'automation', ctx.now);
       if (!r.changed) throw new ActionSkipped(on ? 'El contacto ya tenía la etiqueta' : 'El contacto no tenía la etiqueta');
-      if (!on) return done('Etiqueta «Lead» quitada');
-      return done(r.event === 'queued' ? 'Etiqueta «Lead» puesta y evento en camino a Meta' : r.event === 'skipped' ? 'Etiqueta «Lead» puesta; el evento a Meta se omitió porque el contacto no llegó por un anuncio' : 'Etiqueta «Lead» puesta; el evento a Meta ya había salido antes');
+      if (!on) return done(`Etiqueta «${t.name}» quitada`);
+      return done(r.event === 'queued' ? `Etiqueta «${t.name}» puesta y evento en camino a Meta` : r.event === 'skipped' ? `Etiqueta «${t.name}» puesta; el evento a Meta se omitió porque el contacto ${registration ? 'no llenó un formulario' : 'no llegó por un anuncio'}` : `Etiqueta «${t.name}» puesta; el evento a Meta ya había salido antes`);
     }
     const r = await this.tagging.applyExternal(tx, ctx.contactId, kind === 'add_tag' ? { add: [tagId], remove: [] } : { add: [], remove: [tagId] }, 'local');
     const changed = kind === 'add_tag' ? r.added : r.removed;

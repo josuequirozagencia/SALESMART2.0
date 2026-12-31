@@ -2,7 +2,7 @@
  * Puerto de salida de eventos a Meta (Conversions API). Ningún módulo importa el SDK ni el cliente HTTP de Meta: solo este contrato (adaptadores, CLAUDE.md).
  * Las credenciales son de CADA empresa (dataset y token, M6.4): el adaptador no guarda ninguna, las recibe en cada llamada.
  */
-export type CapiEventType = 'Lead' | 'Schedule' | 'Purchase' | 'SaleCanceled';
+export type CapiEventType = 'Lead' | 'CompleteRegistration' | 'Schedule' | 'Purchase' | 'SaleCanceled';
 
 export interface CapiEvent {
   /** Estable: Meta lo usa para no duplicar y nosotros para no encolar dos veces. */

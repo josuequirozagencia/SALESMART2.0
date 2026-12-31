@@ -25,7 +25,7 @@ export interface MetaSettings {
 export interface MetaEvent {
   id: string;
   event_id: string;
-  type: 'Lead' | 'Schedule' | 'Purchase' | 'SaleCanceled';
+  type: 'Lead' | 'CompleteRegistration' | 'Schedule' | 'Purchase' | 'SaleCanceled';
   status: 'pending' | 'sent' | 'skipped' | 'blocked' | 'failed' | 'expired' | 'cancelled' | 'held';
   attempts: number;
   contact: { id: string; name: string } | null;

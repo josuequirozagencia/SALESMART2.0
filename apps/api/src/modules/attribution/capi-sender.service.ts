@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, lte } from 'drizzle-orm';
 import { channelAccounts, contacts, contactTouchEvents, conversations, Database, metaBranches, metaEvents, queues, whatsappAccounts, type TenantTx } from '../../db';
-import { CAPI_PROVIDER, CapiSendError, type CapiCredentials, type CapiProvider } from './capi.ports';
+import { CAPI_PROVIDER, CapiSendError, type CapiCredentials, type CapiEventType, type CapiProvider } from './capi.ports';
 import { effectiveBranch, firstUsableChannel, resolveMessaging, type ConnectionCandidate } from './meta-routing';
 import { MetaSettingsService } from './meta-settings.service';
 
@@ -107,7 +107,7 @@ export class CapiSenderService {
         // Con qué se intentó: queda en el evento para poder responder «¿a dónde fue y con qué código?» (2026-12-23)
         const attempt = { sentDatasetId: route.target.datasetId, sentTestCode: route.target.testEventCode ?? null };
         try {
-          const delivery = await this.provider.send({ eventId: ev.eventId, type: ev.type as 'Lead' | 'Schedule' | 'Purchase' | 'SaleCanceled', eventTime: new Date(Number(ev.payload['event_time'] ?? 0) * 1000), payload: route.payload }, route.target);
+          const delivery = await this.provider.send({ eventId: ev.eventId, type: ev.type as CapiEventType, eventTime: new Date(Number(ev.payload['event_time'] ?? 0) * 1000), payload: route.payload }, route.target);
           await tx.update(metaEvents).set({ ...where, ...attempt, metaEventsReceived: delivery.eventsReceived, metaTraceId: delivery.traceId, status: 'sent', attempts, sentAt: now, lastError: null, updatedAt: now }).where(eq(metaEvents.id, ev.id));
           await this.noteResult(tx, route, creds, null, now);
         } catch (e) {

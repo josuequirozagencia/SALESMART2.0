@@ -49,6 +49,7 @@ export interface FormSlots extends FormAgendaInfo {
   readonly nextFrom: string | null;
 }
 export interface FormBooked extends FormAgendaInfo {
+  readonly appointmentId: string;
   readonly startsAt: Date;
   readonly video: { state: 'none' | 'pending' | 'ready' | 'failed'; url: string | null } | null;
   /** Dirección, teléfono o enlace propio del tipo de cita. */
@@ -172,7 +173,7 @@ export class FormBookingService {
     const { row, type } = made;
     if (made.created && row.ownerId === null) await this.notices.unassigned(row.id);
     const video = row.videoCall ? ((await this.calendar?.syncNow(row.id, VIDEO_WAIT_MS)) ?? { state: 'pending' as const, url: null }) : type.modality === 'video' ? { state: 'failed' as const, url: null } : null;
-    return { typeName: type.name, durationMinutes: row.durationMinutes, timeZone: dir.timeZone, modality: type.modality, startsAt: row.startsAt, video, place: type.modality === 'video' ? null : type.location, whatsapp: row.confirmationState !== null && row.confirmationState !== 'skipped' };
+    return { appointmentId: row.id, typeName: type.name, durationMinutes: row.durationMinutes, timeZone: dir.timeZone, modality: type.modality, startsAt: row.startsAt, video, place: type.modality === 'video' ? null : type.location, whatsapp: row.confirmationState !== null && row.confirmationState !== 'skipped' };
   }
 
   private attempt(p: Parameters<FormBookingService['book']>[0], dir: { timeZone: string; assignable: ReadonlySet<string> }, withOwner: boolean): Promise<{ row: typeof appointments.$inferSelect; type: TypeRow; created: boolean }> {

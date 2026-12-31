@@ -216,7 +216,7 @@ describe('agendar desde el formulario', () => {
     const done = await book(f.public_token, key, at);
     expect(done.status, JSON.stringify(done.body)).toBe(200);
     expect(done.headers['access-control-allow-origin']).toBe(LANDING);
-    expect(done.body).toEqual({ ok: true, starts_at: at, duration_minutes: 30, timezone: TZ, type_name: 'Diagnóstico', video: null, place: null, whatsapp: false, message: '¡Listo!', redirect_url: null });
+    expect(done.body).toEqual({ ok: true, event_id: expect.stringMatching(/^schedule:[0-9a-f-]{36}$/), starts_at: at, duration_minutes: 30, timezone: TZ, type_name: 'Diagnóstico', video: null, place: null, whatsapp: false, message: '¡Listo!', redirect_url: null });
     const [a] = await appts();
     expect(a).toMatchObject({ created_via: 'form', kind: 'Diagnóstico', conversation_id: null, created_by: null, owner_id: null, status: 'scheduled' });
     expect((await rows(`SELECT new_value, source FROM audit_logs WHERE entity_type = 'appointment'`))[0]).toMatchObject({ source: 'api', new_value: { form_id: f.id } });

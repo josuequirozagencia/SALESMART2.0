@@ -33,7 +33,8 @@ export function PublishStep({ form, d, edit, busy, onPublish, onPause, onDelete 
   const page = `${origin}/v1/public/forms/${form.public_token}/page`;
   const script = `<script src="${origin}/v1/embed/v1.js" data-form="${form.public_token}" async></script>`;
   const iframe = `<iframe src="${page}" title="${form.name.replace(/["<>&]/g, '')}" width="100%" height="640" style="border:0" loading="lazy"></iframe>`;
-  const pixel = `<script>\nwindow.addEventListener('salesmart:lead', function (e) {\n  if (window.fbq) fbq('track', 'Lead', {}, { eventID: e.detail.event_id });\n});\n</script>`;
+  const tracked = [d.mark_lead ? ['salesmart:lead', 'Lead'] : null, d.mark_registration ? ['salesmart:registration', 'CompleteRegistration'] : null, d.booking ? ['salesmart:booking', 'Schedule'] : null].filter((x): x is [string, string] => x !== null);
+  const pixel = `<script>\n${tracked.map(([on, event]) => `window.addEventListener('${on}', function (e) {\n  if (window.fbq) fbq('track', '${event}', {}, { eventID: e.detail.event_id });\n});\n`).join('')}</script>`;
   const live = form.status === 'published';
   return (
     <div className="grid gap-5">
@@ -55,12 +56,13 @@ export function PublishStep({ form, d, edit, busy, onPublish, onPause, onDelete 
         {domainsOf(d.domains).length === 0 ? <Alert kind="info">Para usar el código en tu página, escribe antes su dominio. El enlace para compartir funciona sin esto.</Alert> : null}
         <CodeBlock label="Código para incrustar (recomendado)" code={script} />
         <CodeBlock label="Código de iframe" code={iframe} />
-        {d.mark_lead ? (
+        {tracked.length > 0 ? (
           <>
             <CodeBlock label="Para medir con el Pixel de Meta (opcional)" code={pixel} />
-            <p className="text-[12.5px] text-muted">Con el código para incrustar, tu página recibe el evento «salesmart:lead» con el identificador que también enviamos a Meta: así el Pixel y la API de Conversiones cuentan el mismo lead una sola vez. En un iframe el navegador no comparte las cookies de tu sitio, así que la coincidencia es menor.</p>
+            <p className="text-[12.5px] text-muted">Con el código para incrustar, tu página recibe cada evento con el identificador que también enviamos a Meta: así el Pixel y la API de Conversiones lo cuentan una sola vez. En un iframe el navegador no comparte las cookies de tu sitio, así que la coincidencia es menor.</p>
           </>
-        ) : <p className="text-[12.5px] text-muted">Este formulario no marca «Lead» al enviar, así que tu página no necesita código del Pixel para el Lead: lo mandamos a Meta cuando la persona recibe la etiqueta. Al enviar, tu página recibe el evento «salesmart:submit».</p>}
+        ) : null}
+        {!d.mark_lead ? <p className="text-[12.5px] text-muted">Este formulario no marca «Lead» al enviar, así que tu página no necesita código del Pixel para el Lead: lo mandamos a Meta cuando la persona recibe la etiqueta. Al enviar, tu página recibe el evento «salesmart:submit».</p> : null}
         {d.booking && !d.mark_lead ? <p className="text-[12.5px] text-muted">Cuando alguien reserva, tu página recibe además «salesmart:booking».</p> : null}
         {d.booking && d.mark_lead ? <p className="text-[12.5px] text-muted">Cuando alguien reserva, tu página recibe además «salesmart:booking». Y en «salesmart:lead», <code>e.detail.qualified</code> dice si la persona pasó el filtro.</p> : null}
       </section>

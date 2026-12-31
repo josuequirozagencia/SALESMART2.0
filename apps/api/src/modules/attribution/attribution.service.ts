@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { Database, metaEvents, type TenantTx } from '../../db';
 import { NotFoundError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
@@ -23,6 +23,31 @@ export async function leadAlreadyOut(tx: TenantTx, contactId: string): Promise<b
   return rows.length > 0;
 }
 
+/** El «Registro completado» que sale al poner la etiqueta: uno por contacto. */
+export const registrationTagEventId = (contactId: string): string => `registration-tag:${contactId}`;
+/** El de un envío de formulario: sale del identificador del envío para que el Pixel de la página mande el mismo y Meta cuente uno. */
+export const registrationEventId = (formEventId: string): string => `reg:${formEventId}`;
+
+/** El `Schedule` de una cita. */
+export const scheduleEventId = (appointmentId: string): string => `schedule:${appointmentId}`;
+
+/** Una llegada a la página del formulario desde un anuncio o un enlace con utm. */
+export interface LandingVisit {
+  at: Date;
+  utm: Record<string, string>;
+  url: string | null;
+}
+/** El id del anuncio que la empresa puso en la dirección (`utm_ad_id={{ad.id}}`): solo dígitos; sin reemplazar o raro no cuenta. */
+export const adIdOf = (utm: Record<string, string>): string | null => (/^\d{5,30}$/.test(utm['utm_ad_id'] ?? '') ? utm['utm_ad_id']! : null);
+
+/** De dónde sale la atribución de un evento de este contacto: su visita guardada (sitio web) o el anuncio que abrió el chat. */
+export interface EventSignal {
+  payload: Record<string, unknown>;
+  /** El departamento del formulario: decide el pixel (ADR-90). */
+  queueId: string | null;
+}
+
+const NO_SIGNAL = { action_source: 'business_messaging', messaging_channel: 'whatsapp', user_data: {} } as const;
 const sha256 = (v: string): string => createHash('sha256').update(v).digest('hex');
 /** Huella del teléfono como la pide Meta: solo dígitos (sin «+»), SHA-256. El teléfono en claro NUNCA se guarda en el evento. */
 export const phoneHash = (e164: string): string => sha256(e164.replace(/\D/g, ''));
@@ -111,7 +136,7 @@ export class AttributionService {
    * como los pide Meta (sin huella) y solo si el visitante los trajo. Se envía sin ventana de gracia; sin credenciales de Meta el evento espera pendiente. Idempotente por `event_id`.
    * Sin `mark` no se etiqueta ni sale nada: los datos del envío quedan en un evento EN ESPERA (`held`) y salen cuando una persona o una automatización pone la etiqueta (`LeadMarkService`).
    */
-  async onFormLead(tx: TenantTx, lead: { contactId: string; eventId: string; phone: string; email: string | null; fbc: string | null; fbp: string | null; ip: string | null; userAgent: string | null; sourceUrl: string | null; formName: string; queueId?: string | null; utm?: Record<string, string>; mark: boolean }, now = new Date()): Promise<void> {
+  async onFormLead(tx: TenantTx, lead: { contactId: string; eventId: string; phone: string; email: string | null; fbc: string | null; fbp: string | null; ip: string | null; userAgent: string | null; sourceUrl: string | null; formName: string; queueId?: string | null; utm?: Record<string, string>; visits?: readonly LandingVisit[]; mark: boolean; registration: boolean }, now = new Date()): Promise<void> {
     const userData: Record<string, unknown> = { ph: [phoneHash(lead.phone)] };
     if (lead.email) userData['em'] = [emailHash(lead.email)];
     if (lead.fbc) userData['fbc'] = lead.fbc;
@@ -141,9 +166,62 @@ export class AttributionService {
     } else {
       await this.holdLead(tx, lead.contactId, lead.queueId ?? null, payloadFor(leadEventId(lead.contactId)), now);
     }
+    if (lead.registration) await this.formRegistration(tx, lead.contactId, lead.queueId ?? null, payloadFor(lead.eventId), lead.eventId, now);
+    await this.recordVisits(tx, lead.contactId, lead.visits ?? []);
     // Historial (M6.6): el envío del formulario es un toque; sus utm dicen de qué campaña vino
     const utm = lead.utm ?? {};
-    await this.touches.record(tx, lead.contactId, { kind: 'form_submit', at: now, source: 'form', campaign: utm['utm_campaign'], adset: utm['utm_content'], ad: utm['utm_term'], utm, sourceUrl: lead.sourceUrl, originRef: lead.eventId });
+    await this.touches.record(tx, lead.contactId, { kind: 'form_submit', at: now, source: 'form', campaign: utm['utm_campaign'], adset: utm['utm_content'], ad: utm['utm_term'], adId: adIdOf(utm), utm, sourceUrl: lead.sourceUrl, originRef: lead.eventId });
+  }
+
+  /**
+   * Las llegadas a la página que el navegador recordaba (ADR-107), de la más antigua a la más reciente: van al historial y, si dicen de qué campaña o anuncio vinieron, al primer y último toque del contacto.
+   * Idempotente: reenviar el formulario no repite una visita.
+   */
+  private async recordVisits(tx: TenantTx, contactId: string, visits: readonly LandingVisit[]): Promise<void> {
+    for (const v of visits) {
+      const at = v.at;
+      const t = { source: 'landing', campaign: v.utm['utm_campaign'] ?? null, adset: v.utm['utm_content'] ?? null, ad: v.utm['utm_term'] ?? null, adId: adIdOf(v.utm), at };
+      const fresh = await this.touches.record(tx, contactId, { ...t, kind: 'page_visit', utm: v.utm, sourceUrl: v.url, originRef: `visit:${sha256(`${at.toISOString()}|${JSON.stringify(v.utm)}`).slice(0, 40)}` });
+      if (fresh && (t.campaign || t.adId)) await this.contacts.applyTouch(tx, contactId, { ctwaClId: null, ...t });
+    }
+  }
+
+  /**
+   * El formulario marca «Registro completado»: pone la etiqueta y encola `CompleteRegistration` como evento de sitio web, con los datos de esa visita. Cada envío es un registro; el `event_id` es el que la
+   * página anuncia a su Pixel.
+   */
+  private async formRegistration(tx: TenantTx, contactId: string, queueId: string | null, payload: Record<string, unknown>, formEventId: string, now: Date): Promise<void> {
+    const eventId = registrationEventId(formEventId);
+    await tx
+      .insert(metaEvents)
+      .values({ eventId, type: 'CompleteRegistration', contactId, queueId, sendAfter: now, payload: { ...payload, event_name: 'CompleteRegistration', event_id: eventId } })
+      .onConflictDoNothing();
+    await this.tags.apply(tx, contactId, 'registration');
+  }
+
+  /** Los datos de la última visita de este contacto a un formulario (huellas, `fbc`, `fbp`…), tal como se guardaron para Meta. */
+  async lastVisit(tx: TenantTx, contactId: string): Promise<EventSignal | null> {
+    const [ev] = await tx
+      .select({ payload: metaEvents.payload, queueId: metaEvents.queueId })
+      .from(metaEvents)
+      .where(and(eq(metaEvents.contactId, contactId), sql`${metaEvents.payload}->>'action_source' = 'website'`))
+      .orderBy(desc(sql`(${metaEvents.payload}->>'event_time')::bigint`), desc(metaEvents.id))
+      .limit(1);
+    if (!ev) return null;
+    const url = ev.payload['event_source_url'];
+    return { queueId: ev.queueId, payload: { action_source: 'website', ...(url ? { event_source_url: url } : {}), user_data: ev.payload['user_data'] ?? {} } };
+  }
+
+  /**
+   * A quién atribuir la cita o la venta (ADR-107), con la misma regla que el Lead: el clic guardado en el formulario (`fbc`) manda; sin él, el anuncio que abrió el chat; y si no, la visita al formulario sin clic
+   * (Meta la empareja por teléfono y correo con huella). null = no hay a quién atribuirlo.
+   */
+  private async signalFor(tx: TenantTx, contactId: string): Promise<EventSignal | null> {
+    const who = await this.contacts.channelIdentity(tx, contactId);
+    const visit = await this.lastVisit(tx, contactId);
+    if (visit && 'fbc' in (visit.payload['user_data'] as Record<string, unknown>)) return visit;
+    if (who?.ctwaClId && who.primaryPhone) return { queueId: null, payload: { action_source: 'business_messaging', messaging_channel: 'whatsapp', user_data: { ph: [phoneHash(who.primaryPhone)], ctwa_clid: who.ctwaClId } } };
+    return visit;
   }
 
   /** Guarda en espera el Lead de un contacto con los datos de su último envío. Si ya salió uno, está por salir o ya tiene la etiqueta, no hay nada que esperar. */
@@ -168,27 +246,24 @@ export class AttributionService {
     if (!Number.isFinite(grace) || grace < 0 || grace > MAX_GRACE_MS) throw new ValidationError([{ path: 'graceMs', code: 'invalid', message: 'La ventana de gracia debe estar entre 0 y 24 horas' }]);
     if (!Number.isFinite(sale.amount) || sale.amount < 0) throw new ValidationError([{ path: 'amount', code: 'invalid', message: 'El monto de la venta no es válido' }]);
     await this.tags.apply(tx, sale.contactId, 'sale');
-    const who = await this.contacts.channelIdentity(tx, sale.contactId);
+    const signal = await this.signalFor(tx, sale.contactId);
     const eventId = `purchase:${sale.saleId}`;
-    const attributable = who !== null && who.ctwaClId !== null && who.primaryPhone !== null;
-    const status = attributable ? 'pending' : 'skipped';
+    const status = signal ? 'pending' : 'skipped';
     await tx
       .insert(metaEvents)
       .values({
         eventId,
         type: 'Purchase',
         contactId: sale.contactId,
-        queueId: sale.queueId ?? null,
+        queueId: signal?.queueId ?? sale.queueId ?? null,
         status,
-        sendAfter: attributable ? new Date(now.getTime() + grace) : now,
-        lastError: attributable ? null : 'El contacto no llegó por un anuncio de Meta: no hay a quién atribuir la compra',
+        sendAfter: signal ? new Date(now.getTime() + grace) : now,
+        lastError: signal ? null : 'El contacto no llegó por un anuncio de Meta ni por un formulario: no hay a quién atribuir la compra',
         payload: {
           event_name: 'Purchase',
           event_time: Math.floor(now.getTime() / 1000),
           event_id: eventId,
-          action_source: 'business_messaging',
-          messaging_channel: 'whatsapp',
-          user_data: attributable ? { ph: [phoneHash(who.primaryPhone!)], ctwa_clid: who.ctwaClId } : {},
+          ...(signal?.payload ?? NO_SIGNAL),
           custom_data: { value: sale.amount, currency: sale.currency },
         },
       })
@@ -202,27 +277,24 @@ export class AttributionService {
    */
   async onAppointmentCreated(tx: TenantTx, appt: { contactId: string; appointmentId: string; startsAt: Date; queueId?: string | null }, now = new Date()): Promise<{ eventId: string; status: 'pending' | 'skipped' }> {
     await this.tags.apply(tx, appt.contactId, 'appointment');
-    const who = await this.contacts.channelIdentity(tx, appt.contactId);
-    const eventId = `schedule:${appt.appointmentId}`;
-    const attributable = who !== null && who.ctwaClId !== null && who.primaryPhone !== null;
-    const status = attributable ? 'pending' : 'skipped';
+    const signal = await this.signalFor(tx, appt.contactId);
+    const eventId = scheduleEventId(appt.appointmentId);
+    const status = signal ? 'pending' : 'skipped';
     await tx
       .insert(metaEvents)
       .values({
         eventId,
         type: 'Schedule',
         contactId: appt.contactId,
-        queueId: appt.queueId ?? null,
+        queueId: signal?.queueId ?? appt.queueId ?? null,
         status,
         sendAfter: now,
-        lastError: attributable ? null : 'El contacto no llegó por un anuncio de Meta: no hay a quién atribuir la cita',
+        lastError: signal ? null : 'El contacto no llegó por un anuncio de Meta ni por un formulario: no hay a quién atribuir la cita',
         payload: {
           event_name: 'Schedule',
           event_time: Math.floor(now.getTime() / 1000),
           event_id: eventId,
-          action_source: 'business_messaging',
-          messaging_channel: 'whatsapp',
-          user_data: attributable ? { ph: [phoneHash(who.primaryPhone!)], ctwa_clid: who.ctwaClId } : {},
+          ...(signal?.payload ?? NO_SIGNAL),
           custom_data: { appointment_time: appt.startsAt.toISOString() },
         },
       })

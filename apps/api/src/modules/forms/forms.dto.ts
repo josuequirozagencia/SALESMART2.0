@@ -18,6 +18,8 @@ export const updateFormSchema = z
     /** Lo que ve el visitante antes de contestar; vacío = sin encabezado o sin texto. */
     /** Marcar «Lead» al enviar. */
     mark_lead: z.boolean(),
+    /** Marcar «Registro completado» al enviar. */
+    mark_registration: z.boolean(),
     heading: z.string().trim().max(120).nullable(),
     intro: z.string().trim().max(2000).nullable(),
     queue_id: z.uuid().nullable(),
@@ -94,6 +96,8 @@ export const publicSubmitSchema = z.strictObject({
   utm: z.record(z.string().max(100), z.string().max(4000)).optional(),
   fbc: z.string().max(4000).optional(),
   fbp: z.string().max(4000).optional(),
+  /** Llegadas a la página que recuerda el navegador (primer y último clic, ADR-107). Se leen con tolerancia en `visitsOf`: una mal formada se descarta, no rechaza el envío. */
+  visits: z.unknown().optional(),
 });
 export type PublicSubmitDto = z.infer<typeof publicSubmitSchema>;
 

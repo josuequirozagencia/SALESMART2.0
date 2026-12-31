@@ -1,9 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import { friendlyError } from '../../lib/errors';
+import { JourneyPanel } from './JourneyPanel';
 import { Alert, Spinner } from '../../ui/controls';
 
-export type TouchKind = 'ad_click' | 'form_submit' | 'message_in';
+export type TouchKind = 'ad_click' | 'form_submit' | 'message_in' | 'page_visit';
 export interface Touch {
   id: string;
   at: string;
@@ -18,7 +19,7 @@ export interface Touch {
   utm: Record<string, string>;
 }
 
-const KIND_LABEL: Record<TouchKind, string> = { ad_click: 'Clic a un anuncio', form_submit: 'Envió un formulario', message_in: 'Primer mensaje' };
+const KIND_LABEL: Record<TouchKind, string> = { ad_click: 'Clic a un anuncio', form_submit: 'Envió un formulario', message_in: 'Primer mensaje', page_visit: 'Llegó a la página' };
 const when = (iso: string): string => new Date(iso).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
 
 export function useTouches(contactId: string) {
@@ -50,10 +51,23 @@ function Row({ t }: { t: Touch }) {
  * «Actividad» del contacto (M6.6, ADR-55): de dónde llegó y cada vez que volvió a entrar (clics de anuncio, formularios y primer mensaje), del más reciente al más antiguo. Solo lectura;
  * el servidor aplica el alcance por persona.
  */
-export function TouchesPanel({ contactId }: { contactId: string }) {
+function TouchList({ contactId }: { contactId: string }) {
   const q = useTouches(contactId);
   if (q.isPending) return <div className="grid place-items-center py-8 text-muted"><Spinner label="Cargando la actividad" /></div>;
   if (q.isError) return <Alert>{friendlyError(q.error, 'No se pudo cargar la actividad')}</Alert>;
   if (q.data.items.length === 0) return <p className="py-6 text-center text-[13.5px] text-muted">Todavía no hay actividad de origen registrada para este contacto.</p>;
   return <ul aria-label="Actividad de origen" className="divide-y divide-line">{q.data.items.map((t) => <Row key={t.id} t={t} />)}</ul>;
+}
+
+/** La pestaña «Actividad»: el recorrido del cliente y, debajo, el detalle de cada llegada (con sus parámetros). */
+export function TouchesPanel({ contactId }: { contactId: string }) {
+  return (
+    <div className="grid gap-4">
+      <JourneyPanel contactId={contactId} />
+      <details className="rounded-xl border border-line px-3 py-2" open>
+        <summary className="cursor-pointer text-[13px] font-semibold">Detalle de cada llegada</summary>
+        <TouchList contactId={contactId} />
+      </details>
+    </div>
+  );
 }
