@@ -80,7 +80,8 @@ interface Loaded {
 }
 
 const sha256 = (v: string): string => createHash('sha256').update(v).digest('hex');
-const COOKIE = /^[\w.-]{1,200}$/;
+/** `_fbc` y `_fbp`: el primero lleva el `fbclid` completo, que en los anuncios puede pasar de 200 caracteres. Más largo no se recorta (un clic cortado no le sirve a Meta): se descarta. */
+const COOKIE = /^[\w.-]{1,500}$/;
 const IDEM = /^[A-Za-z0-9_.:-]{8,100}$/;
 
 /**
@@ -349,13 +350,13 @@ export class FormSubmitService {
   }
 }
 
-/** Parámetros de campaña y de clic que se guardan (los demás se descartan): `utm_*`, `fbclid` y `gclid`, de a lo sumo 200 caracteres y 10 claves. */
+/** Parámetros de campaña y de clic que se guardan (los demás se descartan): `utm_*`, `fbclid` y `gclid`, de a lo sumo 200 caracteres (500 los de clic) y 10 claves. */
 export function cleanUtm(utm: Record<string, string> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(utm ?? {})) {
     if (Object.keys(out).length >= 10) break;
     const key = k.toLowerCase();
-    if (/^(utm_[a-z0-9_]{1,30}|fbclid|gclid)$/.test(key)) out[key] = oneLine(v, 200);
+    if (/^(utm_[a-z0-9_]{1,30}|fbclid|gclid)$/.test(key)) out[key] = oneLine(v, key.startsWith('utm_') ? 200 : 500);
   }
   return out;
 }

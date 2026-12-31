@@ -366,6 +366,25 @@ describe('definición pública del formulario', () => {
 });
 
 describe('envío público', () => {
+  it('un clic de anuncio largo no impide el envío: fbc y fbclid de más de 200 caracteres se guardan completos y una dirección larga se recorta', async () => {
+    const { token } = await ready();
+    const clid = 'A'.repeat(300);
+    const r = await submit(token, { source_url: `https://landing.test/oferta?utm_campaign=${'x'.repeat(700)}`, utm: { utm_campaign: 'x'.repeat(700), fbclid: clid }, fbc: `fb.1.1700000000000.${clid}` });
+    expect(r.status).toBe(200);
+    const [s] = await subs();
+    expect(String(s!['source_url'])).toHaveLength(500);
+    expect(s!['utm']).toEqual({ utm_campaign: 'x'.repeat(200), fbclid: clid });
+    const [e] = await events();
+    expect((e!['payload'] as { user_data: { fbc: string } }).user_data.fbc).toBe(`fb.1.1700000000000.${clid}`);
+  });
+
+  it('un fbc desmedido se descarta entero (cortado no le sirve a Meta) y el envío entra igual', async () => {
+    const { token } = await ready();
+    expect((await submit(token, { fbc: `fb.1.1700000000000.${'A'.repeat(900)}` })).status).toBe(200);
+    const [e] = await events();
+    expect((e!['payload'] as { user_data: Record<string, unknown> }).user_data).not.toHaveProperty('fbc');
+  });
+
   it('crea el contacto, lo deja con consentimiento, etiquetas, oportunidad, responsable y campo personalizado, guarda el envío y deja el evento Lead listo para Meta (sin conversación)', async () => {
     const { token, form, stage, pipeline } = await ready();
     const r = await submit(token, { event_id: 'pixel-evt-123456', source_url: 'https://landing.test/oferta?x=1', utm: { utm_source: 'facebook', utm_campaign: 'octubre', secreto: 'no' }, fbc: 'fb.1.1700000000.abc', fbp: 'fb.1.1700000000.123' }, { ua: 'Mozilla/5.0 (Prueba)' });
