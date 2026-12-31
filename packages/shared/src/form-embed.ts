@@ -129,7 +129,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       var q = new URL(pageUrl()).searchParams;
       q.forEach(function (v, k) {
         var key = k.toLowerCase();
-        if (/^(utm_[a-z0-9_]+|fbclid|gclid)$/.test(key)) out.utm[key] = String(v).slice(0, 200);
+        if (/^(utm_[a-z0-9_]+|fbclid|gclid)$/.test(key)) out.utm[key] = String(v).slice(0, key.indexOf('utm_') === 0 ? 200 : 500);
       });
       out.fbc = cookie('_fbc');
       if (!out.fbc && out.utm.fbclid) out.fbc = 'fb.1.' + Date.now() + '.' + out.utm.fbclid;
@@ -420,7 +420,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       }
       if (!attempt) attempt = { key: uuid(), eventId: uuid() };
       var t = tracking();
-      var body = { values: values, consent: true, hp: hp.value, event_id: attempt.eventId, source_url: pageUrl() };
+      var body = { values: values, consent: true, hp: hp.value, event_id: attempt.eventId, source_url: pageUrl().slice(0, 500) };
       if (captchaToken) body.captcha_token = captchaToken;
       if (Object.keys(t.utm).length) body.utm = t.utm;
       if (t.fbc) body.fbc = t.fbc;

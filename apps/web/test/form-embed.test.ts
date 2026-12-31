@@ -160,6 +160,20 @@ describe('el formulario embebible', () => {
     expect(names).toEqual(['salesmart:submit']);
   });
 
+  it('un fbclid de más de 200 caracteres viaja completo y la dirección de la página se recorta a 500', async () => {
+    const clid = 'A'.repeat(300);
+    history.replaceState({}, '', `/oferta?fbclid=${clid}&utm_campaign=${'x'.repeat(400)}`);
+    const { shadow } = await embed();
+    fillGood(shadow);
+    submit(shadow);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    const body = sent[1]!.body!;
+    expect((body['utm'] as Record<string, string>)['fbclid']).toBe(clid);
+    expect(String(body['fbc']).endsWith(`.${clid}`)).toBe(true);
+    expect(String(body['source_url'])).toHaveLength(500);
+    history.replaceState({}, '', '/');
+  });
+
   it('manda los parámetros de campaña de la dirección y las cookies de Meta (fbc a partir de fbclid si no hay cookie)', async () => {
     history.replaceState({}, '', '/oferta?utm_source=facebook&utm_campaign=octubre&fbclid=ABC123&otro=x');
     document.cookie = '_fbp=fb.1.1700000000.999';
