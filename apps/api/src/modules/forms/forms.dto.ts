@@ -89,10 +89,11 @@ export const publicSubmitSchema = z.strictObject({
   hp: z.string().max(200).optional(),
   /** El mismo identificador que el Pixel de la página usa en su evento Lead (para deduplicar). */
   event_id: z.string().regex(/^[A-Za-z0-9_.:-]{8,64}$/).optional(),
-  source_url: z.string().max(500).optional(),
-  utm: z.record(z.string().max(40), z.string().max(200)).optional(),
-  fbc: z.string().max(200).optional(),
-  fbp: z.string().max(200).optional(),
+  // Datos de medición: los pone la página, no la persona. Uno largo (el `fbclid` de un anuncio puede pasar de 200 caracteres) NUNCA debe impedir el envío: aquí solo hay un tope de abuso y el servicio los recorta o descarta
+  source_url: z.string().max(4000).optional(),
+  utm: z.record(z.string().max(100), z.string().max(4000)).optional(),
+  fbc: z.string().max(4000).optional(),
+  fbp: z.string().max(4000).optional(),
 });
 export type PublicSubmitDto = z.infer<typeof publicSubmitSchema>;
 
