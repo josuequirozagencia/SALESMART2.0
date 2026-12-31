@@ -41,7 +41,7 @@ export class LeadMarkService {
 
   /** Dentro de la transacción de quien llama, que ya comprobó que el contacto es de su empresa y visible. `changed`: la etiqueta cambió ahora. */
   async markIn(tx: TenantTx, contactId: string, on: boolean, source: 'manual' | 'automation', now = new Date()): Promise<{ changed: boolean; event: LeadMarkResult['event'] }> {
-    const changed = await this.tags.setLead(tx, contactId, on, source);
+    const changed = await this.tags.setMark(tx, contactId, 'lead', on, source);
     if (!changed) return { changed, event: 'none' };
     const [prior] = await tx.select().from(metaEvents).where(eq(metaEvents.eventId, leadEventId(contactId))).for('update').limit(1);
     if (!on) {

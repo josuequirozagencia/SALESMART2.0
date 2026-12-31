@@ -110,6 +110,7 @@ function contactsServer(c: Contact) {
     ...authed(ME_ADMIN),
     'GET /contacts': () => { calls.n += 1; return { body: { items: [c], next_cursor: null, total: 1, access: { view_all: true, write: true, delete: true } } }; },
     'GET /contacts/owners': () => ({ body: { items: [] } }),
+    'GET /contacts/c1/journey': () => ({ body: { steps: [] } }),
   };
   return { routes, calls };
 }

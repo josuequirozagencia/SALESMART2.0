@@ -1,5 +1,5 @@
 {
-  "id": "a356cc98-ec57-47bf-bfff-23188ee1e803",
+  "id": "be4ea4f4-c173-4191-bcbb-85a7c7426eec",
   "prevId": "0a5afc26-b37d-44c9-abd0-8d61507ff3da",
   "version": "7",
   "dialect": "postgresql",
@@ -14912,6 +14912,13 @@
           "notNull": true,
           "default": false
         },
+        "mark_registration": {
+          "name": "mark_registration",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "heading": {
           "name": "heading",
           "type": "text",
@@ -20476,7 +20483,7 @@
       "checkConstraints": {
         "meta_events_type_valid": {
           "name": "meta_events_type_valid",
-          "value": "\"meta_events\".\"type\" IN ('Lead', 'Schedule', 'Purchase', 'SaleCanceled', 'InitiateCheckout')"
+          "value": "\"meta_events\".\"type\" IN ('Lead', 'CompleteRegistration', 'Schedule', 'Purchase', 'SaleCanceled', 'InitiateCheckout')"
         },
         "meta_events_status_valid": {
           "name": "meta_events_status_valid",
@@ -21603,7 +21610,7 @@
         },
         "notifications_connection_shape": {
           "name": "notifications_connection_shape",
-          "value": "(\"notifications\".\"type\" = 'connection_health' AND \"notifications\".\"channel_account_id\" IS NOT NULL AND \"notifications\".\"alert_reason\" IN ('lag', 'silent', 'failed', 'backlog', 'token_rejected') AND \"notifications\".\"conversation_id\" IS NULL AND \"notifications\".\"message_id\" IS NULL AND \"notifications\".\"task_id\" IS NULL AND \"notifications\".\"sale_id\" IS NULL AND \"notifications\".\"actor_id\" IS NULL) OR (\"notifications\".\"type\" <> 'connection_health' AND \"notifications\".\"channel_account_id\" IS NULL AND \"notifications\".\"alert_reason\" IS NULL)"
+          "value": "(\"notifications\".\"type\" = 'connection_health' AND \"notifications\".\"channel_account_id\" IS NOT NULL AND \"notifications\".\"alert_reason\" IN ('lag', 'silent', 'failed', 'backlog') AND \"notifications\".\"conversation_id\" IS NULL AND \"notifications\".\"message_id\" IS NULL AND \"notifications\".\"task_id\" IS NULL AND \"notifications\".\"sale_id\" IS NULL AND \"notifications\".\"actor_id\" IS NULL) OR (\"notifications\".\"type\" <> 'connection_health' AND \"notifications\".\"channel_account_id\" IS NULL AND \"notifications\".\"alert_reason\" IS NULL)"
         },
         "notifications_sale_shape": {
           "name": "notifications_sale_shape",
@@ -29931,7 +29938,7 @@
         },
         "tags_system_key_valid": {
           "name": "tags_system_key_valid",
-          "value": "\"tags\".\"system_key\" IS NULL OR \"tags\".\"system_key\" IN ('lead', 'appointment', 'sale', 'checkout')"
+          "value": "\"tags\".\"system_key\" IS NULL OR \"tags\".\"system_key\" IN ('lead', 'registration', 'appointment', 'sale', 'checkout')"
         },
         "tags_system_consistent": {
           "name": "tags_system_consistent",
@@ -31623,12 +31630,6 @@
         "templates_sync_error": {
           "name": "templates_sync_error",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "token_rejected_at": {
-          "name": "token_rejected_at",
-          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },

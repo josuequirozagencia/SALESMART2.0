@@ -1483,7 +1483,14 @@
       "idx": 211,
       "version": "7",
       "when": 1802700000000,
-      "tag": "0211_token_rechazado_por_meta",
+      "tag": "0211_registro_y_recorrido",
+      "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "7",
+      "when": 1802800000000,
+      "tag": "0212_token_rechazado_por_meta",
       "breakpoints": true
     }
   ]

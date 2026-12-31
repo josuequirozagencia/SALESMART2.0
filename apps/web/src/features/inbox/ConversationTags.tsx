@@ -8,7 +8,7 @@ import { Icon } from '../../ui/Icon';
 import { Modal } from '../../ui/Modal';
 import { Pill } from '../../ui/Pill';
 import { TagBadge } from '../../ui/TagBadge';
-import { leadNotice, useCreateTag, useSetLead, useTags } from '../tags/useTags';
+import { isMarkable, MARK_LABEL, type MarkKey, useCreateTag, useSetMark, useTags } from '../tags/useTags';
 
 const DEFAULT_COLOR = '#4f46e5';
 
@@ -29,8 +29,30 @@ function useSetContactTags(c: Conversation) {
 /** Con más etiquetas que esto, el editor compacto ofrece un buscador. */
 const SEARCH_FROM = 8;
 
+/** Una etiqueta del sistema que se coloca a mano: al marcarla sale su evento a Meta, una vez por contacto. */
+function MarkRow({ c, mark, onError }: { c: Conversation; mark: MarkKey; onError: (m: string | undefined) => void }) {
+  const set = useSetMark(c.contact.id, mark);
+  const [msg, setMsg] = useState<string>();
+  const on = c.tags.some((t) => t.system_key === mark);
+  const toggle = (): void => {
+    onError(undefined);
+    setMsg(undefined);
+    set.mutate(!on, { onSuccess: (r) => setMsg(r.notice), onError: (e) => onError(friendlyError(e, `No pudimos cambiar «${MARK_LABEL[mark]}».`)) });
+  };
+  return (
+    <>
+      <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg px-2 hover:bg-surface2">
+        <input type="checkbox" checked={on} disabled={set.isPending} onChange={toggle} className="size-4 shrink-0" />
+        <span className="text-[14px] font-semibold">{MARK_LABEL[mark]}</span>
+        <span className="text-[12px] text-muted">Al marcarlo se avisa a Meta (una vez por contacto)</span>
+      </label>
+      {msg ? <p role="status" className="px-2 text-[12.5px] text-muted">{msg}</p> : null}
+    </>
+  );
+}
+
 /**
- * El editor de etiquetas: «Lead» (del sistema) se marca y desmarca a mano y al marcarla sale el Lead a Meta; las otras del sistema solo se ven; las personalizadas se marcan y desmarcan. `compact` (popover del chat móvil, v13 S1.2): con buscador si hay más de 8 y la creación
+ * El editor de etiquetas: «Lead» y «Registro completado» (del sistema) se marcan y desmarcan a mano y al marcarlas sale su evento a Meta; las otras del sistema solo se ven; las personalizadas se marcan y desmarcan. `compact` (popover del chat móvil, v13 S1.2): con buscador si hay más de 8 y la creación
  * escondida tras «Crear etiqueta». Crear exige `tags.manage` (el servidor lo informa en `access.manage`); asignar sigue las reglas de edición de contactos, así que si la persona no puede,
  * el servidor responde y se le dice.
  */
@@ -38,18 +60,10 @@ function TagsEditor({ c, compact = false }: { c: Conversation; compact?: boolean
   const tags = useTags();
   const setTags = useSetContactTags(c);
   const create = useCreateTag();
-  const lead = useSetLead(c.contact.id);
   const [name, setName] = useState('');
   const [color, setColor] = useState(DEFAULT_COLOR);
   const [error, setError] = useState<string>();
-  const [leadMsg, setLeadMsg] = useState<string>();
   const [query, setQuery] = useState('');
-  const hasLead = c.tags.some((t) => t.system_key === 'lead');
-  const toggleLead = (): void => {
-    setError(undefined);
-    setLeadMsg(undefined);
-    lead.mutate(!hasLead, { onSuccess: (r) => setLeadMsg(leadNotice(r)), onError: (e) => setError(friendlyError(e, 'No pudimos cambiar el Lead.')) });
-  };
   const [creating, setCreating] = useState(!compact);
   const mine = new Set(c.tags.filter((t) => !t.is_system).map((t) => t.id));
   const custom = (tags.data?.items ?? []).filter((t) => !t.is_system);
@@ -82,14 +96,10 @@ function TagsEditor({ c, compact = false }: { c: Conversation; compact?: boolean
       {error ? <Alert>{error}</Alert> : null}
       <div className="grid gap-1">
         <span className="text-[12.5px] font-semibold text-muted">Del sistema</span>
-        <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg px-2 hover:bg-surface2">
-          <input type="checkbox" checked={hasLead} disabled={lead.isPending} onChange={toggleLead} className="size-4" />
-          <span className="text-[14px] font-semibold">Lead</span>
-          <span className="text-[12px] text-muted">Al marcarlo se avisa a Meta (una vez por contacto)</span>
-        </label>
-        {leadMsg ? <p role="status" className="px-2 text-[12.5px] text-muted">{leadMsg}</p> : null}
-        {c.tags.some((t) => t.is_system && t.system_key !== 'lead') ? (
-          <div className="flex flex-wrap gap-1.5 px-2">{c.tags.filter((t) => t.is_system && t.system_key !== 'lead').map((t) => <Pill key={t.id} kind="muted">{t.name}</Pill>)}</div>
+        <MarkRow c={c} mark="lead" onError={setError} />
+        <MarkRow c={c} mark="registration" onError={setError} />
+        {c.tags.some((t) => t.is_system && !isMarkable(t)) ? (
+          <div className="flex flex-wrap gap-1.5 px-2">{c.tags.filter((t) => t.is_system && !isMarkable(t)).map((t) => <Pill key={t.id} kind="muted">{t.name}</Pill>)}</div>
         ) : null}
       </div>
       {tags.isSuccess ? (
@@ -201,27 +211,28 @@ export function TagsPopoverButton({ c }: { c: Conversation }) {
 
 /**
  * Las etiquetas del contacto como chips. Cada etiqueta PERSONALIZADA lleva un × para quitarla (no borra al contacto ni la conversación; se audita y, si estaba enviada a GoHighLevel, se
- * quita allá por el mismo flujo de siempre). «Lead» también lleva × (se maneja a mano); Cita agendada y Venta no: solo las pone el sistema.
+ * quita allá por el mismo flujo de siempre). «Lead» y «Registro completado» también llevan × (se manejan a mano); Cita agendada y Venta no: solo las pone el sistema.
  */
 export function RemovableTags({ c }: { c: Conversation }) {
   const setTags = useSetContactTags(c);
-  const lead = useSetLead(c.contact.id);
+  const lead = useSetMark(c.contact.id, 'lead');
+  const registration = useSetMark(c.contact.id, 'registration');
   const [error, setError] = useState<string>();
   const remove = (t: ContactTag): void => {
     setError(undefined);
-    if (t.system_key === 'lead') return lead.mutate(false, { onError: (e) => setError(friendlyError(e, 'No pudimos quitar el Lead.')) });
+    if (isMarkable(t)) return (t.system_key === 'lead' ? lead : registration).mutate(false, { onError: (e) => setError(friendlyError(e, `No pudimos quitar «${t.name}».`)) });
     const next = c.tags.filter((x) => !x.is_system && x.id !== t.id).map((x) => x.id);
     setTags.mutate(next, { onError: (e) => setError(friendlyError(e, 'No pudimos quitar la etiqueta.')) });
   };
   return (
     <>
       {c.tags.map((t) =>
-        t.is_system && t.system_key !== 'lead' ? (
+        t.is_system && !isMarkable(t) ? (
           <TagChip key={t.id} t={t} />
         ) : (
           <span key={t.id} className="inline-flex items-center gap-0.5">
             <TagChip t={t} />
-            <button type="button" aria-label={`Quitar la etiqueta «${t.name}»`} title="Quitar la etiqueta" disabled={setTags.isPending || lead.isPending} onClick={() => remove(t)} className="grid size-5 place-items-center rounded-full text-[13px] leading-none text-muted hover:bg-surface2 hover:text-fg disabled:opacity-50 max-md:size-8">×</button>
+            <button type="button" aria-label={`Quitar la etiqueta «${t.name}»`} title="Quitar la etiqueta" disabled={setTags.isPending || lead.isPending || registration.isPending} onClick={() => remove(t)} className="grid size-5 place-items-center rounded-full text-[13px] leading-none text-muted hover:bg-surface2 hover:text-fg disabled:opacity-50 max-md:size-8">×</button>
           </span>
         ),
       )}

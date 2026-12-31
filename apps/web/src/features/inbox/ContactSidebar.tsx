@@ -22,6 +22,7 @@ import { useRequestPhone } from './useInbox';
 import { useNow } from '../../lib/useNow';
 import { Tile } from './SheetButton';
 import { Pill } from '../../ui/Pill';
+import { JourneyPanel } from '../contacts/JourneyPanel';
 import { AttributionSection } from '../contacts/AttributionSection';
 import { customText } from '../contacts/columns';
 import { QualificationSection } from '../contacts/QualificationSection';
@@ -234,6 +235,8 @@ export function ContactSidebar({ c, onClose, actions }: { c: Conversation; onClo
           </Block>
 
           {contact.attribution ? <Block id="origin" title="Origen del lead" st={st}><AttributionSection contact={contact} /></Block> : null}
+
+          <Block id="journey" title="Recorrido" st={st} byDefault={false}><JourneyPanel contactId={contact.id} /></Block>
 
           {filled.length > 0 ? (
             <Block id="custom" title="Campos personalizados" st={st}>

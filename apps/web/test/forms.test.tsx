@@ -15,7 +15,7 @@ const FIELDS: FormField[] = [
 ];
 const detail = (over: Partial<FormDetail> = {}): FormDetail => ({
   id: 'f1', name: 'Landing de cursos', description: null, status: 'draft', field_count: 3, submissions: 0, last_submission_at: null, public_token: '8a1d2e3f-0000-4000-8000-000000000001', created_at: AT,
-  queue_id: null, pipeline_id: null, stage_id: null, extra_tag_id: null, mark_lead: false, consent_text: 'Acepto que me contacten por WhatsApp y por teléfono para atender mi solicitud.', thanks_message: '¡Gracias! Recibimos tus datos y te contactaremos en breve.', redirect_url: null,
+  queue_id: null, pipeline_id: null, stage_id: null, extra_tag_id: null, mark_lead: false, mark_registration: false, consent_text: 'Acepto que me contacten por WhatsApp y por teléfono para atender mi solicitud.', thanks_message: '¡Gracias! Recibimos tus datos y te contactaremos en breve.', redirect_url: null,
   allowed_domains: [], phone_prefix: '+593', follow_up: { task: true, channel_id: null, template_id: null, params: {}, text: null, ai: false }, owner_id: null, design: { button_color: '#6a44f2', button_shape: 'rounded', button_text: 'Enviar' }, booking: { type_id: null, agenda_id: null, order: 'form_first', channel_id: null, template_id: null, params: {}, days: null }, disqualified_message: '¡Gracias! Por ahora no podemos agendarte.', heading: null, intro: null, fields: FIELDS, missing: [], ...over,
 });
 const card = (d: FormDetail): FormCard => ({ id: d.id, name: d.name, description: d.description, status: d.status, field_count: d.fields.length, submissions: d.submissions, last_submission_at: d.last_submission_at, public_token: d.public_token, created_at: d.created_at });

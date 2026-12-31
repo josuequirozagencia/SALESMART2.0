@@ -390,7 +390,7 @@ describe('envío público', () => {
     const r = await submit(token, { event_id: 'pixel-evt-123456', source_url: 'https://landing.test/oferta?x=1', utm: { utm_source: 'facebook', utm_campaign: 'octubre', secreto: 'no' }, fbc: 'fb.1.1700000000.abc', fbp: 'fb.1.1700000000.123' }, { ua: 'Mozilla/5.0 (Prueba)' });
     expect(r.status).toBe(200);
     expect(r.headers['access-control-allow-origin']).toBe(LANDING);
-    expect(r.body).toEqual({ ok: true, event_id: 'pixel-evt-123456', lead: true, message: '¡Gracias, te escribimos!', redirect_url: null, booking: null });
+    expect(r.body).toEqual({ ok: true, event_id: 'pixel-evt-123456', lead: true, registration_event_id: null, message: '¡Gracias, te escribimos!', redirect_url: null, booking: null });
 
     const [c] = await contactRows();
     expect(c).toMatchObject({ name: 'Lucía Paredes', email: 'lucia@example.com', source: 'form', consent: 'granted', phone: '+593984217730', owner_id: IDS.carol });

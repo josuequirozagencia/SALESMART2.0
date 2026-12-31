@@ -4631,7 +4631,7 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 
 **Qué pasó.** Una conexión de WhatsApp oficial quedó con un token que Meta rechazaba desde el 2026-12-29 y nadie lo supo durante casi un día: el error solo se veía en el selector de plantillas o al fallar un mensaje.
 
-1. **Se anota desde cuándo** en `whatsapp_accounts.token_rejected_at` (migración `0211`): al sincronizar plantillas (cada 30 min), al primer rechazo de un envío (sin esperar a los reintentos) y con «Comprobar». Lo borra cualquier sí de Meta (sincronizar, enviar, comprobar) o un token nuevo ya comprobado. Que Meta no responda o no encuentre el número no cambia nada.
+1. **Se anota desde cuándo** en `whatsapp_accounts.token_rejected_at` (migración `0212`): al sincronizar plantillas (cada 30 min), al primer rechazo de un envío (sin esperar a los reintentos) y con «Comprobar». Lo borra cualquier sí de Meta (sincronizar, enviar, comprobar) o un token nuevo ya comprobado. Que Meta no responda o no encuentre el número no cambia nada.
 2. **Carrera:** si mientras se preguntaba con el token viejo alguien pegó uno nuevo (`last_check_at` posterior a la pregunta), ese rechazo no se anota.
 3. **Aviso:** motivo `token_rejected` (crítico) en «Salud de las conexiones» y una alerta en la campana, en vivo, a quienes tienen `channels.manage`, en la siguiente pasada de la tarea (cada 5 min). Se retira sola al resolverse. Quien ya la leyó no la recibe otra vez hasta 24 h después, si el rechazo sigue; un rechazo nuevo avisa siempre.
 
@@ -4640,3 +4640,22 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 **Multi-tenancy y seguridad.** Columna en una tabla con RLS ya forzada; ni el token ni datos del cliente salen en la alerta. **Impacto:** la migración es compatible con el código anterior y va ANTES de desplegar.
 
 **Sin hacer:** cuentas de Zernio, QR y GoHighLevel (tienen su propio estado de conexión), correo y push. **Sin validar** con un token vencido real de Meta ni en navegador real.
+
+## ADR-107 — «Registro completado», primer y último clic y recorrido del cliente (amplía ADR-45, ADR-55, ADR-90, ADR-104 y ADR-105)
+
+**Estado:** pedido por el responsable el 2026-12-31 (la etiqueta fija que envía `CompleteRegistration` y ver el recorrido del cliente). Precisiones PROPUESTAS. Migración `0211` (`when` 1802700000000): `forms.mark_registration` y los valores nuevos `registration` (etiqueta) y `CompleteRegistration` (evento).
+
+**Contexto.** Las campañas llevan a una página con el formulario. El Lead sale cuando la empresa pone la etiqueta (ADR-105), pero nada le decía a Meta quién terminó el registro; la cita y la venta de quien llegó por la página se omitían, porque solo se atribuían a clics que abren WhatsApp; y del recorrido solo quedaba la última llegada, la del envío.
+
+**Decisión.**
+1. **Etiqueta del sistema «Registro completado».** No se renombra ni se borra. La ponen una persona, una automatización o un formulario con la casilla encendida (apagada por omisión). Al ponerla sale `CompleteRegistration` una vez, como evento de sitio web con los datos de la visita guardada. Sin formulario detrás, queda omitido con su motivo. Si la empresa ya tenía una etiqueta propia con ese nombre, la suya se conserva y la del sistema se llama «Registro completado (Meta)».
+2. **Cita y venta de quien llegó por la página** (`Schedule`, `Purchase`) salen como eventos de sitio web con los datos de esa visita. Manda, en este orden: la visita con clic de Meta, el clic que abrió WhatsApp, la visita sin clic.
+3. **Sin contar doble.** La página recibe `salesmart:registration` y `salesmart:booking` con el mismo `event_id` que envía el servidor.
+4. **Primer y último clic.** El código del formulario recuerda en el navegador (`ss_visits_v1`, almacenamiento propio del sitio) la primera llegada con datos de campaña y las cuatro últimas, y las manda con el envío. El servidor las guarda como toques `page_visit` y con ellas pone el primer y el último toque del contacto.
+5. **Recorrido** (`GET /v1/contacts/:id/journey`): clics, formularios, primer mensaje, etiquetas, citas, asistencia y ventas, en orden. Se ve en la ficha («Actividad») y en el panel del chat. Los anuncios se anotan en `ad_creatives` por su id para que la tarea de siempre pida a Meta el nombre y la miniatura.
+
+**Seguridad y multiempresa.** Todo bajo RLS; 404 uniforme y prueba A↔B en las tres rutas nuevas. En el recorrido, cada persona ve solo las citas y ventas que su permiso permite. Las llegadas vienen de un navegador ajeno: se leen con tolerancia, a lo sumo 5, no futuras ni de más de 180 días, solo parámetros de campaña conocidos y un id de anuncio de solo dígitos; una mala se descarta sin impedir el envío.
+
+**Alternativas descartadas.** Un identificador de visitante en el servidor con una llamada por página vista (más datos de personas que nunca se registran y otra ruta pública que proteger); reutilizar el evento Lead para los registros (mezcla dos señales y rompe el criterio de ADR-105); una tabla propia para el recorrido (los hechos ya están guardados: se arma al leer).
+
+**Límites conocidos.** El recorrido previo solo se une en el mismo navegador y sitio (Safari puede borrar ese almacenamiento a los 7 días) y no hay historia anterior a la publicación. Para saber el anuncio, cada anuncio debe llevar los parámetros de URL (`utm_ad_id={{ad.id}}`…); para la miniatura y los nombres, el token de Meta necesita `ads_read`. Si el Lead ya salió, una visita posterior por un formulario que no marca el registro no reemplaza la guardada. Quien usa el Pixel con un código propio debe añadir los `eventID`; si no, la cita se contaría dos veces. **Sin validar** contra Meta real.

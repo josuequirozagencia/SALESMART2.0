@@ -125,6 +125,9 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   // El Lead a mano (2026-11-23): el asesor coloca o quita la etiqueta del sistema «Lead» y al colocarla sale el Lead a Meta. Mismas pruebas.
   { route: 'PUT /v1/contacts/:id/lead', kind: 'tenant', isolationTest: '../../attribution/attribution.test.ts' },
   { route: 'DELETE /v1/contacts/:id/lead', kind: 'tenant', isolationTest: '../../attribution/attribution.test.ts' },
+  { route: 'PUT /v1/contacts/:id/registration', kind: 'tenant', isolationTest: '../../attribution/journey.test.ts' },
+  { route: 'DELETE /v1/contacts/:id/registration', kind: 'tenant', isolationTest: '../../attribution/journey.test.ts' },
+  { route: 'GET /v1/contacts/:id/journey', kind: 'tenant', isolationTest: '../../attribution/journey.test.ts' },
   { route: 'GET /v1/contacts/:id/qualification', kind: 'tenant', isolationTest: '../../contacts/qualification.test.ts' },
   { route: 'PUT /v1/contacts/:id/qualification', kind: 'tenant', isolationTest: '../../contacts/qualification.test.ts' },
   { route: 'DELETE /v1/contacts/:id/qualification', kind: 'tenant', isolationTest: '../../contacts/qualification.test.ts' },

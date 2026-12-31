@@ -34,7 +34,7 @@ export type MessagingDatasetDto = z.infer<typeof messagingDatasetSchema>;
 export const eventsQuerySchema = z
   .object({
     status: z.enum(['pending', 'sent', 'skipped', 'blocked', 'failed', 'expired', 'cancelled', 'held']).optional(),
-    type: z.enum(['Lead', 'Schedule', 'Purchase', 'SaleCanceled']).optional(),
+    type: z.enum(['Lead', 'CompleteRegistration', 'Schedule', 'Purchase', 'SaleCanceled']).optional(),
     cursor: z.string().max(200).optional(),
     limit: z.coerce.number().int().min(1).max(50).optional(),
   })

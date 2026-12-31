@@ -22,7 +22,7 @@ const STATUS: Record<MetaEvent['status'], { label: string; kind: PillKind }> = {
   cancelled: { label: 'Cancelado', kind: 'muted' },
   held: { label: 'Espera la etiqueta Lead', kind: 'muted' },
 };
-const TYPE_LABEL: Record<MetaEvent['type'], string> = { Lead: 'Lead', Schedule: 'Cita (Schedule)', Purchase: 'Compra (Purchase)', SaleCanceled: 'Venta cancelada' };
+const TYPE_LABEL: Record<MetaEvent['type'], string> = { Lead: 'Lead', CompleteRegistration: 'Registro completado (CompleteRegistration)', Schedule: 'Cita (Schedule)', Purchase: 'Compra (Purchase)', SaleCanceled: 'Venta cancelada' };
 const GRACE_CHOICES = [0, 15, 30, 60, 120, 360, 720, 1440];
 const graceLabel = (m: number): string => (m === 0 ? 'Al instante' : m < 60 ? `${m} minutos` : m % 60 === 0 ? `${m / 60} ${m === 60 ? 'hora' : 'horas'}` : `${m} minutos`);
 
