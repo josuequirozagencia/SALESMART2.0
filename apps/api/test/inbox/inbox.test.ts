@@ -531,7 +531,7 @@ describe('listado', () => {
     expect(a.queues.map((x) => x.name)).toEqual(['Ventas']);
     expect(a.channels).toMatchObject([{ name: 'Ventas', state: 'active' }]);
     expect(a.owners.map((x) => x.name)).toEqual(['Alicia Torres', 'Carolina Vera', 'Eva Mora']);
-    expect(a.tags.map((x) => x.name).sort()).toEqual(['Cita agendada', 'Lead', 'Venta']);
+    expect(a.tags.map((x) => x.name).sort()).toEqual(['Cita agendada', 'Lead', 'Registro completado', 'Venta']);
     expect((await ok<{ owners: unknown[] }>(await call('GET', '/conversations/options', T.carol))).owners).toEqual([]);
     const b = await ok<{ queues: unknown[]; channels: Array<{ name: string }> }>(await call('GET', '/conversations/options', T.bob));
     expect(b.queues).toEqual([]);
