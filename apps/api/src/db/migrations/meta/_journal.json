@@ -1485,6 +1485,13 @@
       "when": 1802700000000,
       "tag": "0211_registro_y_recorrido",
       "breakpoints": true
+    },
+    {
+      "idx": 212,
+      "version": "7",
+      "when": 1802800000000,
+      "tag": "0212_ganado_por_venta",
+      "breakpoints": true
     }
   ]
 }

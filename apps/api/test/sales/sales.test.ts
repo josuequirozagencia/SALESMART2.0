@@ -270,6 +270,53 @@ describe('registrar una venta', () => {
   });
 });
 
+describe('el que compra queda en la etapa ganada (ADR-108)', () => {
+  interface Won { id: string; status: string; amount: string; currency: string; owner_id: string | null; lost_reason: string | null; stage: string; kind: string }
+  const opps = async (contact: string): Promise<Won[]> =>
+    (await admin.query(`SELECT o.id, o.status, o.amount, o.currency, o.owner_id, o.lost_reason, s.name AS stage, s.kind FROM opportunities o JOIN pipeline_stages s ON s.id = o.stage_id WHERE o.contact_id = $1 AND o.deleted_at IS NULL ORDER BY o.created_at`, [contact])).rows as Won[];
+
+  it('sin oportunidad, la venta la crea ya ganada con el total y la vendedora, y sale en el tablero', async () => {
+    const { conv, contact } = await mkConv();
+    const s = await mk(conv, { amount: 40 });
+    const rows = await opps(contact);
+    expect(rows).toEqual([expect.objectContaining({ status: 'won', kind: 'won', stage: 'Ganado', amount: '40.00', currency: 'USD', owner_id: IDS.carol })]);
+    expect((await admin.query(`SELECT opportunity_id FROM sales WHERE id = $1`, [s.id])).rows[0].opportunity_id).toBe(rows[0]!.id);
+    expect((await admin.query(`SELECT from_stage_id, origin FROM stage_history WHERE opportunity_id = $1`, [rows[0]!.id])).rows).toEqual([{ from_stage_id: null, origin: 'system' }]);
+    const board = await json<{ items: Array<{ contact: { id: string } }> }>(await call('GET', '/opportunities?status=won', T.carol));
+    expect(board.items.map((o) => o.contact.id)).toEqual([contact]);
+    expect((await json<{ items: unknown[] }>(await call('GET', '/opportunities?status=won', T.bob))).items).toEqual([]); // otra empresa no la ve
+  });
+
+  it('una perdida pasa a ganada y una segunda venta no crea otra tarjeta', async () => {
+    const { conv, contact } = await mkConv();
+    const o = await json<{ id: string; pipeline_id: string }>(await call('POST', '/opportunities', T.carol, { contact_id: contact }));
+    const lost = await json<{ stages: Array<{ id: string; kind: string }> }>(await call('POST', `/pipelines/${o.pipeline_id}/stages`, T.alice, { name: 'Perdido', kind: 'lost' }));
+    expect((await call('POST', `/opportunities/${o.id}/move`, T.carol, { stage_id: lost.stages.find((x) => x.kind === 'lost')!.id, lost_reason: 'Precio' })).status).toBe(200);
+    await mk(conv);
+    expect(await opps(contact)).toEqual([expect.objectContaining({ id: o.id, status: 'won', stage: 'Ganado', lost_reason: null })]);
+    await mk(conv);
+    expect(await opps(contact)).toHaveLength(1);
+  });
+
+  it('una etiqueta propia «venta» también gana; otra etiqueta, no', async () => {
+    const tag = async (name: string): Promise<string> => (await admin.query(`INSERT INTO tags(id, organization_id, name, color, is_system) VALUES (gen_random_uuid(), $1, $2, '#d97706', false) RETURNING id`, [ORG_A, name])).rows[0].id as string;
+    const venta = await tag('VENTA');
+    const vip = await tag('VIP');
+    const { contact } = await mkConv();
+    expect((await call('PATCH', `/contacts/${contact}`, T.alice, { tag_ids: [vip] })).status).toBe(200);
+    expect(await opps(contact)).toEqual([]);
+    expect((await call('PATCH', `/contacts/${contact}`, T.alice, { tag_ids: [vip, venta] })).status).toBe(200);
+    expect(await opps(contact)).toEqual([expect.objectContaining({ status: 'won', amount: '0.00', owner_id: IDS.carol })]);
+  });
+
+  it('dos ventas a la vez de un contacto sin oportunidad dejan UNA tarjeta', async () => {
+    const { conv, contact } = await mkConv();
+    const rs = await Promise.all([1, 2, 3].map(() => sell(T.carol, { conversation_id: conv, product_id: productA, amount: 25 })));
+    expect(rs.map((r) => r.status)).toEqual([201, 201, 201]);
+    expect(await opps(contact)).toHaveLength(1);
+  });
+});
+
 describe('vender desde el contacto, sin conversación (ADR-85)', () => {
   let n = 0;
   /** Un contacto creado a mano (sin clic de anuncio ni conversación). */
