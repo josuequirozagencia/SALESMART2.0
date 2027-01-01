@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable, Optional, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { and, asc, desc, eq, inArray, isNull, or, sql, type SQL, gte, lt } from 'drizzle-orm';
 import { isAgentSeat } from '../agent-seats';
 import { contactPhones, contacts, Database, opportunities, pipelines, pipelineStages, stageHistory, type TenantTx } from '../../db';
@@ -10,7 +10,7 @@ import { ContactsService, type ContactScope, type DateContext } from '../contact
 import { resolveDateFilter } from '../../time/date-filter';
 import { OrgMembersService } from '../organizations';
 import { PipelinesService } from '../pipelines';
-import { SystemTagsService, type TagView } from '../tags';
+import { SystemTagsService, TagChangeBus, type TagView } from '../tags';
 import type { CreateOpportunityDto, ListOpportunitiesQuery, MoveOpportunityDto, SummaryQuery, UpdateOpportunityDto } from './opportunities.dto';
 import { followUpSummaries } from '../../db/follow-up-summary';
 import { qualificationSummaries, type QualificationSummary } from '../../db/qualification-summary';
@@ -72,6 +72,8 @@ export interface StageSummary {
 }
 
 const AUDIT = 'opportunity';
+/** «Venta», sin distinguir mayúsculas ni espacios alrededor. La migración 0212 usa la misma regla. */
+const isSaleTagName = (name: string): boolean => name.trim().toLowerCase() === 'venta';
 const TS_TEXT = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?[+-]\d{2}(:\d{2})?$/;
 const UUID_TEXT = /^[0-9a-f-]{36}$/i;
 const like = (q: string): string => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -100,7 +102,9 @@ export interface AiStagePlan {
 export const DEFAULT_LOST_REASON = 'Sin respuesta';
 
 @Injectable()
-export class OpportunitiesService {
+export class OpportunitiesService implements OnModuleInit, OnModuleDestroy {
+  private unsubscribe: (() => void) | undefined;
+
   constructor(
     @Inject(Database) private readonly db: Database,
     @Inject(ContactsService) private readonly contactsSvc: ContactsService,
@@ -108,7 +112,22 @@ export class OpportunitiesService {
     @Inject(OrgMembersService) private readonly members: OrgMembersService,
     @Inject(SystemTagsService) private readonly systemTags: SystemTagsService,
     @Optional() @Inject(DomainEventBus) private readonly events?: DomainEventBus,
+    @Optional() @Inject(TagChangeBus) private readonly tagBus?: TagChangeBus,
   ) {}
+
+  /**
+   * Una etiqueta PROPIA de la empresa llamada «Venta» (de antes de la del sistema, o traída de GoHighLevel) también gana la oportunidad (ADR-108). La del sistema no se escucha: solo la pone la venta,
+   * que ya llama a `markWon` con su monto.
+   */
+  onModuleInit(): void {
+    this.unsubscribe = this.tagBus?.subscribe(async (tx, c) => {
+      if (c.op === 'add' && c.tagKind === 'custom' && isSaleTagName(c.tagName)) await this.markWon(tx, c.contactId, null);
+    });
+  }
+
+  onModuleDestroy(): void {
+    this.unsubscribe?.();
+  }
 
   /**
    * El lead cambia de manos (transferir una conversación, M5.5): las oportunidades ABIERTAS del contacto que eran de quien lo tenía —o de nadie— pasan a la nueva persona.
@@ -130,26 +149,64 @@ export class OpportunitiesService {
   }
 
   /**
-   * Una venta se registra (M6.2, F14): la oportunidad ABIERTA más reciente del contacto pasa a la etapa ganada de su pipeline, con su historial (origen `system`) y
-   * auditoría. Dentro de la transacción de quien llama. Sin oportunidad abierta o sin etapa ganada vigente no hace nada. Devuelve el id de la oportunidad ganada.
+   * El contacto compró (F14, ADR-108): queda en la etapa ganada. Lo llaman la venta y la etiqueta propia «Venta», dentro de su transacción. En este orden:
+   * la oportunidad ABIERTA más reciente pasa a ganada; si no hay abierta y ya hay una ganada, no hace nada; si solo hay perdidas, la más reciente pasa a ganada; sin ninguna, se crea ya ganada en el
+   * primer pipeline (con el monto y el responsable indicados). Historial de origen `system`, auditoría y aviso `stage_changed` (nunca `opportunity_created`: no es un lead nuevo). Devuelve el id de la
+   * oportunidad que quedó ganada AHORA, o null.
    */
-  async markWon(tx: TenantTx, contactId: string, userId: string | null): Promise<string | null> {
-    const [opp] = await tx
-      .select()
-      .from(opportunities)
-      .where(and(eq(opportunities.contactId, contactId), eq(opportunities.status, 'open'), isNull(opportunities.deletedAt)))
-      .orderBy(desc(opportunities.createdAt))
-      .limit(1)
-      .for('update');
-    if (!opp) return null;
-    const [won] = await tx.select().from(pipelineStages).where(and(eq(pipelineStages.pipelineId, opp.pipelineId), eq(pipelineStages.kind, 'won'), isNull(pipelineStages.deletedAt))).limit(1);
+  async markWon(tx: TenantTx, contactId: string, userId: string | null, fresh: { amount?: string; currency?: string; ownerId?: string | null } = {}): Promise<string | null> {
+    const latest = async (status: 'open' | 'won' | 'lost'): Promise<OppRow | undefined> =>
+      (
+        await tx
+          .select()
+          .from(opportunities)
+          .where(and(eq(opportunities.contactId, contactId), eq(opportunities.status, status), isNull(opportunities.deletedAt)))
+          .orderBy(desc(opportunities.createdAt), desc(opportunities.id))
+          .limit(1)
+          .for('update')
+      )[0];
+    const open = await latest('open');
+    if (open) return this.win(tx, open, userId);
+    // Dos avisos a la vez (una venta y una etiqueta) no deben crear dos ganadas: se espera el turno del contacto y se vuelve a mirar
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`won:${contactId}`}, 0))`);
+    if (await latest('won')) return null;
+    const lost = await latest('lost');
+    if (lost) return this.win(tx, lost, userId);
+    return this.createWon(tx, contactId, userId, fresh);
+  }
+
+  private async win(tx: TenantTx, opp: OppRow, userId: string | null): Promise<string | null> {
+    const won = await this.wonStageOf(tx, opp.pipelineId);
     if (!won) return null;
     const now = new Date();
     await tx.update(opportunities).set({ stageId: won.id, status: 'won', lostReason: null, closedAt: now, stageEnteredAt: now, updatedAt: now }).where(eq(opportunities.id, opp.id));
     await tx.insert(stageHistory).values({ opportunityId: opp.id, fromStageId: opp.stageId, toStageId: won.id, userId, origin: 'system' });
     await writeAudit(tx, { entityType: AUDIT, entityId: opp.id, field: 'stage_id', oldValue: opp.stageId, newValue: { stage_id: won.id, status: 'won' }, source: 'automation' });
-    await this.events?.emit(tx, { type: 'stage_changed', contactId, key: `stage_changed:${opp.id}:${won.id}:${now.getTime()}`, opportunityId: opp.id, pipelineId: opp.pipelineId, fromStageId: opp.stageId, toStageId: won.id, status: 'won' });
+    await this.events?.emit(tx, { type: 'stage_changed', contactId: opp.contactId, key: `stage_changed:${opp.id}:${won.id}:${now.getTime()}`, opportunityId: opp.id, pipelineId: opp.pipelineId, fromStageId: opp.stageId, toStageId: won.id, status: 'won' });
     return opp.id;
+  }
+
+  private async createWon(tx: TenantTx, contactId: string, userId: string | null, fresh: { amount?: string; currency?: string; ownerId?: string | null }): Promise<string | null> {
+    await this.pipelinesSvc.ensureDefault(tx);
+    const pipeline = await this.pipelineFor(tx, undefined);
+    const won = await this.wonStageOf(tx, pipeline.id);
+    if (!won) return null;
+    const [contact] = await tx.select({ ownerId: contacts.ownerId }).from(contacts).where(eq(contacts.id, contactId)).limit(1);
+    const ownerId = fresh.ownerId ?? contact?.ownerId ?? null;
+    const amount = fresh.amount ?? '0.00';
+    const now = new Date();
+    const [row] = await tx
+      .insert(opportunities)
+      .values({ pipelineId: pipeline.id, stageId: won.id, contactId, amount, ...(fresh.currency ? { currency: fresh.currency } : {}), ownerId, status: 'won', closedAt: now, stageEnteredAt: now, createdBy: userId })
+      .returning({ id: opportunities.id });
+    await tx.insert(stageHistory).values({ opportunityId: row!.id, fromStageId: null, toStageId: won.id, userId, origin: 'system' });
+    await writeAudit(tx, { entityType: AUDIT, entityId: row!.id, newValue: { contact_id: contactId, pipeline_id: pipeline.id, stage_id: won.id, status: 'won', amount, owner_id: ownerId }, source: 'automation' });
+    await this.events?.emit(tx, { type: 'stage_changed', contactId, key: `stage_changed:${row!.id}:${won.id}:${now.getTime()}`, opportunityId: row!.id, pipelineId: pipeline.id, fromStageId: null, toStageId: won.id, status: 'won' });
+    return row!.id;
+  }
+
+  private async wonStageOf(tx: TenantTx, pipelineId: string): Promise<StageRow | undefined> {
+    return (await tx.select().from(pipelineStages).where(and(eq(pipelineStages.pipelineId, pipelineId), eq(pipelineStages.kind, 'won'), isNull(pipelineStages.deletedAt))).limit(1))[0];
   }
 
   /**

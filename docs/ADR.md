@@ -4631,7 +4631,7 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 
 **Qué pasó.** Una conexión de WhatsApp oficial quedó con un token que Meta rechazaba desde el 2026-12-29 y nadie lo supo durante casi un día: el error solo se veía en el selector de plantillas o al fallar un mensaje.
 
-1. **Se anota desde cuándo** en `whatsapp_accounts.token_rejected_at` (migración `0212`): al sincronizar plantillas (cada 30 min), al primer rechazo de un envío (sin esperar a los reintentos) y con «Comprobar». Lo borra cualquier sí de Meta (sincronizar, enviar, comprobar) o un token nuevo ya comprobado. Que Meta no responda o no encuentre el número no cambia nada.
+1. **Se anota desde cuándo** en `whatsapp_accounts.token_rejected_at` (migración `0213`): al sincronizar plantillas (cada 30 min), al primer rechazo de un envío (sin esperar a los reintentos) y con «Comprobar». Lo borra cualquier sí de Meta (sincronizar, enviar, comprobar) o un token nuevo ya comprobado. Que Meta no responda o no encuentre el número no cambia nada.
 2. **Carrera:** si mientras se preguntaba con el token viejo alguien pegó uno nuevo (`last_check_at` posterior a la pregunta), ese rechazo no se anota.
 3. **Aviso:** motivo `token_rejected` (crítico) en «Salud de las conexiones» y una alerta en la campana, en vivo, a quienes tienen `channels.manage`, en la siguiente pasada de la tarea (cada 5 min). Se retira sola al resolverse. Quien ya la leyó no la recibe otra vez hasta 24 h después, si el rechazo sigue; un rechazo nuevo avisa siempre.
 
@@ -4659,3 +4659,25 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 **Alternativas descartadas.** Un identificador de visitante en el servidor con una llamada por página vista (más datos de personas que nunca se registran y otra ruta pública que proteger); reutilizar el evento Lead para los registros (mezcla dos señales y rompe el criterio de ADR-105); una tabla propia para el recorrido (los hechos ya están guardados: se arma al leer).
 
 **Límites conocidos.** El recorrido previo solo se une en el mismo navegador y sitio (Safari puede borrar ese almacenamiento a los 7 días) y no hay historia anterior a la publicación. Para saber el anuncio, cada anuncio debe llevar los parámetros de URL (`utm_ad_id={{ad.id}}`…); para la miniatura y los nombres, el token de Meta necesita `ads_read`. Si el Lead ya salió, una visita posterior por un formulario que no marca el registro no reemplaza la guardada. Quien usa el Pixel con un código propio debe añadir los `eventID`; si no, la cita se contaría dos veces. **Sin validar** contra Meta real.
+
+## ADR-108 — El que compra queda en la etapa ganada, tenga o no oportunidad (amplía ADR-49 y ADR-51)
+
+**Estado:** pedido por el responsable el 2026-12-31 («que todos los contactos con la etiqueta Venta o con la venta registrada cambien a ganado y aparezcan en la columna ganado»). Precisiones PROPUESTAS. Migración `0212` (`when` 1802800000000), solo datos.
+
+**Contexto.** Registrar una venta ya ganaba la oportunidad ABIERTA más reciente, pero si el contacto no tenía ninguna abierta no pasaba nada: compraba y no aparecía en «Ganado».
+
+**Decisión.** `OpportunitiesService.markWon`, dentro de la transacción de quien llama y en este orden:
+1. La oportunidad abierta más reciente pasa a ganada (como antes; conserva su monto).
+2. Sin abierta y con una ganada vigente: nada. Una segunda venta no crea otra tarjeta.
+3. Solo perdidas: la más reciente pasa a ganada (se borra el motivo; el historial conserva el paso).
+4. Ninguna: se crea ya ganada en el primer pipeline, con el total de la venta y su vendedor.
+
+La llaman la venta y una etiqueta **propia** llamada «Venta» (sin distinguir mayúsculas; vía `TagChangeBus`: a mano, automatización, importación, formulario o GoHighLevel), que se crea en cero y a nombre del responsable del contacto. La etiqueta del sistema «Venta» no se escucha: solo la pone la venta. Se anuncia `stage_changed`, nunca `opportunity_created`: un comprador no es un lead nuevo.
+
+**Datos existentes.** La `0212` aplica las mismas reglas, empresa por empresa, con la fecha de la venta como cierre. No dispara automatizaciones ni mensajes. No toca a quien ya tuvo una ganada (aunque se haya borrado) ni a quien solo tiene ventas anuladas.
+
+**Seguridad y multiempresa.** RLS forzada en la aplicación y en la migración; sin rutas ni permisos nuevos. Un candado por contacto evita dos tarjetas con dos ventas simultáneas.
+
+**Alternativas descartadas.** Una automatización por empresa (las reglas no pueden ganar, ADR-54, y habría que crearla en cada una); dejar la perdida y crear otra ganada (el contacto saldría en las dos columnas).
+
+**Límites conocidos.** Anular una venta no saca al contacto de «Ganado». Si una persona mueve la tarjeta después, se respeta. Con oportunidades abiertas en varios pipelines solo gana la más reciente.

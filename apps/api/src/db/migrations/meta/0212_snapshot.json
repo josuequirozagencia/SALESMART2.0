@@ -1,5 +1,5 @@
 {
-  "id": "1f9c1407-cdeb-48d8-b08b-e0d21d38fcae",
+  "id": "c49aa542-5d4f-4050-a9e1-2096f904d337",
   "prevId": "be4ea4f4-c173-4191-bcbb-85a7c7426eec",
   "version": "7",
   "dialect": "postgresql",
@@ -21610,7 +21610,7 @@
         },
         "notifications_connection_shape": {
           "name": "notifications_connection_shape",
-          "value": "(\"notifications\".\"type\" = 'connection_health' AND \"notifications\".\"channel_account_id\" IS NOT NULL AND \"notifications\".\"alert_reason\" IN ('lag', 'silent', 'failed', 'backlog', 'token_rejected') AND \"notifications\".\"conversation_id\" IS NULL AND \"notifications\".\"message_id\" IS NULL AND \"notifications\".\"task_id\" IS NULL AND \"notifications\".\"sale_id\" IS NULL AND \"notifications\".\"actor_id\" IS NULL) OR (\"notifications\".\"type\" <> 'connection_health' AND \"notifications\".\"channel_account_id\" IS NULL AND \"notifications\".\"alert_reason\" IS NULL)"
+          "value": "(\"notifications\".\"type\" = 'connection_health' AND \"notifications\".\"channel_account_id\" IS NOT NULL AND \"notifications\".\"alert_reason\" IN ('lag', 'silent', 'failed', 'backlog') AND \"notifications\".\"conversation_id\" IS NULL AND \"notifications\".\"message_id\" IS NULL AND \"notifications\".\"task_id\" IS NULL AND \"notifications\".\"sale_id\" IS NULL AND \"notifications\".\"actor_id\" IS NULL) OR (\"notifications\".\"type\" <> 'connection_health' AND \"notifications\".\"channel_account_id\" IS NULL AND \"notifications\".\"alert_reason\" IS NULL)"
         },
         "notifications_sale_shape": {
           "name": "notifications_sale_shape",
@@ -31630,12 +31630,6 @@
         "templates_sync_error": {
           "name": "templates_sync_error",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "token_rejected_at": {
-          "name": "token_rejected_at",
-          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
