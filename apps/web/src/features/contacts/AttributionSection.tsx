@@ -5,6 +5,7 @@ import type { Contact, ContactTouch } from '../../lib/types';
 import { ChannelBadge } from '../../ui/ChannelBadge';
 import { Pill, type PillKind } from '../../ui/Pill';
 import { useAdCreatives, type AdCreative } from './useAdCreatives';
+import { useCopied } from '../../ui/useCopied';
 
 const CAPI: Record<string, [PillKind, string]> = {
   pending: ['info', 'Pendiente de enviar'],
@@ -86,7 +87,7 @@ export function AdCard({ adId, ad, fallbackTitle }: { adId: string; ad: AdCreati
 export function AttributionSection({ contact }: { contact: Contact }) {
   const a = contact.attribution;
   const [open, setOpen] = useState(true);
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopied();
   const adId = a?.last_touch?.ad_id ?? a?.first_touch?.ad_id ?? null;
   const creative = useAdCreatives([adId]);
   // Sin atribución no se inventa nada: texto exacto de V20 §7
@@ -98,8 +99,7 @@ export function AttributionSection({ contact }: { contact: Contact }) {
   async function copy() {
     try {
       await navigator.clipboard.writeText(a!.ctwa_cl_id ?? '');
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      markCopied();
     } catch {
       /* sin permiso del portapapeles: el valor sigue visible */
     }
