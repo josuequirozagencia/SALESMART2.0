@@ -4,6 +4,7 @@ import { shortDateTime } from '../../lib/format';
 import type { Contact, ContactTouch } from '../../lib/types';
 import { ChannelBadge } from '../../ui/ChannelBadge';
 import { Pill, type PillKind } from '../../ui/Pill';
+import { useCopied } from '../../ui/useCopied';
 import { adIdsOf, adOfTouch, useAdCreatives, type AdCreative } from './useAdCreatives';
 
 const CAPI: Record<string, [PillKind, string]> = {
@@ -87,7 +88,7 @@ export function AdCard({ adId, ad, fallbackTitle }: { adId: string; ad: AdCreati
 export function AttributionSection({ contact }: { contact: Contact }) {
   const a = contact.attribution;
   const [open, setOpen] = useState(true);
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopied();
   // El último clic manda; si no dice de qué anuncio es, vale el primero
   const origin = adIdsOf(a?.last_touch).length > 0 ? a!.last_touch! : adIdsOf(a?.first_touch).length > 0 ? a!.first_touch! : null;
   const creative = useAdCreatives([...adIdsOf(origin), ...adIdsOf(a?.first_touch)]);
@@ -105,8 +106,7 @@ export function AttributionSection({ contact }: { contact: Contact }) {
   async function copy() {
     try {
       await navigator.clipboard.writeText(a!.ctwa_cl_id ?? '');
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      markCopied();
     } catch {
       /* sin permiso del portapapeles: el valor sigue visible */
     }

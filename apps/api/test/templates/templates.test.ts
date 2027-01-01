@@ -260,6 +260,48 @@ describe('sincronización', () => {
     expect((await catalog(channelA)).sync_error).toBeNull();
   });
 
+  it('el rechazo del token queda anotado desde la primera vez (al sincronizar o al enviar) y se borra cuando Meta lo acepta; «no respondió» no lo toca; un token pegado mientras tanto no se culpa', async () => {
+    const at = async (id = channelA) => (await admin.query(`SELECT token_rejected_at AS at FROM whatsapp_accounts WHERE channel_account_id = $1`, [id])).rows[0].at as Date | null;
+    const f = fake();
+    const list = f.listTemplates.bind(f);
+    const sendText = f.sendText.bind(f);
+    const rejects = () => Promise.reject(new WhatsAppProviderError('invalid_token', 'x'));
+    try {
+      expect(await at()).toBeNull();
+      f.listTemplates = rejects;
+      await call('POST', `/channels/${channelA}/templates/sync`, T.alice);
+      const first = await at();
+      expect(first).not.toBeNull();
+      await call('POST', `/channels/${channelA}/templates/sync`, T.alice);
+      expect(await at()).toEqual(first); // se conserva desde cuándo
+      f.listTemplates = () => Promise.reject(new WhatsAppProviderError('unavailable', 'x'));
+      await call('POST', `/channels/${channelA}/templates/sync`, T.alice);
+      expect(await at()).toEqual(first);
+      expect(await at(channelB)).toBeNull(); // la conexión de la otra empresa, intacta
+      f.listTemplates = list;
+      await sync(T.alice, channelA);
+      expect(await at()).toBeNull();
+      // al enviar: el primer rechazo basta, sin esperar a que se agoten los intentos
+      const conv = await mkConv();
+      f.sendText = rejects;
+      await call('POST', `/conversations/${conv}/messages`, T.carol, { text: 'hola' });
+      expect(await at()).not.toBeNull();
+      f.sendText = sendText;
+      await call('POST', `/conversations/${await mkConv()}/messages`, T.carol, { text: 'hola' });
+      expect(await at()).toBeNull();
+      // mientras se preguntaba con el token viejo, alguien pegó uno nuevo ya comprobado
+      f.listTemplates = async () => {
+        await ok(await call('PATCH', `/channels/${channelA}`, T.alice, { access_token: FAKE_WHATSAPP_TOKEN }));
+        return rejects();
+      };
+      await call('POST', `/channels/${channelA}/templates/sync`, T.alice);
+      expect(await at()).toBeNull();
+    } finally {
+      f.listTemplates = list;
+      f.sendText = sendText;
+    }
+  });
+
   it('una conexión desconectada no se sincroniza (404); una con id inválido es 400', async () => {
     expect((await call('POST', `/channels/${NOBODY}/templates/sync`, T.alice)).status).toBe(404);
     expect((await call('GET', '/channels/no-es-uuid/templates', T.alice)).status).toBe(400);

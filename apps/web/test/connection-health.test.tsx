@@ -117,6 +117,11 @@ describe('Salud de las conexiones', () => {
     await waitFor(() => expect(calls).toBeGreaterThan(1));
   });
 
+  it('token rechazado por Meta: lo dice y explica qué hacer', async () => {
+    const { section } = await open(world([health({ kind: 'whatsapp_official', session: null, level: 'crit', reasons: ['token_rejected'] })]));
+    expect(await section.findByText(/Meta rechaza el token de este número.*token permanente/)).toBeInTheDocument();
+  });
+
   it('muestra lo que ve ESTE navegador del tiempo real (estado y avisos recibidos)', async () => {
     const { section } = await open(world());
     const rt = within(await section.findByRole('region', { name: 'Tiempo real en tu navegador' }));
@@ -127,7 +132,7 @@ describe('Salud de las conexiones', () => {
 });
 
 describe('campana · alertas de conexión', () => {
-  const alert = (reason: 'lag' | 'silent' | 'failed' | 'backlog', id = 'n1'): AppNotification => ({
+  const alert = (reason: 'lag' | 'silent' | 'failed' | 'backlog' | 'token_rejected', id = 'n1'): AppNotification => ({
     id, type: 'connection_health', created_at: new Date().toISOString(), read_at: null, actor: null, conversation: null, message_id: null, excerpt: null, task: null, connection: { id: 'ch1', name: 'Chip principal', reason },
   });
 
@@ -135,7 +140,7 @@ describe('campana · alertas de conexión', () => {
     const marked: string[] = [];
     mockApi({
       ...authed(ME_ADMIN),
-      'GET /notifications': () => ({ body: { items: [alert('failed'), alert('lag', 'n2'), alert('silent', 'n3'), alert('backlog', 'n4')], next_cursor: null, unread: 4 } }),
+      'GET /notifications': () => ({ body: { items: [alert('failed'), alert('lag', 'n2'), alert('silent', 'n3'), alert('backlog', 'n4'), alert('token_rejected', 'n5')], next_cursor: null, unread: 5 } }),
       'POST /notifications/n1/read': () => { marked.push('n1'); return { body: { id: 'n1', read_at: new Date().toISOString() } }; },
       ...noSocial(),
       'GET /channels': () => ({ body: { items: [], vault: { available: true } } }),
@@ -143,13 +148,14 @@ describe('campana · alertas de conexión', () => {
       'GET /qr-channels': () => ({ body: { items: [], available: true, limits: { max_channels: 5 } } }),
     });
     renderApp('/');
-    await userEvent.click(await screen.findByRole('button', { name: 'Avisos (4 sin leer)' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Avisos (5 sin leer)' }));
     const list = within(await screen.findByRole('list', { name: 'Avisos' }));
     const link = list.getByRole('link', { name: /Conexión «Chip principal»: hay avisos que no se pudieron procesar/ });
     expect(link).toHaveAttribute('href', '/settings/connections');
     expect(list.getByText(/los mensajes llegan con mucho retraso desde WhatsApp/)).toBeInTheDocument();
     expect(list.getByText(/lleva horas sin recibir ningún aviso en horario laboral/)).toBeInTheDocument();
     expect(list.getByText(/los avisos se están procesando con retraso/)).toBeInTheDocument();
+    expect(list.getByRole('link', { name: /Meta rechazó su token y no salen mensajes/ })).toHaveAttribute('href', '/settings/connections');
     await userEvent.click(link);
     expect(marked).toEqual(['n1']);
   });

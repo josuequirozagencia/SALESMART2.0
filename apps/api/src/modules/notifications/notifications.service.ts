@@ -44,8 +44,8 @@ export interface NotificationView {
   appointment: { id: string; kind: string; starts_at: string; status: string; contact: { id: string; name: string } } | null;
   /** Solo en «prospecto calificado» (ADR-102): se lee de la calificación vigente al pedir la lista (null si ya se quitó). */
   qualification: { interest: string; wants_schedule: boolean; wants_price: boolean } | null;
-  /** Solo en las alertas de una conexión (v19 B1): cuál y por qué (`lag`, `silent`, `failed`, `backlog`). */
-  connection: { id: string; name: string; reason: 'lag' | 'silent' | 'failed' | 'backlog' } | null;
+  /** Solo en las alertas de una conexión (v19 B1): cuál y por qué (`lag`, `silent`, `failed`, `backlog`, `token_rejected`). */
+  connection: { id: string; name: string; reason: 'lag' | 'silent' | 'failed' | 'backlog' | 'token_rejected' } | null;
 }
 
 export interface NotificationPage {
@@ -293,7 +293,7 @@ export class NotificationsService {
           task: task ? { id: task.id, title: task.title, due_at: task.dueAt ? task.dueAt.toISOString() : null, status: task.status as 'open' | 'done', contact_id: task.contactId } : null,
           appointment: appt ? { id: appt.id, kind: appt.kind, starts_at: appt.startsAt.toISOString(), status: appt.status, contact: { id: appt.contactId, name: appt.contactName } } : null,
           qualification: r.n.type === 'contact_qualified' && contact ? (data.qualifications.get(contact.id) ?? null) : null,
-          connection: r.n.channelAccountId && r.n.alertReason ? { id: r.n.channelAccountId, name: data.channelsById.get(r.n.channelAccountId) ?? 'Conexión', reason: r.n.alertReason as 'lag' | 'silent' | 'failed' | 'backlog' } : null,
+          connection: r.n.channelAccountId && r.n.alertReason ? { id: r.n.channelAccountId, name: data.channelsById.get(r.n.channelAccountId) ?? 'Conexión', reason: r.n.alertReason as 'lag' | 'silent' | 'failed' | 'backlog' | 'token_rejected' } : null,
           sale: sale ? { id: sale.id, product: sale.product, amount: sale.amount, currency: sale.currency, seller: names.get(sale.sellerId) ?? { id: sale.sellerId, name: 'Persona desconocida' }, contact: { id: sale.contactId, name: sale.contactName } } : null,
         };
       }),

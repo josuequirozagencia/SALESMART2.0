@@ -1,6 +1,6 @@
-import { useState } from 'react';
 import { Alert, Button } from '../../ui/controls';
 import { Pill, type PillKind } from '../../ui/Pill';
+import { useCopied } from '../../ui/useCopied';
 import type { Appointment } from './useAppointments';
 
 /**
@@ -112,16 +112,15 @@ const CONFIRMATION_REASON: Record<string, string> = {
 
 /** El bloque «Videollamada» del detalle de la cita: enlace con Copiar y Abrir, el estado mientras Google lo prepara y «Reintentar» si falló. */
 export function VideoCallBlock({ appointment, onRetry, retrying, canEdit }: { appointment: Appointment; onRetry: () => void; retrying: boolean; canEdit: boolean }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopied(2000);
   const v = appointment.video;
   if (!v?.enabled) return null;
   const copy = async (url: string): Promise<void> => {
     try {
       await navigator.clipboard.writeText(url);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      markCopied();
     } catch {
-      setCopied(false);
+      /* sin permiso del portapapeles: el enlace sigue a la vista */
     }
   };
   const c = appointment.confirmation;

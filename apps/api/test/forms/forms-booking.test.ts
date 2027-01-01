@@ -209,7 +209,13 @@ describe('agendar desde el formulario', () => {
     expect(JSON.stringify(def.body)).not.toMatch(/disqualif|agenda_id/); // el visitante no ve qué respuestas filtran
     const free = await slots(f.public_token);
     expect(free.length).toBeGreaterThan(10);
-    expect(free.every((s) => new Date(s).getTime() > Date.now() && new Date(s).getUTCMinutes() % 30 === 0)).toBe(true);
+    expect(free.every((s) => new Date(s).getTime() > Date.now())).toBe(true);
+    // Solo horas en punto y medias; a un día al que no le queda ninguna (hoy, pasadas las 23:30) se le ofrecen las que tenga
+    const day = (s: string): string => new Intl.DateTimeFormat('en-CA', { timeZone: TZ }).format(new Date(s));
+    const [first, ...others] = [...new Set(free.map(day))].map((d) => free.filter((s) => day(s) === d));
+    const round = (s: string): boolean => new Date(s).getUTCMinutes() % 30 === 0;
+    expect(others.flat().every(round)).toBe(true);
+    expect(first!.every(round) || !first!.some(round)).toBe(true);
     const { key, r } = await send(f.public_token);
     expect(r.body).toMatchObject({ ok: true, booking: { status: 'open' } });
     const at = free[6]!;

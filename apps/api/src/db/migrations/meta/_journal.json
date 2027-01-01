@@ -1492,6 +1492,13 @@
       "when": 1802800000000,
       "tag": "0212_ganado_por_venta",
       "breakpoints": true
+    },
+    {
+      "idx": 213,
+      "version": "7",
+      "when": 1802900000000,
+      "tag": "0213_token_rechazado_por_meta",
+      "breakpoints": true
     }
   ]
 }

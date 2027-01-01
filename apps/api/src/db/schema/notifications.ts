@@ -52,7 +52,7 @@ export const notifications = tenantTable(
     saleId: uuid('sale_id'),
     /** Avisos de una cita (V28, ADR-79): sin asesor, asignada, cambiada por la IA o con un choque al traspasarla. */
     appointmentId: uuid('appointment_id'),
-    /** Alertas de salud de una conexión (v19 B1): cuál conexión y por qué (`lag`, `silent`, `failed`, `backlog`). */
+    /** Alertas de salud de una conexión (v19 B1): cuál conexión y por qué (`lag`, `silent`, `failed`, `backlog`, `token_rejected`). */
     channelAccountId: uuid('channel_account_id'),
     alertReason: text('alert_reason'),
     createdAt: ts('created_at').notNull().defaultNow(),
@@ -72,7 +72,7 @@ export const notifications = tenantTable(
     uniqueIndex('notifications_appointment_unassigned_uq').on(t['organizationId']!, t['userId']!, t['appointmentId']!).where(sql`${t['type']!} = 'appointment_unassigned'`),
     uniqueIndex('notifications_appointment_uq').on(t['organizationId']!, t['userId']!, t['appointmentId']!, t['type']!).where(sql`${t['type']!} IN ('appointment_assigned', 'appointment_changed', 'appointment_clash') AND ${t['readAt']!} IS NULL`),
     // Una alerta de conexión lleva su conexión y su motivo, y nada más; ningún otro tipo lleva conexión ni motivo
-    check('notifications_connection_shape', sql`(${t['type']!} = 'connection_health' AND ${t['channelAccountId']!} IS NOT NULL AND ${t['alertReason']!} IN ('lag', 'silent', 'failed', 'backlog') AND ${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL AND ${t['actorId']!} IS NULL) OR (${t['type']!} <> 'connection_health' AND ${t['channelAccountId']!} IS NULL AND ${t['alertReason']!} IS NULL)`),
+    check('notifications_connection_shape', sql`(${t['type']!} = 'connection_health' AND ${t['channelAccountId']!} IS NOT NULL AND ${t['alertReason']!} IN ('lag', 'silent', 'failed', 'backlog', 'token_rejected') AND ${t['conversationId']!} IS NULL AND ${t['messageId']!} IS NULL AND ${t['taskId']!} IS NULL AND ${t['saleId']!} IS NULL AND ${t['actorId']!} IS NULL) OR (${t['type']!} <> 'connection_health' AND ${t['channelAccountId']!} IS NULL AND ${t['alertReason']!} IS NULL)`),
     // Una sola alerta SIN LEER por persona, conexión y motivo (si el problema sigue no se acumulan)
     uniqueIndex('notifications_connection_uq').on(t['organizationId']!, t['userId']!, t['channelAccountId']!, t['alertReason']!).where(sql`${t['type']!} = 'connection_health' AND ${t['readAt']!} IS NULL`),
     // Un aviso de venta nueva lleva su venta y quien la registró; ninguna conversación, nota ni tarea

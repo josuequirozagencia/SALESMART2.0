@@ -1,14 +1,13 @@
-import { useState } from 'react';
+import { useCopied } from './useCopied';
 import { Button } from './controls';
 
 /** Valor de solo lectura (se selecciona al enfocarlo) con un botón «Copiar». Si el portapapeles no está disponible, el valor sigue visible para copiarlo a mano. */
 export function CopyField({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopied();
   async function copy() {
     try {
       await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      markCopied();
     } catch {
       /* sin permiso del portapapeles: el valor sigue visible para copiarlo a mano */
     }

@@ -11,6 +11,7 @@ import { writeAudit } from '../audit';
 import { ChannelRoutesService, PlanLimitsService } from '../organizations';
 import { ConnectionQueueService } from '../connection-queue';
 import { ChannelVault } from './channel-vault.service';
+import { noteTokenAccepted, noteTokenRejected } from './token-health';
 import { MAX_CHANNELS, type CreateChannelDto, type UpdateChannelDto } from './channels.dto';
 import { WHATSAPP_PROVIDER, WhatsAppProviderError, type NumberInfo, type WhatsAppProvider } from './whatsapp.port';
 
@@ -157,7 +158,7 @@ export class ConnectionsService {
           set.keyVersion = sealed.keyVersion;
           set.tokenLast4 = last4(input.access_token);
           audits.push({ field: 'token_rotated', oldValue: null, newValue: true });
-          wa = (await tx.update(whatsappAccounts).set({ displayPhone: info.displayPhone, verifiedName: info.verifiedName, lastCheckAt: now, lastError: null, updatedAt: now }).where(eq(whatsappAccounts.channelAccountId, id)).returning())[0]!;
+          wa = (await tx.update(whatsappAccounts).set({ displayPhone: info.displayPhone, verifiedName: info.verifiedName, lastCheckAt: now, lastError: null, tokenRejectedAt: null, updatedAt: now }).where(eq(whatsappAccounts.channelAccountId, id)).returning())[0]!;
         }
         const row = audits.length === 0 ? a : (await tx.update(channelAccounts).set({ ...set, updatedAt: now }).where(eq(channelAccounts.id, id)).returning())[0]!;
         for (const x of audits) await writeAudit(tx, { entityType: AUDIT, entityId: id, field: x.field, oldValue: x.oldValue, newValue: x.newValue, source: 'manual' });
@@ -178,15 +179,21 @@ export class ConnectionsService {
     if (!secrets?.['access_token']) throw new ConflictError('CHANNEL_CREDENTIALS_UNREADABLE', 'No se pueden leer las credenciales guardadas. Vuelve a pegar el token');
     let info: NumberInfo | null = null;
     let error: string | null = null;
+    let rejected = false;
+    const askedAt = new Date();
     try {
       info = await this.provider.describeNumber({ accessToken: secrets['access_token'] }, cur.w.phoneNumberId);
     } catch (e) {
       if (!(e instanceof WhatsAppProviderError) || e.code === 'unavailable') throw this.providerDown();
-      error = e.code === 'invalid_token' ? 'Meta rechazó el token: genera uno nuevo y pégalo' : 'Meta no encontró este número con el token guardado';
+      rejected = e.code === 'invalid_token';
+      error = rejected ? 'Meta rechazó el token: genera uno nuevo y pégalo' : 'Meta no encontró este número con el token guardado';
     }
     return this.db.withTenant(async (tx) => {
       const now = new Date();
       const { a, w } = await this.mustGet(tx, id, true);
+      // «Número no encontrado» no dice nada del token: solo un rechazo lo anota y solo un sí lo borra
+      if (rejected) await noteTokenRejected(tx, id, askedAt);
+      else if (info) await noteTokenAccepted(tx, id);
       const [wa] = await tx
         .update(whatsappAccounts)
         .set(info ? { displayPhone: info.displayPhone, verifiedName: info.verifiedName, lastCheckAt: now, lastError: null, updatedAt: now } : { lastCheckAt: now, lastError: error, updatedAt: now })

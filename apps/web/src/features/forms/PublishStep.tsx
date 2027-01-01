@@ -2,18 +2,18 @@ import { useState } from 'react';
 import { Alert, Button, Field } from '../../ui/controls';
 import { CopyField } from '../../ui/CopyField';
 import { Pill } from '../../ui/Pill';
+import { useCopied } from '../../ui/useCopied';
 import { domainsOf, type Draft, type Edit } from './formDraft';
 import { areaCls, STATUS_KIND, STATUS_LABEL, STEP_TITLE } from './parts';
 import type { FormDetail } from './useForms';
 
 /** Un texto de código listo para copiar (el que se pega en la página del cliente). */
 function CodeBlock({ label, code }: { label: string; code: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copied, markCopied] = useCopied();
   const copy = async (): Promise<void> => {
     try {
       await navigator.clipboard.writeText(code);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      markCopied();
     } catch {
       /* sin permiso del portapapeles: el código sigue visible para copiarlo a mano */
     }
