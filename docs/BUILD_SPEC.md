@@ -17,11 +17,11 @@ Fecha: 2026-10-03 · Estado: **aprobado (2026-10-03)**; los valores marcados PRO
 
 ## 1. Alcance por fase
 
-| Fase | Contenido |
-|---|---|
-| **MVP** | Fundaciones (auth, organizaciones, RLS, auditoría, observabilidad) · Contactos y listas · Oportunidades y pipelines · Inbox omnicanal con WhatsApp oficial · Etiquetas del sistema · Citas y recordatorios · Ventas con abono · Dashboard · Meta CAPI (Lead/Schedule/Purchase) · GHL (Private Token) · SLA · Registro con prueba de 7 días · Plataforma Súper Admin · Móvil · **«Mis ventas» del asesor (el asesor crea ventas, no las modifica) [PROPUESTA v9]** · Inbox: botón Enviar, panel de contacto oculto por defecto |
-| **V1** | WhatsApp QR (Evolution) · Agentes IA + Knowledge Base/RAG · Créditos IA · Formularios embebibles · Telefonía + WebRTC (Twilio) · Automatizaciones · Comisiones · Planes y cobro · Clonado de configuración · API pública · Consentimiento · **Gestor de grupos de WhatsApp (solo QR, con permisos por asesor) [PROPUESTA v9]** · **Comisión propia del asesor, plan en solo lectura [PROPUESTA v9]** |
-| **V2** | IA de voz (tras PoC) · Llamadas masivas · Cumpleaños · Marca blanca · Migración desde ChatIA · Exportar XLSX/PDF |
+| Fase | Contenido | Estado (2027-01-01) |
+|---|---|---|
+| **MVP** | Fundaciones (auth, organizaciones, RLS, auditoría, observabilidad) · Contactos y listas · Oportunidades y pipelines · Inbox omnicanal con WhatsApp oficial · Etiquetas del sistema · Citas y recordatorios · Ventas con abono · Dashboard · Meta CAPI (Lead/Schedule/Purchase) · GHL (Private Token) · SLA · Registro con prueba de 7 días · Plataforma Súper Admin · Móvil · **«Mis ventas» del asesor (el asesor crea ventas, no las modifica) [PROPUESTA v9]** · Inbox: botón Enviar, panel de contacto oculto por defecto | **Parcial.** Construido salvo: OpenTelemetry y Sentry (§2) y los widgets configurables del Dashboard (ADR-15). El panel de contacto se abre solo desde 1440 px de ancho (ADR-60). Servicios reales: ver `docs/VALIDACIONES_PENDIENTES.md` |
+| **V1** | WhatsApp QR (Evolution) · Agentes IA + Knowledge Base/RAG · Créditos IA · Formularios embebibles · Telefonía + WebRTC (Twilio) · Automatizaciones · Comisiones · Planes y cobro · Clonado de configuración · API pública · Consentimiento · **Gestor de grupos de WhatsApp (solo QR, con permisos por asesor) [PROPUESTA v9]** · **Comisión propia del asesor, plan en solo lectura [PROPUESTA v9]** | **Parcial.** Construido: WhatsApp QR, agentes y base de conocimiento, créditos, formularios, automatizaciones, consentimiento, planes y cobro (con pendientes). Sin iniciar: telefonía, comisiones, clonado, API pública, gestor de grupos |
+| **V2** | IA de voz (tras PoC) · Llamadas masivas · Cumpleaños · Marca blanca · Migración desde ChatIA · Exportar XLSX/PDF | **Pendiente.** Sin iniciar (hoy solo se exporta CSV; la marca de ADR-69 es de la plataforma, no marca blanca) |
 
 **Nota v9 / v17:** las **campañas masivas** (incluidas las del asesor con plantilla/texto libre según la conexión) **se adelantaron a la versión vigente** por pedido del responsable (2026-11-16): decididas en **ADR-72** (cobro: ninguno por ahora; límites, consentimiento y «no contactar» resueltos; §15 #17). Plan: `docs/M_CAMPANAS_PLAN.md`.
 
@@ -360,16 +360,139 @@ Agentes (galería, 5 pestañas, foto), simulador de prueba, Knowledge Base con R
 Departamentos (asistente), empresas dentro de Contactos, usuarios con permisos por persona (techo por rol; el asesor nunca recibe `*.view_all`), «Ver como», datos de ejemplo y «Primeros pasos».
 *Avance:* M10.1 y M10.2 mergeadas el 2026-10-30; M10.3 (modelo y API de usuarios) construida, aprobada y migrada en staging el 2026-10-30; M10.4 (pantalla «Usuarios» y horario por persona con efecto en el reparto) construida, aprobada y migrada en staging el 2026-10-30. M10.5 («Ver como») construida y aprobada el 2026-11-01 (migraciones 0108–0109); M10.6 (datos de ejemplo y «Primeros pasos») construida el 2026-11-01 y aprobada (migración 0110).
 
-**M11 — Comisiones** (antes «M10 — Telefonía y comisiones»; confirmado por el responsable el 2026-10-30)
-Comisiones con planes, split y reversión. Requiere su propio ADR antes de programar.
+### Entregas posteriores a M10 (construidas)
 
-**Telefonía (DIFERIDA por decisión del responsable, 2026-10-30)**
-`TwilioProvider`, WebRTC, grabación. Sin hito asignado hasta que se reactive.
+Lo construido después de M10, agrupado por tema: una línea por entrega, con su ADR y sus migraciones. «Construido» quiere decir que está en `main` con sus pruebas; **no** quiere decir probado contra el servicio real (ver `docs/VALIDACIONES_PENDIENTES.md`) ni que sus precisiones estén aprobadas (el estado de cada ADR está en `docs/ADR.md`). El detalle de cada entrega está en «Estado del trabajo» de `CLAUDE.md`.
 
-**M12 — Voz IA y llamadas masivas (V2)** (antes M11)
-Tras el PoC Retell vs. Vapi.
+**Avisos y tareas**
+- Menciones «@» y centro de avisos · ADR-57 · 0113–0114
+- Tareas que se repiten y avisos de tareas · ADR-58 · 0115–0116
 
-**Billing y planes:** se inserta antes del primer cliente de pago; depende de decidir la pasarela.
+**Eliminar una empresa**
+- Eliminar y recuperar · ADR-59 · 0117–0118
+- Descargar todo · ADR-59 · 0119–0120
+- Borrado definitivo · ADR-59 · 0121–0122
+
+**Rediseño, bandeja, contactos y notificaciones**
+- Rediseño del Inbox y la navegación · ADR-60 (PROPUESTO) · sin migración
+- Fotos de perfil, fondo del chat y tema WhatsApp · ADR-62 · 0123
+- Borrado lógico de conversaciones y borrado masivo de contactos · ADR-63 · 0125
+- Notificaciones push del navegador y sonido · ADR-64 · 0128
+- El departamento elige sus conexiones y celebración de ventas · ADR-65 · sin migración
+- Conversaciones destacadas · ADR-66 · 0129
+- Citar mensajes, ubicación como mapa, presencia y aviso de venta · sin ADR propio · 0138–0139
+- Restablecer el acceso de una persona · ADR-71 · 0142
+- Departamento de una conversación · ADR-65 (enmienda) · 0158
+- Perfil de empresa, perfil de usuario y adjuntos en respuestas rápidas · ADR-76 · 0159–0161
+- Sonido, volumen y diagnóstico de notificaciones · ADR-69 · 0166
+- Ventana para editar antes de enviar · ADR-83 · 0177
+- Menú del mensaje, reenviar, y editar o eliminar en QR · ADR-84 · 0178
+- Filtros de fecha en Contactos · sin ADR propio · 0179
+- Registrar venta e iniciar conversación sin chat previo · ADR-85 · sin migración
+- Fila del Inbox (canal en el avatar y etiquetas) · ADR-88 (PROPUESTO) · sin migración
+
+**Calendario y marca**
+- Google Calendar: conexión, citas, interruptor y aviso · ADR-67 · 0133–0135
+- Videollamada con Google Meet · ADR-67 (enmienda) · 0167
+- Marca de la plataforma (nombre, logos, icono y sonido) · ADR-69 (PROPUESTO) · 0130, 0137
+
+**IA y agentes**
+- Sugerir respuesta (IA asistente) · ADR-61 · 0131
+- Seguimientos automáticos del agente · ADR-68 · 0132
+- Topes diarios de la IA configurables · ADR-53 · 0136
+- Agentes que leen imágenes y escuchan audios · ADR-70 · 0140, 0156–0157
+- Archivos en los seguimientos · ADR-68 · 0141
+- Retraso de respuesta del agente · ADR-53 · 0162
+- La IA actualiza el nombre del contacto · sin ADR propio (`docs/FASE_A_TRES_MEJORAS.md`) · 0180
+- Seguimiento de la IA como dato (barra, filtros, automatizaciones, analítica y CSV) · ADR-87 · 0182–0184
+- Plantilla aprobada en los pasos del seguimiento · ADR-94 · 0193
+- La IA conoce y avanza la etapa del pipeline · ADR-96 · 0194
+- La IA y el equipo en Analítica · ADR-97 · sin migración
+- Seguimiento por etapa del pipeline · ADR-99 · 0197
+- Tope de mensajes automáticos por contacto y plantilla alternativa · ADR-100 · 0198
+- El agente de IA como un asesor del departamento · ADR-101 · 0199
+- Calificación de prospectos · ADR-102 · 0200–0201
+- Resumen para quien recibe un chat de la IA · ADR-53 (enmienda) · 0207
+
+**Campañas**
+- Campañas masivas (WhatsApp oficial y QR, resultados y baja) · ADR-72 · 0143–0145
+- Variantes del mensaje con IA (solo QR) · ADR-72 (enmienda) · 0146
+
+**Biblioteca, productos y precios**
+- Biblioteca de archivos y sus usos · ADR-75 · 0154, 0186
+- Planes de espacio extra · ADR-75 · 0155
+- Productos con fotos y agente que las envía · ADR-78 · 0163–0165
+- Precio negociable por producto · ADR-89 · 0189
+
+**Agenda y citas**
+- Agendas compartidas, tipos de cita, disponibilidad y automatizaciones por citas · ADR-79 · 0169–0170
+- La IA agenda, reprograma y cancela · ADR-79 · 0175
+- Formularios que filtran y agendan · ADR-104 · 0205, 0208
+- Correos de la cita al cliente · ADR-106 · 0210
+
+**Canales**
+- Salud de las conexiones, ponerse al día y contactos `@lid` · ADR-54, ADR-73 · 0147–0149
+- Medición del retraso de entrada por QR (V34, fase B) · sin ADR propio · 0185
+- App de Meta propia por empresa · ADR-80 · 0171
+- Identificador de WhatsApp sin teléfono (BSUID) y pedir el teléfono · ADR-81 · 0172, 0176
+- Facebook, Instagram y WhatsApp a través de Zernio, con plantillas · ADR-82 · 0173–0174
+- Plantillas con archivo en el encabezado · ADR-86 · 0181, 0187
+- WAHA como segundo motor de WhatsApp por QR · ADR-91 · 0191
+- QR sin tope diario ni calentamiento · ADR-92 · sin migración
+- Indicador de escribiendo (QR) · ADR-93 · sin migración
+- Plantillas por Zernio en automatizaciones · ADR-95 · sin migración
+
+**Meta y atribución**
+- Historial de toques y anuncio ganador · ADR-55 · 0111–0112
+- Canal del lead y rendimiento de anuncios (API) · ADR-45 · 0126–0127
+- Anuncios por WhatsApp QR, miniaturas y nombres · ADR-55 · 0151–0152
+- Eventos de mensajería por la cuenta de WhatsApp Business · ADR-55 · 0153
+- Escalamiento y miniatura por Zernio y WhatsApp oficial · ADR-55 · 0188
+- Pixel y mensajería por sucursal · ADR-90 · 0190, 0192
+- Detalle de eventos y aviso de eventos sin salir · ADR-45, ADR-90 · 0195
+- Etiqueta «Lead» con el criterio de la empresa · ADR-105 · 0209
+- «Registro completado», primer y último clic y recorrido · ADR-107 · 0211
+- El que compra queda en la etapa ganada · ADR-108 · 0212
+
+**Formularios**
+- Creador de formularios por pasos · ADR-98 · 0196
+- Eliminar campos personalizados archivados · ADR-44 (enmienda) · 0204
+
+**Cobro**
+- Cobro en línea de planes y créditos (Kunfu Pay) · ADR-103 · 0202–0203
+- Límites del plan y cambio de plan · ADR-103 (ampliación) · 0206
+
+### Lo que falta
+
+**M11 — Comisiones** (antes «M10 — Telefonía y comisiones»; confirmado por el responsable el 2026-10-30): **sin iniciar.** Solo existen los permisos `commissions.view` y `commissions.manage`. Comisiones con planes, split y reversión. Requiere su propio ADR antes de programar.
+
+**Telefonía (DIFERIDA por decisión del responsable, 2026-10-30):** **sin iniciar.** `TwilioProvider`, WebRTC, grabación. Twilio figura solo en el catálogo de proveedores. Sin hito asignado hasta que se reactive.
+
+**M12 — Voz IA y llamadas masivas (V2)** (antes M11): **sin iniciar.** Tras el PoC Retell vs. Vapi.
+
+**Billing y planes:** construido (ADR-38 y ADR-103); lo que queda está en §14 bis.
+
+---
+
+## 14 bis. Pendiente por construir (orden propuesto) **[PROPUESTA]**
+
+> Orden **propuesto** el 2027-01-01, sin aprobar. No autoriza a construir nada: cada punto necesita su OK y, donde se indica, un ADR nuevo.
+
+| # | Qué | Por qué ahí | Qué hace falta antes |
+|---|---|---|---|
+| 1 | **Endurecimiento antes de abrir a más clientes:** MFA para `super_admin`, `agency` y `client_admin`; antivirus real (`VIRUS_SCANNER` es `none` por omisión); `PROVIDER_CREDENTIALS_KEY` obligatoria (hoy es opcional); prueba de restauración de copias; registros sin contenido de clientes en los servicios de QR; prueba de penetración externa | Protege a todos los clientes y lo que se vende | ADR nuevo de MFA; decidir antivirus y proveedor de la prueba |
+| 2 | **Validar lo construido contra servicios reales** (`docs/VALIDACIONES_PENDIENTES.md`, por riesgo) | Casi todo se probó con simuladores | Credenciales y números del responsable |
+| 3 | **Cerrar el cobro:** reembolsos, detener las tareas de fondo en pausa, plan asignado a mano frente a la pausa, validar Kunfu Pay real | Ya se cobra | Confirmar las reglas de reembolso |
+| 4 | **M11 Comisiones** (planes, split y reversión, sobre el total de la venta: ADR-08 y ADR-18) | Prometido; hoy solo hay permisos | ADR nuevo |
+| 5 | **Exportar XLSX/PDF, API pública y clonado de configuración** | Escalar agencias y clientes | ADR de API pública y de clonado |
+| 6 | **Gestor de grupos de WhatsApp (QR)** | Depende de decisiones abiertas | Responder §15 #15 y #16 |
+| 7 | **Bots de flujo** | Se solapa con los agentes de IA y las automatizaciones | ADR nuevo con número libre |
+| 8 | **Telefonía y voz IA** | Diferida por el responsable | Reactivar el hito; prueba Retell vs. Vapi; retención de grabaciones |
+| 9 | **Cumpleaños, marca blanca y migración desde ChatIA** | V2 | Sin fecha |
+
+**Propuestas sin rastro en el repositorio** (ni ADR, ni informe, ni código): «Ver como» por persona (V32; hoy «Ver como» es por rol, ADR-56) y atribución avanzada (ADR-74, número sin usar). Decidir si siguen vigentes.
+
+**Iniciada a medias:** V34, entrada de QR escalable. Está construida la medición (migración 0185, panel de Salud de las conexiones); no hay informe de la fase A, ADR, ni el resto de las fases en el repositorio.
 
 ---
 
@@ -377,26 +500,26 @@ Tras el PoC Retell vs. Vapi.
 
 | # | Tema | Estado | Bloquea |
 |---|---|---|---|
-| 1 | Hosting y región | PARCIAL: Railway aprobado para staging/piloto (ADR-30); producción por revalidar | Despliegue (M0 staging) |
-| 2 | ORM y `SET LOCAL` para RLS (spike 1 día) | ABIERTO | M0 |
+| 1 | Hosting y región | PARCIAL: Railway aprobado para staging/piloto (ADR-30); producción por revalidar. **revisar:** las notas hablan de migraciones y cobro en producción (2026-12-22 a 2026-12-29) y ningún ADR aprueba Railway ni la región para producción | Despliegue (M0 staging) |
+| 2 | ORM y `SET LOCAL` para RLS (spike 1 día) | **RESUELTO: Drizzle, ADR-24 (APROBADO, 2026-10-03)** | M0 |
 | 3 | Proveedor de correo transaccional | **RESUELTO: Resend (ADR-37, 2026-10-11)**; falta validar el envío real y el DNS de `growthconsulting.digital` | Despliegue |
 | 4 | Pasarela de pago | **Kunfu Pay, elegida por el responsable (ADR-103, 2026-12-26)**; adaptador hecho, falta validarlo contra Kunfu Pay real | Billing, recarga de créditos |
 | 5 | PoC Retell vs. Vapi | ABIERTO | M12 |
 | 6 | Retención de grabaciones y transcripciones | ABIERTO | Telefonía |
-| 7 | Prueba real en Events Manager: ¿se puede retirar un evento? | ABIERTO | M6 |
-| 8 | Valores de ejemplo: 1000 créditos de bienvenida, $0,01/crédito, margen 100 %, retención 30 días de prueba | PROPUESTA | Billing |
-| 9 | Anti-abuso del registro: captcha real | **RESUELTO: Cloudflare Turnstile (ADR-37, 2026-10-11)**; falta crear el sitio y las claves | Despliegue |
-| 10 | Prueba del agente consume créditos `kind = test` | PROPUESTA | M8 |
+| 7 | Prueba real en Events Manager: ¿se puede retirar un evento? | ABIERTO. **revisar:** M6 ya está construido (ADR-51) y no hay registro de que la prueba se hiciera | M6 |
+| 8 | Valores de ejemplo: 1000 créditos de bienvenida, $0,01/crédito, margen 100 %, retención 30 días de prueba | PROPUESTA. **revisar:** créditos y cobro ya están construidos con valores editables (ADR-53, ADR-103) y no consta que se confirmaran los definitivos | Billing |
+| 9 | Anti-abuso del registro: captcha real | **RESUELTO: Cloudflare Turnstile (ADR-37, 2026-10-11)**; falta crear el sitio y las claves. **revisar:** no consta en el repositorio si ya están creados | Despliegue |
+| 10 | Prueba del agente consume créditos `kind = test` | **CONSTRUIDO:** ADR-53, simulador M8.4 (precisiones APROBADAS el 2026-10-27) | M8 |
 | 11 | Logos oficiales de marca para Conexiones | PENDIENTE | Pulido |
 | 12 | Normativa local (llamadas masivas, consentimiento, protección de datos) | A revisar con asesoría | V2 |
-| 13 | Ítems de certeza «I» de la Fase 27 (R11, R15, R16, R17, R19, X1) | Confirmar al construir cada pantalla | Cada módulo |
+| 13 | Ítems de certeza «I» de la Fase 27 (R11, R15, R16, R17, R19, X1) | Confirmar al construir cada pantalla. **revisar:** las pantallas ya están construidas y no consta esa confirmación | Cada módulo |
 | 14 | Archivos del repo actual sin leer (ver Fase 27 §5.2) | Pueden aportar reglas finas | Ninguno |
 | 15 | ¿La API oficial de Meta permite alguna gestión de grupos? (sin verificar) | ABIERTO | Gestor de grupos |
 | 16 | Grupos: ¿asignación por asesor o de toda la organización? (hoy: toda la organización) | ABIERTO | Gestor de grupos |
-| 17 | Campañas del asesor: cobro, límites, calentamiento de números QR, consentimiento y «no contactar»; costo de plantillas de marketing | **DECIDIDO (ADR-72, 2026-11-16):** sin cobro por ahora y aviso de costo; QR mínimo 45 s con cupo compartido (la campaña usa como máximo el 70 %); `unknown` excluido salvo que el administrador lo incluya; baja por palabra clave. Sigue abierta la normativa local (#12) | Campañas masivas |
+| 17 | Campañas del asesor: cobro, límites, calentamiento de números QR, consentimiento y «no contactar»; costo de plantillas de marketing | **DECIDIDO (ADR-72, 2026-11-16):** sin cobro por ahora y aviso de costo; QR mínimo 45 s con cupo compartido (la campaña usaba como máximo el 70 %, **tope retirado por ADR-92** el 2026-12-20); `unknown` excluido salvo que el administrador lo incluya; baja por palabra clave. Sigue abierta la normativa local (#12) | Campañas masivas |
 | 18 | Regla de acceso a contactos del asesor (extiende ADR-14) | APROBADO (ADR-32, 2026-10-09) | Contactos/M3 |
-| 19 | Spike de WhatsApp QR (Evolution) sobre Railway con chip de prueba | APROBADO (ADR-31); en curso | EvolutionProvider/M9 |
-| 21 | Un plan asignado saca a la empresa de la prueba; el cobro es manual hasta la pasarela (ADR-38, APROBADO 2026-10-12) | **CONFIRMADO** | Billing |
+| 19 | Spike de WhatsApp QR (Evolution) sobre Railway con chip de prueba | APROBADO (ADR-31). `EvolutionProvider` (ADR-54) y WAHA (ADR-91) ya construidos; el spike quedó **PARCIAL** (faltan B4, A8 y A9: `spikes/whatsapp-qr/INFORME.md`) | EvolutionProvider/M9 |
+| 21 | Un plan asignado saca a la empresa de la prueba; el cobro es manual hasta la pasarela (ADR-38, APROBADO 2026-10-12) | **CONFIRMADO.** La pasarela ya existe (ADR-103); un plan asignado a mano no quita la pausa de una suscripción cancelada o sin pagar | Billing |
 | 20 | Limpieza de tablas de identidad sin dar `DELETE` a `app_identity`: **RESUELTO (ADR-35, 2026-10-11)**. Pendiente: purga de datos de negocio a los 30 días de prueba vencida | PARCIAL | M3+ (purga) |
 
 ---
