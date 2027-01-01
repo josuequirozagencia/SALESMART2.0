@@ -14,7 +14,7 @@ import { Database, DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AgendasModule } from '../../src/modules/agendas';
 import { AppointmentsModule } from '../../src/modules/appointments';
-import { AttributionModule, AttributionService, CapiSenderService, FakeCapiProvider } from '../../src/modules/attribution';
+import { AdNamesJob, AttributionModule, AttributionService, CapiSenderService, FakeCapiProvider } from '../../src/modules/attribution';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { CalendarModule, FakeCalendarProvider } from '../../src/modules/calendar';
 import { ChannelsModule } from '../../src/modules/channels';
@@ -243,6 +243,33 @@ describe('primer y último clic, y el recorrido', () => {
     expect((await rows(`SELECT source_id, organization_id FROM ad_creatives ORDER BY source_id`)).map((a) => [a['source_id'], a['organization_id']])).toEqual([['120000000000001', ORG_A], ['120000000000002', ORG_A]]);
     const clicks = (await journey(c['id'] as string)).filter((s) => s.type === 'click');
     expect(clicks.map((s) => [s.campaign, s.first, s.last])).toEqual([['Prospección', true, false], ['Remarketing', false, true]]);
+  });
+
+  it('anuncios que mandan los ids sin utm_ad_id: la tarea le pregunta a Meta cuál es el anuncio y lo escribe en el contacto; otra empresa no se toca; repetir no cambia nada', async () => {
+    const [C, SET, AD1, AD2] = ['120255212066100782', '120255225487370782', '120255225525600782', '120255225525610782'];
+    const ids = (days: number, adId: string) => ({ at: ago(days), utm: { utm_campaign: C, utm_content: adId, utm_term: SET }, url: 'https://landing.test/' });
+    const f = await ready({});
+    await send(f.public_token, { visits: [ids(2, AD1!), ids(1, AD2!)] });
+    const id = await contactId();
+    // el de B tiene el mismo número, pero su empresa no conectó ese anuncio
+    await admin.query(`INSERT INTO contacts(id, organization_id, name, last_touch_at, last_touch_adset) VALUES (gen_random_uuid(), $1, 'De B', now(), $2)`, [ORG_B, AD1]);
+    meta.ads.clear();
+    for (const [x, adName] of [[AD1!, 'OCUPACION#1'], [AD2!, 'OCUPACION#2']] as const) {
+      meta.ads.set(x, { adName, adsetId: SET!, adsetName: 'Ocupación', campaignId: C!, campaignName: 'Dueños' });
+      meta.adImages.set(x, `https://scontent.fbcdn.net/${x}.jpg`);
+    }
+    await app.get(AdNamesJob).run(new Date());
+    expect(await rows(`SELECT source_id, names_status, thumbnail_pending_url FROM ad_creatives WHERE organization_id = $1 ORDER BY source_id`, [ORG_A])).toEqual([
+      { source_id: SET, names_status: 'not_found', thumbnail_pending_url: null },
+      { source_id: AD1, names_status: 'ok', thumbnail_pending_url: `https://scontent.fbcdn.net/${AD1}.jpg` },
+      { source_id: AD2, names_status: 'ok', thumbnail_pending_url: `https://scontent.fbcdn.net/${AD2}.jpg` },
+    ]);
+    const touched = () => rows(`SELECT first_touch_ad_id, last_touch_ad_id FROM contacts ORDER BY organization_id = $1 DESC`, [ORG_A]);
+    expect(await touched()).toEqual([{ first_touch_ad_id: AD1, last_touch_ad_id: AD2 }, { first_touch_ad_id: null, last_touch_ad_id: null }]);
+    const audits = () => rows(`SELECT new_value FROM audit_logs WHERE entity_id = $1 AND field = 'attribution' AND new_value::text LIKE '%ad_id%'`, [id]);
+    expect(await audits()).toHaveLength(2);
+    await app.get(AdNamesJob).run(new Date());
+    expect(await audits()).toHaveLength(2);
   });
 
   it('una llegada mal formada, del futuro o muy vieja se descarta sin impedir el envío; sin ninguna vale la de ahora', async () => {

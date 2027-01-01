@@ -300,6 +300,16 @@ describe('Ficha del contacto · campaña y conjunto del anuncio (v20)', () => {
     expect(card.getByText('Titular: Define Tu Abdomen')).toBeInTheDocument();
   });
 
+  it('sin id del anuncio, con los números cruzados en la dirección: «Origen» muestra el anuncio que Meta confirma', async () => {
+    const t = { ...touch, source: 'landing', campaign: '120255212066100782', ad: '120255225487370782', adset: AD.source_id, ad_id: null };
+    mockApi({ ...contactsServer(contact({ attribution: attribution({ first_touch: t, last_touch: t }) })).routes, 'GET /ads/creatives': () => ({ body: { items: { [AD.source_id]: { ...AD, headline: null, ad_name: 'OCUPACION#1', adset_name: 'Ocupación', campaign_name: 'Dueños', names_status: 'ok', thumbnail_url: 'https://files.test/o.jpg' } } } }) });
+    renderApp('/contacts');
+    const d = await openContact();
+    expect(await d.findByRole('img', { name: 'Miniatura del anuncio «OCUPACION#1»' })).toBeInTheDocument();
+    expect(d.getAllByText(/Dueños · OCUPACION#1/)).toHaveLength(2);
+    expect(d.queryByText(/1202552/)).not.toBeInTheDocument();
+  });
+
   it('si el token de Meta no puede leer anuncios avisa qué permiso falta, sin inventar nombres', async () => {
     const d = await open({ names_status: 'no_access' });
     const card = within(await d.findByLabelText('Anuncio de origen'));

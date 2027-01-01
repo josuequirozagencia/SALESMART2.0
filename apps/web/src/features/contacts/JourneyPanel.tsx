@@ -5,7 +5,7 @@ import { friendlyError } from '../../lib/errors';
 import { money } from '../../lib/format';
 import { Alert, Spinner } from '../../ui/controls';
 import { Pill, type PillKind } from '../../ui/Pill';
-import { useAdCreatives, type AdCreative } from './useAdCreatives';
+import { adIdsOf, adOfTouch, useAdCreatives, type AdCreative } from './useAdCreatives';
 
 export type JourneyType = 'click' | 'form' | 'message' | 'lead' | 'registration' | 'appointment_scheduled' | 'appointment_completed' | 'appointment_cancelled' | 'sale' | 'sale_cancelled';
 export interface JourneyStep {
@@ -51,14 +51,12 @@ export function gapLabel(from: string, to: string): string | null {
 }
 
 /** Título de un clic: el de un anuncio, o una llegada desde otra fuente. */
-const clickTitle = (s: JourneyStep): string => (s.ad_id || s.ad || s.source === 'meta_ctwa' ? 'Clic en el anuncio' : 'Llegó a la página');
+const clickTitle = (s: JourneyStep): string => (s.ad_id || s.ad || adIdsOf(s).length > 0 || s.source === 'meta_ctwa' ? 'Clic en el anuncio' : 'Llegó a la página');
 
 /** El anuncio del clic: miniatura y nombres. Sin miniatura no se dibuja ningún hueco: se leen los nombres. */
-function AdOfClick({ s, ad }: { s: JourneyStep; ad: AdCreative | undefined }) {
-  const name = ad?.ad_name ?? s.ad ?? ad?.headline ?? null;
-  const campaign = ad?.campaign_name ?? s.campaign;
-  const adset = ad?.adset_name ?? s.adset;
-  if (!name && !campaign && !adset && !ad?.thumbnail_url) return s.source ? <p className="text-[12.5px] text-muted">Desde {s.source}</p> : null;
+function AdOfClick({ s, items }: { s: JourneyStep; items: Record<string, AdCreative> | undefined }) {
+  const { ad, name, campaign, adset, hint } = adOfTouch(s, items);
+  if (!name && !campaign && !adset && !hint && !ad?.thumbnail_url) return s.source ? <p className="text-[12.5px] text-muted">Desde {s.source}</p> : null;
   return (
     <div className="mt-1 flex gap-2.5 rounded-xl border border-line bg-surface2 p-2">
       {ad?.thumbnail_url ? <img src={ad.thumbnail_url} alt={`Miniatura del anuncio${name ? ` «${name}»` : ''}`} width={56} height={56} loading="lazy" className="size-14 shrink-0 rounded-lg border border-line object-cover" /> : null}
@@ -66,15 +64,16 @@ function AdOfClick({ s, ad }: { s: JourneyStep; ad: AdCreative | undefined }) {
         {name ? <span className="break-words text-[13px] font-semibold">{name}</span> : null}
         {campaign ? <span className="break-words text-muted">Campaña: {campaign}</span> : null}
         {adset ? <span className="break-words text-muted">Conjunto: {adset}</span> : null}
+        {hint ? <span className="text-muted">{hint}</span> : null}
       </div>
     </div>
   );
 }
 
-function Step({ s, ad, gap, end }: { s: JourneyStep; ad: AdCreative | undefined; gap: string | null; end: boolean }) {
+function Step({ s, items, gap, end }: { s: JourneyStep; items: Record<string, AdCreative> | undefined; gap: string | null; end: boolean }) {
   const look = LOOK[s.type];
   const extra: ReactNode =
-    s.type === 'click' ? <AdOfClick s={s} ad={ad} />
+    s.type === 'click' ? <AdOfClick s={s} items={items} />
     : s.type === 'sale' || s.type === 'sale_cancelled' ? (
       <p className="text-[13px]">{s.amount ? <b className={s.type === 'sale' ? 'text-ok' : 'text-muted line-through'}>{money(s.amount, s.currency ?? 'USD')}</b> : null}{s.detail ? <span className="text-muted">{s.amount ? ' · ' : ''}{s.detail}</span> : null}</p>
     )
@@ -102,7 +101,7 @@ function Step({ s, ad, gap, end }: { s: JourneyStep; ad: AdCreative | undefined;
  */
 export function JourneyPanel({ contactId }: { contactId: string }) {
   const q = useQuery({ queryKey: ['contact-journey', contactId], retry: false, queryFn: () => api<{ steps: JourneyStep[] }>(`/contacts/${contactId}/journey`) });
-  const ads = useAdCreatives((q.data?.steps ?? []).map((s) => s.ad_id));
+  const ads = useAdCreatives((q.data?.steps ?? []).flatMap(adIdsOf));
   const [all, setAll] = useState(false);
   if (q.isPending) return <div className="grid place-items-center py-6 text-muted"><Spinner label="Cargando el recorrido" /></div>;
   if (q.isError) return <Alert>{friendlyError(q.error, 'No se pudo cargar el recorrido')}</Alert>;
@@ -118,7 +117,7 @@ export function JourneyPanel({ contactId }: { contactId: string }) {
       {total ? <p className="rounded-xl bg-ok-soft px-3 py-2 text-[12.5px] font-semibold text-ok">Del primer clic a la venta: {total}</p> : null}
       <ol className="grid">
         {shown.map((s, i) => (
-          <Step key={`${s.type}-${s.at}-${i}`} s={s} ad={s.ad_id ? ads.data?.items[s.ad_id] : undefined} gap={i > 0 && !(folded && i === 3) ? gapLabel(shown[i - 1]!.at, s.at) : null} end={i === shown.length - 1} />
+          <Step key={`${s.type}-${s.at}-${i}`} s={s} items={ads.data?.items} gap={i > 0 && !(folded && i === 3) ? gapLabel(shown[i - 1]!.at, s.at) : null} end={i === shown.length - 1} />
         ))}
       </ol>
       {folded ? <button type="button" onClick={() => setAll(true)} className="min-h-11 justify-self-start text-[12.5px] font-semibold text-accent hover:underline">Ver los {steps.length} pasos</button> : null}

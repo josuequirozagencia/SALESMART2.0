@@ -186,6 +186,13 @@ describe('MetaCapiProvider · nombres de anuncios (lookupAds)', () => {
     expect(await fail(provider().lookupAds([AD], creds))).toMatchObject({ retryable: false, credentials: false });
   });
 
+  it('un conjunto o una campaña no es un anuncio: queda null sin tomarse por falta de permiso, aunque vaya solo o junto a algo que ya no existe', async () => {
+    const kind = (type: string) => ({ error: { code: 100, message: `(#100) Tried accessing nonexisting field (adset) on node type (${type})` } });
+    reply = (q, res) => (q.url!.includes(AD) ? ok(res, 400, kind('AdSet')) : ok(res, 400, GONE));
+    expect(await provider().lookupAds([AD], creds)).toEqual({ [AD]: null });
+    expect(await provider().lookupAds([AD, OTHER, '999999'], creds)).toEqual({ [AD]: null, [OTHER]: null, '999999': null });
+  });
+
   it('ignora lo que no parece un id de anuncio (solo dígitos) y sin ids válidos ni siquiera llama a Meta', async () => {
     const out = await provider().lookupAds(['abc', '../x'], creds);
     expect(out).toEqual({ abc: null, '../x': null });
