@@ -4,8 +4,8 @@ import { shortDateTime } from '../../lib/format';
 import type { Contact, ContactTouch } from '../../lib/types';
 import { ChannelBadge } from '../../ui/ChannelBadge';
 import { Pill, type PillKind } from '../../ui/Pill';
-import { useAdCreatives, type AdCreative } from './useAdCreatives';
 import { useCopied } from '../../ui/useCopied';
+import { adIdsOf, adOfTouch, useAdCreatives, type AdCreative } from './useAdCreatives';
 
 const CAPI: Record<string, [PillKind, string]> = {
   pending: ['info', 'Pendiente de enviar'],
@@ -32,11 +32,12 @@ export function TagBadges({ tags }: { tags: Contact['tags'] }) {
 }
 
 const short = (id: string): string => (id.length > 14 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id);
-function Touch({ label, t }: { label: string; t: ContactTouch | null }) {
+function Touch({ label, t, campaign, ad }: { label: string; t: ContactTouch | null; campaign: string | null; ad: string | null }) {
+  const from = [campaign, ad].filter(Boolean).join(' · ');
   return (
     <div>
       <dt className="text-[12px] text-muted">{label}</dt>
-      <dd className="text-[13px]">{t ? <>{shortDateTime(t.at)}{t.campaign ? <span className="text-muted"> · {t.campaign}</span> : null}</> : '—'}</dd>
+      <dd className="text-[13px]">{t ? <>{shortDateTime(t.at)}{from ? <span className="text-muted"> · {from}</span> : null}</> : '—'}</dd>
     </div>
   );
 }
@@ -88,12 +89,18 @@ export function AttributionSection({ contact }: { contact: Contact }) {
   const a = contact.attribution;
   const [open, setOpen] = useState(true);
   const [copied, markCopied] = useCopied();
-  const adId = a?.last_touch?.ad_id ?? a?.first_touch?.ad_id ?? null;
-  const creative = useAdCreatives([adId]);
+  // El último clic manda; si no dice de qué anuncio es, vale el primero
+  const origin = adIdsOf(a?.last_touch).length > 0 ? a!.last_touch! : adIdsOf(a?.first_touch).length > 0 ? a!.first_touch! : null;
+  const creative = useAdCreatives([...adIdsOf(origin), ...adIdsOf(a?.first_touch)]);
   // Sin atribución no se inventa nada: texto exacto de V20 §7
   if (!a) return <p aria-label="Origen del lead" className="rounded-xl border border-line px-3 py-2.5 text-[13px] text-muted">Atribución del anuncio no disponible</p>;
   const last = a.last_touch;
-  const ad = adId ? creative.data?.items[adId] : undefined;
+  const items = creative.data?.items;
+  const found = origin ? adOfTouch(origin, items) : null;
+  const names = last ? adOfTouch(last, items) : null;
+  const first = a.first_touch ? adOfTouch(a.first_touch, items) : null;
+  const adId = found?.id ?? null;
+  const ad = found?.ad;
   const capi = a.capi ? (CAPI[a.capi.status] ?? ['muted', a.capi.status]) : null;
 
   async function copy() {
@@ -122,18 +129,18 @@ export function AttributionSection({ contact }: { contact: Contact }) {
           </div>
           <div>
             <dt className="text-[12px] text-muted">Campaña</dt>
-            <dd className="break-words text-[13px]">{last?.campaign ?? '—'}</dd>
+            <dd className="break-words text-[13px]">{names?.campaign ?? '—'}</dd>
           </div>
           <div>
             <dt className="text-[12px] text-muted">Conjunto de anuncios</dt>
-            <dd className="break-words text-[13px]">{last?.adset ?? '—'}</dd>
+            <dd className="break-words text-[13px]">{names?.adset ?? '—'}</dd>
           </div>
-          {adId ? <AdCard adId={adId} ad={ad} fallbackTitle={last?.ad ?? null} /> : null}
+          {adId ? <AdCard adId={adId} ad={ad} fallbackTitle={names?.name ?? null} /> : null}
           {/* Un nombre real del anuncio (si llegó por el punto de entrada) solo se muestra si no es el mismo texto del titular */}
-          {!adId || (last?.ad && last.ad !== (ad?.headline ?? null) && last.ad !== (ad?.ad_name ?? null)) ? (
+          {!adId || (names?.name && names.name !== (ad?.headline ?? null) && names.name !== (ad?.ad_name ?? null)) ? (
             <div>
               <dt className="text-[12px] text-muted">{adId ? 'Nombre del anuncio' : 'Anuncio'}</dt>
-              <dd className="break-words text-[13px]">{last?.ad ?? '—'}</dd>
+              <dd className="break-words text-[13px]">{(adId ? null : names?.hint) ?? names?.name ?? '—'}</dd>
             </div>
           ) : null}
           <div className="min-[520px]:col-span-2">
@@ -147,8 +154,8 @@ export function AttributionSection({ contact }: { contact: Contact }) {
               ) : '—'}
             </dd>
           </div>
-          <Touch label="Primer clic" t={a.first_touch} />
-          <Touch label="Último clic" t={a.last_touch} />
+          <Touch label="Primer clic" t={a.first_touch} campaign={first?.campaign ?? null} ad={first?.name ?? null} />
+          <Touch label="Último clic" t={last} campaign={names?.campaign ?? null} ad={names?.name ?? null} />
           <div className="min-[520px]:col-span-2">
             <dt className="text-[12px] text-muted">Compra enviada a Meta</dt>
             <dd className="text-[13px]">

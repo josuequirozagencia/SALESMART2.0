@@ -12,7 +12,7 @@ type CreativeNode = { creative?: { image_url?: unknown; thumbnail_url?: unknown;
 /** Lo que se pide del creativo de un anuncio para su miniatura: la imagen, la portada del video, la foto del enlace y, al final, la miniatura pequeña (en un video es un fotograma). */
 const CREATIVE_FIELDS = 'creative{image_url,thumbnail_url,object_story_spec{video_data{image_url},link_data{picture}}}';
 /** Por qué Meta no dio UN anuncio: `missing` = no existe o no se puede leer; `blocked` = falta permiso u otro rechazo de la petición. */
-interface AdFailure { failure: 'missing' | 'blocked'; error: CapiSendError }
+interface AdFailure { failure: 'missing' | 'blocked' | 'other_kind'; error: CapiSendError }
 
 interface GraphError {
   message?: unknown;
@@ -106,18 +106,19 @@ export class MetaCapiProvider implements CapiProvider {
     const out: Record<string, AdNames | null> = Object.fromEntries(adIds.map((x) => [x, null]));
     const ids = [...new Set(adIds)].filter((x) => /^\d{5,30}$/.test(x)).slice(0, 50);
     const failures: AdFailure[] = [];
-    let found = 0;
+    let readable = 0;
     for (let i = 0; i < ids.length; i += AD_LOOKUP_CONCURRENCY) {
       const chunk = ids.slice(i, i + AD_LOOKUP_CONCURRENCY);
       const results = await Promise.all(chunk.map((id) => this.lookupAd(id, credentials.accessToken)));
       results.forEach((r, n) => {
         if ('names' in r) {
           out[chunk[n]!] = r.names;
-          found += 1;
-        } else failures.push(r);
+          readable += 1;
+        } else if (r.failure === 'other_kind') readable += 1; // un conjunto o una campaña: no es un anuncio, pero prueba que el token sí puede leer
+        else failures.push(r);
       });
     }
-    if (found === 0) {
+    if (readable === 0) {
       const blocking = failures.find((f) => f.failure === 'blocked') ?? (failures.length > 1 ? failures[0] : undefined);
       if (blocking) throw blocking.error;
     }
@@ -167,6 +168,7 @@ export class MetaCapiProvider implements CapiProvider {
       const error = this.errorFor(res.status, g);
       const tokenInvalid = res.status === 401 || g.code === 190 || g.code === 102;
       if (error.retryable || tokenInvalid) throw error;
+      if (g.code === 100 && /nonexisting field \(adset\)/i.test(String(g.message ?? ''))) return { failure: 'other_kind', error };
       const missing = res.status === 404 || (g.code === 100 && g.error_subcode === 33);
       return { failure: missing ? 'missing' : 'blocked', error };
     }
