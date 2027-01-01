@@ -18,6 +18,29 @@ export interface AdCreative {
   thumbnail_url: string | null;
 }
 
+/** Lo que un clic trae de su anuncio: el id, si vino, y los valores de la dirección de la página. */
+export interface AdRef { ad_id?: string | null; campaign: string | null; adset: string | null; ad: string | null }
+const isMetaId = (v: string | null | undefined): v is string => typeof v === 'string' && /^\d{14,25}$/.test(v);
+
+/** Los ids que pueden ser el anuncio de un clic: el suyo o, si no vino, los números de «anuncio» y «conjunto» (hay plantillas que los mandan cruzados; Meta dice cuál es el anuncio). */
+export const adIdsOf = (t: AdRef | null | undefined): string[] => (!t ? [] : t.ad_id ? [t.ad_id] : [t.ad, t.adset].filter(isMetaId));
+
+/**
+ * El anuncio de un clic y sus nombres listos para mostrar: los de Meta primero y nunca un id en lugar de un nombre. `hint` dice por qué todavía no se ve el anuncio cuando solo se conocen sus números.
+ */
+export function adOfTouch(t: AdRef, items: Record<string, AdCreative> | undefined): { id: string | null; ad: AdCreative | undefined; name: string | null; campaign: string | null; adset: string | null; hint: string | null } {
+  const ids = adIdsOf(t);
+  const known = ids.map((id) => items?.[id]).filter((x): x is AdCreative => x !== undefined);
+  const ad = known.find((x) => x.names_status === 'ok') ?? (t.ad_id ? known[0] : undefined);
+  const text = (v: string | null): string | null => (isMetaId(v) ? null : v);
+  const unresolved = !ad?.ad_name && !ad?.headline && !text(t.ad);
+  const hint = !unresolved || ids.length === 0 || items === undefined ? null
+    : known.some((x) => x.names_status === 'no_access') ? 'Para ver la imagen y el nombre del anuncio, el token de Meta necesita el permiso «ads_read».'
+    : known.length > 0 && known.every((x) => x.names_status === 'not_found') ? 'Meta no encontró este anuncio con la cuenta conectada.'
+    : 'Estamos pidiendo a Meta la imagen y el nombre de este anuncio. Tarda unos minutos.';
+  return { id: t.ad_id ?? ad?.source_id ?? null, ad, name: ad?.ad_name ?? text(t.ad) ?? ad?.headline ?? null, campaign: ad?.campaign_name ?? text(t.campaign), adset: ad?.adset_name ?? text(t.adset), hint };
+}
+
 /** Lo que acepta `GET /v1/ads/creatives` por petición. */
 export const AD_CREATIVES_BATCH = 50;
 /** Tope de anuncios que una pantalla pide (10 peticiones): la tabla de Escalamiento puede traer cientos de filas y las primeras son las que más importan. */

@@ -23,11 +23,13 @@ export class AdNamesJob implements ScheduledJob {
     for (const organizationId of await this.orgs.activeClientOrgIds()) {
       total += await TenantContext.run({ organizationId }, async () => {
         let n = 0;
+        await this.names.candidates();
         for (let i = 0; i < MAX_PASSES_PER_RUN; i++) {
           const done = await this.names.run(now);
           n += done;
           if (done < AD_NAMES_BATCH) break;
         }
+        await this.names.assign();
         return n + (await this.names.images(now));
       });
     }

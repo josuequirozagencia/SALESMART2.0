@@ -1,6 +1,6 @@
 // ADR-107 — El recorrido del cliente: orden, primer y último clic, miniatura y nombres del anuncio, tiempo hasta la venta, listas largas, vacío y error.
 import { QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { gapLabel, JourneyPanel, type JourneyStep } from '../src/features/contacts/JourneyPanel';
@@ -39,6 +39,27 @@ describe('Recorrido del cliente', () => {
     expect(items[4]).toHaveTextContent(/Asistió a la cita.*2 días después/);
     expect(items[5]).toHaveTextContent(/Venta cerrada.*4[.,]500[.,]00.*Plan academia/);
     expect(region.getByText('Del primer clic a la venta: 9 días')).toBeInTheDocument();
+  });
+
+  it('un anuncio que mandó sus ids cruzados: se ve el que Meta confirma; si falta el permiso o aún se busca, lo dice en vez de mostrar números', async () => {
+    const ids = { campaign: '120255212066100782', ad: '120255225487370782', adset: '120255225525600782' };
+    const steps = () => ({ body: { steps: [step({ ...ids, first: true, last: true })] } });
+    const base = { headline: null, body: null, source_url: null, platform: null, thumbnail_url: null };
+    show(steps, {
+      [ids.ad]: { ...base, source_id: ids.ad, names_status: 'not_found' },
+      [ids.adset]: { ...base, source_id: ids.adset, names_status: 'ok', ad_name: 'OCUPACION#1', adset_name: 'Ocupación', campaign_name: 'Dueños', thumbnail_url: 'https://files.test/o.jpg' },
+    });
+    expect(await screen.findByRole('img', { name: 'Miniatura del anuncio «OCUPACION#1»' })).toBeInTheDocument();
+    expect(screen.getByText('Campaña: Dueños')).toBeInTheDocument();
+    expect(screen.queryByText(/1202552/)).not.toBeInTheDocument();
+    cleanup();
+    vi.unstubAllGlobals();
+    show(steps, { [ids.ad]: { ...base, source_id: ids.ad, names_status: 'no_access' } });
+    expect(await screen.findByText(/necesita el permiso «ads_read»/)).toBeInTheDocument();
+    cleanup();
+    vi.unstubAllGlobals();
+    show(steps);
+    expect(await screen.findByText(/Estamos pidiendo a Meta/)).toBeInTheDocument();
   });
 
   it('una lista larga muestra el principio y el final, y se abre entera', async () => {
