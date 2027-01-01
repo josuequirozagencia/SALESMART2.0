@@ -168,8 +168,8 @@ Lo que sí consta como probado contra el servicio real.
 | Notificación push en Chrome de escritorio | 2026-11-10 | `CLAUDE.md`, ADR-64 |
 | Evolution: un envío por la API no vuelve como `fromMe` (sin duplicados) | 2026-11-10 | `docs/ADR.md`, ADR-54 |
 | Google Calendar, modo calendario propio: consentimiento, crear, reprogramar y cancelar | 2026-11-12 | `CLAUDE.md`, ADR-67 |
-| Transcripción con OpenAI de notas de voz OGG/Opus de WhatsApp | 2026-11-16 | `CLAUDE.md`, v15 |
-| Notas de voz del navegador convertidas con `ffmpeg` en Railway | sin fecha | `CLAUDE.md`, corrección de QR |
+| Transcripción con OpenAI de notas de voz OGG/Opus de WhatsApp | 2026-11-16 | `CLAUDE.md`, v13 S5 |
+| Notas de voz del navegador convertidas con `ffmpeg` en Railway | 2026-11-09 | `CLAUDE.md`, corrección del procesamiento inmediato de QR |
 | Eventos de mensajería de Meta por el dataset de mensajes | 2026-11-23 | `CLAUDE.md`, V20 entrega 5 |
 | Zernio: firma del webhook, forma de los mensajes de Messenger y `message.read` | 2026-12-04 | `docs/ADR.md`, ADR-82 |
 | Zernio, WhatsApp: entrada de texto, respuesta entregada y eco sin duplicar | 2026-12-05 | `docs/ADR.md`, ADR-82 (V30) |

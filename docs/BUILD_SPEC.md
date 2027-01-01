@@ -399,6 +399,7 @@ Lo construido después de M10, agrupado por tema: una línea por entrega, con su
 **IA y agentes**
 - Sugerir respuesta (IA asistente) · ADR-61 · 0131
 - Seguimientos automáticos del agente · ADR-68 · 0132
+- Desenlaces del agente en vivo · ADR-53 (corrección) · 0124
 - Topes diarios de la IA configurables · ADR-53 · 0136
 - Agentes que leen imágenes y escuchan audios · ADR-70 · 0140, 0156–0157
 - Archivos en los seguimientos · ADR-68 · 0141
@@ -438,6 +439,8 @@ Lo construido después de M10, agrupado por tema: una línea por entrega, con su
 - Facebook, Instagram y WhatsApp a través de Zernio, con plantillas · ADR-82 · 0173–0174
 - Plantillas con archivo en el encabezado · ADR-86 · 0181, 0187
 - WAHA como segundo motor de WhatsApp por QR · ADR-91 · 0191
+- Dispensa de calentamiento por chip (retirada después por ADR-92) · ADR-54 (enmienda) · 0150
+- Limpieza de vínculos del agente con conexiones eliminadas · sin ADR propio · 0168
 - QR sin tope diario ni calentamiento · ADR-92 · sin migración
 - Indicador de escribiendo (QR) · ADR-93 · sin migración
 - Plantillas por Zernio en automatizaciones · ADR-95 · sin migración
