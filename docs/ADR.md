@@ -4645,3 +4645,25 @@ Las citas, ventas e ingresos de la IA **no se suman en el total** (la persona qu
 **Alternativas descartadas.** Un identificador de visitante en el servidor con una llamada por página vista (más datos de personas que nunca se registran y otra ruta pública que proteger); reutilizar el evento Lead para los registros (mezcla dos señales y rompe el criterio de ADR-105); una tabla propia para el recorrido (los hechos ya están guardados: se arma al leer).
 
 **Límites conocidos.** El recorrido previo solo se une en el mismo navegador y sitio (Safari puede borrar ese almacenamiento a los 7 días) y no hay historia anterior a la publicación. Para saber el anuncio, cada anuncio debe llevar los parámetros de URL (`utm_ad_id={{ad.id}}`…); para la miniatura y los nombres, el token de Meta necesita `ads_read`. Si el Lead ya salió, una visita posterior por un formulario que no marca el registro no reemplaza la guardada. Quien usa el Pixel con un código propio debe añadir los `eventID`; si no, la cita se contaría dos veces. **Sin validar** contra Meta real.
+
+## ADR-108 — El que compra queda en la etapa ganada, tenga o no oportunidad (amplía ADR-49 y ADR-51)
+
+**Estado:** pedido por el responsable el 2026-12-31 («que todos los contactos con la etiqueta Venta o con la venta registrada cambien a ganado y aparezcan en la columna ganado»). Precisiones PROPUESTAS. Migración `0212` (`when` 1802800000000), solo datos.
+
+**Contexto.** Registrar una venta ya ganaba la oportunidad ABIERTA más reciente, pero si el contacto no tenía ninguna abierta no pasaba nada: compraba y no aparecía en «Ganado».
+
+**Decisión.** `OpportunitiesService.markWon`, dentro de la transacción de quien llama y en este orden:
+1. La oportunidad abierta más reciente pasa a ganada (como antes; conserva su monto).
+2. Sin abierta y con una ganada vigente: nada. Una segunda venta no crea otra tarjeta.
+3. Solo perdidas: la más reciente pasa a ganada (se borra el motivo; el historial conserva el paso).
+4. Ninguna: se crea ya ganada en el primer pipeline, con el total de la venta y su vendedor.
+
+La llaman la venta y una etiqueta **propia** llamada «Venta» (sin distinguir mayúsculas; vía `TagChangeBus`: a mano, automatización, importación, formulario o GoHighLevel), que se crea en cero y a nombre del responsable del contacto. La etiqueta del sistema «Venta» no se escucha: solo la pone la venta. Se anuncia `stage_changed`, nunca `opportunity_created`: un comprador no es un lead nuevo.
+
+**Datos existentes.** La `0212` aplica las mismas reglas, empresa por empresa, con la fecha de la venta como cierre. No dispara automatizaciones ni mensajes. No toca a quien ya tuvo una ganada (aunque se haya borrado) ni a quien solo tiene ventas anuladas.
+
+**Seguridad y multiempresa.** RLS forzada en la aplicación y en la migración; sin rutas ni permisos nuevos. Un candado por contacto evita dos tarjetas con dos ventas simultáneas.
+
+**Alternativas descartadas.** Una automatización por empresa (las reglas no pueden ganar, ADR-54, y habría que crearla en cada una); dejar la perdida y crear otra ganada (el contacto saldría en las dos columnas).
+
+**Límites conocidos.** Anular una venta no saca al contacto de «Ganado». Si una persona mueve la tarjeta después, se respeta. Con oportunidades abiertas en varios pipelines solo gana la más reciente.

@@ -128,7 +128,7 @@ function SaleForm({ source, onClose }: { source: SaleSource; onClose: () => void
       <Modal title="Venta registrada" onClose={onClose}>
         {confetti ? <Confetti /> : null}
         <div role="status" aria-live="polite"><Alert kind="ok">Venta de {money(done.amount, done.currency)} registrada. {Number(done.balance) > 0 ? `Saldo por cobrar: ${money(done.balance, done.currency)}.` : 'Queda cobrada por completo.'}</Alert></div>
-        <p className="text-[12.5px] text-muted">El contacto recibió la etiqueta «Venta» y su oportunidad pasó a ganada. Los abonos siguientes se registran desde Ventas.</p>
+        <p className="text-[12.5px] text-muted">El contacto recibió la etiqueta «Venta» y está en la columna de ganados de Oportunidades. Los abonos siguientes se registran desde Ventas.</p>
         <div className="flex justify-end"><Button variant="primary" onClick={onClose}>Listo</Button></div>
       </Modal>
     );

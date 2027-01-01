@@ -353,7 +353,7 @@ export class SalesService {
 
     // Efectos de la venta (F14): etiqueta Venta + Purchase a Meta por el TOTAL, oportunidad ganada y SLA detenido
     await this.attribution.onSaleTagSet(tx, { contactId: s.contactId, saleId: s.id, amount: Number(s.amount), currency, queueId: s.queueId }, now);
-    const oppId = await this.opportunities.markWon(tx, s.contactId, scope.userId);
+    const oppId = await this.opportunities.markWon(tx, s.contactId, scope.userId, { amount: s.amount, currency, ownerId: s.sellerId });
     if (oppId) await tx.update(sales).set({ opportunityId: oppId }).where(eq(sales.id, s.id));
     if (c) await this.sla.stopOpen(tx, c.id, 'sale', now);
     await this.events?.emit(tx, { type: 'sale_created', contactId: s.contactId, key: `sale_created:${s.id}`, saleId: s.id, total: String(s.amount) });
