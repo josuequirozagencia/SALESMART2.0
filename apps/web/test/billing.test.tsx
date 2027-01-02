@@ -135,7 +135,7 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
     expect(await screen.findByRole('button', { name: 'Plan actual' })).toBeDisabled();
     expect(screen.getByText('Tu plan')).toBeInTheDocument();
     expect(screen.getByText(/Pagado hasta el/)).toBeInTheDocument();
-    const orders = screen.getByRole('list', { name: 'Compras recientes' });
+    const orders = screen.getByRole('list', { name: 'Compras por terminar' });
     expect(within(orders).getByText('Esperando el pago')).toBeInTheDocument();
     await userEvent.setup().click(within(orders).getByRole('button', { name: 'Terminar el pago' }));
     expect(assign).toHaveBeenCalledWith('https://pagos.example.invalid/checkout/y');
@@ -212,6 +212,62 @@ describe('Plan y créditos IA: medidores y créditos', () => {
     page();
     await screen.findByText(/Te quedan unos/);
     expect(document.body.textContent).not.toMatch(/costo|margen|openai|proveedor/i);
+  });
+});
+
+describe('Configuración › Suscripción y pago', () => {
+  const order = (over: Partial<BillingOverview['orders'][number]> = {}): BillingOverview['orders'][number] => ({ id: 'o1', kind: 'credits', item_name: '2000 créditos', credits: 2000, billing_period: null, amount: '35.00', discount: '0.00', currency: 'USD', status: 'paid', checkout_url: null, failure_reason: null, created_at: '2027-01-03T10:00:00Z', paid_at: '2027-01-03T10:05:00Z', ...over });
+  const sub = (status: 'active' | 'past_due' | 'cancelled') => ({ plan_id: 'pro', status, current_period_end: '2027-02-01T12:00:00Z', plan_applied: true, next_plan_id: null, price: '79.00', currency: 'USD', billing_period: 'monthly' as const });
+  const page = (over: Partial<BillingOverview> = {}, path = '/settings/payment') => {
+    const api = mockApi({ ...authed(ME_ADMIN), ...credits(), 'GET /billing': () => ({ body: overview(over) }) });
+    const view = renderApp(path);
+    return { api, ...view };
+  };
+
+  it('con la suscripción al día dice plan, cobro, próximo cobro y renovación; cancelar está apagado y explica por qué', async () => {
+    page({ plan: { id: 'pro', name: 'Pro' }, subscription: sub('active') });
+    const box = await screen.findByRole('region', { name: 'Suscripción al plan' });
+    expect(box).toHaveTextContent(/Cobro mensual\$\s?79,00 al mes/);
+    expect(box).toHaveTextContent('Próximo cobro1 de febrero de 2027');
+    expect(box).toHaveTextContent('RenovaciónAutomática');
+    expect(within(box).getByRole('button', { name: 'Cancelar renovación' })).toBeDisabled();
+    expect(within(box).getByText(/todavía no se puede hacer desde aquí/)).toBeInTheDocument();
+    expect(within(box).queryByRole('link', { name: 'Pagar ahora' })).not.toBeInTheDocument();
+  });
+
+  it('con el cobro fallido ofrece pagar', async () => {
+    page({ plan: { id: 'pro', name: 'Pro' }, subscription: sub('past_due') });
+    const box = await screen.findByRole('region', { name: 'Suscripción al plan' });
+    expect(within(box).getByRole('link', { name: 'Pagar ahora' })).toHaveAttribute('href', '/settings/billing');
+    expect(within(box).queryByRole('button', { name: 'Cancelar renovación' })).not.toBeInTheDocument();
+  });
+
+  it('nunca pide datos de tarjeta ni nombra al proveedor; sin compras lo dice', async () => {
+    page();
+    const method = await screen.findByRole('region', { name: 'Método de pago' });
+    expect(method).toHaveTextContent('Sales Smart no guarda tu tarjeta');
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/kunfu|transferencia|costo|margen/i);
+    expect(screen.getByText('Sin pagos todavía.')).toBeInTheDocument();
+    expect(screen.getByText('Aún no has recargado créditos.')).toBeInTheDocument();
+    expect(screen.getByText('Gasto del mes: nada todavía')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Ver movimientos' })).toHaveAttribute('href', '/settings/credits');
+  });
+
+  it('lista las recargas, el gasto del mes y todos los pagos con su estado; uno pendiente se puede terminar', async () => {
+    page({ orders: [order(), order({ id: 'o2', item_name: '500 créditos', status: 'pending', paid_at: null, checkout_url: 'https://pagos.example.invalid/checkout/z' })], credits_paid_month: [{ currency: 'USD', amount: '35.00', credits: 2000 }] });
+    const pays = await screen.findByRole('list', { name: 'Pagos' });
+    expect(pays).toHaveTextContent('Pagada');
+    expect(pays).toHaveTextContent('Esperando el pago');
+    expect(screen.getByRole('list', { name: 'Recargas recientes' })).not.toHaveTextContent('500 créditos');
+    expect(screen.getByText(/Gasto del mes: \$\s?35,00 en 2.000 créditos/)).toBeInTheDocument();
+    await userEvent.setup().click(within(pays).getByRole('button', { name: 'Terminar el pago' }));
+    expect(assign).toHaveBeenCalledWith('https://pagos.example.invalid/checkout/z');
+  });
+
+  it('se llega desde «Plan y pagos»', async () => {
+    page({}, '/settings/billing');
+    expect(await screen.findByRole('link', { name: 'Suscripción, método de pago y tus pagos' })).toHaveAttribute('href', '/settings/payment');
   });
 });
 
