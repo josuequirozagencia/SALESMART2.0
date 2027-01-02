@@ -115,7 +115,7 @@ export function FieldsStep({ d, edit, custom }: { d: Draft; edit: Edit; custom: 
       </section>
       <section aria-label="Consentimiento y teléfono" className="grid gap-3">
         <Field label="Texto del consentimiento" required hint="Se muestra junto a una casilla que la persona debe marcar.">{(p) => <textarea {...p} className={areaCls} value={d.consent_text} maxLength={500} onChange={(e) => edit({ consent_text: e.target.value })} />}</Field>
-        <Field label="Prefijo de teléfono" hint="Se usa cuando la persona escribe su número sin código de país. Ecuador: +593.">{(p) => <Input {...p} value={d.phone_prefix} maxLength={5} onChange={(e) => edit({ phone_prefix: e.target.value })} />}</Field>
+        <Field label="Código de país de respaldo" hint="El formulario elige solo el país de cada visitante, y la persona puede cambiarlo. Este código se usa si no se puede saber. Ecuador: +593.">{(p) => <Input {...p} value={d.phone_prefix} maxLength={5} onChange={(e) => edit({ phone_prefix: e.target.value })} />}</Field>
       </section>
     </div>
   );

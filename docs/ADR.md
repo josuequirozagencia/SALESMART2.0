@@ -4669,3 +4669,18 @@ La llaman la venta y una etiqueta **propia** llamada «Venta» (sin distinguir m
 **Alternativas descartadas.** Una automatización por empresa (las reglas no pueden ganar, ADR-54, y habría que crearla en cada una); dejar la perdida y crear otra ganada (el contacto saldría en las dos columnas).
 
 **Límites conocidos.** Anular una venta no saca al contacto de «Ganado». Si una persona mueve la tarjeta después, se respeta. Con oportunidades abiertas en varios pipelines solo gana la más reciente.
+
+## ADR-109 — Código de país en el teléfono de los formularios (amplía ADR-54 y ADR-98)
+
+**Estado:** pedido por el responsable el 2027-01-02 (selector de país en el teléfono, que empiece en el país del visitante y se pueda cambiar a mano). Precisiones PROPUESTAS. Sin migraciones.
+
+**Contexto.** El campo de teléfono era un cuadro de texto. A quien escribía su número sin código se le ponía el prefijo del formulario (+593), aunque estuviera en otro país: el contacto quedaba con un número equivocado.
+
+**Decisión.** Todo campo de teléfono, también en los formularios ya publicados, lleva un selector con bandera, código y buscador. El número viaja completo (`+` y código); el servidor lo valida igual que antes.
+- **País inicial:** la zona horaria del aparato del visitante. Si no dice un país, el código de respaldo del formulario (`phone_prefix`, que ahora va en la definición pública).
+- **Lo escrito manda:** un número con `+` o `00` cambia el selector a su país. Repetir el código sin `+` o marcar el 0 inicial no lo duplica (Italia conserva el 0).
+- **Banderas:** las del propio aparato. Windows no las trae: solo ahí se carga una fuente de 78 KB (`GET /v1/embed/flags.woff2`, pública y fija, del paquete `country-flag-emoji-polyfill`). Si la página del cliente no la permite, se ven las dos letras del país.
+
+**Alternativas descartadas.** País por la IP: Railway no lo informa; exigiría mandar la IP de cada visitante a otro servicio o mantener una base propia. `libphonenumber`: valida mejor, pero multiplica el peso del código que cargan las páginas de los clientes. Un interruptor por formulario: nadie pidió apagarlo.
+
+**Límites conocidos.** Quien viaja con la hora de su país sin actualizar, o usa una VPN, ve el país de su aparato y no el de su conexión. No se comprueba que el número exista ni su largo por país. **Sin validar** en un iPhone ni un Android reales, ni con lector de pantalla.

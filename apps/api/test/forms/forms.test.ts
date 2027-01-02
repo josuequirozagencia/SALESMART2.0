@@ -15,6 +15,7 @@
 //   GET /v1/public/forms/:token/page
 //   GET /v1/embed/v1.js
 //   GET /v1/embed/preview
+//   GET /v1/embed/flags.woff2
 import 'reflect-metadata';
 import { randomBytes } from 'node:crypto';
 import { request } from 'node:http';
@@ -646,6 +647,16 @@ describe('el código y la página alojada', () => {
     for (const secret of [ORG_A, ORG_B, 'sales-smart', 'DATABASE']) expect(text).not.toContain(secret);
   });
 
+  it('sirve la fuente de las banderas a cualquier página, cacheable, y las páginas propias la permiten', async () => {
+    const r = await fetch(`${base}/embed/flags.woff2`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('content-type')).toBe('font/woff2');
+    expect(r.headers.get('access-control-allow-origin')).toBe('*');
+    expect(r.headers.get('cache-control')).toMatch(/public, max-age=\d+/);
+    expect(Buffer.from(await r.arrayBuffer()).subarray(0, 4).toString()).toBe('wOF2');
+    expect((await fetch(`${base}/embed/preview`)).headers.get('content-security-policy')).toContain("font-src 'self'");
+  });
+
   it('la página alojada lleva el token del formulario, su nombre escapado y una política de contenido que solo deja incrustarla a los dominios autorizados y a la propia aplicación', async () => {
     const { token, form } = await ready();
     expect((await patch(T.alice, form.id, { name: 'Landing <b onclick=x>cursos</b> & "más"' })).status).toBe(200);
@@ -868,6 +879,7 @@ describe('ADR-98: diseño del botón', () => {
     for (const bad of [{ button_color: 'red' }, { button_color: '#fff' }, { button_color: '#16a34a;background:url(x)' }, { button_shape: 'circle' }, { button_text: '   ' }, { button_text: 'x'.repeat(41) }]) expect((await patch(T.alice, form.id, bad)).status, JSON.stringify(bad)).toBe(400);
     expect((await admin.query(`SELECT field FROM audit_logs WHERE entity_id = $1 AND field LIKE 'button%' ORDER BY field`, [form.id])).rows.map((r) => r.field)).toEqual(['button_color', 'button_shape', 'button_text']);
     const def = (await pub('GET', `/public/forms/${token}`, { origin: LANDING })).body as Row;
+    expect(def['phone_prefix']).toBe('+593');
     expect(def['design']).toEqual({ button_color: '#16a34a', button_shape: 'pill', button_text: 'Quiero mi cupo' });
     expect(Object.keys(def).sort()).not.toContain('owner_id');
   });

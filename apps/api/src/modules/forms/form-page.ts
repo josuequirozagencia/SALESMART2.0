@@ -24,6 +24,7 @@ export function formPageCsp(domains: readonly string[]): string {
     "connect-src 'self'",
     'frame-src https://challenges.cloudflare.com',
     'img-src data:',
+    "font-src 'self'",
     "base-uri 'none'",
     "form-action 'none'",
     `frame-ancestors ${frameAncestors(domains).join(' ')}`,
@@ -32,7 +33,7 @@ export function formPageCsp(domains: readonly string[]): string {
 
 /** La vista previa del editor (ADR-98): solo nuestra propia aplicación la puede incrustar y no se conecta con nada. */
 export function formPreviewCsp(): string {
-  return ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'"].join('; ');
+  return ["default-src 'none'", "script-src 'self'", "style-src 'unsafe-inline'", "font-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'self'"].join('; ');
 }
 
 /** Página fija y sin datos: el editor le manda el borrador con `postMessage` y el mismo `v1.js` del cliente lo dibuja, así que lo que se ve es lo que verá el visitante. */

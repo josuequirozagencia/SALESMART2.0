@@ -35,6 +35,8 @@ export interface PublicForm {
   heading: string | null;
   intro: string | null;
   fields: Array<{ key: string; kind: string; label: string; required: boolean; options: string[] | null; placeholder: string | null }>;
+  /** El código del teléfono cuando no se puede saber el país del visitante (ADR-109). */
+  phone_prefix: string;
   consent_text: string;
   thanks_message: string;
   redirect_url: string | null;
@@ -134,6 +136,7 @@ export class FormSubmitService {
           heading: form.heading,
           intro: form.intro,
           fields: fields.map((f) => ({ key: f.key, kind: f.kind, label: f.label, required: f.required, options: f.options ? [...f.options] : null, placeholder: f.placeholder })),
+          phone_prefix: form.phonePrefix,
           consent_text: form.consentText,
           thanks_message: form.thanksMessage,
           redirect_url: form.redirectUrl,
