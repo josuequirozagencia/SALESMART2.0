@@ -1227,19 +1227,21 @@ test('conexiones: el administrador conecta un número (Meta rechaza un token mal
 
   const card = page.getByRole('listitem', { name: 'Ventas' });
   await expect(card).toContainText('+1 555 6789');
-  await expect(card).toContainText('Activa');
+  await expect(card).toContainText('Conectado');
+  await card.getByRole('button', { name: 'Gestionar Ventas' }).click();
   await expect(card).toContainText('••••oken'); // solo los últimos 4; el token completo no vuelve
   await expect(page.locator('body')).not.toContainText(TOKEN);
   await page.reload();
+  await page.getByRole('button', { name: 'Gestionar Ventas' }).click();
   await expect(page.getByRole('listitem', { name: 'Ventas' })).toContainText('••••oken');
   await expect(page.locator('body')).not.toContainText(TOKEN);
 
   await page.getByRole('button', { name: 'Comprobar Ventas' }).click();
-  await expect(page.getByRole('listitem', { name: 'Ventas' })).toContainText('Activa');
+  await expect(page.getByRole('listitem', { name: 'Ventas' })).toContainText('Conectado');
   await page.getByRole('button', { name: 'Desactivar Ventas' }).click();
   await expect(page.getByRole('listitem', { name: 'Ventas' })).toContainText('Desactivada');
   await page.getByRole('button', { name: 'Activar Ventas' }).click();
-  await expect(page.getByRole('listitem', { name: 'Ventas' })).toContainText('Activa');
+  await expect(page.getByRole('listitem', { name: 'Ventas' })).toContainText('Conectado');
 
   // Otra empresa: no ve la conexión y no puede conectar el mismo número
   const mine = { authorization: `Bearer ${await apiLogin(request, email)}` };
@@ -2024,6 +2026,7 @@ test('plantillas de WhatsApp: el administrador sincroniza las de su número; fue
     await uiLogin(page, adminEmail);
     await page.getByRole('link', { name: 'Configuración' }).click();
     await page.getByRole('link', { name: 'Conexiones' }).click();
+    await page.getByRole('button', { name: 'Gestionar Línea plantillas' }).click();
     await page.getByRole('button', { name: 'Plantillas de Línea plantillas' }).click();
     const dlg = page.getByRole('dialog', { name: 'Plantillas de Línea plantillas' });
     await expect(dlg.getByText('Esta conexión no tiene plantillas todavía.')).toBeVisible();

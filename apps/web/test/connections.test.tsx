@@ -6,6 +6,7 @@ import { authed, err, ME_ADMIN, mockApi, noSocial, renderApp, resetWorld, type H
 
 beforeEach(() => { vi.unstubAllGlobals(); resetWorld(); });
 
+const gestionar = async (name = 'Ventas') => userEvent.click(await screen.findByRole('button', { name: `Gestionar ${name}` }));
 const TOKEN = 'EAAG-token-permanente-de-prueba-0042';
 const channel = (over: Partial<Channel> = {}): Channel => ({
   id: 'ch1', provider: 'meta_cloud', is_official: true, name: 'Ventas', status: 'active', waba_id: '1234567890123', phone_number_id: '1090123456789',
@@ -81,8 +82,9 @@ describe('Configuración › Conexiones', () => {
     expect(s.bodies).toEqual([{ name: 'Ventas', waba_id: '1234567890123', phone_number_id: '1090123456789', access_token: TOKEN }]);
     const card = within(await screen.findByRole('listitem', { name: 'Ventas' }));
     expect(card.getByText(/\+593 98 421 7730/)).toBeInTheDocument();
+    await userEvent.click(card.getByRole('button', { name: /^Gestionar / }));
     expect(card.getByText('••••0042')).toBeInTheDocument();
-    expect(card.getByText('Activa')).toBeInTheDocument();
+    expect(card.getByText('Conectado')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(TOKEN);
   });
 
@@ -111,12 +113,13 @@ describe('Configuración › Conexiones', () => {
     mockApi(server([channel(), channel({ id: 'ch2', name: 'Soporte', phone_number_id: '1090123456780', last_error: 'Meta rechazó el token. Pega uno nuevo.' }), channel({ id: 'ch3', name: 'Antigua', status: 'disabled', phone_number_id: '1090123456781' })]).routes);
     renderApp('/settings/connections');
     const ventas = within(await screen.findByRole('listitem', { name: 'Ventas' }));
-    expect(ventas.getByText('Activa')).toBeInTheDocument();
+    expect(ventas.getByText('Conectado')).toBeInTheDocument();
     const soporte = within(screen.getByRole('listitem', { name: 'Soporte' }));
     expect(soporte.getByText('Requiere atención')).toBeInTheDocument();
     expect(soporte.getByRole('alert')).toHaveTextContent('Meta rechazó el token. Pega uno nuevo.');
     const antigua = within(screen.getByRole('listitem', { name: 'Antigua' }));
     expect(antigua.getByText('Desactivada')).toBeInTheDocument();
+    await userEvent.click(antigua.getByRole('button', { name: 'Gestionar Antigua' }));
     expect(antigua.getByRole('button', { name: 'Activar Antigua' })).toBeInTheDocument();
   });
 
@@ -128,6 +131,7 @@ describe('Configuración › Conexiones', () => {
     expect(ventas.getByText('Departamento').nextElementSibling).toHaveTextContent('Ventas');
     expect(within(screen.getByRole('listitem', { name: 'Soporte técnico' })).getByText('Departamento').nextElementSibling).toHaveTextContent('sin departamento');
     // editar: sin tocar el departamento no se manda; cambiarla sí; «Sin departamento» la quita
+    await gestionar();
     await userEvent.click(screen.getByRole('button', { name: 'Editar Ventas' }));
     let d = within(await screen.findByRole('dialog', { name: 'Editar conexión' }));
     expect(d.getByLabelText('Departamento por defecto')).toHaveValue('q1');
@@ -175,13 +179,14 @@ describe('Configuración › Conexiones', () => {
     const s = server([channel()]);
     const api = mockApi(s.routes);
     renderApp('/settings/connections');
+    await gestionar();
     await userEvent.click(await screen.findByRole('button', { name: 'Comprobar Ventas' }));
     await waitFor(() => expect(api.count('POST /channels/ch1/check')).toBe(1));
     await userEvent.click(await screen.findByRole('button', { name: 'Desactivar Ventas' }));
     expect(await screen.findByText('Desactivada')).toBeInTheDocument();
     expect(api.last('PATCH /channels/ch1')!.body).toEqual({ status: 'disabled' });
     await userEvent.click(screen.getByRole('button', { name: 'Activar Ventas' }));
-    expect(await screen.findByText('Activa')).toBeInTheDocument();
+    expect(await within(screen.getByRole('listitem', { name: 'Ventas' })).findByText('Conectado')).toBeInTheDocument();
     expect(api.last('PATCH /channels/ch1')!.body).toEqual({ status: 'active' });
   });
 
@@ -189,6 +194,7 @@ describe('Configuración › Conexiones', () => {
     const s = server([channel()]);
     const api = mockApi(s.routes);
     renderApp('/settings/connections');
+    await gestionar();
     await userEvent.click(await screen.findByRole('button', { name: 'Editar Ventas' }));
     let d = within(await screen.findByRole('dialog', { name: 'Editar conexión' }));
     expect(d.queryByLabelText(/WABA ID/)).not.toBeInTheDocument(); // el número no se cambia
@@ -212,6 +218,7 @@ describe('Configuración › Conexiones', () => {
     const s = server([channel()]);
     const api = mockApi(s.routes);
     renderApp('/settings/connections');
+    await gestionar();
     await userEvent.click(await screen.findByRole('button', { name: 'Desconectar Ventas' }));
     expect(screen.getByText(/Se borra el token guardado y el número queda libre/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'No' }));
@@ -227,6 +234,7 @@ describe('Configuración › Conexiones', () => {
     s.routes['POST /channels/ch1/check'] = () => err(503, 'CHANNEL_PROVIDER_UNAVAILABLE', 'No pudimos hablar con Meta en este momento. Inténtalo de nuevo en unos minutos');
     mockApi(s.routes);
     renderApp('/settings/connections');
+    await gestionar();
     await userEvent.click(await screen.findByRole('button', { name: 'Comprobar Ventas' }));
     expect(await screen.findByText(/No pudimos hablar con Meta/)).toBeInTheDocument();
     expect(screen.getByRole('listitem', { name: 'Ventas' })).toBeInTheDocument();
@@ -274,6 +282,7 @@ describe('Plantillas de una conexión (M5.6a)', () => {
     return { routes: s.routes, st };
   }
   const openDialog = async () => {
+    await gestionar();
     await userEvent.click(await screen.findByRole('button', { name: 'Plantillas de Ventas' }));
     return within(await screen.findByRole('dialog', { name: 'Plantillas de Ventas' }));
   };
@@ -340,18 +349,18 @@ describe('Configuración › Conexiones como tarjetas (M5.9)', () => {
     const canales = within(await screen.findByRole('region', { name: 'Canales' }));
     expect(canales.getByRole('listitem', { name: 'Ventas' })).toBeInTheDocument();
     expect(within(canales.getByRole('listitem', { name: 'Soporte' })).getByText('Requiere atención')).toBeInTheDocument();
-    expect(within(canales.getByRole('listitem', { name: 'WhatsApp oficial' })).getByText('Conectada')).toBeInTheDocument();
-    expect(within(canales.getByRole('listitem', { name: 'WhatsApp por QR' })).getByText('No conectada')).toBeInTheDocument();
+    expect(within(canales.getByRole('listitem', { name: 'WhatsApp oficial' })).getByText('Conectado')).toBeInTheDocument();
+    expect(within(canales.getByRole('listitem', { name: 'WhatsApp por QR' })).getByText('Sin configurar')).toBeInTheDocument();
     // Sin la conexión por Zernio habilitada en la plataforma, Messenger e Instagram siguen como «Próximamente»
     for (const n of ['Messenger', 'Instagram']) expect(within(canales.getByRole('listitem', { name: n })).getByText('Próximamente')).toBeInTheDocument();
     expect(canales.queryByRole('listitem', { name: 'TikTok' })).not.toBeInTheDocument();
     expect(canales.queryByRole('listitem', { name: 'WhatsApp vía Zernio' })).not.toBeInTheDocument();
     const integ = within(screen.getByRole('region', { name: 'Integraciones' }));
-    expect(within(integ.getByRole('listitem', { name: 'GoHighLevel' })).getByText('Conectada')).toBeInTheDocument();
-    expect(within(integ.getByRole('listitem', { name: 'API de Conversiones de Meta' })).getByText('No conectada')).toBeInTheDocument();
-    expect(within(integ.getByRole('listitem', { name: 'Calendario de Google' })).getByText('Conectada')).toBeInTheDocument();
-    expect(integ.getByRole('link', { name: 'Configurar Google Calendar' })).toHaveAttribute('href', '/settings/calendar');
-    expect(integ.getByRole('link', { name: 'Configurar GoHighLevel' })).toHaveAttribute('href', '/settings/ghl');
+    expect(within(integ.getByRole('listitem', { name: 'GoHighLevel' })).getByText('Conectado')).toBeInTheDocument();
+    expect(within(integ.getByRole('listitem', { name: 'API de Conversiones de Meta' })).getByText('Sin configurar')).toBeInTheDocument();
+    expect(within(integ.getByRole('listitem', { name: 'Calendario de Google' })).getByText('Conectado')).toBeInTheDocument();
+    expect(integ.getByRole('link', { name: 'Gestionar Google Calendar' })).toHaveAttribute('href', '/settings/calendar');
+    expect(integ.getByRole('link', { name: 'Gestionar GoHighLevel' })).toHaveAttribute('href', '/settings/ghl');
     expect(integ.getByRole('link', { name: 'Configurar la API de Conversiones' })).toHaveAttribute('href', '/settings/meta');
   });
 
@@ -362,7 +371,7 @@ describe('Configuración › Conexiones como tarjetas (M5.9)', () => {
     const qr = within(await screen.findByRole('listitem', { name: 'WhatsApp por QR' }));
     expect(qr.getByText(warning)).toBeInTheDocument();
     expect(qr.getByText('No oficial')).toBeInTheDocument();
-    await waitFor(() => expect(qr.getByText('Conectada')).toBeInTheDocument());
+    await waitFor(() => expect(qr.getByText('Conectado')).toBeInTheDocument());
   });
 
   it('el buscador filtra canales e integraciones por nombre y avisa cuando nada coincide', async () => {
@@ -379,11 +388,52 @@ describe('Configuración › Conexiones como tarjetas (M5.9)', () => {
     expect(screen.getByText(/Ninguna integración coincide/)).toBeInTheDocument();
   });
 
-  it('una integración con error muestra «Requiere atención» y su motivo', async () => {
+  it('una integración con el acceso vencido muestra «Requiere reconectar», su motivo y el botón para reconectar', async () => {
     mockApi(full(server(), { 'GET /ghl/connection': () => ({ body: { ...ghlOk, status: 'needs_reconnect', last_error: 'El token fue rechazado' } }) }));
     renderApp('/settings/connections');
     const card = within(await screen.findByRole('listitem', { name: 'GoHighLevel' }));
-    await waitFor(() => expect(card.getByText('Requiere atención')).toBeInTheDocument());
+    await waitFor(() => expect(card.getByText('Requiere reconectar')).toBeInTheDocument());
     expect(card.getByText('El token fue rechazado')).toBeInTheDocument();
+    expect(card.getByRole('link', { name: 'Reconectar GoHighLevel' })).toHaveAttribute('href', '/settings/ghl');
+  });
+
+  it('un error que no es de acceso sigue siendo «Requiere atención»', async () => {
+    mockApi(full(server(), { 'GET /ghl/connection': () => ({ body: { ...ghlOk, last_error: 'No respondió' } }) }));
+    renderApp('/settings/connections');
+    const card = within(await screen.findByRole('listitem', { name: 'GoHighLevel' }));
+    await waitFor(() => expect(card.getByText('Requiere atención')).toBeInTheDocument());
+    expect(card.getByRole('link', { name: 'Gestionar GoHighLevel' })).toBeInTheDocument();
+  });
+
+  it('la telefonía sale como «Próximamente» y sin ninguna acción', async () => {
+    mockApi(full(server()));
+    renderApp('/settings/connections');
+    const card = within(await screen.findByRole('listitem', { name: 'Telefonía (llamadas)' }));
+    expect(card.getByText('Próximamente')).toBeInTheDocument();
+    expect(card.queryByRole('button')).not.toBeInTheDocument();
+    expect(card.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('cada tarjeta lleva su monograma decorativo; los datos técnicos de un número solo se ven al gestionarlo', async () => {
+    mockApi(full(server([channel()])));
+    renderApp('/settings/connections');
+    const card = await screen.findByRole('listitem', { name: 'Ventas' });
+    const logo = card.querySelector('[data-logo="whatsapp"]')!;
+    expect(logo).toHaveAttribute('aria-hidden', 'true');
+    expect(within(card).queryByText('WABA ID')).not.toBeInTheDocument();
+    const button = within(card).getByRole('button', { name: 'Gestionar Ventas' });
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(button);
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(within(card).getByText('WABA ID')).toBeInTheDocument();
+  });
+
+  it('«Actualizar estado» vuelve a pedir el estado de las conexiones', async () => {
+    const api = mockApi(full(server()));
+    renderApp('/settings/connections');
+    await screen.findByRole('listitem', { name: 'GoHighLevel' });
+    const before = api.count('GET /ghl/connection');
+    await userEvent.click(screen.getByRole('button', { name: 'Actualizar estado' }));
+    await waitFor(() => expect(api.count('GET /ghl/connection')).toBeGreaterThan(before));
   });
 });
