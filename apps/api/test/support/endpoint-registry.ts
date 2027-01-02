@@ -325,6 +325,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'PUT /v1/ghl/channel', kind: 'tenant', isolationTest: '../../ghl/ghl-messages.test.ts' },
   // Créditos IA (M8.1, ADR-53). Pruebas: test/ai/credits.test.ts (A↔B, concurrencia, costo y margen fuera de la API de cliente)
   { route: 'GET /v1/ai/credits', kind: 'tenant', isolationTest: '../../ai/credits.test.ts' },
+  { route: 'GET /v1/ai/credits/summary', kind: 'tenant', isolationTest: '../../ai/credits.test.ts' },
   { route: 'GET /v1/platform/ai/pricing', kind: 'platform', test: '../../ai/credits.test.ts' },
   { route: 'PUT /v1/platform/ai/pricing', kind: 'platform', test: '../../ai/credits.test.ts' },
   { route: 'GET /v1/platform/ai/limits', kind: 'platform', test: '../../ai/credits.test.ts' },

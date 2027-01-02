@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, lt, or, sql } from 'drizzle-orm';
-import { aiHolds, aiLedger, aiWallets, Database, type TenantTx } from '../../db';
+import { and, desc, eq, gt, gte, lt, ne, or, sql } from 'drizzle-orm';
+import { aiHolds, aiLedger, aiWallets, Database, messages, type TenantTx } from '../../db';
 import { ConflictError, ValidationError } from '../../errors';
 import { TenantContext } from '../../tenant';
 import { writeAudit } from '../audit';
@@ -11,6 +11,22 @@ import { creditsFor } from './credits';
 /** Una reserva que nadie cerró en este tiempo se da por perdida (el proceso murió a medias) y deja de apartar créditos. */
 export const AI_HOLD_TTL_MS = 15 * 60_000;
 export const MAX_GRANT_CREDITS = 1_000_000;
+/** Ventana del consumo que ve el cliente y umbral de «saldo bajo»: menos de este % de lo que había tras la última recarga. */
+export const CREDITS_WINDOW_DAYS = 30;
+export const LOW_BALANCE_PCT = 30;
+
+const DAY_MS = 86_400_000;
+
+/** Cómo va el consumo (sin costo ni margen): cuántos días dura lo disponible al ritmo reciente y si conviene recargar. Función pura. */
+export function creditsForecast(input: { available: number; used: number; reference: number; firstAt: Date | null; now: Date }): { days_left: number | null; low: boolean } {
+  // Una empresa con pocos días de historia se mide sobre esos días, no sobre 30: si no, se le prometerían muchos más días de los que tiene
+  const age = input.firstAt ? Math.ceil((input.now.getTime() - input.firstAt.getTime()) / DAY_MS) : 1;
+  const window = Math.min(CREDITS_WINDOW_DAYS, Math.max(age, 1));
+  return {
+    days_left: input.used > 0 ? Math.floor((input.available * window) / input.used) : null,
+    low: input.reference > 0 && input.available * 100 < input.reference * LOW_BALANCE_PCT,
+  };
+}
 
 export type LedgerKind = 'welcome' | 'grant' | 'purchase' | 'use' | 'test' | 'suggest' | 'follow_up' | 'variants' | 'summary';
 
@@ -39,6 +55,21 @@ export interface CreditsView<I = LedgerItemView> {
   available: number;
   items: I[];
   next_cursor: string | null;
+}
+
+export interface CreditsUsage {
+  balance: number;
+  held: number;
+  available: number;
+  /** Créditos gastados en los últimos 30 días. */
+  used_30d: number;
+  /** Días que dura lo disponible al ritmo reciente; nulo si no hubo consumo. */
+  days_left: number | null;
+  /** El saldo que había justo después de la última recarga (bienvenida, regalo o compra). */
+  reference: number;
+  low: boolean;
+  /** Conversaciones en las que la IA contestó en los últimos 30 días. */
+  replied_conversations_30d: number;
 }
 
 export interface WalletSummary {
@@ -91,6 +122,29 @@ export class AiCreditsService {
         .select({ granted: sql<number>`COALESCE(SUM(${aiLedger.credits}) FILTER (WHERE ${aiLedger.credits} > 0), 0)::int`, used: sql<number>`COALESCE(-SUM(${aiLedger.credits}) FILTER (WHERE ${aiLedger.credits} < 0), 0)::int` })
         .from(aiLedger);
       return { balance: w.balanceCache, held, granted: t?.granted ?? 0, used: t?.used ?? 0 };
+    });
+  }
+
+  /** El consumo reciente de la empresa del contexto, para «Plan y créditos IA». Solo créditos y conteos: nunca el costo ni el margen. */
+  async usage(now: Date = new Date()): Promise<CreditsUsage> {
+    await this.ensureWelcome();
+    const since = new Date(now.getTime() - CREDITS_WINDOW_DAYS * DAY_MS);
+    return this.db.withTenant(async (tx) => {
+      const [w] = await tx.select().from(aiWallets).limit(1);
+      const balance = w?.balanceCache ?? 0;
+      const held = w ? await this.held(tx, now) : 0;
+      const available = Math.max(balance - held, 0);
+      const [t] = await tx
+        .select({ used: sql<number>`COALESCE(-SUM(${aiLedger.credits}) FILTER (WHERE ${aiLedger.credits} < 0 AND ${aiLedger.createdAt} >= ${since}), 0)::int`, first: sql<string | null>`MIN(${aiLedger.createdAt})` })
+        .from(aiLedger);
+      const [top] = await tx.select({ after: aiLedger.balanceAfter }).from(aiLedger).where(gt(aiLedger.credits, 0)).orderBy(desc(aiLedger.createdAt), desc(aiLedger.id)).limit(1);
+      const [c] = await tx
+        .select({ n: sql<number>`COUNT(DISTINCT ${messages.conversationId})::int` })
+        .from(messages)
+        .where(and(eq(messages.senderType, 'ai'), gte(messages.sentAt, since), ne(messages.kind, 'note'), ne(messages.status, 'failed')));
+      const used = t?.used ?? 0;
+      const reference = top?.after ?? 0;
+      return { balance, held, available, used_30d: used, reference, replied_conversations_30d: c?.n ?? 0, ...creditsForecast({ available, used, reference, firstAt: t?.first ? new Date(t.first) : null, now }) };
     });
   }
 

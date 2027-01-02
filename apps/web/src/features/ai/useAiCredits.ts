@@ -32,6 +32,22 @@ export function useAiCredits() {
   });
 }
 
+/** El consumo reciente, para «Plan y créditos IA»: créditos y conteos, sin costo ni margen. */
+export interface CreditsUsage {
+  balance: number;
+  held: number;
+  available: number;
+  used_30d: number;
+  days_left: number | null;
+  reference: number;
+  low: boolean;
+  replied_conversations_30d: number;
+}
+
+export function useCreditsSummary() {
+  return useQuery({ queryKey: ['ai-credits', 'summary'], retry: false, queryFn: () => api<CreditsUsage>('/ai/credits/summary') });
+}
+
 // ---------------------------------------------------------------- plataforma (Súper Admin)
 
 export interface AiPricing { usd_per_credit: string; global_margin_pct: string; updated_at: string }

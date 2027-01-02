@@ -44,7 +44,19 @@ export interface BillingOverview {
   payments_available: boolean;
   plan: { id: string; name: string } | null;
   usage: Record<'users' | 'connections' | 'queues', { used: number; max: number | null }>;
-  subscription: { plan_id: string; status: 'active' | 'past_due' | 'cancelled' | 'expired'; current_period_end: string; plan_applied: boolean; next_plan_id: string | null } | null;
+  subscription: {
+    plan_id: string;
+    status: 'active' | 'past_due' | 'cancelled' | 'expired';
+    current_period_end: string;
+    plan_applied: boolean;
+    next_plan_id: string | null;
+    /** Lo que se cobra en cada renovación. */
+    price?: string | null;
+    currency?: string | null;
+    billing_period?: BillingPeriod | null;
+  } | null;
+  /** Lo pagado en créditos este mes, por moneda. */
+  credits_paid_month?: { currency: string; amount: string; credits: number }[];
   plans: PlanForSale[];
   credit_packs: CreditPack[];
   orders: Order[];

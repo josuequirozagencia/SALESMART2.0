@@ -80,7 +80,7 @@ async function configurePayments(): Promise<void> {
 
 interface Pack { id: string; name: string; credits: number; price_amount: string; currency: string; active: boolean }
 interface Order { id: string; kind: string; status: string; checkout_url: string | null; amount: string; currency: string; item_name: string; credits: number | null; failure_reason: string | null }
-interface Overview { payments_available: boolean; plan: { id: string; name: string } | null; subscription: { plan_id: string; status: string; current_period_end: string; plan_applied: boolean; next_plan_id: string | null } | null; plans: Array<{ change: { kind: string; credit: string | null; due_today: string | null }; id: string; name: string; price_amount: string }>; credit_packs: Pack[]; orders: Order[] }
+interface Overview { payments_available: boolean; plan: { id: string; name: string } | null; subscription: { plan_id: string; status: string; current_period_end: string; plan_applied: boolean; next_plan_id: string | null } | null; plans: Array<{ change: { kind: string; credit: string | null; due_today: string | null }; id: string; name: string; price_amount: string }>; credit_packs: Pack[]; orders: Order[]; credits_paid_month?: { currency: string; amount: string; credits: number }[] }
 
 const mkPack = async (body: Record<string, unknown>): Promise<Pack> => {
   const r = await call('POST', '/platform/billing/credit-packs', T.root, body);
@@ -201,6 +201,7 @@ describe('pagar un paquete de créditos', () => {
     expect((await deliver([event], 'f'.repeat(64))).status).toBe(403); // firma inválida
     expect((await deliver([event], 'no-es-hex')).status).toBe(403);
     expect((await overview()).orders[0]!.status).toBe('pending');
+    expect((await overview()).credits_paid_month).toEqual([]); // nada pagado todavía
     const ok = await deliver([event]);
     expect(ok.status, await ok.clone().text()).toBe(200);
     expect(await deliver([event])).toHaveProperty('status', 200); // repetido
@@ -208,6 +209,9 @@ describe('pagar un paquete de créditos', () => {
     const ov = await overview();
     expect(ov.orders[0]).toMatchObject({ id: order.id, status: 'paid', checkout_url: null });
     expect(await balanceOf(ORG_A)).toBe(before + 500);
+    // lo pagado en créditos este mes, solo de esta empresa
+    expect(ov.credits_paid_month).toEqual([{ currency: 'USD', amount: '10.00', credits: 500 }]);
+    expect((await overview(T.bob)).credits_paid_month).toEqual([]);
     const ledger = (await admin.query(`SELECT kind, credits, idempotency_key FROM ai_ledger WHERE organization_id = $1 AND kind = 'purchase'`, [ORG_A])).rows;
     expect(ledger).toEqual([{ kind: 'purchase', credits: 500, idempotency_key: `order:${order.id}` }]);
     expect((await admin.query(`SELECT outcome FROM payment_events WHERE organization_id = $1`, [ORG_A])).rows).toEqual([{ outcome: 'applied' }]);
@@ -480,6 +484,8 @@ describe('cobro recurrente del plan', () => {
     const { order, plan } = await paidPlan();
     await admin.query(`UPDATE subscriptions SET current_period_end = now() + interval '20 days'`);
     const basic = await mkPlan('Básico', '10');
+    // la pantalla muestra lo que se cobra en cada renovación
+    expect((await overview()).subscription).toMatchObject({ price: '29.90', currency: 'USD', billing_period: 'monthly' });
     expect(await code(await checkout(T.alice, { item: 'plan', plan_id: basic.id }))).toBe('PLAN_CHANGE_LATER');
     expect((await nextPlan(T.carol, basic.id)).status).toBe(403);
     expect(await code(await nextPlan(T.alice, plan.id))).toBe('ALREADY_SUBSCRIBED');
