@@ -1,3 +1,5 @@
+import { PHONE_COUNTRIES } from './phone-countries';
+
 /**
  * Código del formulario embebible (M9.2, ADR-09/54): lo sirve la API como `/v1/embed/v1.js` y lo carga la página del cliente con una sola etiqueta
  * `<script src=".../v1/embed/v1.js" data-form="TOKEN" async></script>`. Vive aquí (texto plano, sin dependencias ni compilación) para que la API lo sirva y las pruebas
@@ -19,7 +21,10 @@
  * Encabezado (ADR-104): con `heading` o `intro` el formulario lleva al lado (arriba en el teléfono) un panel con el título, la duración, cómo es la cita, la hora elegida y el texto. El texto admite `**negrita**`,
  * viñetas `- ` y enlaces `https://` o `[texto](https://…)`; se arma con nodos, nunca como HTML.
  *
- * No uses comillas invertidas ni la secuencia dólar-llave en este texto: va dentro de una plantilla de cadena.
+ * Teléfono (ADR-109): cada campo de teléfono lleva un selector de país con bandera, código y buscador. Empieza en el país del visitante, que sale de la zona horaria de su aparato (sin pedir permisos ni consultar
+ * su IP), y el número viaja siempre completo, con «+» y código.
+ *
+ * No uses comillas invertidas ni la secuencia dólar-llave en este texto: va dentro de una plantilla de cadena. La única excepción es la lista de países, que se inserta al armarlo.
  */
 export const FORM_EMBED_VERSION = 1;
 
@@ -51,7 +56,7 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
 
   var CSS = ':host{display:block;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1c1b29}' +
     '*{box-sizing:border-box}form{display:grid;gap:14px;max-width:520px}' +
-    'label.f{display:grid;gap:6px;font-size:14px;font-weight:600}' +
+    '.f{display:grid;gap:6px;font-size:14px;font-weight:600}' +
     'input[type=text],input[type=email],input[type=tel],input[type=number],input[type=date],select,textarea{font:inherit;font-weight:400;padding:11px 12px;border:1px solid #c9c6dc;border-radius:10px;background:#fff;color:inherit;width:100%}' +
     'input[type=date]{min-height:46px;-webkit-appearance:none;appearance:none}' +
     'textarea{min-height:96px;resize:vertical}' +
@@ -87,6 +92,14 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     '.about .pick{gap:10px;background:transparent;padding:0;align-items:flex-start;color:#4a4761}.about .pick span{flex:1;min-width:0}.about .pick small{display:block;font-size:13px;font-weight:400}.about button.link{padding:0 4px;min-height:44px;margin-top:-12px}' +
     '.text{display:grid;gap:10px;font-size:15px}.text p,.text ul{margin:0}.text ul{padding-left:20px;display:grid;gap:4px}.text a{color:#5531d6}' +
     '@container (min-width:720px){.cols{grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:36px}.about{padding-right:30px;border-right:1px solid #e3e1ee}.about h2{font-size:26px}}' +
+    '.tel{position:relative;display:flex}.tel input[type=tel]{flex:1;width:0;min-width:0;border-radius:0 10px 10px 0}' +
+    'button.cc{display:flex;align-items:center;gap:7px;flex:none;min-height:46px;padding:0 10px 0 12px;border:1px solid #c9c6dc;border-right:0;border-radius:10px 0 0 10px;background:#fff;color:#1c1b29;font-weight:400;white-space:nowrap}' +
+    'button.cc svg{width:12px;height:12px}button.cc:focus-visible,.tel input:focus{z-index:1}' +
+    '.flag{font:20px/1 SalesSmartFlags,"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif}' +
+    '.pop{position:absolute;z-index:5;top:calc(100% + 4px);left:0;width:100%;min-width:240px;padding:8px;border:1px solid #c9c6dc;border-radius:10px;background:#fff;box-shadow:0 8px 24px rgba(28,27,41,.16);font-weight:400}' +
+    '.pop ul{position:relative;list-style:none;margin:8px 0 0;padding:0;max-height:230px;overflow-y:auto;overscroll-behavior:contain;outline:none}' +
+    '.pop li{display:flex;align-items:center;gap:10px;min-height:44px;padding:6px 10px;border-radius:8px;cursor:pointer}.pop li span:nth-child(2){flex:1;min-width:0;overflow-wrap:anywhere}.pop li span:last-child{color:#5b5872}' +
+    '.pop li.on{background:#f1eefb}.pop li[aria-selected=true]{font-weight:700}' +
     '.hp{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}';
   try {
     if (typeof CSSStyleSheet === 'function' && root.adoptedStyleSheets !== undefined && CSSStyleSheet.prototype.replaceSync) {
@@ -177,9 +190,33 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
     video: ['M3 7h12v10H3z', 'M15 11l6-3v8l-6-3'],
     phone: ['M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z'],
     in_person: ['M12 21s7-6 7-11a7 7 0 1 0-14 0c0 5 7 11 7 11z', 'M12 12a2 2 0 1 0 0-4 2 2 0 0 0 0 4z'],
+    down: ['M5 9l7 7 7-7'],
     link: ['M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1', 'M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1']
   };
   var HOW = { video: 'Videollamada: recibes el enlace con la confirmación', phone: 'Llamada telefónica', in_person: 'Presencial', link: 'Reunión en línea' };
+  // País del teléfono: la lista, el país que dice la zona horaria del aparato y los que marcan el 0 inicial como parte del número
+  var COUNTRIES = '${PHONE_COUNTRIES}'.split(' ').map(function (row) {
+    var p = row.split(':');
+    return { iso: p[0].slice(0, 2), dial: p[0].slice(2), zones: p[1] ? p[1].split(',') : [] };
+  });
+  var names = null;
+  try { names = new Intl.DisplayNames(['es'], { type: 'region' }); } catch (e) { /* navegador antiguo: se ve el código del país */ }
+  COUNTRIES.forEach(function (c) {
+    c.name = c.iso;
+    try { c.name = names && names.of(c.iso) || c.iso; } catch (e) { /* queda el código */ }
+  });
+  var BY_NAME = COUNTRIES.slice().sort(function (a, b) { return a.name.localeCompare(b.name, 'es'); });
+  var HERE = (function () {
+    try {
+      var zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      return COUNTRIES.filter(function (c) { return c.zones.indexOf(zone) >= 0; })[0] || null;
+    } catch (e) { return null; }
+  })();
+  var KEEP_ZERO = { '39': 1 };
+  // Windows no trae dibujos de banderas: se carga una fuente propia solo con ellas. Si la página no la permite, se ven las dos letras del país
+  if (/Windows/.test(navigator.userAgent) && window.FontFace && document.fonts) {
+    try { document.fonts.add(new FontFace('SalesSmartFlags', 'url("' + base + '/v1/embed/flags.woff2")', { unicodeRange: 'U+1F1E6-1F1FF' })); } catch (e) { /* quedan las letras */ }
+  }
   if (preview) {
     // El editor avisa cada cambio del borrador; se vuelve a dibujar entero (es una vista previa: no hay nada escrito que conservar)
     window.addEventListener('message', function (ev) {
@@ -274,6 +311,14 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
         read[f.key] = function () { return tick.checked ? true : ''; };
         return;
       }
+      if (f.kind === 'phone') {
+        var tel = phoneField(f, def.phone_prefix, named('label', null, f));
+        tel.node.appendChild(err);
+        form.appendChild(tel.node);
+        inputs[f.key] = tel.input;
+        read[f.key] = tel.read;
+        return;
+      }
       var wrap = el('label', { class: 'f' });
       wrap.appendChild(named('span', null, f));
       var input;
@@ -283,12 +328,11 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
         input.appendChild(el('option', { value: '' }, 'Elige una opción'));
         (f.options || []).forEach(function (o) { input.appendChild(el('option', { value: o }, o)); });
       } else {
-        var type = f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : f.kind === 'number' ? 'number' : f.kind === 'date' ? 'date' : 'text';
+        var type = f.kind === 'email' ? 'email' : f.kind === 'number' ? 'number' : f.kind === 'date' ? 'date' : 'text';
         input = el('input', { type: type, name: f.key });
-        if (f.kind === 'phone') input.setAttribute('inputmode', 'tel');
         if (f.kind === 'number') input.setAttribute('step', 'any');
       }
-      input.setAttribute('autocomplete', f.kind === 'email' ? 'email' : f.kind === 'phone' ? 'tel' : 'on');
+      input.setAttribute('autocomplete', f.kind === 'email' ? 'email' : 'on');
       if (f.placeholder) input.setAttribute('placeholder', f.placeholder);
       if (f.required) input.setAttribute('aria-required', 'true');
       wrap.appendChild(input);
@@ -566,6 +610,145 @@ export const FORM_EMBED_SCRIPT = String.raw`(function () {
       clearAll();
       stage.appendChild(el('div', { class: 'ok', role: 'status' }, msg || 'Gracias, recibimos tus datos.'));
     }
+  }
+
+  // Lo que la persona escribió → país y número nacional. Con «+» o «00» manda el código escrito; sin él, el país elegido (aunque haya repetido su código delante)
+  function parsePhone(raw, country) {
+    var d = raw.replace(/\D/g, '');
+    if (/^\s*(\+|00)/.test(raw)) {
+      d = d.replace(/^0+/, '');
+      var found = null;
+      COUNTRIES.forEach(function (c) { if (d.indexOf(c.dial) === 0 && (!found || c.dial.length > found.dial.length)) found = c; });
+      if (!found) return null;
+      country = found.dial === country.dial ? country : found;
+      d = d.slice(country.dial.length);
+    } else if (d.indexOf(country.dial) === 0 && d.length > (country.iso === 'BR' ? 11 : 10) && d.length - country.dial.length >= 7) d = d.slice(country.dial.length);
+    return { country: country, national: KEEP_ZERO[country.dial] ? d : d.replace(/^0+/, '') };
+  }
+  function plain(text) { return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(); }
+  function flag(iso) { return String.fromCodePoint(127397 + iso.charCodeAt(0), 127397 + iso.charCodeAt(1)); }
+  // Teléfono con selector de país. «read» devuelve el número completo (+593…), o '' si no se escribió nada
+  function phoneField(f, prefix, label) {
+    var country = HERE || COUNTRIES.filter(function (c) { return '+' + c.dial === prefix; })[0] || COUNTRIES.filter(function (c) { return c.iso === 'EC'; })[0];
+    var id = 'ss-' + token + '-' + f.key;
+    var node = el('div', { class: 'f' });
+    label.setAttribute('for', id);
+    var box = el('div', { class: 'tel' });
+    var btn = el('button', { type: 'button', class: 'cc', 'aria-haspopup': 'listbox', 'aria-expanded': 'false' });
+    var mark = el('span', { class: 'flag', 'aria-hidden': 'true' });
+    var dial = el('span');
+    btn.appendChild(mark);
+    btn.appendChild(icon('down'));
+    btn.appendChild(dial);
+    var input = el('input', { type: 'tel', name: f.key, id: id, inputmode: 'tel', autocomplete: 'tel' });
+    if (f.placeholder) input.setAttribute('placeholder', f.placeholder);
+    if (f.required) input.setAttribute('aria-required', 'true');
+    box.appendChild(btn);
+    box.appendChild(input);
+    node.appendChild(label);
+    node.appendChild(box);
+
+    function set(c) {
+      country = c;
+      mark.textContent = flag(c.iso);
+      dial.textContent = '+' + c.dial;
+      btn.setAttribute('aria-label', 'País del teléfono: ' + c.name + ' +' + c.dial);
+    }
+    set(country);
+    input.addEventListener('input', function () {
+      var p = parsePhone(input.value, country);
+      if (p && p.country !== country) set(p.country);
+    });
+    // Al salir del campo, el código que ya muestra el selector no se repite en el número (lo suele traer el autocompletado)
+    input.addEventListener('change', function () {
+      var p = parsePhone(input.value, country);
+      if (p && p.national && /^\s*(\+|00)/.test(input.value)) { set(p.country); input.value = p.national; }
+    });
+
+    var pop = null;
+    function close(focus) {
+      if (!pop) return;
+      var old = pop;
+      pop = null;
+      btn.setAttribute('aria-expanded', 'false');
+      box.removeChild(old);
+      if (focus) focus.focus();
+    }
+    function open() {
+      var mine = el('div', { class: 'pop' });
+      pop = mine;
+      var find = el('input', { type: 'text', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': id + '-list', 'aria-label': 'Buscar país o código', placeholder: 'Buscar país o código', autocomplete: 'off' });
+      var list = el('ul', { id: id + '-list', role: 'listbox', 'aria-label': 'Países', tabindex: '-1' });
+      var none = el('p', { class: 'note', role: 'status' }, 'No encontramos ese país.');
+      var shown = [];
+      var at = 0;
+      function point(n) {
+        var rows = list.children;
+        if (rows[at]) rows[at].classList.remove('on');
+        at = n;
+        var row = rows[at];
+        [find, list].forEach(function (x) { if (row) x.setAttribute('aria-activedescendant', row.id); else x.removeAttribute('aria-activedescendant'); });
+        if (!row) return;
+        row.classList.add('on');
+        if (row.offsetTop < list.scrollTop) list.scrollTop = row.offsetTop;
+        else if (row.offsetTop + row.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight;
+      }
+      function pick(c) {
+        // Un número escrito con su código se reescribe sin él: si no, el código viejo volvería a mandar
+        var p = parsePhone(input.value, country);
+        if (p && /^\s*(\+|00)/.test(input.value)) input.value = p.national;
+        set(c);
+        close(input);
+      }
+      function fill() {
+        var q = plain(find.value.trim());
+        var digits = q.replace(/^\+|\s/g, '');
+        shown = BY_NAME.filter(function (c) { return !q || plain(c.name).indexOf(q) >= 0 || c.iso.toLowerCase() === q || (/^\d+$/.test(digits) && c.dial.indexOf(digits) === 0); });
+        while (list.firstChild) list.removeChild(list.firstChild);
+        shown.forEach(function (c) {
+          var row = el('li', { role: 'option', id: id + '-' + c.iso, 'aria-selected': c === country ? 'true' : 'false' });
+          row.appendChild(el('span', { class: 'flag', 'aria-hidden': 'true' }, flag(c.iso)));
+          row.appendChild(el('span', null, c.name));
+          row.appendChild(el('span', null, '+' + c.dial));
+          row.addEventListener('click', function () { pick(c); });
+          list.appendChild(row);
+        });
+        none.hidden = shown.length > 0;
+        at = 0;
+        point(q ? 0 : Math.max(0, shown.indexOf(country)));
+      }
+      find.addEventListener('input', fill);
+      mine.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Escape') { ev.stopPropagation(); close(btn); }
+        else if (ev.key === 'Enter') { ev.preventDefault(); if (shown[at]) pick(shown[at]); }
+        else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          point(Math.max(0, Math.min(shown.length - 1, at + (ev.key === 'ArrowDown' ? 1 : -1))));
+        }
+      });
+      mine.appendChild(find);
+      mine.appendChild(list);
+      mine.appendChild(none);
+      box.appendChild(mine);
+      btn.setAttribute('aria-expanded', 'true');
+      fill();
+      // En un teléfono el teclado taparía la lista: se abre solo si la persona toca el buscador
+      (window.matchMedia && window.matchMedia('(pointer: coarse)').matches ? list : find).focus();
+    }
+    btn.addEventListener('click', function () { if (pop) close(btn); else open(); });
+    // Tocar fuera o salir con el tabulador la cierra. Un toque dentro puede no dar foco a nada: ese no cuenta
+    box.addEventListener('focusout', function (ev) { if (pop && ev.relatedTarget && !box.contains(ev.relatedTarget)) close(null); });
+    document.addEventListener('pointerdown', function (ev) { if (pop && ev.composedPath().indexOf(box) < 0) close(null); });
+
+    return {
+      node: node,
+      input: input,
+      read: function () {
+        var raw = input.value.trim();
+        var p = raw && parsePhone(raw, country);
+        return p && p.national ? '+' + p.country.dial + p.national : raw;
+      }
+    };
   }
 
   function safe(url) { return typeof url === 'string' && url.indexOf('https://') === 0 ? url : null; }

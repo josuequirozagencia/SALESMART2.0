@@ -340,6 +340,7 @@ export function previewOf(d: Draft, validColor: string, booking: PreviewBooking 
     thanks_message: d.thanks_message,
     captcha: null,
     design: { button_color: validColor, button_shape: d.design.button_shape, button_text: d.design.button_text.trim() || 'Enviar' },
+    phone_prefix: d.phone_prefix.trim(),
     fields: d.fields.map((f) => ({ key: f.uid, kind: f.kind, label: f.label.trim() || 'Sin etiqueta', required: f.required, options: isChoice(f.kind) ? cleanOptions(f.options) : null, placeholder: f.placeholder?.trim() ? f.placeholder : null })),
   };
 }

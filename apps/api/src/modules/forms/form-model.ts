@@ -173,7 +173,7 @@ export function validateSubmission(fields: readonly FieldSpec[], values: Readonl
       case 'phone': {
         const e164 = toE164(text, phonePrefix);
         if (!e164) {
-          errors.push(issue(path, 'invalid_phone', `${f.label}: escribe un teléfono válido (con código de país si no es de ${phonePrefix})`));
+          errors.push(issue(path, 'invalid_phone', `${f.label}: escribe un teléfono válido${text.trim().startsWith('+') ? '' : ` (con código de país si no es de ${phonePrefix})`}`));
           continue;
         }
         value = e164;

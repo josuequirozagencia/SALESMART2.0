@@ -1,12 +1,15 @@
 // M9.2 — El formulario embebible (ADR-09/54) ejecutado con el MISMO texto que sirve la API, en un documento simulado (jsdom): dibujo, validación, envío, errores, evento para el Pixel,
 // redirección y aislamiento del estilo de la página. El comportamiento en un navegador real (CSP de otras páginas, Turnstile real) se prueba en el E2E y con páginas reales.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isCountryCode } from '../../../packages/shared/src/countries';
 import { FORM_EMBED_SCRIPT } from '../../../packages/shared/src/form-embed';
+import { PHONE_COUNTRIES } from '../../../packages/shared/src/phone-countries';
 
 const BASE = 'https://app.salesmart.test';
 const TOKEN = '8a1d2e3f-0000-4000-8000-000000000001';
 const DEF = {
   id: TOKEN,
+  phone_prefix: '+593',
   name: 'Landing de cursos',
   fields: [
     { key: 'nombre', kind: 'text', label: 'Nombre', required: true, options: null, placeholder: 'Tu nombre' },
@@ -90,7 +93,7 @@ describe('el formulario embebible', () => {
   it('pide la definición pública al origen del propio script y dibuja los campos dentro de un Shadow DOM', async () => {
     const { host, shadow } = await embed();
     expect(sent[0]).toMatchObject({ method: 'GET', url: `${BASE}/v1/public/forms/${TOKEN}` });
-    expect(shadow.querySelectorAll('label.f')).toHaveLength(5);
+    expect(shadow.querySelectorAll('.f')).toHaveLength(5);
     expect(q<HTMLInputElement>(shadow, '[name=whatsapp]').type).toBe('tel');
     expect(q<HTMLInputElement>(shadow, '[name=correo]').type).toBe('email');
     expect(q<HTMLSelectElement>(shadow, '[name=interes]').options).toHaveLength(3);
@@ -138,7 +141,7 @@ describe('el formulario embebible', () => {
     expect(post).toMatchObject({ method: 'POST', url: `${BASE}/v1/public/forms/${TOKEN}/submit` });
     expect(post.headers['idempotency-key']).toMatch(/^[0-9a-f-]{36}$/);
     expect(post.headers['content-type']).toBe('application/json');
-    expect(post.body).toMatchObject({ values: { nombre: 'Lucía Paredes', whatsapp: '0984217730', correo: 'lucia@example.com', interes: 'Uñas' }, consent: true, captcha_token: 'fake-pass', hp: '' });
+    expect(post.body).toMatchObject({ values: { nombre: 'Lucía Paredes', whatsapp: '+593984217730', correo: 'lucia@example.com', interes: 'Uñas' }, consent: true, captcha_token: 'fake-pass', hp: '' });
     expect(post.body!['event_id']).toMatch(/^[0-9a-f-]{36}$/);
     expect(post.body!['source_url']).toBe(location.href);
     expect(post.body!['values']).not.toHaveProperty('mensaje'); // lo vacío no se manda
@@ -294,7 +297,7 @@ describe('ADR-98: opciones a la vista, casilla, fecha y diseño del botón', () 
     type(shadow, 'fecha', '2026-12-31');
     submit(shadow);
     await vi.waitFor(() => expect(sent.filter((s) => s.method === 'POST')).toHaveLength(1));
-    expect(sent.find((s) => s.method === 'POST')!.body!['values']).toEqual({ nombre: 'Lucía Paredes', whatsapp: '0984217730', horario: 'Tarde', novedades: true, fecha: '2026-12-31' });
+    expect(sent.find((s) => s.method === 'POST')!.body!['values']).toEqual({ nombre: 'Lucía Paredes', whatsapp: '+593984217730', horario: 'Tarde', novedades: true, fecha: '2026-12-31' });
   });
 
   it('el botón usa el color, la forma y el texto del formulario, con un texto que se lee; un color inválido se ignora', async () => {
@@ -443,5 +446,138 @@ describe('primer y último clic, y los avisos para el Pixel (ADR-107)', () => {
     await vi.waitFor(() => expect(sent.filter((s) => s.method === 'POST')).toHaveLength(2));
     expect(seen).toHaveLength(1);
     window.removeEventListener('salesmart:registration', note);
+  });
+});
+
+describe('el país del teléfono (ADR-109)', () => {
+  const zone = process.env['TZ'];
+  afterEach(() => {
+    if (zone === undefined) delete process.env['TZ'];
+    else process.env['TZ'] = zone;
+  });
+  const button = (r: ParentNode) => q<HTMLButtonElement>(r, 'button.cc');
+  const list = (r: ParentNode) => [...r.querySelectorAll('.pop li')].map((x) => x.textContent);
+  const search = (r: ParentNode, text: string): HTMLInputElement => {
+    const find = q<HTMLInputElement>(r, '.pop input');
+    find.value = text;
+    find.dispatchEvent(new Event('input', { bubbles: true }));
+    return find;
+  };
+  const phoneSent = async (r: ParentNode): Promise<unknown> => {
+    const before = sent.length;
+    submit(r);
+    await vi.waitFor(() => expect(sent).toHaveLength(before + 1));
+    return (sent[before]!.body!['values'] as Record<string, unknown>)['whatsapp'];
+  };
+
+  it('la lista usa países reales, sin repetir, con su código y zonas que no se pisan', () => {
+    const rows = PHONE_COUNTRIES.split(' ');
+    const isos = rows.map((r) => r.slice(0, 2));
+    expect(new Set(isos).size).toBe(isos.length);
+    for (const r of rows) expect(r).toMatch(/^[A-Z]{2}[1-9]\d{0,2}(:[\w/+,-]+)?$/);
+    expect(isos.filter((c) => !isCountryCode(c))).toEqual(['XK']); // Kosovo no tiene código ISO oficial, pero sí teléfono (+383)
+    const zones = rows.flatMap((r) => r.split(':')[1]?.split(',') ?? []);
+    expect(new Set(zones).size).toBe(zones.length);
+  });
+
+  it.each([
+    ['America/Guayaquil', 'Ecuador +593'],
+    ['America/Bogota', 'Colombia +57'],
+    ['America/Mexico_City', 'México +52'],
+    ['America/Argentina/Buenos_Aires', 'Argentina +54'],
+    ['America/Santo_Domingo', 'República Dominicana +1'],
+    ['America/New_York', 'Estados Unidos +1'],
+    ['Europe/Madrid', 'España +34'],
+  ])('empieza en el país del visitante: %s → %s', async (tz, text) => {
+    process.env['TZ'] = tz;
+    const { shadow } = await embed();
+    expect(button(shadow).getAttribute('aria-label')).toBe(`País del teléfono: ${text}`);
+  });
+
+  it('si la zona no dice el país, usa el código de respaldo del formulario', async () => {
+    process.env['TZ'] = 'UTC';
+    definition = { status: 200, body: { ...DEF, phone_prefix: '+57' } };
+    const { shadow } = await embed();
+    expect(button(shadow).textContent).toContain('+57');
+  });
+
+  it('se cambia a mano: se abre, se busca sin tildes o por código, se elige y el número sale con ese código', async () => {
+    process.env['TZ'] = 'America/Guayaquil';
+    const { shadow } = await embed();
+    fillGood(shadow);
+    button(shadow).click();
+    expect(button(shadow).getAttribute('aria-expanded')).toBe('true');
+    expect(list(shadow).length).toBeGreaterThan(240);
+    expect(q(shadow, '.pop li[aria-selected=true]').textContent).toContain('Ecuador');
+    search(shadow, 'peru');
+    expect(list(shadow)).toEqual(['🇵🇪Perú+51']);
+    search(shadow, '+57');
+    expect(list(shadow)).toEqual(['🇨🇴Colombia+57']);
+    search(shadow, 'zzz');
+    expect(q<HTMLElement>(shadow, '.pop .note').hidden).toBe(false);
+    search(shadow, 'peru');
+    q<HTMLElement>(shadow, '.pop li').click();
+    expect(shadow.querySelector('.pop')).toBeNull();
+    expect(button(shadow).textContent).toContain('+51');
+    type(shadow, 'whatsapp', '987 654 321');
+    expect(await phoneSent(shadow)).toBe('+51987654321');
+  });
+
+  it('con el teclado: flechas y Enter eligen sin enviar el formulario, Escape cierra y devuelve el foco', async () => {
+    const { shadow } = await embed();
+    button(shadow).click();
+    const find = search(shadow, 'guinea');
+    const press = (key: string) => find.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    const second = q(shadow, '.pop li:nth-child(2) span:nth-child(2)').textContent!;
+    press('ArrowDown');
+    press('Enter');
+    expect(button(shadow).getAttribute('aria-label')).toContain(second);
+    expect(sent).toHaveLength(1);
+    button(shadow).click();
+    q(shadow, '.pop').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(shadow.querySelector('.pop')).toBeNull();
+    expect(shadow.activeElement).toBe(button(shadow));
+  });
+
+  it.each([
+    ['America/Guayaquil', '098 421 7730', '+593984217730', 'el 0 de marcación nacional'],
+    ['America/Guayaquil', '593 98 421 7730', '+593984217730', 'el código repetido sin «+»'],
+    ['America/Guayaquil', '+57 300 123 4567', '+573001234567', 'un número completo de otro país'],
+    ['America/Guayaquil', '0057 300 123 4567', '+573001234567', 'con 00 en lugar de «+»'],
+    ['America/Lima', '51987654321', '+51987654321', 'Perú con código'],
+    ['America/Sao_Paulo', '55999998888', '+5555999998888', 'Brasil, zona 55: no es el código'],
+    ['America/New_York', '1 305 555 1234', '+13055551234', 'Estados Unidos con el 1'],
+    ['America/Santo_Domingo', '+1 809 555 1234', '+18095551234', 'República Dominicana con +1'],
+    ['Europe/Rome', '06 1234 5678', '+390612345678', 'Italia conserva el 0'],
+    ['America/Guayaquil', 'abc', 'abc', 'lo que no es un número lo rechaza el servidor'],
+  ])('desde %s, «%s» se manda como %s (%s)', async (tz, typed, expected) => {
+    process.env['TZ'] = tz;
+    const { shadow } = await embed();
+    fillGood(shadow);
+    type(shadow, 'whatsapp', typed);
+    expect(await phoneSent(shadow)).toBe(expected);
+  });
+
+  it('al autocompletar un número con código, el selector cambia de país y el campo deja solo el número; elegir otro país después manda', async () => {
+    process.env['TZ'] = 'America/Guayaquil';
+    const { shadow } = await embed();
+    fillGood(shadow);
+    type(shadow, 'whatsapp', '+573001234567');
+    q(shadow, '[name=whatsapp]').dispatchEvent(new Event('change', { bubbles: true }));
+    expect(button(shadow).textContent).toContain('+57');
+    expect(q<HTMLInputElement>(shadow, '[name=whatsapp]').value).toBe('3001234567');
+    button(shadow).click();
+    search(shadow, 'mexico');
+    q<HTMLElement>(shadow, '.pop li').click();
+    expect(await phoneSent(shadow)).toBe('+523001234567');
+  });
+
+  it('un teléfono opcional sin escribir no se manda aunque haya país elegido', async () => {
+    definition = { status: 200, body: { ...DEF, fields: [...DEF.fields, { key: 'otro', kind: 'phone', label: 'Otro teléfono', required: false, options: null, placeholder: null }] } };
+    const { shadow } = await embed();
+    fillGood(shadow);
+    submit(shadow);
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]!.body!['values']).not.toHaveProperty('otro');
   });
 });

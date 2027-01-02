@@ -376,6 +376,7 @@ export const ENDPOINTS: readonly EndpointEntry[] = [
   { route: 'GET /v1/public/forms/:token/page', kind: 'public' },
   { route: 'GET /v1/embed/v1.js', kind: 'public' },
   { route: 'GET /v1/embed/preview', kind: 'public' },
+  { route: 'GET /v1/embed/flags.woff2', kind: 'public' },
   { route: 'OPTIONS /v1/public/forms/:token/submit', kind: 'public' },
   { route: 'POST /v1/public/forms/:token/submit', kind: 'public' },
   // Agenda del formulario (ADR-104). Pruebas: test/forms/forms-booking.test.ts (A↔B por token, filtro, reserva atómica, idempotencia)
