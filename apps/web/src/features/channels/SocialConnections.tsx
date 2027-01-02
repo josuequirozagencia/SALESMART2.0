@@ -4,16 +4,17 @@ import { friendlyError } from '../../lib/errors';
 import type { SocialAccount, SocialOverview, SocialPlatform } from '../../lib/types';
 import { Alert, Button } from '../../ui/controls';
 import { Modal } from '../../ui/Modal';
-import { ConnectionCard, type ConnectionStatus } from './ConnectionCard';
+import { CARD_BUTTON as SMALL, ConnectionCard, type ConnectionStatus } from './ConnectionCard';
+import type { ConnectionLogoKey } from './ConnectionLogo';
 import { useSocialActions, useSocialAccounts } from './useSocial';
-
-const SMALL = '!px-3 !py-1.5 !text-[12.5px] max-md:!min-h-[44px]';
 
 export const SOCIAL_CARDS: ReadonlyArray<{ platform: SocialPlatform; name: string; description: string; words: string[] }> = [
   { platform: 'facebook', name: 'Messenger', description: 'Conversaciones de tu página de Facebook en el Inbox.', words: ['facebook', 'messenger', 'zernio'] },
   { platform: 'instagram', name: 'Instagram', description: 'Mensajes directos de tu cuenta de Instagram en el Inbox.', words: ['instagram', 'zernio'] },
   { platform: 'whatsapp', name: 'WhatsApp vía Zernio', description: 'WhatsApp oficial de Meta conectado a través de nuestro proveedor Zernio.', words: ['whatsapp', 'zernio'] },
 ];
+
+const LOGO: Record<SocialPlatform, ConnectionLogoKey> = { facebook: 'messenger', instagram: 'instagram', whatsapp: 'zernio' };
 
 /** Qué se puede hacer por estas cuentas y los plazos que pone Meta (ADR-82). */
 export const SOCIAL_WINDOW_NOTE = 'Los mensajes llegan a la Bandeja y se responden desde aquí. Meta pone el plazo: 24 h desde el último mensaje del cliente; en Messenger e Instagram, hasta 7 días solo una persona, a mano. En WhatsApp, pasadas las 24 h solo sale una plantilla aprobada.';
@@ -50,7 +51,7 @@ export function SocialOutcomeNotice() {
 }
 
 function statusOf(accounts: SocialAccount[], available: boolean): ConnectionStatus {
-  if (accounts.some((a) => a.status === 'needs_reconnect')) return 'attention';
+  if (accounts.some((a) => a.status === 'needs_reconnect')) return 'reconnect';
   if (accounts.length > 0) return 'connected';
   return available ? 'disconnected' : 'soon';
 }
@@ -86,7 +87,7 @@ function AccountRow({ account: a, canReconnect, onReconnect, onError }: { accoun
 }
 
 /** Las tarjetas de Messenger, Instagram y WhatsApp vía Zernio (ADR-82). Sin la clave de la plataforma, Messenger e Instagram salen como «Próximamente» y la de WhatsApp no se muestra. */
-export function SocialCards({ match, onError }: { match: (...words: string[]) => boolean; onError: (m: string | undefined) => void }) {
+export function SocialCards({ match, onError, queueName }: { match: (...words: string[]) => boolean; onError: (m: string | undefined) => void; queueName: (id: string | null) => string | null }) {
   const q = useSocialAccounts();
   const data: SocialOverview | undefined = q.data;
   const [dialog, setDialog] = useState<{ platform: SocialPlatform; accountId?: string } | null>(null);
@@ -98,12 +99,16 @@ export function SocialCards({ match, onError }: { match: (...words: string[]) =>
         const accounts = data?.accounts.filter((a) => a.platform === c.platform) ?? [];
         const status = statusOf(accounts, available);
         if (c.platform === 'whatsapp' && status === 'soon') return null;
+        const queues = [...new Set(accounts.flatMap((a) => (a.channel ? [queueName(a.channel.queue_id) ?? 'sin departamento'] : [])))];
         return (
           <ConnectionCard
             key={c.platform}
             name={c.name}
             description={c.description}
             status={status}
+            logo={LOGO[c.platform]}
+            category="Zernio"
+            details={queues.length > 0 ? [`Departamento: ${queues.join(', ')}`] : []}
             note={
               accounts.length > 0 || (available && full) ? (
                 <div className="grid gap-2">

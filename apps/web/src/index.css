@@ -19,6 +19,8 @@
   --stage-mix: 100%;
   /* Alto de la barra inferior móvil (sin el área segura) */
   --bottom-nav-h: 64px;
+  /* Monogramas de Conexiones: no cambian con el tema y llevan texto blanco (AA) */
+  --mono-whatsapp: #0e7a3d; --mono-qr: #0f766e; --mono-messenger: #0a5bd3; --mono-instagram: #b8286f; --mono-ghl: #1d4ed8; --mono-meta: #0a5bd3;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
