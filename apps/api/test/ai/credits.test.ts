@@ -1,5 +1,6 @@
 // M8.1 — Créditos IA (ADR-19, ADR-53). Rutas cubiertas (el registro de endpoints exige que este archivo escriba cada una tal cual):
 //   GET /v1/ai/credits
+//   GET /v1/ai/credits/summary
 //   GET /v1/platform/ai/pricing
 //   PUT /v1/platform/ai/pricing
 //   GET /v1/platform/ai/limits
@@ -17,6 +18,7 @@ import { CoreModule } from '../../src/core.module';
 import { DbModule } from '../../src/db';
 import { configureApp, HttpModule } from '../../src/http';
 import { AiCreditsService, AiModule, creditsFor } from '../../src/modules/ai';
+import { creditsForecast } from '../../src/modules/ai/ai-credits.service';
 import { AuthModule, LocalAccessResolver } from '../../src/modules/auth';
 import { OrgDirectoryService, OrganizationsModule } from '../../src/modules/organizations';
 import { AiLimitsService, AiPricingService, PlatformCredentialsReader } from '../../src/modules/platform';
@@ -549,5 +551,66 @@ describe('aislamiento A↔B y permisos de la base de datos', () => {
     await expect(admin.query(`UPDATE ai_pricing SET usd_per_credit = 0`)).rejects.toThrow(/ai_pricing_price_valid/);
     await expect(admin.query(`UPDATE ai_pricing SET global_margin_pct = 1001`)).rejects.toThrow(/ai_pricing_margin_valid/);
     await expect(admin.query(`INSERT INTO ai_pricing(id) VALUES (2)`)).rejects.toThrow(/ai_pricing_singleton|duplicate/);
+  });
+});
+
+describe('consumo reciente: GET /ai/credits/summary', () => {
+  interface Usage { balance: number; held: number; available: number; used_30d: number; days_left: number | null; reference: number; low: boolean; replied_conversations_30d: number }
+  const usage = (token: string) => call('GET', '/ai/credits/summary', token).then((r) => json<Usage>(r));
+  /** Gasta `credits` (con margen del 100 % y 0,01 USD por crédito, el costo es la mitad de su valor). */
+  const spend = async (org: string, n: number): Promise<void> => {
+    const { holdId } = await inOrg(org, () => credits().reserve({ credits: n, kind: 'use' }));
+    await inOrg(org, () => credits().settle(holdId, { costUsd: n * 0.005 }));
+  };
+  /** Una conversación de la empresa con `n` respuestas de la IA enviadas hace `daysAgo` días. */
+  const aiReplies = async (org: string, n: number, daysAgo: number): Promise<void> => {
+    const channel = (await admin.query(`INSERT INTO channel_accounts(id, organization_id, provider, name) VALUES (gen_random_uuid(), $1, 'meta_cloud', 'Canal ' || gen_random_uuid()) RETURNING id`, [org])).rows[0].id as string;
+    const contact = (await admin.query(`INSERT INTO contacts(id, organization_id, name) VALUES (gen_random_uuid(), $1, 'Cliente') RETURNING id`, [org])).rows[0].id as string;
+    const conv = (await admin.query(`INSERT INTO conversations(id, organization_id, contact_id, channel_account_id, status, peer_id, last_message_at) VALUES (gen_random_uuid(), $1, $2, $3, 'unassigned', '593990000000', now()) RETURNING id`, [org, contact, channel])).rows[0].id as string;
+    for (let i = 0; i < n; i++) {
+      await admin.query(`INSERT INTO messages(id, organization_id, conversation_id, channel_account_id, external_id, direction, sender_type, kind, body, status, sent_at) VALUES (gen_random_uuid(), $1, $2, $3, gen_random_uuid()::text, 'out', 'ai', 'text', 'Hola', 'sent', now() - make_interval(days => $4))`, [org, conv, channel, daysAgo]);
+    }
+  };
+
+  it('los días que quedan y el saldo bajo (función pura)', () => {
+    const now = new Date('2027-01-31T12:00:00Z');
+    const ago = (days: number) => new Date(now.getTime() - days * 86_400_000);
+    expect(creditsForecast({ available: 300, used: 900, reference: 1200, firstAt: ago(60), now })).toEqual({ days_left: 10, low: true });
+    // con 3 días de historia se mide sobre 3, no sobre 30
+    expect(creditsForecast({ available: 300, used: 900, reference: 1200, firstAt: ago(3), now })).toEqual({ days_left: 1, low: true });
+    // sin consumo no hay ritmo; justo en el 30 % todavía no es «bajo»; sin ninguna recarga tampoco
+    expect(creditsForecast({ available: 360, used: 0, reference: 1200, firstAt: null, now })).toEqual({ days_left: null, low: false });
+    expect(creditsForecast({ available: 0, used: 0, reference: 0, firstAt: null, now })).toEqual({ days_left: null, low: false });
+  });
+
+  it('sin sesión 401; el asesor 403; una empresa nueva no tiene consumo', async () => {
+    expect((await call('GET', '/ai/credits/summary')).status).toBe(401);
+    expect((await call('GET', '/ai/credits/summary', T.carol)).status).toBe(403);
+    expect(await usage(T.alice)).toEqual({ balance: WELCOME, held: 0, available: WELCOME, used_30d: 0, days_left: null, reference: WELCOME, low: false, replied_conversations_30d: 0 });
+  });
+
+  it('cuenta lo gastado en 30 días, avisa por debajo del 30 % de la última recarga y nunca trae costo ni margen', async () => {
+    await usage(T.alice);
+    await admin.query(`UPDATE ai_ledger SET created_at = now() - interval '40 days' WHERE organization_id = $1`, [ORG_A]);
+    await spend(ORG_A, 800);
+    const u = await usage(T.alice);
+    expect(u).toMatchObject({ balance: 200, used_30d: 800, reference: WELCOME, low: true, days_left: 7 });
+    expect(JSON.stringify(u)).not.toMatch(/cost|margin|usd|pct/i);
+    // una recarga deja de avisar y pasa a ser la nueva referencia
+    await grant(T.root, ORG_A, 500);
+    expect(await usage(T.alice)).toMatchObject({ balance: 700, reference: 700, low: false });
+    // lo gastado hace más de 30 días ya no cuenta
+    await admin.query(`UPDATE ai_ledger SET created_at = created_at - interval '31 days' WHERE organization_id = $1 AND credits < 0`, [ORG_A]);
+    expect(await usage(T.alice)).toMatchObject({ used_30d: 0, days_left: null });
+  });
+
+  it('A↔B: cada empresa ve su consumo y las conversaciones que contestó SU agente', async () => {
+    await usage(T.alice);
+    await usage(T.bob);
+    await spend(ORG_A, 100);
+    await aiReplies(ORG_A, 3, 1);
+    await aiReplies(ORG_A, 1, 45); // fuera de la ventana
+    expect(await usage(T.alice)).toMatchObject({ used_30d: 100, replied_conversations_30d: 1 });
+    expect(await usage(T.bob)).toMatchObject({ balance: WELCOME, used_30d: 0, replied_conversations_30d: 0 });
   });
 });

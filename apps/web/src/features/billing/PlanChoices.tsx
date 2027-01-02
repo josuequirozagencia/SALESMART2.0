@@ -69,8 +69,9 @@ export function PlanChoices({ data }: { data: BillingOverview }) {
       {checkout.isError ? <Alert>{friendlyError(checkout.error, 'No pudimos abrir la página de pago. Inténtalo de nuevo.')}</Alert> : null}
       <ul aria-label="Planes" className="grid gap-3 min-[720px]:grid-cols-2 min-[1100px]:grid-cols-3">
         {data.plans.map((p) => (
-          <li key={p.id} className="grid content-between gap-3 rounded-2xl border border-line bg-surface p-4">
+          <li key={p.id} className={`grid content-between gap-3 rounded-2xl bg-surface p-4 ${p.change.kind === 'current' ? 'border-2 border-accent' : 'border border-line'}`}>
             <div className="grid gap-1">
+              {p.change.kind === 'current' ? <span className="justify-self-start rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-bold text-accent-ink">Tu plan</span> : null}
               <h3 className="text-[15px] font-bold">{p.name}</h3>
               <p className="text-[22px] font-bold">
                 {money(p.price_amount, p.currency)} <span className="text-[13px] font-medium text-muted">{PERIOD_LABEL[p.billing_period]}</span>
@@ -79,7 +80,7 @@ export function PlanChoices({ data }: { data: BillingOverview }) {
               <p className="text-[12.5px] text-muted">{limit(p.max_users, 'usuario', 'usuarios')} · {limit(p.max_connections, 'conexión', 'conexiones')} · {limit(p.max_queues, 'departamento', 'departamentos')}</p>
             </div>
             {p.change.kind === 'current' ? (
-              <p className="text-[13px] font-semibold text-ok">Es tu plan actual</p>
+              <Button disabled>Plan actual</Button>
             ) : p.change.kind === 'unsupported' ? (
               <p className="text-[13px] text-muted">Se cobra en otra moneda. Escríbenos para cambiarte.</p>
             ) : p.change.kind === 'later' ? (
@@ -106,7 +107,7 @@ export function PlanChoices({ data }: { data: BillingOverview }) {
 }
 
 /** Los paquetes de créditos IA a la venta, con «Comprar». */
-export function CreditPackChoices({ data }: { data: BillingOverview }) {
+export function CreditPackChoices({ data, stacked = false }: { data: BillingOverview; stacked?: boolean }) {
   const checkout = useCheckout();
   const [busy, setBusy] = useState<string | null>(null);
   useReturnFromCheckout(setBusy);
@@ -114,7 +115,7 @@ export function CreditPackChoices({ data }: { data: BillingOverview }) {
   return (
     <div className="grid gap-3">
       {checkout.isError ? <Alert>{friendlyError(checkout.error, 'No pudimos abrir la página de pago. Inténtalo de nuevo.')}</Alert> : null}
-      <ul aria-label="Paquetes de créditos" className="grid gap-3 min-[720px]:grid-cols-3">
+      <ul aria-label="Paquetes de créditos" className={`grid gap-3 ${stacked ? '' : 'min-[720px]:grid-cols-3'}`}>
         {data.credit_packs.map((k) => (
           <li key={k.id} className="grid gap-2 rounded-2xl border border-line bg-surface p-4">
             <h3 className="text-[14px] font-bold">{k.name}</h3>

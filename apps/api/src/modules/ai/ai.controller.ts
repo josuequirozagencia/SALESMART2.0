@@ -20,6 +20,14 @@ export class AiCreditsController {
   view(@Query(new ZodValidationPipe(creditsQuerySchema)) q: CreditsQuery) {
     return this.credits.view(q);
   }
+
+  /** Consumo reciente: usados en 30 días, días que quedan, saldo bajo y conversaciones que contestó la IA. */
+  @RequirePermission('ai.credits.view')
+  @Get('credits/summary')
+  @Header('Cache-Control', 'no-store')
+  summary() {
+    return this.credits.usage();
+  }
 }
 
 /** La llave de idempotencia es obligatoria en lo que mueve dinero: sin ella, un reintento de red podría regalar dos veces. */

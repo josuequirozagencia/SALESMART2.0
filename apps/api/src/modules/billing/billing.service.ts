@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { and, count, desc, eq, gt, isNotNull } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNotNull, sql } from 'drizzle-orm';
 import { billingOrders, Database, subscriptions, type TenantTx } from '../../db';
 import { AppError, ConflictError, ServiceUnavailableError, TooManyAttemptsError } from '../../errors';
 import type { AppConfig } from '../../config';
@@ -53,6 +53,10 @@ export interface SubscriptionView {
   plan_applied: boolean;
   /** El plan elegido para cuando termine lo pagado (al bajar de plan), si ya se eligió. */
   next_plan_id: string | null;
+  /** Lo que se cobra en cada renovación (el precio de la orden que abrió la suscripción). */
+  price?: string | null;
+  currency?: string | null;
+  billing_period?: 'monthly' | 'yearly' | null;
 }
 
 /** Qué pasa si la empresa elige este plan: `pay` = pagarlo ahora (con el descuento); `later` = elegirlo para cuando termine lo pagado; `unsupported` = cambiarlo a mano. */
@@ -67,6 +71,8 @@ export interface PlanChangeView {
 export interface BillingOverview {
   /** ¿Se puede pagar en línea ahora? (hay pasarela y está configurada en «Proveedores»). */
   payments_available: boolean;
+  /** Lo pagado en créditos este mes, por moneda. */
+  credits_paid_month?: { currency: string; amount: string; credits: number }[];
   plan: { id: string; name: string } | null;
   /** Lo que la empresa usa y lo que incluye su plan (`max` nulo = sin límite). */
   usage: PlanUsage;
@@ -95,6 +101,9 @@ const orderView = (o: OrderRow): OrderView => ({
 });
 
 const subscriptionView = (s: SubscriptionRow): SubscriptionView => ({ plan_id: s.planId, status: s.status as SubscriptionView['status'], current_period_end: s.currentPeriodEnd.toISOString(), plan_applied: s.planAppliedAt !== null, next_plan_id: s.nextPlanId });
+
+/** La suscripción con lo que cobra en cada renovación. */
+const chargedView = (s: SubscriptionRow, paid: PaidPlan | null): SubscriptionView => ({ ...subscriptionView(s), price: paid?.price ?? null, currency: paid?.currency ?? null, billing_period: paid?.period ?? null });
 
 const changeView = (c: PlanChange): PlanChangeView => ({
   kind: c.kind,
@@ -171,15 +180,21 @@ export class BillingService {
   async overview(): Promise<BillingOverview> {
     // Si un pago confirmado aún no dejó el plan asignado (falló ese paso), se reintenta aquí
     await this.ensurePlanApplied();
-    const [creds, plan, plans, packs, usage] = await Promise.all([this.credentials(), this.directory.currentPlan(), this.plans.forSale(), this.packs.activeForClients(), this.planLimits.usage()]);
-    const { sub, orders, paid } = await this.db.withTenant(async (tx) => {
+    const [creds, plan, plans, packs, usage, zone] = await Promise.all([this.credentials(), this.directory.currentPlan(), this.plans.forSale(), this.packs.activeForClients(), this.planLimits.usage(), this.directory.timeZone()]);
+    const { sub, orders, paid, spent } = await this.db.withTenant(async (tx) => {
       const [s] = await tx.select().from(subscriptions).limit(1);
       const o = await tx.select().from(billingOrders).orderBy(desc(billingOrders.createdAt), desc(billingOrders.id)).limit(RECENT_ORDERS);
-      return { sub: s ?? null, orders: o, paid: await this.paidPlan(tx, s) };
+      // Lo que la empresa pagó en créditos este mes (en su zona horaria)
+      const m = await tx
+        .select({ currency: billingOrders.currency, amount: sql<string>`SUM(${billingOrders.amount})::numeric(14,2)::text`, credits: sql<number>`COALESCE(SUM(${billingOrders.credits}), 0)::int` })
+        .from(billingOrders)
+        .where(and(eq(billingOrders.kind, 'credits'), eq(billingOrders.status, 'paid'), sql`${billingOrders.paidAt} >= date_trunc('month', now() AT TIME ZONE ${zone}) AT TIME ZONE ${zone}`))
+        .groupBy(billingOrders.currency);
+      return { sub: s ?? null, orders: o, paid: await this.paidPlan(tx, s), spent: m };
     });
     const open = this.openForOrg();
     const now = new Date();
-    return { payments_available: open && creds !== null, plan, usage, subscription: sub ? subscriptionView(sub) : null, plans: open ? plans.map((p) => ({ ...p, change: changeView(planChange(paid, p, now)) })) : [], credit_packs: open ? packs : [], orders: orders.map(orderView) };
+    return { payments_available: open && creds !== null, plan, usage, subscription: sub ? chargedView(sub, paid) : null, credits_paid_month: spent, plans: open ? plans.map((p) => ({ ...p, change: changeView(planChange(paid, p, now)) })) : [], credit_packs: open ? packs : [], orders: orders.map(orderView) };
   }
 
   /**

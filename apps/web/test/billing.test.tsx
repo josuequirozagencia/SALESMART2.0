@@ -1,6 +1,7 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CreditsUsage } from '../src/features/ai/useAiCredits';
 import type { BillingOverview } from '../src/features/billing/useBilling';
 import { authed, err, ME_ADMIN, ME_ADVISOR, ME_ROOT_IN_CLIENT, mockApi, renderApp, resetWorld, trial } from './helpers';
 
@@ -15,6 +16,11 @@ beforeEach(() => {
 afterEach(() => Object.defineProperty(window, 'location', { configurable: true, value: original }));
 
 const NEW = { kind: 'new' as const, credit: null, due_today: null, at: null, pay_from: null };
+const usage = (over: Partial<CreditsUsage> = {}): CreditsUsage => ({ balance: 1240, held: 0, available: 1240, used_30d: 750, days_left: 49, reference: 2000, low: false, replied_conversations_30d: 38, ...over });
+const credits = (over: Partial<CreditsUsage> = {}) => ({
+  'GET /ai/credits/summary': () => ({ body: usage(over) }),
+  'GET /ai/credits': () => ({ body: { balance: 1240, held: 0, available: 1240, next_cursor: null, items: [{ id: 'l1', kind: 'use', credits: -212, balance_after: 1240, ref: 'Agente Ventas', created_at: '2027-01-02T10:00:00Z' }] } }),
+});
 const overview = (over: Partial<BillingOverview> = {}): BillingOverview => ({
   payments_available: true,
   plan: null,
@@ -29,7 +35,7 @@ const overview = (over: Partial<BillingOverview> = {}): BillingOverview => ({
 describe('Configuración › Plan y pagos (ADR-103)', () => {
   it('lista planes y paquetes; «Pagar» abre la página de la pasarela con una llave de idempotencia', async () => {
     const api = mockApi({
-      ...authed(ME_ADMIN),
+      ...authed(ME_ADMIN), ...credits(),
       'GET /billing': () => ({ body: overview() }),
       'POST /billing/checkout': () => ({ status: 201, body: { replayed: false, order: { id: 'o1', kind: 'plan', item_name: 'Pro', credits: null, billing_period: 'monthly', amount: '29.90', currency: 'USD', status: 'pending', checkout_url: 'https://pagos.example.invalid/checkout/x', failure_reason: null, created_at: new Date().toISOString(), paid_at: null } } }),
     });
@@ -46,7 +52,7 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
   });
 
   it('muestra lo que usa del plan y avisa, sin alarmar, si está por encima', async () => {
-    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview({ plan: { id: 'b', name: 'Business' }, usage: { users: { used: 7, max: 5 }, connections: { used: 1, max: 2 }, queues: { used: 3, max: null } } }) }) });
+    mockApi({ ...authed(ME_ADMIN), ...credits(), 'GET /billing': () => ({ body: overview({ plan: { id: 'b', name: 'Business' }, usage: { users: { used: 7, max: 5 }, connections: { used: 1, max: 2 }, queues: { used: 3, max: null } } }) }) });
     renderApp('/settings/billing');
     const usage = await screen.findByLabelText('Lo que usas de tu plan');
     expect(usage).toHaveTextContent('Usuarios7 de 5');
@@ -58,7 +64,7 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
   it('subir de plan: dice lo que se paga hoy y el descuento, y lleva a pagar', async () => {
     const [pro] = overview().plans;
     const api = mockApi({
-      ...authed(ME_ADMIN),
+      ...authed(ME_ADMIN), ...credits(),
       'GET /billing': () => ({ body: overview({ plan: { id: 'b', name: 'Business' }, subscription: { plan_id: 'b', status: 'active', current_period_end: '2027-02-01T12:00:00Z', plan_applied: true, next_plan_id: null }, plans: [{ ...pro!, change: { ...NEW, kind: 'pay', credit: '5.80', due_today: '24.10' } }] }) }),
       'POST /billing/checkout': () => err(409, 'PLAN_CHANGE_UNSUPPORTED', 'Ese plan se cobra en otra moneda. Escríbenos para cambiarlo'),
     });
@@ -78,7 +84,7 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
       subscription: { plan_id: 'b', status: 'active', current_period_end: '2027-02-10T12:00:00Z', plan_applied: true, next_plan_id: null },
       plans: [{ ...pro!, id: 'basic', name: 'Basic', max_users: 3, max_connections: 2, change: { ...NEW, kind: 'later', at: '2027-02-10T12:00:00Z', pay_from: '2027-02-07T12:00:00Z' } }],
     });
-    const api = mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: base }), 'PUT /billing/next-plan': () => ({ body: { ...base, subscription: { ...base.subscription!, status: 'cancelled', next_plan_id: 'basic' } } }) });
+    const api = mockApi({ ...authed(ME_ADMIN), ...credits(), 'GET /billing': () => ({ body: base }), 'PUT /billing/next-plan': () => ({ body: { ...base, subscription: { ...base.subscription!, status: 'cancelled', next_plan_id: 'basic' } } }) });
     renderApp('/settings/billing');
     const u = userEvent.setup();
     await u.click(await screen.findByRole('button', { name: 'Bajar a Basic' }));
@@ -95,7 +101,7 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
   it('al ir a pagar no vuelve a pedir la página (en Safari se veía un error falso); al volver se pone al día y el botón queda libre', async () => {
     let fails = false;
     const api = mockApi({
-      ...authed(ME_ADMIN),
+      ...authed(ME_ADMIN), ...credits(),
       'GET /billing': () => (fails ? err(500, 'INTERNAL', 'x') : { body: overview() }),
       'POST /billing/checkout': () => ({ status: 201, body: { replayed: false, order: { checkout_url: 'https://pagos.example.invalid/checkout/x' } } }),
     });
@@ -114,7 +120,7 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
   });
 
   it('sin pasarela los botones están apagados y lo explica; un error del servidor se muestra', async () => {
-    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview({ payments_available: false }) }) });
+    mockApi({ ...authed(ME_ADMIN), ...credits(), 'GET /billing': () => ({ body: overview({ payments_available: false }) }) });
     renderApp('/settings/billing');
     const plans = await screen.findByRole('list', { name: 'Planes' });
     expect(within(plans).getByRole('button', { name: 'Pagar Pro' })).toBeDisabled();
@@ -123,10 +129,11 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
 
   it('al volver de la pasarela avisa; la compra pendiente ofrece terminar el pago; el plan actual lo dice', async () => {
     const pending = { id: 'o2', kind: 'credits' as const, item_name: '500 créditos', credits: 500, billing_period: null, amount: '10.00', discount: '0.00', currency: 'USD', status: 'pending' as const, checkout_url: 'https://pagos.example.invalid/checkout/y', failure_reason: null, created_at: new Date().toISOString(), paid_at: null };
-    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview({ plan: { id: 'pro', name: 'Pro' }, subscription: { plan_id: 'pro', status: 'active', current_period_end: '2027-01-26T10:00:00Z', plan_applied: true, next_plan_id: null }, plans: [{ ...overview().plans[0]!, change: { ...NEW, kind: 'current' } }], orders: [pending] }) }) });
+    mockApi({ ...authed(ME_ADMIN), ...credits(), 'GET /billing': () => ({ body: overview({ plan: { id: 'pro', name: 'Pro' }, subscription: { plan_id: 'pro', status: 'active', current_period_end: '2027-01-26T10:00:00Z', plan_applied: true, next_plan_id: null }, plans: [{ ...overview().plans[0]!, change: { ...NEW, kind: 'current' } }], orders: [pending] }) }) });
     renderApp('/settings/billing?pago=listo');
     expect(await screen.findByText(/Recibimos tu pago/)).toBeInTheDocument();
-    expect(await screen.findByText('Es tu plan actual')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Plan actual' })).toBeDisabled();
+    expect(screen.getByText('Tu plan')).toBeInTheDocument();
     expect(screen.getByText(/Pagado hasta el/)).toBeInTheDocument();
     const orders = screen.getByRole('list', { name: 'Compras recientes' });
     expect(within(orders).getByText('Esperando el pago')).toBeInTheDocument();
@@ -136,22 +143,75 @@ describe('Configuración › Plan y pagos (ADR-103)', () => {
 
   it('una suscripción con el cobro fallido o cancelada lo explica, con la fecha hasta la que está pagada', async () => {
     const sub = (status: 'past_due' | 'cancelled') => ({ plan: { id: 'pro', name: 'Pro' }, subscription: { plan_id: 'pro', status, current_period_end: '2027-01-26T10:00:00Z', plan_applied: true, next_plan_id: null } });
-    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview(sub('past_due')) }) });
+    mockApi({ ...authed(ME_ADMIN), ...credits(), 'GET /billing': () => ({ body: overview(sub('past_due')) }) });
     const { unmount } = renderApp('/settings/billing');
     expect(await screen.findByText(/El último cobro no se pudo hacer/)).toBeInTheDocument();
     expect(screen.queryByText(/^Pagado hasta el/)).not.toBeInTheDocument();
     unmount();
-    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview(sub('cancelled')) }) });
+    mockApi({ ...authed(ME_ADMIN), ...credits(), 'GET /billing': () => ({ body: overview(sub('cancelled')) }) });
     renderApp('/settings/billing');
     expect(await screen.findByText(/El cobro automático está detenido/)).toBeInTheDocument();
   });
 
   it('si la pasarela no crea el cobro, muestra el motivo del servidor', async () => {
-    mockApi({ ...authed(ME_ADMIN), 'GET /billing': () => ({ body: overview() }), 'POST /billing/checkout': () => err(502, 'PAYMENT_PROVIDER_ERROR', 'La pasarela de pago no respondió. Intenta de nuevo en unos minutos') });
+    mockApi({ ...authed(ME_ADMIN), ...credits(), 'GET /billing': () => ({ body: overview() }), 'POST /billing/checkout': () => err(502, 'PAYMENT_PROVIDER_ERROR', 'La pasarela de pago no respondió. Intenta de nuevo en unos minutos') });
     renderApp('/settings/billing');
     await userEvent.setup().click(within(await screen.findByRole('list', { name: 'Paquetes de créditos' })).getByRole('button', { name: 'Comprar' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('La pasarela de pago no respondió');
     expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe('Plan y créditos IA: medidores y créditos', () => {
+  const page = (over: Partial<BillingOverview> = {}, use: Partial<CreditsUsage> = {}) => {
+    const api = mockApi({ ...authed(ME_ADMIN), ...credits(use), 'GET /billing': () => ({ body: overview(over) }) });
+    renderApp('/settings/billing');
+    return api;
+  };
+
+  it('el plan actual dice su estado, lo que se cobra y cuántos lugares quedan', async () => {
+    page({
+      plan: { id: 'pro', name: 'Pro' },
+      subscription: { plan_id: 'pro', status: 'active', current_period_end: '2027-02-01T12:00:00Z', plan_applied: true, next_plan_id: null, price: '79.00', currency: 'USD', billing_period: 'monthly' },
+      usage: { users: { used: 4, max: 5 }, connections: { used: 8, max: 8 }, queues: { used: 1, max: null } },
+    });
+    const usageBox = await screen.findByLabelText('Lo que usas de tu plan');
+    expect(usageBox).toHaveTextContent('1 lugar disponible');
+    expect(usageBox).toHaveTextContent('Sin lugares disponibles');
+    expect(usageBox).toHaveTextContent('Sin límite en tu plan');
+    expect(screen.getByText('Activo')).toBeInTheDocument();
+    expect(screen.getByText(/79,00 al mes/)).toBeInTheDocument();
+  });
+
+  it('los créditos: disponibles, cuánto duran, lo pagado este mes, las conversaciones y el historial', async () => {
+    page({ credits_paid_month: [{ currency: 'USD', amount: '35.00', credits: 2000 }] });
+    expect(await screen.findByText(/Te quedan unos 49 días al ritmo de los últimos 30 días \(750 créditos usados\)/)).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Queda el 62 % de lo que tenías tras la última recarga' })).toBeInTheDocument();
+    expect(screen.getByText(/35,00/)).toBeInTheDocument();
+    expect(screen.getByText('Conversaciones con IA (30 días)').nextElementSibling).toHaveTextContent('38');
+    const recent = await screen.findByRole('list', { name: 'Historial reciente' });
+    expect(recent).toHaveTextContent('Agente Ventas');
+    expect(recent).toHaveTextContent('−212');
+    expect(screen.getByRole('link', { name: 'Ver todos los movimientos' })).toHaveAttribute('href', '/settings/credits');
+    expect(screen.queryByText(/menos del 30 %/)).not.toBeInTheDocument();
+  });
+
+  it('avisa con saldo bajo y sin créditos; sin consumo no promete días', async () => {
+    page({}, { available: 200, balance: 200, low: true, days_left: 0 });
+    expect(await screen.findByText(/menos del 30 %/)).toBeInTheDocument();
+    expect(screen.getByText(/Te quedan menos de un día/)).toBeInTheDocument();
+  });
+
+  it('sin créditos disponibles lo dice', async () => {
+    page({}, { available: 0, balance: 0, used_30d: 0, days_left: null, reference: 0 });
+    expect(await screen.findByText(/No te quedan créditos disponibles/)).toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
+  it('el cliente no ve costo, margen ni proveedor', async () => {
+    page();
+    await screen.findByText(/Te quedan unos/);
+    expect(document.body.textContent).not.toMatch(/costo|margen|openai|proveedor/i);
   });
 });
 
